@@ -248,7 +248,7 @@ NR KARTY ****5555
         self.assertEqual((unnamed["raw_name"], named["raw_name"], named["raw_unit"]),
                          ("Pozycja bez nazwy", "MIÓD", "kg"))
         self.assertEqual((gross_only["raw_name"], gross_only["raw_unit"], gross_only["gross_line_total"]),
-                         ("2szt * 4,00", None, "9"))
+                         ("Pozycja bez nazwy", None, "9"))
         parsed = parse_receipt("PARAGON FISKALNY\nMIÓD\n1kg * 7,00 7,00 A\nSUMA PLN 7,00\n")
         self.assertEqual(parsed["lines"][0]["raw_name"], "MIÓD")
 

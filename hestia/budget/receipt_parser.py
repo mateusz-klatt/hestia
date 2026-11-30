@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from itertools import groupby
+from itertools import chain, groupby, pairwise
 import re
 import unicodedata
 
@@ -160,11 +160,12 @@ _MONEY = re.compile(r"-?[0-9]+(?:\.[0-9]+)?\Z", re.ASCII)
 _DATE_ISO = re.compile(r"(?<![0-9])([0-9]{4})-([0-9]{2})-([0-9]{2})(?![0-9])", re.ASCII)
 _DATE_PL = re.compile(r"(?<![0-9])([0-9]{2})[-.]([0-9]{2})[-.]([0-9]{4})(?![0-9])", re.ASCII)
 _UNITS = r"kg|g|dag|l|ml|szt|op"
+_MULTIPLICATION = rf"(?:\s*(?P<unit>{_UNITS})\.?)?\s*[x×*]\s*"
 # The price tail is anchored at the end of the line. The name is the text before it,
 # so neither expression uses a leading `.+?` that overlaps the amount.
 _ITEM_QTY_TAIL = re.compile(
-    rf"(?P<quantity>{_NUMBER})(?:\s*(?P<unit>{_UNITS}))?\s*[x×*]\s*"
-    rf"(?P<unit_price>{_NUMBER})\s*(?:=\s*)?(?P<gross>{_NUMBER})\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z",
+    rf"(?P<quantity>{_NUMBER}){_MULTIPLICATION}"
+    rf"(?P<unit_price>{_NUMBER})(?:\s*=\s*|\s+)(?P<gross>{_NUMBER})\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z",
     re.IGNORECASE | re.ASCII,
 )
 _ITEM_GROSS_TAIL = re.compile(
@@ -190,11 +191,6 @@ _BARE_UNIT = re.compile(
     rf"(?P<gross>{_NUMBER})\s*(?:PLN\s*)?(?P<ptu>[A-G])?$",
     re.IGNORECASE | re.ASCII,
 )
-_CALCULATION = re.compile(
-    rf"^(?P<quantity>{_NUMBER})\s*(?P<unit>kg|g|dag|l|ml|szt|op)?\s*[x×*]\s*"
-    rf"(?P<unit_price>{_NUMBER})\s*(?:=\s*)?(?P<gross>{_NUMBER})\s*(?:PLN\s*)?(?P<ptu>[A-G])?$",
-    re.IGNORECASE | re.ASCII,
-)
 _DISCOUNT_PREFIX = re.compile(r"^\s*(?:RABAT|OPUST)\b", re.IGNORECASE | re.ASCII)
 _DISCOUNT_CURRENCY = r"(?:(?:PLN|Z[Łł])\s*)?"
 # The product name may contain a size or part number. Only the price at the
@@ -206,7 +202,7 @@ _DISCOUNT_AMOUNT = re.compile(
 _SPLIT_DISCOUNT_AMOUNT = re.compile(
     rf"(?P<amount>-{_OCR_ITEM_PRICE})\s*{_DISCOUNT_CURRENCY}(?P<ptu>[A-G])\Z", re.IGNORECASE | re.ASCII,
 )
-_ITEM_UNIT_SUFFIX = re.compile(r"\s*,\s*szt?\s*\Z", re.IGNORECASE)
+_ITEM_UNIT_SUFFIX = re.compile(r"(?:\s*,\s*szt?\.?|\s+szt\.)\s*\Z", re.IGNORECASE)
 _RECEIPT_METADATA = re.compile(r"nr\s+(?:wydr(?:uku)?|kasy|paragonu|transakcji|terminala)\b", re.IGNORECASE | re.ASCII)
 _PRINT_SERIAL = re.compile(r"\s*nr\s+wydr\.?\s+[0-9]{6}/[0-9]{4}\s*\Z", re.IGNORECASE | re.ASCII)
 _DECIMAL_QUANTITY = re.compile(r"[0-9]+[.,][0-9]+\Z", re.ASCII)
@@ -219,13 +215,23 @@ _TIME = re.compile(r"(?<![0-9])((?:[01][0-9]|2[0-3]):[0-5][0-9])(?![0-9])", re.A
 _ARITHMETIC_AMOUNT = r"[0-9]{1,9}(?:[.,][0-9]{1,4})?"
 _SHORT_AMOUNT = rf"[+-]?{_ARITHMETIC_AMOUNT}"
 _BOUNDED_ARITHMETIC_AMOUNT = re.compile(_ARITHMETIC_AMOUNT, re.ASCII)
+_PRINTED_GROSS = re.compile(
+    rf"\+?(?P<gross>{_ARITHMETIC_AMOUNT})\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z", re.IGNORECASE | re.ASCII,
+)
 _COLUMN_TOLERANCE = Decimal("0.01")
 _COLUMN_CALCULATION = re.compile(
-    rf"(?P<quantity>{_SHORT_AMOUNT})\s*(?:{_UNITS})?\s*[x×*]\s*"
+    rf"(?P<quantity>{_SHORT_AMOUNT}){_MULTIPLICATION}"
     rf"(?P<unit_price>{_SHORT_AMOUNT})(?:\s*=\s*|\s+)(?P<gross>{_SHORT_AMOUNT})"
     r"\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z",
     re.IGNORECASE | re.ASCII,
 )
+_PRICE_ONLY_CALCULATION = re.compile(
+    rf"(?P<quantity>{_ARITHMETIC_AMOUNT}){_MULTIPLICATION}"
+    rf"(?P<unit_price>{_OCR_ITEM_PRICE})\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z",
+    re.IGNORECASE | re.ASCII,
+)
+_PRICE_FRAGMENT = re.compile(rf"{_NUMBER}{_MULTIPLICATION}{_NUMBER}\s*(?:PLN\s*)?[A-G]?\Z", re.IGNORECASE | re.ASCII)
+_SPACED_MULTIPLICATION = re.compile(r" [x×*]|[x×*] ", re.IGNORECASE)
 _COLUMN_SUBTOTAL = re.compile(
     rf"\s*SUMA(?:\s+PLN)?(?:\s*:\s*|\s+)(?P<amount>-?{_ARITHMETIC_AMOUNT})\s*\Z", re.IGNORECASE,
 )
@@ -242,6 +248,10 @@ _SPLIT_DEPOSIT_SECTION = re.compile(
     r" *(?P<calculation>[^ \n][^\n]*)\n"
     rf" *OPAKOWANIA ZWROTNE SUMA +(?P<subtotal>{_ARITHMETIC_AMOUNT}) *$",
     re.IGNORECASE | re.MULTILINE,
+)
+_SPLIT_DEPOSIT_ROW = re.compile(
+    r"^ *(?P<name>(?:DRS +)?KAUCJA\b[^\n]*)\n *(?P<calculation>[^ \n][^\n]*)$",
+    re.IGNORECASE,
 )
 _FISCAL_CALCULATION = re.compile(
     rf"(?P<quantity>{_ARITHMETIC_AMOUNT})\s*(?P<unit>{_UNITS})\s*[x×*]\s*"
@@ -1124,10 +1134,13 @@ def _line_kind(name, gross):
 
 
 def _make_line(name, match, line_no):
-    original = " ".join(name.split())
+    original = _ITEM_UNIT_SUFFIX.sub("", " ".join(name.split()))
+    if (_PRICE_FRAGMENT.fullmatch(original) or _ITEM_QTY_TAIL.fullmatch(original)
+            or (original.startswith("-") and _DISCOUNT_AMOUNT.fullmatch(original))):
+        original = _UNNAMED_ITEM
     gross = _decimal(match["gross"])
     kind = _line_kind(original, gross)
-    raw_name = redact_digit_field(_ITEM_UNIT_SUFFIX.sub("", original))
+    raw_name = redact_digit_field(original)
     raw_name_key = fold_text(raw_name)
     if (not raw_name or len(raw_name) > MAX_LINE_NAME_LEN or not raw_name_key
             or len(raw_name_key) > MAX_LINE_NAME_LEN or _CONTROL.search(raw_name)):
@@ -1176,10 +1189,37 @@ def _named_unit_match(value):
     return _tail_match(value, (_NAMED_UNIT_TAIL,))
 
 
-def _item_match(value):
+def _printed_gross(value):
+    match = _PRINTED_GROSS.fullmatch(value)
+    if match is None or Decimal(match["gross"].replace(",", ".")) <= 0:
+        return None
+    return match
+
+
+def _price_with_gross(match, name=None, *, printed=None):
+    fields = {key: match[key] for key in ("quantity", "unit", "unit_price", "ptu")}
+    if printed is not None:
+        fields["ptu"] = printed["ptu"] or fields["ptu"]
+        gross = printed["gross"]
+    else:
+        quantity = Decimal(match["quantity"].replace(",", "."))
+        unit_price = Decimal(match["unit_price"].replace(",", "."))
+        gross = format((quantity * unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+    return _FieldMatch(fields | {"name": name, "gross": gross})
+
+
+def _format_calculation(match):
+    return (f"{match['quantity']}{match['unit'] or ''} x {match['unit_price']} "
+            f"{match['gross']} {match['ptu'] or ''}").rstrip()
+
+
+def _item_match(value, following=""):
     match = _tail_match(value, (_ITEM_QTY_TAIL, _ITEM_GROSS_TAIL))
     if match is not None and match["quantity"] is not None:
         return match
+    price = _tail_match(value, (_PRICE_ONLY_CALCULATION,))
+    if price is not None and (price["unit"] or _SPACED_MULTIPLICATION.search(value[len(price["name"]):])):
+        return _price_with_gross(price, price["name"], printed=_printed_gross(following))
     ocr = _tail_match(value, (_OCR_ITEM_TAIL,))
     if ocr is None:
         return match
@@ -1215,9 +1255,29 @@ def _verified_bare_calculation(value):
     return match if _reconciled_gross(match) is not None else None
 
 
-def _can_split_discount_item(item, gross, following):
+def _bare_item(calculation, price, pending, *, following, spans_fragment):
+    if price is not None:
+        printed = _printed_gross(following)
+        if printed is not None and (pending or printed["ptu"] or price["ptu"]):
+            return _price_with_gross(price, printed=printed), pending or _UNNAMED_ITEM
+        return (_price_with_gross(price), pending) if pending else (None, None)
+    if pending and spans_fragment:
+        # The retained label belongs to the row even when its printed gross differs from the product.
+        return calculation, pending
+    if _reconciled_gross(calculation) is not None and (pending or calculation["ptu"]):
+        return calculation, pending or _UNNAMED_ITEM
+    if calculation["ptu"] is None:
+        return None, None
+    # Preserve the printed gross even if it disagrees with the multiplication.
+    return _FieldMatch(calculation.groupdict() | {"quantity": None, "unit": None, "unit_price": None}), _UNNAMED_ITEM
+
+
+def _can_split_discount_item(item, gross, following, *, allow_missing_ptu=False):
     discount = _SPLIT_DISCOUNT_AMOUNT.fullmatch(following)
-    if discount is None or item["ptu"] is None or item["ptu"].upper() != discount["ptu"].upper():
+    ptu = item["ptu"]
+    if discount is None or (ptu is None and not allow_missing_ptu):
+        return False
+    if ptu is not None and ptu.upper() != discount["ptu"].upper():
         return False
     name = item["name"]
     if _DISCOUNT_PREFIX.match(name) or _line_kind(name, format(gross, "f")) != "item":
@@ -1257,9 +1317,14 @@ def _item_rows(lines):
 
 
 def _parse_lines(lines, shop_header_index):
-    result, pending, pending_index = [], None, -2
-    for index, value in enumerate(_item_rows(lines)):
+    result, pending = [], None
+    pending_index = pending_end = -2
+    rows = chain(_item_rows(lines), ("",))
+    for index, (value, following) in enumerate(pairwise(rows)):
         if not value or value == _REMOVED or _RECEIPT_METADATA.match(value):
+            continue
+        if _DISCOUNT_AMOUNT.fullmatch(value):
+            pending = None
             continue
         discount_prefix = _DISCOUNT_PREFIX.match(value)
         discount = _DISCOUNT_AMOUNT.search(value[discount_prefix.end():]) if discount_prefix else None
@@ -1273,39 +1338,38 @@ def _parse_lines(lines, shop_header_index):
             line["net_line_total"] = _bounded_sum((line["gross_line_total"], negate_money(line["discount_amount"])))
             pending = None
             continue
-        match = _named_unit_match(value)
-        bare_match = None if match is not None else _BARE_UNIT.fullmatch(value)
-        if bare_match is not None:
-            match = bare_match
-            name = match["unit"]
-        elif match is not None:
-            name = (match["name"] or "").strip() or pending or match["unit"]
+        calculation = _ITEM_QTY_TAIL.fullmatch(value)
+        price = _PRICE_ONLY_CALCULATION.fullmatch(value)
+        if calculation is not None or price is not None:
+            adjacent = pending if pending_end == index - 1 and pending_index != shop_header_index else None
+            if adjacent and "kaucja" in fold_text(adjacent):
+                adjacent = None  # Split deposits have their own subtotal or payment check.
+            match, name = _bare_item(calculation, price, adjacent, following=following,
+                                     spans_fragment=pending_end != pending_index)
+            if match is None:
+                pending = None
+                continue
         else:
-            match = _verified_bare_calculation(value)
-            if match is not None:
-                adjacent_product = pending_index == index - 1 and pending_index != shop_header_index
-                name = pending if adjacent_product else _UNNAMED_ITEM
-            else:
-                match = _item_match(value)
-                name = None
-                if match is not None:
-                    name = match["name"]
-                else:
-                    calculation = _CALCULATION.fullmatch(value)
-                    if calculation is not None and pending:
-                        match, name = calculation, pending
-        if match is None or name is None:
+            if _PRICE_FRAGMENT.fullmatch(value):
+                if pending is not None and pending_end == index - 1:
+                    pending_end = index
+                continue
+            match = _named_unit_match(value) or _BARE_UNIT.fullmatch(value) or _item_match(value, following)
+            name = (match["name"] or match["unit"]) if match is not None else None
+        if match is None:
             key = fold_text(value)
-            if (re.search(r"[A-Za-zĄ-ż]", value) and len(value) <= MAX_LINE_NAME_LEN
+            if (not discount_prefix and re.search(r"[A-Za-zĄ-ż]", value) and len(value) <= MAX_LINE_NAME_LEN
                     and not any(marker in key for marker in (
                         "suma", "sprzedaz", "ptu", "karta", "gotowka", "blik", "paragon", "nip", "zwrot",
                     ))):
-                pending, pending_index = value, index
+                pending = value
+                pending_index = pending_end = index
             continue
         if match["ptu"] is None and match["quantity"] is None:
             key = fold_text(name)
             if "kaucja" not in key and not any(token in key for token in ("kupon", "bon ", "rabat cal", "rabat na ")):
-                pending, pending_index = value, index
+                pending = value
+                pending_index = pending_end = index
                 continue
         if len(result) >= MAX_RECEIPT_LINES:
             raise ReceiptError()
@@ -1315,17 +1379,19 @@ def _parse_lines(lines, shop_header_index):
 
 
 def _column_amount(value):
-    return bool(_COLUMN_CALCULATION.fullmatch(value) or _SPLIT_DISCOUNT_AMOUNT.fullmatch(value))
+    return bool(_COLUMN_CALCULATION.fullmatch(value) or _PRICE_ONLY_CALCULATION.fullmatch(value)
+                or _SPLIT_DISCOUNT_AMOUNT.fullmatch(value))
 
 
 def _orphan_name(value):
     if (len(value) > MAX_LINE_NAME_LEN or value.startswith(_REMOVED)
             or _COLUMN_NAME_BOUNDARY.search(fold_text(value)) or not re.search(r"[^\W\d_]", value)
             or _TIME.search(value)
-            or _ITEM_GROSS_TAIL.fullmatch(value) or _BARE_UNIT.fullmatch(value)):
+            or _ITEM_GROSS_TAIL.fullmatch(value) or _BARE_UNIT.fullmatch(value) or _PRICE_FRAGMENT.fullmatch(value)):
         return False
-    if _DISCOUNT_PREFIX.match(value) and _DISCOUNT_AMOUNT.search(value):
-        return False
+    if _DISCOUNT_PREFIX.match(value) and (discount := _DISCOUNT_AMOUNT.search(value)):
+        if not discount["amount"].isdigit() or value[discount.end("amount"):].strip():
+            return False
     match = _named_unit_match(value) or _item_match(value)
     # A plain trailing integer can be part of a label, for example a pump number.
     return match is None or (match["quantity"] is None and match["ptu"] is None and match["gross"].isdigit()
@@ -1337,15 +1403,25 @@ def _pair_column_rows(names, amounts):
         return None
     joined = []
     previous_item = previous_gross = None
+    inferred_gross = False
     for name, amount in zip(names, amounts, strict=True):
         if _DISCOUNT_PREFIX.match(name):
-            if previous_item is None or not _can_split_discount_item(previous_item, previous_gross, amount):
+            if previous_item is None or not _can_split_discount_item(
+                previous_item, previous_gross, amount, allow_missing_ptu=inferred_gross,
+            ):
                 return None
             previous_item = None
             # Replay the verified amount as a legacy item discount.
             name = "OPUST"
         else:
             calculation = _COLUMN_CALCULATION.fullmatch(amount)
+            inferred_gross = calculation is None
+            if inferred_gross:
+                price = _PRICE_ONLY_CALCULATION.fullmatch(amount)
+                if price is None:
+                    return None
+                calculation = _price_with_gross(price)
+                amount = _format_calculation(calculation)
             previous_gross = _reconciled_gross(calculation, tolerance=_COLUMN_TOLERANCE)
             if previous_gross is None:
                 return None
@@ -1381,13 +1457,44 @@ def _restore_item_columns(lines, shop_header_index):
     return restored
 
 
-def _join_split_deposit(section):
-    """Join an adjacent deposit row inside a returnable-packaging section."""
-    calculation = _COLUMN_CALCULATION.fullmatch(" ".join(section["calculation"].split()))
-    subtotal = Decimal(section["subtotal"].replace(",", "."))
-    if _reconciled_gross(calculation) != subtotal:
+def _join_split_deposit(section, subtotal=None):
+    value = " ".join(section["calculation"].split())
+    calculation = _COLUMN_CALCULATION.fullmatch(value)
+    gross = _reconciled_gross(calculation)
+    if subtotal is None:
+        subtotal = Decimal(section["subtotal"].replace(",", "."))
+    if calculation is None:
+        if price := _PRICE_ONLY_CALCULATION.fullmatch(value):
+            calculation = _price_with_gross(price)
+            gross = Decimal(calculation["gross"])
+            value = _format_calculation(calculation)
+        elif ((amount := _ITEM_GROSS_TAIL.fullmatch(value))
+              and _BOUNDED_ARITHMETIC_AMOUNT.fullmatch(amount["gross"].removeprefix("-"))):
+            gross = Decimal(amount["gross"].replace(",", "."))
+    if gross != subtotal:
         return section[0]
-    return section[0].replace(f"{section['name']}\n", f"{section['name'].rstrip()} ", 1)
+    name_start = section.start("name") - section.start()
+    amount_end = section.end("calculation") - section.start()
+    return f"{section[0][:name_start]}{section['name'].rstrip()} {value}{section[0][amount_end:]}"
+
+
+def _restore_deposit_rows(lines, subtotal, total):
+    section = "\n".join(lines)
+    if _SPLIT_DEPOSIT_SECTION.search(section):
+        return _SPLIT_DEPOSIT_SECTION.sub(_join_split_deposit, section).split("\n")
+    for payment_index, row in enumerate(lines):
+        if fold_text(row).strip().startswith("do zaplaty"):
+            break
+    else:
+        return lines
+    deposit = Decimal(total) - Decimal(subtotal)
+    for index, (label, amount) in enumerate(pairwise(lines[:payment_index])):
+        candidate = f"{label}\n{amount}"
+        if match := _SPLIT_DEPOSIT_ROW.fullmatch(candidate):
+            restored = _join_split_deposit(match, deposit)
+            if restored != candidate:
+                return lines[:index] + [restored] + lines[index + 2:]
+    return lines
 
 
 def _reconciles_with_subtotal(items, subtotal):
@@ -1395,7 +1502,7 @@ def _reconciles_with_subtotal(items, subtotal):
     return abs(Decimal(net) - Decimal(subtotal)) <= _COLUMN_TOLERANCE
 
 
-def _column_split_fallback(lines, shop_header_index):
+def _column_split_fallback(lines, shop_header_index, total):
     for index, row in enumerate(lines):
         subtotal = _COLUMN_SUBTOTAL.fullmatch(row)
         if subtotal is not None:
@@ -1405,22 +1512,28 @@ def _column_split_fallback(lines, shop_header_index):
     try:
         subtotal_amount = _decimal(subtotal["amount"])
         item_rows = lines[:index]
-        # SUMA excludes the packaging and payment lines that follow it.
-        if _reconciles_with_subtotal(_parse_lines(item_rows, shop_header_index), subtotal_amount):
-            return None
+        tail_rows = lines[index:]
+        tail = _restore_deposit_rows(tail_rows, subtotal_amount, total)
         restored = _restore_item_columns(item_rows, shop_header_index)
-        if restored is None:
-            return None
-        items = _parse_lines(restored, shop_header_index)
-        if (any(compare_money(item["net_line_total"], "0") < 0 for item in items)
-                or not _reconciles_with_subtotal(items, subtotal_amount)):
-            return None
-        tail = _SPLIT_DEPOSIT_SECTION.sub(_join_split_deposit, "\n".join(lines[index:]))
-        restored.extend(tail.split("\n"))
-        parsed = _parse_lines(restored, shop_header_index)
+        if restored is not None:
+            items = _parse_lines(restored, shop_header_index)
+            if (not any(compare_money(item["net_line_total"], "0") < 0 for item in items)
+                    and _reconciles_with_subtotal(items, subtotal_amount)):
+                rows = restored + tail
+                parsed = _parse_lines(rows, shop_header_index)
+                legacy = _parse_lines(item_rows, shop_header_index)
+                if not _reconciles_with_subtotal(legacy, subtotal_amount):
+                    return rows, parsed
+                # Correct misplaced names when both the printed subtotal and final amount match exactly.
+                if (items != legacy and _bounded_sum(item["net_line_total"] for item in items) == subtotal_amount
+                        and _bounded_sum(item["net_line_total"] for item in parsed) == total):
+                    return rows, parsed
+        if tail != tail_rows:
+            rows = item_rows + tail
+            return rows, _parse_lines(rows, shop_header_index)
     except ReceiptError:
         return None
-    return restored, parsed, subtotal_amount
+    return None
 
 
 def parse_receipt(text):
@@ -1451,7 +1564,7 @@ def parse_receipt(text):
             if match:
                 receipt_time = match[1]
         key = fold_text(line)
-        if "suma pln" in key or "do zaplaty" in key:
+        if "suma pln" in key or "do zaplaty" in key or _COLUMN_SUBTOTAL.fullmatch(line):
             amounts = _NUMBER_RE.findall(line)
             if amounts:
                 total = _decimal(amounts[-1])
@@ -1460,11 +1573,10 @@ def parse_receipt(text):
     has_cash = "gotowka" in key
     payment = "mixed" if has_card and has_cash else "blik" if "blik" in key else "card" if has_card else "cash" if has_cash else "unknown"
     parsed_lines = _parse_lines(lines, shop_header_index)
-    column_split = _column_split_fallback(lines, shop_header_index)
+    column_split = _column_split_fallback(lines, shop_header_index, total)
     if column_split is not None:
-        restored, parsed_lines, subtotal = column_split
+        restored, parsed_lines = column_split
         shop_name, _ = _shop_header(restored)
-        total = total or subtotal
     math_delta = None if total is None else _bounded_sum((
         _bounded_sum(line["net_line_total"] for line in parsed_lines), negate_money(total)))
     return {
