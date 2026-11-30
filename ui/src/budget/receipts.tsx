@@ -9,6 +9,7 @@ import { currencySymbol, formatAmount, formatEstimate } from "./model";
 import type { BudgetAccount, BudgetConnection } from "./model";
 import { receiptsApi as defaultReceiptsApi } from "./receipts_api";
 import type { ReceiptsApi } from "./receipts_api";
+import { ReceiptCertainMatches } from "./receipt_certain_matches";
 import { ReceiptGroupController } from "./receipt_group_controller";
 import type { ReceiptGroupControllerTarget } from "./receipt_group_controller";
 import { LinkedTransactionIndicator } from "./receipt_link_indicator";
@@ -126,6 +127,7 @@ export interface ReceiptsViewProps {
   receiptsApi?: ReceiptsApi | undefined;
   pendingStore?: PendingReceiptStore | undefined;
   actorKey?: string | undefined;
+  certainMatchesSupported?: boolean | undefined;
   transactionSearchSupported?: boolean | undefined;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[] | undefined;
@@ -497,6 +499,7 @@ export function ReceiptsView({
   receiptsApi = defaultReceiptsApi,
   pendingStore,
   actorKey = "",
+  certainMatchesSupported = false,
   transactionSearchSupported = false,
   accounts,
   connections = [],
@@ -529,7 +532,7 @@ export function ReceiptsView({
   const [pendingMap, setPendingMap] = useState<ReadonlyMap<string, ReceiptActionKind>>(() => store.snapshot());
   const [selectedForBulk, setSelectedForBulk] = useState<ReadonlySet<string>>(() => new Set());
   const [groupControllerTarget, setGroupControllerTarget] = useState<ReceiptGroupControllerTarget | null>(null);
-  const [groupControllerSession, setGroupControllerSession] = useState(0);
+  const [modalSession, setModalSession] = useState(0);
   const [bulkConfirmPlan, setBulkConfirmPlan] = useState<{
     targets: ReceiptSummary[];
     excludedNeedsReview: number;
@@ -752,7 +755,7 @@ export function ReceiptsView({
     staleCursorReloadedRef.current = false;
     resetDrawer();
     updateGroupControllerTarget(null);
-    setGroupControllerSession((current) => current + 1);
+    setModalSession((current) => current + 1);
     groupReturnFocusRef.current = null;
     setSelectedForBulk(new Set());
     setBulkConfirmPlan(null);
@@ -2065,6 +2068,22 @@ export function ReceiptsView({
           <h4>{title}</h4>
           <p className="budget-muted">{t("budget.receipts.intro")}</p>
         </div>
+        {certainMatchesSupported ? (
+          <ReceiptCertainMatches key={`${actorKey}:${String(modalSession)}`}
+            api={receiptsApi} disabled={listState.kind !== "ready" || bulkControlsDisabled
+              || selectedId !== null || bulkConfirmPlan !== null}
+            locale={locale} store={store} onAccessLoss={checkBarrier}
+            onComplete={(confirmedIds) => {
+              if (confirmedIds.length > 0) {
+                setSelectedForBulk((current) => {
+                  const next = new Set(current);
+                  for (const id of confirmedIds) next.delete(id);
+                  return next;
+                });
+              }
+              void quietRefetchLoadedRange();
+            }} />
+        ) : null}
       </header>
 
       <form className="budget-range" onSubmit={(event) => { event.preventDefault(); commitFilter(draftRef.current); }}>
@@ -2362,7 +2381,7 @@ export function ReceiptsView({
                       const anchor = bulkGroupPlan.selected[0];
                       if (!bulkGroupPlan.eligible || anchor === undefined) return;
                       groupReturnFocusRef.current = event.currentTarget;
-                      setGroupControllerSession((current) => current + 1);
+                      setModalSession((current) => current + 1);
                       updateGroupControllerTarget({ kind: "bulk", anchor, selectedRows: bulkGroupPlan.selected });
                     }}
                   >
@@ -2550,13 +2569,13 @@ export function ReceiptsView({
             onOpenGroupCandidates={(detail, trigger) => {
               if (bulkBusy) return;
               groupReturnFocusRef.current = trigger;
-              setGroupControllerSession((current) => current + 1);
+              setModalSession((current) => current + 1);
               updateGroupControllerTarget({ kind: "candidates", anchor: detail });
             }}
             onReviewGroupProposal={(detail, proposal, trigger) => {
               if (bulkBusy) return;
               groupReturnFocusRef.current = trigger;
-              setGroupControllerSession((current) => current + 1);
+              setModalSession((current) => current + 1);
               updateGroupControllerTarget({ kind: "proposal", anchor: detail, proposal });
             }}
             onRetryDetail={() => { setDetailRefresh((current) => current + 1); }}
@@ -2626,7 +2645,7 @@ export function ReceiptsView({
 
       {groupControllerTarget === null ? null : (
         <ReceiptGroupController
-          key={`${actorKey}:${String(groupControllerSession)}`}
+          key={`${actorKey}:${String(modalSession)}`}
           api={receiptsApi}
           store={store}
           target={groupControllerTarget}

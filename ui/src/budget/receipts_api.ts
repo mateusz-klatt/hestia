@@ -17,7 +17,7 @@ export type ReceiptsApi = Pick<
 > & Partial<Pick<
   BudgetApi,
   "fetchReceiptLinkGroupDetail" | "receiptGroupCandidates" | "linkReceiptGroup" | "unlinkReceiptGroup"
-  | "searchReceiptTransactions" | "attachReceiptEvidence" | "isAuthorizationLocked"
+  | "searchReceiptTransactions" | "attachReceiptEvidence" | "receiptsBulkPreview" | "isAuthorizationLocked"
 >>;
 
 export function createReceiptsApi(api: ReceiptsApi = budgetApi): ReceiptsApi {
@@ -25,6 +25,8 @@ export function createReceiptsApi(api: ReceiptsApi = budgetApi): ReceiptsApi {
     receiptsList: (request?: ReceiptListRequest) => api.receiptsList(request),
     receiptsSearch: (request: ReceiptSearchRequest) => api.receiptsSearch(request),
     receiptDetail: (receiptId: string) => api.receiptDetail(receiptId),
+    ...(api.receiptsBulkPreview === undefined ? {}
+      : { receiptsBulkPreview: api.receiptsBulkPreview.bind(api) }),
     ...(api.searchReceiptTransactions === undefined ? {}
       : { searchReceiptTransactions: api.searchReceiptTransactions.bind(api) }),
     ...(api.attachReceiptEvidence === undefined ? {}

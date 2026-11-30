@@ -430,6 +430,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       return result;
     };
     const fetchReceiptLinkGroupDetail = effectiveReceiptsApi.fetchReceiptLinkGroupDetail?.bind(effectiveReceiptsApi);
+    const receiptsBulkPreview = effectiveReceiptsApi.receiptsBulkPreview?.bind(effectiveReceiptsApi);
     const searchReceiptTransactions = effectiveReceiptsApi.searchReceiptTransactions?.bind(effectiveReceiptsApi);
     const receiptGroupCandidates = effectiveReceiptsApi.receiptGroupCandidates?.bind(effectiveReceiptsApi);
     const linkReceiptGroup = effectiveReceiptsApi.linkReceiptGroup?.bind(effectiveReceiptsApi);
@@ -439,6 +440,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       receiptsList: (request) => runWithGate(() => effectiveReceiptsApi.receiptsList(request), false, true),
       receiptsSearch: (request) => runWithGate(() => effectiveReceiptsApi.receiptsSearch(request), false, true),
       receiptDetail: (receiptId) => runWithGate(() => effectiveReceiptsApi.receiptDetail(receiptId), false, false),
+      ...(receiptsBulkPreview === undefined ? {} : {
+        receiptsBulkPreview: () => runWithGate(receiptsBulkPreview, false),
+      }),
       ...(searchReceiptTransactions === undefined ? {} : {
         searchReceiptTransactions: (request: Parameters<typeof searchReceiptTransactions>[0]) =>
           runWithGate(() => searchReceiptTransactions(request), false),
@@ -817,6 +821,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       ) : shownView === "receipts" ? (
         <ReceiptsView key={`${principal ?? ""}:${String(sessionEpoch)}:${String(receiptEpoch)}`} receiptsApi={guardedReceiptsApi}
           pendingStore={pendingReceiptActions} actorKey={principal ?? ""} accounts={accounts}
+          certainMatchesSupported={receiptPermissions?.includes("budget.receipts.view") === true
+            && receiptPermissions.includes("budget.receipts.add") && receiptPermissions.includes("budget.receipts.match")}
           transactionSearchSupported={capabilities?.receipt_transaction_search === true
             && receiptPermissions?.includes("budget.receipts.match") === true}
           connections={connections} locale={locale} revision={revision} onAccessLoss={receiptViewBarrier} />

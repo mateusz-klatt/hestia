@@ -1796,6 +1796,30 @@ describe("receipts tab & capability gate", () => {
     expect(host.textContent).toContain("Tab Integration Market");
   });
 
+  it.each([true, false])("gates the owner bulk-preview action on the match grant (%s)", async (match) => {
+    const preview = vi.fn<Required<BudgetApi>["receiptsBulkPreview"]>(() => ok({ rows: [] }));
+    const api = { ...fakeApi(), receiptsBulkPreview: preview };
+    api.capabilities.mockImplementation(() => ok({
+      ...authorization,
+      own_budget: {
+        ...authorization.own_budget,
+        permissions: ["budget.receipts.view", "budget.receipts.add", ...(match ? ["budget.receipts.match"] : [])],
+      },
+    }));
+
+    await render(api, true, "owner");
+    await click(button("Receipts and documents"));
+    expect(preview).not.toHaveBeenCalled();
+    if (match) {
+      await click(button("Confirm certain matches"));
+      expect(preview).toHaveBeenCalledOnce();
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain("No certain matches to confirm.");
+    } else {
+      expect(host.textContent).not.toContain("Confirm certain matches");
+    }
+    expect(api.confirmReceipt).not.toHaveBeenCalled();
+  });
+
   it("loads a receipt group and submits its unlink request through the Budget receipt adapter", async () => {
     const api = { ...fakeApi(), unlinkReceiptGroup: vi.fn<Required<BudgetApi>["unlinkReceiptGroup"]>() };
     const receiptId = "11111111-1111-4111-8111-111111111111";

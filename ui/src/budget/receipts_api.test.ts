@@ -42,6 +42,29 @@ function sent(fetchMock: ReturnType<typeof respond>, index = 0): { url: URL; ini
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("receipts api", () => {
+  it("reads the bulk preview through the verified owner gate at contract 0.73 without a downgrade", async () => {
+    const fetchMock = respond(200, { rows: [] });
+    const gate = createBudgetApi("owner");
+    await gate.capabilities();
+    const client = createReceiptsApi(gate);
+
+    expect(await client.receiptsBulkPreview?.()).toEqual({ ok: true, data: { rows: [] } });
+    const { url, init } = sent(fetchMock, 1);
+    expect(url.pathname).toBe("/api/budget/receipts/bulk-preview");
+    expect(url.search).toBe("");
+    expect(init.method).toBe("POST");
+    expect(init.cache).toBe("no-store");
+    expect(init.body).toBe("{}");
+    expect(new Headers(init.headers).get(CONTRACT_HEADER)).toBe("0.73.0");
+    expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+
+    fetchMock.mockImplementationOnce(() => Promise.resolve(
+      new Response(JSON.stringify({ error: { code: VERSION_ERROR } }), { status: 400 }),
+    ));
+    expect(await client.receiptsBulkPreview?.()).toMatchObject({ ok: false, status: 400, error: VERSION_ERROR });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("uses the 0.67 contract for picker search and for manual selections on the existing confirm endpoint", async () => {
     const fetchMock = respond(200, { items: [], next_cursor: null });
     const gate = createBudgetApi("owner");
