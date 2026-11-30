@@ -943,6 +943,7 @@ describe("uncategorised transactions in categories and rules", () => {
       await Promise.resolve();
     });
     const single = panel.querySelector<HTMLButtonElement>('button[aria-label="Create rule · Synthetic Single"]');
+    if (single === null) throw new Error("Single transaction rule button missing");
     await click(single);
     expect(panel.textContent).toContain("No category suggested");
     expect(api.previewRules).not.toHaveBeenCalled();
