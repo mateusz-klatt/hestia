@@ -245,6 +245,10 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 self.change(target, payee_host=host)
                 self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
 
+        self.change(source, raw_shop_name="Example-Food.pl")
+        self.change(target, payee_host="www.example-market.pl")
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
         for label in ("market", "payu", "przelewy24"):
             with self.subTest(label=label):
                 self.change(source, raw_shop_name=f"{label}.pl", forwarded_sender_domain=f"orders.{label}.pl")

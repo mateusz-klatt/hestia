@@ -49,7 +49,8 @@ from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTR
                              CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS,
                              ReceiptError, _iban_checksum, chain_for, contains_gateway_marker, merchant_score_groups,
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
-                             redact_digit_field, valid_nip, validate_confirm, validate_confirm_line_totals)
+                             redact_digit_field, strip_legal_forms, valid_nip, validate_confirm,
+                             validate_confirm_line_totals)
 from .receipt_reconcile import (_payload_party_name, audit_payload, entry_reference_digest, evidence_json,
                                 erase_receipt_audit, group_audit_payload, group_link_evidence, link_evidence,
                                 resolved_party_names, resolved_party_names_from_metadata, transaction_party_names,
@@ -935,9 +936,11 @@ def _gateway_payee_matches_merchant(source, target):
     payee_tokens = merchant_tokens(payee_label, None) - _EVIDENCE_PAYEE_PROVIDER_WORDS
     if not payee_tokens:
         return False
-    shop_name = _merchant_domain_label(source.raw_shop_name) or source.raw_shop_name
-    return (payee_tokens <= merchant_tokens(shop_name, source.raw_nip)
-            or payee_label == _merchant_domain_label(source.forwarded_sender_domain))
+    if payee_label == _merchant_domain_label(source.forwarded_sender_domain):
+        return True
+    if shop_label := _merchant_domain_label(strip_legal_forms(source.raw_shop_name)):
+        return payee_label == shop_label
+    return payee_tokens <= merchant_tokens(source.raw_shop_name, source.raw_nip)
 
 
 def _related_evidence(source, target, payload, source_order, target_order, source_payee, target_payee, secret,
@@ -2285,6 +2288,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return None
         scoped, _ = self._scope_accounts(session, owner, source)
         day = date.fromisoformat(source.receipt_date)
+        first = _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS).isoformat()
+        last = _shift_clamped(day, _SUGGESTION_WINDOW_DAYS).isoformat()
+        host_first = _shift_clamped(day, -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+        host_last = _shift_clamped(day, _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
         amount = canonical_money(source.total_amount)
         source_order, target_order, source_payee, target_payee = (aliased(AppMeta) for _ in range(4))
         tx_account = func.coalesce(Receipt.linked_account_id, ReceiptLinkGroup.account_id)
@@ -2292,16 +2299,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # CASE also guards json_extract on older or malformed transaction payloads.
         bank = case((func.json_valid(Transaction.payload_json), Transaction.payload_json))
 
-        def date_window(days):
-            first = _shift_clamped(day, -days).isoformat()
-            last = _shift_clamped(day, days).isoformat()
-            return and_(Receipt.receipt_date.between(first, last), or_(*(
+        def bank_in_window(first, last):
+            return or_(*(
                 func.json_extract(bank, "$." + field).between(first, last) for field in _BANK_DATE_FIELDS
-            )))
+            ))
 
-        legacy_window = date_window(_SUGGESTION_WINDOW_DAYS)
+        legacy_window = and_(Receipt.receipt_date.between(first, last), bank_in_window(first, last))
         payee_host_window = and_(Receipt.gateway.is_not(None), Receipt.payee_host.is_not(None),
-                                 date_window(_EVIDENCE_PAYEE_HOST_WINDOW_DAYS))
+                                 bank_in_window(host_first, host_last))
         targets = (
             select(Receipt, Transaction.payload_json, source_order.value, target_order.value,
                    source_payee.value, target_payee.value, legacy_window)
@@ -2320,7 +2325,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             .where(
                 Receipt.owner == owner, Receipt.id != source.id, Receipt.status == "confirmed",
                 Receipt.evidence_for_receipt_id.is_(None), Receipt.receipt_kind == "purchase",
-                Receipt.currency == source.currency, or_(legacy_window, payee_host_window),
+                Receipt.currency == source.currency, Receipt.receipt_date.between(host_first, host_last),
+                or_(legacy_window, payee_host_window),
                 Transaction.account_id.in_(scoped), Transaction.uncertain.is_(False),
                 ~exists().where(Leg.account_id == Transaction.account_id,
                                 Leg.entry_reference == Transaction.entry_reference),
