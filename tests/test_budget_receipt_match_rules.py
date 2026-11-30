@@ -532,7 +532,7 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
             if match is None:
                 return "not a booked same-currency ceil debit"
             if receipt_match_rules._other_receipt_matches(self.receipts, session, "owner", receipt,
-                                                          transaction, kind, match):
+                                                          transaction, kind, bank_payload, match[1]):
                 return "another receipt can claim this debit"
         if any(item.get("match_rule") is None and item.get("fx") is None for item in candidates):
             return "an exact debit has priority"

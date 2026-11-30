@@ -53,6 +53,7 @@ from .receipt_reconcile import (_payload_party_name, audit_payload, entry_refere
                                 erase_receipt_audit, group_audit_payload, group_link_evidence, link_evidence,
                                 resolved_party_names, resolved_party_names_from_metadata, transaction_party_names,
                                 write_audit, write_group_audit)
+from .receipt_similar_amount import SIMILAR_AMOUNT_RULE, similar_amount_candidates
 from .views import BudgetHTTPStore
 
 MAX_DRAFTS = 20
@@ -957,7 +958,7 @@ def _related_evidence(source, target, payload, source_order, target_order, sourc
 
 class BudgetReceiptStore(BudgetHTTPStore):
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
-                 ref_hmac_secret=None, card_accounts=None, extended_matching=True):
+                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
@@ -965,6 +966,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._match_allowed = False
         self._tx_summary_allowed = False
         self._extended_matching = extended_matching
+        self._similar_amount_matching = similar_amount_matching
         self._ref_hmac_secret = ref_hmac_secret
         self._card_accounts = (
             normalize_card_accounts(card_accounts, allow_tuples=True) if card_accounts is not None else {}
@@ -1511,7 +1513,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         invoice_pattern = self._invoice_match_pattern(row)
         late_id_txs = set()
         target = date.fromisoformat(row.receipt_date)
-        bounds = [_match_date_bounds(target, document_kind=doc_kind, due_date=due)]
+        regular_bounds = _match_date_bounds(target, document_kind=doc_kind, due_date=due)
+        bounds = [regular_bounds]
         if invoice_pattern is not None:
             late_id_txs = self._unique_id_matches(session, owner, row, invoice_window=True)
             bounds.append(_match_date_bounds(target, document_kind=doc_kind, due_date=due, invoice_id=True))
@@ -1649,6 +1652,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         fx_ranked.sort(key=lambda item: item[:-1])
         remaining = MAX_CANDIDATES - len(candidates)
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
+        if self._similar_amount_matching and not (candidates or fx_ranked or nearby_exact_count):
+            return similar_amount_candidates(self, session, owner, row, total, scope_accounts, regular_bounds)
         return candidates + [item[-1] for item in fx_ranked[:remaining]]
 
     def _mark_fx_ambiguity(self, session, owner, row, ranked, *, limit):
@@ -1861,7 +1866,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             raise ReceiptError() from None
         if (not isinstance(account_id, str) or type(row_id) is not int or not 1 <= row_id <= _MAX_ROW_ID
                 or len(mac) != 32 or id_flag not in (None, True) or group_flag not in (None, True)
-                or bool(group_flag) is not expect_group or rule not in (None, "invoice_id", "rounded_up")
+                or bool(group_flag) is not expect_group or rule not in (None, "invoice_id", "rounded_up", SIMILAR_AMOUNT_RULE)
                 or fx_flag not in (None, True) or (fx_flag and (id_flag or group_flag or rule is not None))):
             raise ReceiptError()
         return account_id, row_id, mac, bool(id_flag), rule, bool(fx_flag)
@@ -1880,7 +1885,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
         )
         if account_id != link["account_id"] or (fx and fx_row is None):
             raise ReceiptError()
-        self._owned_account(session, owner, account_id, require_enabled_connection=expect_group or fx)
+        if rule == SIMILAR_AMOUNT_RULE:
+            if not self._similar_amount_matching:
+                raise ReceiptError()
+        else:
+            self._owned_account(session, owner, account_id, require_enabled_connection=expect_group or fx)
         transaction = self._named_transaction(session, owner, account_id, row_id)
         if transaction is None:
             raise ReceiptError("budget_receipt_stale_source", 409)
@@ -1915,10 +1924,15 @@ class BudgetReceiptStore(BudgetHTTPStore):
         fx_row = None
         if include_fx:
             fx_row = SimpleNamespace(**cleaned, id=row.id, card_last4=row.card_last4, fee_amount=row.fee_amount)
-        _, reference, _tx, payload, _fp, _cr, _db, stored, issued_as_id, rule, fx = self._resolve_bank_token_tx(
+        _, reference, _tx, payload, fingerprint, _cr, _db, stored, issued_as_id, rule, fx = self._resolve_bank_token_tx(
             session, owner, link, expect_group=False, fx_row=fx_row,
             shop_name=normalize_shop_name(cleaned["raw_shop_name"]), raw_nip=cleaned["raw_nip"],
         )
+        if rule == SIMILAR_AMOUNT_RULE:
+            self._verify_similar_amount(session, owner, row, cleaned, link, include_fx=include_fx)
+            cleaned["payment_method"] = cleaned["payment_method"] or "unknown"
+            link["entry_reference"] = reference
+            return fingerprint, stored
         resolved = {**link, "entry_reference": reference}
         if rule == "rounded_up":
             # A card account permits a missing method, which is saved as unknown.
@@ -1936,6 +1950,23 @@ class BudgetReceiptStore(BudgetHTTPStore):
             stored = evidence_json({**_json(stored), "rounding_delta": delta})
         link["entry_reference"] = reference
         return verified, stored
+
+    def _verify_similar_amount(self, session, owner, row, cleaned, link, *, include_fx):
+        fields = ("receipt_date", "receipt_kind", "currency")
+        if _positive_money(row.total_amount) != cleaned["total_amount"] or any(
+            cleaned[key] != getattr(row, key) for key in fields
+        ):
+            raise ReceiptError("budget_receipt_stale_source", 409)
+        preview = _receipt_preview(row)
+        if cleaned["payment_method"] not in (None, "unknown"):
+            preview.payment_method = cleaned["payment_method"]
+        candidates = self._candidates(session, owner, preview, {}, include_fx=include_fx)
+        if not any(
+            candidate.get("match_rule") == SIMILAR_AMOUNT_RULE
+            and candidate["account_id"] == link["account_id"] and candidate["entry_reference"] == link["entry_reference"]
+            for candidate in candidates
+        ):
+            raise ReceiptError("budget_receipt_stale_source", 409)
 
     def _open_group_bank_token(self, session, owner, link):
         account_id, reference, transaction, payload, fingerprint, creditor, debtor, _stored, _id_flag, _rule, _fx = (
@@ -2377,12 +2408,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if want_group:
                 result["group_candidates"] = self._group_candidates(session, owner, row)["proposals"]
             # The receipt UI hides the evidence button while any candidate is present.
-            # Weak round-ups and late unreferenced invoice matches yield to qualifying evidence.
+            # Weak round-ups, similar amounts and late unreferenced invoices yield to qualifying evidence.
             weak_match = False
             if len(candidates) == 1:
                 candidate = candidates[0]
                 weak_match = (
                     (candidate.get("match_rule") == "rounded_up" and candidate["match_strength"] == "weak")
+                    or candidate.get("match_rule") == SIMILAR_AMOUNT_RULE
                     or (row.document_kind == "invoice" and candidate["match_strength"] == "none"
                         and not candidate["merchant_token_hit"] and candidate["date_distance"] > _SUGGESTION_WINDOW_DAYS)
                 )

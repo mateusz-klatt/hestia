@@ -11413,6 +11413,18 @@
             "title": "Amount",
             "type": "string"
           },
+          "amount_delta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signed bank debit amount minus receipt total in PLN for similar-amount candidates, from 0.74.0.",
+            "title": "Amount Delta"
+          },
           "booking_date": {
             "anyOf": [
               {
@@ -11464,14 +11476,17 @@
           "match_rule": {
             "anyOf": [
               {
-                "const": "rounded_up",
+                "enum": [
+                  "rounded_up",
+                  "similar_amount"
+                ],
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Card round-up candidate, from 0.68.0.",
+            "description": "Card round-up from 0.68.0 or weak similar-amount candidate from 0.74.0.",
             "title": "Match Rule"
           },
           "match_strength": {
@@ -19130,7 +19145,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.72.0"
+    "version": "0.74.0"
   },
   "openapi": "3.1.0",
   "paths": {

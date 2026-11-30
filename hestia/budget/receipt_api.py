@@ -51,6 +51,7 @@ _MULTI_STATUS_VERSION = (0, 65, 0)
 _RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
 _EVIDENCE_TARGET_VERSION = (0, 69, 0)
 _FX_VERSION = (0, 70, 0)
+_SIMILAR_AMOUNT_VERSION = (0, 74, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
@@ -73,7 +74,8 @@ _log = logging.getLogger(__name__)
 _RETENTION_SECRET = b"hestia/budget/receipts/retention/v1"
 
 
-def _store(secret, device_id=None, actor=None, *, extended_matching=False, store_type=BudgetReceiptStore):
+def _store(secret, device_id=None, actor=None, *, extended_matching=False, similar_amount_matching=False,
+           store_type=BudgetReceiptStore):
     engine, sessions = init_db()
     with sessions() as session:
         store_sql.auth_session_phase(session)
@@ -84,7 +86,7 @@ def _store(secret, device_id=None, actor=None, *, extended_matching=False, store
         sessions, clock=time.time, cursor_secret=secret, device_id=device_id, actor=actor,
         ref_hmac_secret=gmail_config.load_ref_hmac_secret(session_secret=secret),
         card_accounts=gmail_config.load_card_accounts(),
-        extended_matching=extended_matching,
+        extended_matching=extended_matching, similar_amount_matching=similar_amount_matching,
     )
 
 
@@ -116,12 +118,14 @@ def _receipt_id(request, *, field="receipt_id"):
 
 
 def _run(owner, operation, values, secret, device_id, actor=None, *,
-         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False):
+         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False,
+         similar_amount_matching=False):
     if operation == _TX_SEARCH:
         return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).search_transactions(owner, values)
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
         return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).confirm_manual(owner, values)
-    store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm")
+    store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
+                   similar_amount_matching=similar_amount_matching)
     if operation == "parse-text":
         return store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx)
     if operation == "confirm":
@@ -266,6 +270,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         extended_matching=version >= _RECEIPT_MATCH_RULES_VERSION,
                         include_evidence_target=version >= _EVIDENCE_TARGET_VERSION,
                         include_fx=version >= _FX_VERSION,
+                        similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
                     ),
                 )
                 return _response(operation, result, version)
@@ -307,10 +312,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 result = await api._settled_thread(lambda: _run(
                     owner, operation, values, secret, device_id, actor,
                     extended_matching=True, include_fx=version >= _FX_VERSION,
+                    similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
                 ))
             elif operation == "confirm" and version >= _FX_VERSION:
                 result = await api._settled_thread(
-                    lambda: _run(owner, operation, values, secret, device_id, actor, include_fx=True),
+                    lambda: _run(owner, operation, values, secret, device_id, actor, include_fx=True,
+                                 similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION),
                 )
             else:
                 result = await api._settled_thread(lambda: _run(owner, operation, values, secret, device_id, actor))
@@ -510,8 +517,10 @@ def _require_device_match(request):
 
 
 def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, *,
-              include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False):
-    store = _store(secret, device_id, actor, extended_matching=extended_matching)
+              include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False,
+              similar_amount_matching=False):
+    store = _store(secret, device_id, actor, extended_matching=extended_matching,
+                   similar_amount_matching=similar_amount_matching)
     if operation == "detail":
         return store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
                             include_evidence_target=include_evidence_target, include_fx=include_fx)

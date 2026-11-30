@@ -2140,6 +2140,42 @@ describe("ReceiptsView", () => {
     expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { amount: "43.20", delta: "0.7", note: "Podobna kwota (+0,70 zł)" },
+    { amount: "41.80", delta: "-0.7", note: "Podobna kwota (−0,70 zł)" },
+  ])("shows a similar amount at $delta without preselecting the candidate", async ({ amount, delta, note }) => {
+    const candidate = receiptCandidate({
+      amount,
+      amount_delta: delta,
+      match_rule: "similar_amount",
+      match_strength: "weak",
+    });
+    const detail = receiptDetail({ status: "imported", payment_method: null });
+    const clients = fakeClients([detail], detail, [candidate]);
+
+    await renderReceipts(clients, { locale: "pl" });
+    await click(openDetailButton(0, "Szczegóły"));
+
+    const drawer = dialog();
+    const radio = linkRadio("candidate:0", drawer);
+    expect(drawer.querySelector(".budget-receipt-suggested")?.textContent).toContain(note);
+    expect(radio.closest("label")?.textContent).toContain(note);
+    expect(radio.checked).toBe(false);
+    expect(button("Zatwierdź dokument", drawer).disabled).toBe(true);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+
+    await click(radio);
+    await click(button("Zatwierdź dokument", drawer));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledOnce();
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      link: {
+        account_id: candidate.account_id,
+        entry_reference: candidate.entry_reference,
+        candidate_token: candidate.candidate_token,
+      },
+    }));
+  });
+
   it("preselects the bank candidate and confirms a partially read receipt on one click", async () => {
     const detail = receiptDetail({
       status: "draft",

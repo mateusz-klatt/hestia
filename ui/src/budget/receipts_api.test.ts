@@ -169,14 +169,14 @@ describe("receipts api", () => {
     const detail = sent(fetchMock, 1);
     expect(detail.url.pathname).toMatch(/\/api\/budget\/receipts\/detail$/);
     expect(Object.fromEntries(detail.url.searchParams)).toEqual({ receipt_id: "rec-42" });
-    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
+    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.74.0");
     expect(new Headers(detail.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(detail.init.credentials).toBe("same-origin");
 
     const confirm = sent(fetchMock, 2);
     expect(confirm.url.pathname).toMatch(/\/api\/budget\/receipts\/confirm$/);
     expect(new Headers(confirm.init.headers).get("Content-Type")).toBe("application/json");
-    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
+    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.74.0");
     expect(new Headers(confirm.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(JSON.parse(confirm.init.body as string)).toMatchObject({
       receipt_id: "rec-42",
@@ -227,9 +227,9 @@ describe("receipts api", () => {
     expect(retry.init.signal).toBe(first.init.signal);
     expect(retry.init.credentials).toBe("same-origin");
     expect(retry.init.cache).toBe("no-store");
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.70.0" : "0.61.0");
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.74.0" : "0.61.0");
     const headers = new Headers(first.init.headers);
-    headers.set(CONTRACT_HEADER, path === "detail" ? "0.69.0" : "0.60.0");
+    headers.set(CONTRACT_HEADER, path === "detail" ? "0.70.0" : "0.60.0");
     expect(Object.fromEntries(new Headers(retry.init.headers))).toEqual(Object.fromEntries(headers));
     expect(new Headers(retry.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
   });
@@ -239,20 +239,35 @@ describe("receipts api", () => {
     const fetchMock = respond(200, payload);
     const gate = createBudgetApi("owner");
     await gate.capabilities();
-    fetchMock.mockImplementationOnce(() => Promise.resolve(
-      new Response(JSON.stringify({ error: { code: VERSION_ERROR } }), { status: 400 }),
-    ));
+    fetchMock
+      .mockImplementationOnce(() => Promise.resolve(
+        new Response(JSON.stringify({ error: { code: VERSION_ERROR } }), { status: 400 }),
+      ))
+      .mockImplementationOnce(() => Promise.resolve(
+        new Response(JSON.stringify({ error: { code: VERSION_ERROR } }), { status: 400 }),
+      ));
     const body = {
       receipt_id: "rec-42", expected_version: 2, receipt_kind: "purchase", receipt_date: "2026-11-21",
       receipt_time: null, currency: "EUR", total_amount: "42.5", payment_method: "card", link: null,
     } as const;
     expect(await createReceiptsApi(gate).confirmReceipt(body)).toEqual({ ok: true, data: payload });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     const first = sent(fetchMock, 1);
-    const retry = sent(fetchMock, 2);
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
+    const fxRetry = sent(fetchMock, 2);
+    const retry = sent(fetchMock, 3);
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe("0.74.0");
+    expect(new Headers(fxRetry.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
     expect(new Headers(retry.init.headers).get(CONTRACT_HEADER)).toBe("0.57.0");
+    expect(fxRetry.init.body).toBe(first.init.body);
     expect(retry.init.body).toBe(first.init.body);
+
+    fetchMock.mockImplementationOnce(() => Promise.resolve(
+      new Response(JSON.stringify({ error: { code: "budget_receipt_stale_source" } }), { status: 409 }),
+    ));
+    expect(await createReceiptsApi(gate).confirmReceipt(body)).toEqual({
+      ok: false, status: 409, error: "budget_receipt_stale_source",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it("posts evidence attachment once with both receipt versions and the expected actor", async () => {

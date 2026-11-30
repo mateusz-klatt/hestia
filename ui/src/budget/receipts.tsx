@@ -289,9 +289,18 @@ function receiptTotalDisplay(receipt: Pick<ReceiptSummary, "total_amount" | "cur
 
 function roundingNote(delta: string | null | undefined, currency: string | null, locale: string): string | null {
   if (delta == null || currency === null) return null;
-  const symbol = new Intl.NumberFormat(locale, { style: "currency", currency })
-    .formatToParts(0).find((part) => part.type === "currency")?.value ?? currency;
+  const symbol = currencySymbol(currency, locale);
   return t("budget.receipts.roundingNote", { amount: `+${formatAmount(delta, symbol, locale)}` });
+}
+
+function candidateAmountNote(candidate: ReceiptCandidate, locale: string): string | null {
+  if (candidate.match_rule === "similar_amount" && candidate.amount_delta != null) {
+    const delta = candidate.amount_delta;
+    const sign = delta.startsWith("-") ? "" : "+";
+    const amount = formatAmount(delta, currencySymbol(candidate.currency, locale), locale);
+    return t("budget.receipts.similarAmountNote", { amount: `${sign}${amount}` });
+  }
+  return roundingNote(candidate.rounding_delta, candidate.currency, locale);
 }
 
 function gatewayChips(receipt: Pick<ReceiptSummary, "gateway_status" | "has_document" | "payee_host">) {
@@ -3655,12 +3664,12 @@ function ReceiptDetailDrawer({
           const suggestedCandidate = activeDraft === null || suggestionDismissed || !linkOptions.canPickCandidates
             ? null
             : strongSingleCandidate;
-          const roundedSuggestion = activeDraft !== null && activeDraft.linkChoice !== "unlink"
+          const amountSuggestion = activeDraft !== null && activeDraft.linkChoice !== "unlink"
             && !detail.linked && linkOptions.canPickCandidates
-            ? candidates.find((candidate) => candidate.match_rule === "rounded_up"
-              && (candidate.match_strength !== "strong" || !suggestionDismissed))
+            ? candidates.find((candidate) => candidate.match_rule === "similar_amount"
+              || (candidate.match_rule === "rounded_up" && (candidate.match_strength !== "strong" || !suggestionDismissed)))
             : undefined;
-          const bannerCandidate = roundedSuggestion
+          const bannerCandidate = amountSuggestion
             ?? (activeDraft?.linkChoice === "candidate:0" ? suggestedCandidate : null);
           const linkedRoundingNote = roundingNote(
             currentCandidate?.rounding_delta ?? detail.rounding_delta, detail.currency, locale,
@@ -3755,7 +3764,7 @@ function ReceiptDetailDrawer({
                     : candidate.match_strength === "nip"
                       ? t("budget.receipts.matchBadgeNip")
                       : t("budget.receipts.matchBadgeMerchant");
-                const candidateRoundingNote = roundingNote(candidate.rounding_delta, candidate.currency, locale);
+                const amountNote = candidateAmountNote(candidate, locale);
                 return (
                   <section
                     className="budget-notice budget-receipt-suggested"
@@ -3777,7 +3786,7 @@ function ReceiptDetailDrawer({
                       <span className="budget-entry-text">
                         {accountText}
                         {` (${daysText})`}
-                        {candidateRoundingNote === null ? "" : ` · ${candidateRoundingNote}`}
+                        {amountNote === null ? "" : ` · ${amountNote}`}
                       </span>
                       <strong className={candidate.credit_debit_indicator === "DBIT" ? "is-debit" : "is-credit"}>
                         {amountText}
@@ -4444,7 +4453,7 @@ function ReceiptDetailDrawer({
                       const daysText = candidate.date_distance === 0
                         ? t("budget.receipts.candidateSameDay")
                         : t("budget.receipts.candidateDays", { days: candidate.date_distance });
-                      const candidateRoundingNote = roundingNote(candidate.rounding_delta, candidate.currency, locale);
+                      const amountNote = candidateAmountNote(candidate, locale);
                       return (
                         <label key={choiceValue} className="budget-toggle budget-receipt-candidate">
                           <input
@@ -4465,7 +4474,7 @@ function ReceiptDetailDrawer({
                             {accountText} · {dateText}{candidate.fx == null ? ` · ${amountText}` : ""}
                             {` (${daysText})`}
                             {candidate.merchant_token_hit ? ` · ${t("budget.receipts.candidateMerchantMatch")}` : ""}
-                            {candidateRoundingNote === null ? "" : ` · ${candidateRoundingNote}`}
+                            {amountNote === null ? "" : ` · ${amountNote}`}
                             {candidate.fx == null ? null : (
                               <ReceiptFxDetails fx={candidate.fx} ambiguous={candidate.match_strength === "ambiguous"} locale={locale} />
                             )}

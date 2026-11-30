@@ -219,7 +219,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             response = await self.get("uncategorised", headers={**self.headers(), **version})
             self.assertEqual(response.status, 404)
             self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_not_found"})
-        for version in ("0.073.0", "0.73.0"):
+        for version in ("0.073.0", "0.75.0"):
             response = await self.get("uncategorised", headers={**self.headers(), header: version})
             self.assertEqual(response.status, 400)
             self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_contract_version_invalid"})
