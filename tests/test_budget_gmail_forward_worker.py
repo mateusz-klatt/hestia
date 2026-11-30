@@ -19,7 +19,7 @@ from hestia.budget.gmail_store import (
 )
 from hestia.budget.gmail_sync import GmailSync
 from hestia.budget.gmail_trust import PaymentSender
-from hestia.budget.gmail_worker import ReceiptParserWorker, WorkerUnavailable, _render, _validate_output
+from hestia.budget.gmail_worker import ReceiptParserWorker, WorkerUnavailable, _render, _request_kind, _validate_output
 from tests.test_budget_gmail_message import GMAIL_HASH, MESSAGE_ID, _metadata, _raw
 from tests.test_budget_gmail_sync import FakeClock, FakeGmailTransport, OWNER, SETTINGS, page, response
 
@@ -147,7 +147,7 @@ class GmailForwardWorkerTests(TestCase):
                 result = sync.sync(OWNER, poll=True)
                 self.assertEqual((result["imported_count"], result["skipped_count"], result["has_more"]),
                                  (expected, 0, False))
-        self.assertEqual(sum(call.args[0][:1].upper() == b"P" for call in worker_exchange.call_args_list), 13)
+        self.assertEqual(sum(_request_kind(call.args[0][:1]) == b"P" for call in worker_exchange.call_args_list), 13)
         self.assertEqual([len(transport.requests(f"/messages/{key}")) for key in message_ids], [2] * 13 + [0])
 
         with self.sessions() as session:

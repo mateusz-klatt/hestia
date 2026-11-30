@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from hestia.budget.gmail_message import GmailMessageProcessor
 from hestia.budget.gmail_trust import PaymentSender
-from hestia.budget.gmail_worker import ReceiptParserWorker, _render
+from hestia.budget.gmail_worker import ReceiptParserWorker, _render, _request_kind
 from tests.test_budget_gmail_message import GMAIL_HASH, MESSAGE_ID, _metadata, _raw
 from tests.test_budget_gmail_sync import SETTINGS
 
@@ -44,7 +44,7 @@ class GmailForwardReproductionTests(TestCase):
         self.assertIsNotNone(result.invoice)
         self.assertEqual((result.invoice.invoice_number, result.invoice.amount, result.invoice.issue_date),
                          ("SYN-PDF-2026-17", "19.27", "2026-11-20"))
-        pdf_requests = [request for request in requests if request[:1].upper() == b"P"]
+        pdf_requests = [request for request in requests if _request_kind(request[:1]) == b"P"]
         self.assertEqual(len(pdf_requests), 1)
         self.assertTrue(pdf_requests[0][1:].startswith(b"%PDF-"))
 
@@ -104,7 +104,7 @@ class GmailForwardReproductionTests(TestCase):
             result, requests = self.process("invoice_pdf_attachment", transform=add_unreadable)
         self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode, result.invoice),
                          ("parse_failed", "worker_rejected", "mime", None))
-        self.assertEqual(sum(request[:1].upper() == b"P" for request in requests), 1)
+        self.assertEqual(sum(_request_kind(request[:1]) == b"P" for request in requests), 1)
 
     def test_pdf_invoice_wins_over_body_payment_from_configured_sender(self):
         def use_payment_body(outer):
@@ -129,7 +129,7 @@ class GmailForwardReproductionTests(TestCase):
         self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode, result.invoice),
                          ("parse_failed", "worker_rejected", "mime", None))
         self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=worker_rejected subcode=mime"])
-        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_outlook_tnef_html_without_fields_and_missing_document_are_distinguished(self):
         for name, subcode in (("invoice_outlook_tnef", "unsupported_tnef"),
@@ -140,7 +140,7 @@ class GmailForwardReproductionTests(TestCase):
                 self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode,
                                   result.invoice), ("parse_failed", "other", subcode, None))
                 self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode={subcode}"])
-                self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+                self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_tnef_magic_in_octet_stream_reports_unsupported(self):
         def relabel_attachment(outer):
@@ -151,7 +151,7 @@ class GmailForwardReproductionTests(TestCase):
         self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode),
                          ("parse_failed", "other", "unsupported_tnef"))
         self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode=unsupported_tnef"])
-        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_html_only_quoted_printable_and_base64_bodies_reach_the_worker(self):
         for name, prefix, kinds in (
@@ -182,7 +182,7 @@ class GmailForwardReproductionTests(TestCase):
         with self.assertLogs(_LOG, "WARNING"):
             result, requests = self.process("invoice_pdf_attachment", transform=empty_pdf)
         self.assertEqual((result.outcome, result.parse_failed_subcode, result.invoice), ("parse_failed", "empty", None))
-        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_mismatched_inline_alternatives_cannot_attribute_the_pdf_to_an_original_sender(self):
         def add_conflicting_html(outer):
@@ -193,7 +193,7 @@ class GmailForwardReproductionTests(TestCase):
         skipped, requests = self.process("invoice_pdf_attachment", transform=add_conflicting_html)
         self.assertEqual((skipped.outcome, skipped.parse_failed_subcode, skipped.invoice, skipped.sender_domain),
                          ("skipped_non_receipt", "invalid_forward", None, None))
-        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
         relaxed = replace(_SETTINGS, require_sender_authentication=False)
         review, requests = self.process("invoice_pdf_attachment", transform=add_conflicting_html, settings=relaxed)
@@ -209,7 +209,7 @@ class GmailForwardReproductionTests(TestCase):
         self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode, result.invoice),
                          ("parse_failed", "worker_rejected", "text_lines", None))
         self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=worker_rejected subcode=text_lines"])
-        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_relaxed_forward_pdf_precedence_respects_discovery_limit(self):
         settings = replace(_SETTINGS, payment_senders=(PaymentSender("@vendor.example.test", "Fixture Supplies"),))
@@ -221,4 +221,4 @@ class GmailForwardReproductionTests(TestCase):
                 result, requests = self.process("invoice_pdf_attachment", settings=relaxed)
         self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode),
                          ("parse_failed", "discovery_pdf_too_large", "size"))
-        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
