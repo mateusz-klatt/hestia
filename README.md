@@ -25,7 +25,7 @@ cloud entirely.
 
 hestia began as a **zero-dependency, pure-stdlib** server on bare metal. Now that it
 ships in a container, that rule is deliberately relaxed for **vetted,
-generic-infrastructure** libraries — currently
+generic-infrastructure** libraries, including
 [`cryptography`](https://pypi.org/project/cryptography/) (the AES-128 primitive for
 the optional Tuya client) and [`pyserial`](https://pypi.org/project/pyserial/)
 (USB-CDC transport for the optional Flipper Zero IR client). The Keemple
@@ -58,11 +58,29 @@ local captures; they are validation aids, not the source of the spec.
 
 ## Run
 
+The Docker build includes the dashboard and Python dependencies. Run it with
+Docker Compose on a host that supports host networking so Hestia sees real
+device source IPs.
+
 ```sh
-python3 -m hestia            # proxy (default) or standalone, per HESTIA_MODE / persisted mode
-# or in Docker (host networking, so it sees real device source IPs):
 docker compose up -d --build
 ```
+
+To run from a checkout, use Python 3.14 and install the runtime dependencies.
+Build the dashboard with the supported Node.js versions under [Tests](#tests).
+
+```sh
+python3.14 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+(cd ui && npm ci && npm run build)
+python -m hestia
+```
+
+`HESTIA_MODE` takes precedence over the persisted mode. A fresh installation
+defaults to proxy mode. The dashboard is available at `http://127.0.0.1:8927/`
+on the Hestia host. Optional integrations need separate configuration. See
+[the deployment runbook](docs/DEPLOY.md) for receipt devices and Gmail import.
 
 To make the devices reach hestia instead of the cloud, redirect the gateway's
 cloud hostname to this host (e.g. a local DNS override) and/or an iptables
@@ -95,17 +113,42 @@ sequence.
   client for a temperature device ([`docs/TUYA.md`](docs/TUYA.md)), an
   outdoor-temperature poller (Open-Meteo), and IR control via a serial-attached
   transmitter.
+- **Optional Budget** with owner-scoped bank history, account controls, monthly
+  reports, forecasts and receipt review. Browser consent, background refresh and
+  Gmail import each require explicit setup. See [Budget](docs/BUDGET.md).
+
+## HTTP API
+
+This checkout uses API contract **0.71.0**. Contract versions describe the wire
+format independently of app releases. The generated
+[OpenAPI 3.1 document](docs/api/openapi.json) lists operations, schemas and
+permissions. Authenticated clients can read their permissions via
+`GET /api/me/capabilities`.
+
+Vesta can request `GET /api/auth/features` with
+`X-Hestia-Contract-Version: 0.71.0` and check
+`receipt_device_transaction_search` before offering the device transaction
+picker. The browser and device pickers have separate endpoints. See
+[Budget API authentication and scopes](docs/BUDGET.md#budget-api-authentication-and-scopes).
+
+To refresh the generated contract and dashboard types after a contract source
+change, use the Python setup above and run these commands from the repository
+root.
+
+```sh
+python -m hestia.api_contract
+(cd ui && npm run gen:types)
+python -m unittest discover -s tests -p test_api_contract.py
+```
 
 ## Tests
 
-Use Python 3.14 (as in CI and the container) and install the runtime dependencies
-from `requirements.txt` and the receipt-parser test dependency from
-`requirements-receipt-parser.txt` before running the backend suite:
+Use the Python 3.14 environment from [Run](#run). Install the runtime and
+receipt-parser dependencies before running the backend suite.
 
 ```sh
-python3 -m pip install -r requirements.txt
-python3 -m pip install -r requirements-receipt-parser.txt
-python3 -m unittest discover -s tests
+python -m pip install -r requirements.txt -r requirements-receipt-parser.txt
+python -m unittest discover -s tests
 ```
 
 100 % line + branch coverage (stdlib `unittest`; `.coveragerc` `fail_under=100`).
@@ -138,18 +181,15 @@ These two documents support public `GET` and `HEAD` requests without signing in.
 Application data and actions continue to use the existing authentication and
 role checks.
 
-The documents describe optional banking access as a feature in preparation;
-publishing them does not activate a bank connection. Operators of other
+The documents describe the operation of that deployment. Operators of other
 self-hosted instances should adapt the operator details and data practices to
 their own deployment.
 
-The read-only Enable Banking foundation provides explicit account selection,
-CLI ingestion and SQLite storage. An optional private API exposes the owner's
-stored data and audited controls; it defaults off and requires SQLite admin
-authentication. Dashboard screens, background polling and browser bank consent
-remain separate work. See [`docs/BUDGET.md`](docs/BUDGET.md) for configuration,
-durability and privacy boundaries. Use synthetic data and a separate database
-for development tests.
+The optional Budget API defaults off and requires authenticated, authoritative
+SQLite users. The owner can select accounts for the budget and manage optional
+bank consent and background refresh from the dashboard. See [Budget](docs/BUDGET.md)
+for configuration, durability and privacy boundaries. Use synthetic data and a
+separate database for development tests.
 
 ## License
 

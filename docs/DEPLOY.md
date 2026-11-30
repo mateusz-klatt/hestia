@@ -39,6 +39,13 @@ Run this for every migration, against a copy, before the deploy. Leave the produ
 
 7. Run `downgrade_db` to the previous revision using the explicit copy path. Repeat the integrity, foreign-key, and leftover-table checks from steps 4–5, and check surviving rows against the counts from step 2. Tables or columns intentionally removed by the downgrade lose their data.
 
+   Before downgrading across `0027` to `0026` or earlier, check the shadow copy
+   for manually forwarded receipts (`forwarded_manually != 0` or
+   `forwarded_sender_domain IS NOT NULL`) and Gmail provenance rows with
+   `trust_path = 'owner_forward'`. Migration `0027` refuses the downgrade if
+   either is present. Record removals on the shadow copy when preparing the
+   downgrade and account for them in the surviving row counts.
+
 8. Run `init_db` again. `downgrade_db` drops the cached engine for that path, so this call upgrades back to head in the same process. Repeat the checks from steps 4–6.
 
 9. Delete the copy.
@@ -73,7 +80,7 @@ Future migrations that batch-alter `budget_receipts`, which lines reference, nee
 
 ## Persistent Budget rule and receipt-device HMAC key
 
-Before deploying counterparty-account rules or pairing receipt devices, **holzera must configure the dedicated key on the host**, as the same user that runs Hestia. The existing `HESTIA_BUDGET_RULE_KEY_FILE` also roots the separate receipt device-token and pairing-code keys. Rotating `HESTIA_SESSION_SECRET` leaves stored rule matching, device tokens, and pending pairing codes valid.
+Before deploying counterparty-account rules or pairing receipt devices, configure the dedicated key on the operator host as the user that runs Hestia. The existing `HESTIA_BUDGET_RULE_KEY_FILE` also roots the separate receipt device-token and pairing-code keys. Rotating `HESTIA_SESSION_SECRET` leaves stored rule matching, device tokens, and pending pairing codes valid.
 
 The container runs as UID/GID `1000:1000` (`Dockerfile` `USER 1000:1000`) and `docker-compose.yml` already mounts the host `./data` directory at `/data` read-write, so the key lives inside that existing mount and needs no new volume. On the host, from the compose directory, as the deploy user (no sudo needed when that user is UID 1000; otherwise `chown 1000:1000` afterwards):
 
@@ -85,7 +92,11 @@ chmod 0400 ./data/secrets/budget-rule.key
 stat -c '%u:%g %a %s' ./data/secrets/budget-rule.key   # expect 1000:1000 400 32
 ```
 
-Then add `HESTIA_BUDGET_RULE_KEY_FILE=/data/secrets/budget-rule.key` (the **container** path) to the deployment `.env` and recreate the container. Never print, copy into chat/Iris/logs, or commit the key; back it up only together with the encrypted database backups.
+Set `HESTIA_BUDGET_RULE_KEY_FILE=/data/secrets/budget-rule.key` in the `hestia`
+service's container environment and recreate the container. With the stock
+Compose file, use the `environment` section of a local
+`docker-compose.override.yml` to pass settings into the container. Keep the key
+out of chat, logs and commits. Back it up with the encrypted database backups.
 
 **Missing or unsafe key**. Hestia loads the file on demand, so startup can proceed. A missing, short (< 32 bytes), symlinked, group/world-readable or wrongly owned file makes counterparty-account rules unavailable. Creating or previewing one returns `400 budget_analytics_rule_key_unavailable`. The rules list marks affected rules with `inactive_reason` `rule_key_unavailable` (Rules UI: „Nieaktywna: brak klucza”). Other rule types and analytics reads such as overview, transactions, month budget, and forecast work during a key outage. Counterparty-account rules start working once the key is available.
 
@@ -118,17 +129,32 @@ QR redemption requires HTTPS, a request `Host` matching the configured `HESTIA_P
 
 When Apache forwards traffic over HTTP, configure it to replace the incoming `X-Forwarded-Proto` with a single `https` value for client requests whose original scheme was HTTPS. Include the proxy's immediate peer address in `HESTIA_BUDGET_TRUSTED_PROXY_CIDRS` as shown above. If requests reach Hestia directly over TLS, omit the forwarded scheme. QR issuance uses a browser session and verifies the Origin header.
 
-## Gmail receipt import (receipts v1d-a, v1d-b, and v1e)
+## Gmail receipt import
 
-Default off (`HESTIA_BUDGET_GMAIL_IMPORT_ENABLED` unset). The isolated `receipt-parser` service handles plain text and HTML for Gmail imports and extracts text from invoice PDFs (`network_mode: none`, read-only root, `cap_drop: ALL`, `no-new-privileges`, UID 1000, 256 MiB / 32 pids / 0.5 CPU, noexec tmpfs). It is behind the compose profile `receipt-parser`, so an ordinary Hestia deploy does not start it. With the flag on and the service down, the Gmail routes return `503 budget_receipt_gmail_parser_unavailable` before contacting Gmail.
+Default off. Gmail import requires an authoritative SQLite users backend,
+authentication, and `HESTIA_BUDGET_HTTP_ENABLED=1`,
+`HESTIA_BUDGET_RECEIPTS_ENABLED=1` and `HESTIA_BUDGET_GMAIL_IMPORT_ENABLED=1`.
+The isolated `receipt-parser` service handles plain text and HTML and extracts
+text from invoice PDFs. It runs under the optional Compose profile
+`receipt-parser`, with no network, a read-only root filesystem and bounded
+resources. If the parser is unavailable, Gmail operations that require it fail
+before contacting Gmail. A crash while processing an individual PDF is
+reported as `worker_crash` in Gmail status from contract 0.66.0.
 
-The service reads all three files through `config._read_secret`. Each must be a regular file owned by container UID 1000 with mode `0400` or `0600`. Symlinks are rejected.
+The Hestia service reads the three files below. Use regular files owned by
+container UID 1000 with mode `0400` or `0600`. Symlinks are rejected.
 
 - **Dedupe key** `HESTIA_BUDGET_RECEIPTS_HMAC_SECRET_FILE`: 32 random bytes, created like the rule key above, e.g. `./data/secrets/receipts-gmail-hmac.key` → `/data/secrets/receipts-gmail-hmac.key`. Keep it stable; rotating it makes previously imported messages look new.
-- **Gmail refresh token**: reuse the existing `gmail.readonly` token (no new grant). Write it into a `0400` file under `./data/secrets/` and point the config's `refresh_token_env` at the env var holding that container path.
+- **Gmail refresh token** authorized for `gmail.readonly`. Write it into a
+  `0400` file under `./data/secrets/`. Set `refresh_token_env` in the config to
+  the environment variable name that holds the file's container path.
 - **Config** `HESTIA_BUDGET_RECEIPTS_GMAIL_CONFIG`: path to the JSON config, up to 16 KiB.
 
-`sender_allowlist` and `spouse_forward_senders` must both appear. At least one of `sender_allowlist`, `spouse_forward_senders`, `payment_senders`, and `document_senders` must contain an entry. Environment variable names must match `[A-Z_][A-Z0-9_]{0,127}` and be set inside the container. The examples below are placeholders.
+`sender_allowlist` and `spouse_forward_senders` must both appear. In the default
+sender policy they can both be empty. With strict sender authentication, at
+least one of `sender_allowlist`, `spouse_forward_senders`, `payment_senders`
+or `document_senders` must contain an entry. Environment variable names must
+match `[A-Z_][A-Z0-9_]{0,127}` and be set inside the Hestia container.
 
 | JSON key | Type | Meaning | Default or allowed values |
 | --- | --- | --- | --- |
@@ -143,19 +169,39 @@ The service reads all three files through `config._read_secret`. Each must be a 
 | `spouse_forward_senders` | Array of strings | Mailboxes allowed to send spouse forwards. | Required. Exact bare ASCII addresses such as `forwarder@example.test`. |
 | `known_merchant_domains` | Array of strings | Legacy domain setting. Automatic forward imports depend on exact mailbox entries in `sender_allowlist`. | Defaults to `[]`. ASCII domains with an optional leading `@`, such as `supplier.example.test`. Public webmail domains are excluded. |
 | `require_known_forwarded_merchant` | Boolean | Legacy setting. The importer enforces exact mailbox checks for either value. | Defaults to `true`. |
+| `require_sender_authentication` | Boolean | Select strict mode. Hestia checks the configured sender rules and Gmail authentication results. The default policy also discovers purchase documents corroborated by a bank transaction. | Defaults to `false`. |
 | `label_name` | String or `null` | Exact Gmail label used to scope imports, such as `Example Invoices`. | Defaults to `null` for no label filter. A string must be nonblank UTF-8, up to 225 characters. |
 | `backfill_days` | Integer | Number of days to look back during backfill. | Defaults to `365`. Range 1–365. |
 | `backfill_max_messages` | Integer | Number of messages the backfill processes before pausing to resume later. | Defaults to `500`. Range 1–500. |
 | `sync_interval_seconds` | Integer | Interval in seconds between scheduled syncs. | Defaults to `3600`. Range 3,600–9,007,199,254,740,992 (`2^53`). |
 
-Enable, in this order:
+Enable in this order.
 
-1. Create the secret files above and add their container paths to `.env`.
+1. Create the files above and pass their container paths and the referenced OAuth
+   variables into the `hestia` service environment. Compose reads the local
+   `.env` for interpolation. Map any needed values explicitly in the service's
+   `environment` section.
 2. `docker compose --profile receipt-parser up -d --build receipt-parser`
-3. Wait until `docker compose ps receipt-parser` reports `healthy`.
-4. Set `HESTIA_BUDGET_GMAIL_IMPORT_ENABLED=1` in `.env` and recreate the `hestia` container.
-5. Smoke: the Gmail status route reports `configured=true`; no import has run yet unless triggered.
+3. Wait until `docker compose --profile receipt-parser ps receipt-parser`
+   reports `healthy`.
+4. Pass `HESTIA_BUDGET_GMAIL_IMPORT_ENABLED=1` into the `hestia` service and
+   recreate its container.
+5. In an owner browser session, verify that
+   `GET /api/budget/receipts/gmail-status` reports `configured: true`. To grant
+   access, send `POST /api/budget/receipts/gmail-grant` in that session with
+   the configured Budget `Origin`, JSON `action: "enable"` and
+   `expected_version` set to the status response's `version`. The background
+   worker verifies the mailbox profile before importing. [OpenAPI 0.71.0](api/openapi.json)
 
-For an existing Gmail import deployment, run step 2 after updating Hestia to rebuild the sidecar with PDF support, then verify its health as in step 3.
+For an existing Gmail import deployment, use steps 2 and 3 to update the parser
+and verify its health. The default sender policy continues processing past
+200 unconfirmed imports. Strict sender authentication pauses at that threshold.
+Both modes retain resumable scan limits. [Gmail sync quotas](BUDGET_RECEIPTS.md#134-quota-resumable-sync-hmac-dedupe-and-sandboxed-worker)
 
-To roll back, remove the flag from `.env` and recreate `hestia` (Gmail routes return 404 and the poller stops). Then run `docker compose --profile receipt-parser stop receipt-parser`. Disabling Gmail leaves migration `0027` applied. To roll back the Gmail follow-up schema, stop the app and run `downgrade_db(path, "0026")` (this keeps the `0026` category hues). Migration `0027` discards queued Gmail syncs on downgrade and requires any manual-forward receipts and `owner_forward` provenance rows to be removed first. Downgrading below `0026` also drops the category hues, and below `0025` deletes device pairing codes, tokens, and their audit entries.
+To disable Gmail import, remove its flag from the `hestia` container
+environment and recreate the container. The Gmail routes return 404 and polling
+stops. Then run `docker compose --profile receipt-parser stop receipt-parser`.
+Disabling the feature preserves the current schema. If rolling back the
+application also requires a database downgrade, use the target schema revision
+for that application version. For a downgrade past `0027`, apply the manual-forward
+and provenance precondition in the [shadow verification procedure](#standing-shadow-verify-procedure).

@@ -1,27 +1,20 @@
 # Budget: read-only Enable Banking foundation
 
-Status as of 2026-11-22: deployed at migration `0019` (OpenAPI `0.24.0`) are the CLI
-foundation, private HTTP API (2B.1), durable refresh jobs with an opt-in poller
-(2B.jobs), browser bank consent and renewal (2B.2/2B.3) with read-only consent status
-and reconciliation views (`0.21.0`–`0.22.0`), per-connection history window and provider
-HTTP error diagnostics (`0016`), owner React budget screens (2C), and opt-in local
-spending analytics (2D: migrations `0015`, `0017`, `0018`, `0019` — Month/Year reports,
-categories/rules, reviewed own-account transfers, recurring hints, monthly spending
-limits, evaluation-only mortgage reminder schedules, and live active owner inbox).
-Each server feature still has its own default-off flag; a new installation requires
-explicit activation. Explicit remote session closure, outbound email/push delivery,
-automated erasure and bank payments remain unimplemented. The public privacy policy and
-terms describe the budget module; keep them current before changing what is processed.
+The Budget module includes CLI ingestion, a private stored-data API, opt-in
+refresh jobs and polling, browser consent and renewal, monthly reports, forecasts,
+quarantine review, and receipt review. New installations activate Budget features
+explicitly. The complete route and schema reference is
+[OpenAPI 0.71.0](api/openapi.json). The foundation shipped in [v1.8.0](RELEASE_v1.8.0.md).
 
 ## Decisions
 
 - Enable Banking AIS runs on the server. A phone app need not stay running.
 - Only explicitly configured account `identification_hash` values are fetched.
   Authorising or linking accounts in Enable Banking does not select them in Hestia.
-- Each connection belongs to one existing, enabled Hestia **admin**. Financial
-  data is separate from shared calendars/device permissions. The private HTTP API
-  requires that administrator to be the exact owner. CLI status prints counts and freshness, not amounts,
-  account hashes, account numbers, descriptions, session IDs or credentials.
+- Each connection belongs to one enabled Hestia user eligible to own a ledger
+  under the installation's authorization policy. The stored-data API requires
+  owner-scoped access. Financial permissions are separate from calendar and
+  device permissions. CLI status prints counts and freshness.
 - CLI reauthorisation can replace an operator-managed external session file.
   Browser renewal adopts a new private managed file under a generation fence;
   it preserves external files, connection IDs and selected account hashes. Session account UIDs are temporary routing data,
@@ -32,24 +25,24 @@ terms describe the budget module; keep them current before changing what is proc
   and undated transactions are retained separately as
   unresolved observations, excluded from the canonical transaction ledger. Two
   identical unreferenced purchases remain two observations. No fuzzy matching.
-- Money is stored as validated decimal strings with explicit currencies and
-  credit/debit indicators. No floats, currency conversion, net-worth calculation,
-  or interpretation of credit limits as available personal cash.
+- Ledger amounts retain the source currency and credit/debit indicator as
+  validated decimal strings. Receipt review can suggest matches between
+  currencies while preserving both original amounts.
 - Balance types stay distinct. They are observations, not proof of card statement
   debt, minimum payment or due date. Bank account type labels alone do not prove
   that an account is a credit card.
 
 ## Private stored-data API (2B.1)
 
-Set `HESTIA_BUDGET_HTTP_ENABLED=1` only when ready to expose this feature. It also
-requires `HESTIA_PERSIST=sqlite`, an authoritative SQLite users store, enabled
-Hestia authentication and an existing enabled admin principal. Auth-off/dev and
-legacy JSON-user fallback never grant financial access. Another admin's IDs get
-the same 404 as unknown IDs. The flag defaults off; no key/session file, account
-discovery, import or network acquisition happens when reading stored data.
+The private API requires `HESTIA_BUDGET_HTTP_ENABLED=1`, `HESTIA_PERSIST=sqlite`,
+an authoritative SQLite users store and authentication via
+`HESTIA_SESSION_SECRET`. With the custom permission catalog, stored-data reads
+require a provisioned owner with `budget.view`. Legacy role policy uses the
+admin role. Foreign and unknown resource IDs both return 404. Reads use
+locally stored data.
 
-Available admin routes are GET `/api/budget/connections`, `/accounts`, `/status`,
-`/transactions`, `/balances` and `/limits` under the same `/api/budget` prefix.
+Stored-data GET routes under `/api/budget` are `/connections`, `/accounts`,
+`/status`, `/transactions`, `/balances`, `/limits` and `/jobs`.
 Transaction and balance reads require a local `account_id`. Transaction pages use
 date filters, a bounded `limit` (default 50/max 200) and an encrypted cursor bound
 to the owner/account/filter. Its expiry or tampering requires a fresh first page.
@@ -64,27 +57,14 @@ observed in current API balances do not establish the account's declared currenc
 Missing metadata is returned as `display: null`. See the offline metadata contract
 below; reads never fetch missing labels from the bank.
 
-Browser-only POST controls are `/api/budget/account-selection`, `/account-kind`
-and `/connection-state`. They require the HttpOnly session cookie, JSON, and exact
-`Origin` matching an explicitly configured HTTPS `HESTIA_BUDGET_PUBLIC_ORIGIN`
-(for example `https://hestia.klatt.ie`). Unknown fields, duplicate JSON fields,
+Browser-only POST controls under `/api/budget` are `/account-selection`,
+`/account-kind`, `/account-credit-limit`, `/connection-state` and
+`/background-selection`. They require the HttpOnly session cookie, JSON, and an
+exact `Origin` matching the configured HTTPS `HESTIA_BUDGET_PUBLIC_ORIGIN`
+(for example `https://hestia.example.test`). Unknown fields, duplicate JSON fields,
 duplicate scalar query parameters and invalid types are rejected. Supply the
 current `control_version` as `expected_version`; a missing or stale conflicting
 version returns 409 with safe current owner metadata.
-
-The whole budget HTTP API is browser-only: use the HttpOnly `hestia_session`
-cookie and the configured same-origin `Origin`. A login/session bearer returned
-by `POST /api/login` is not a budget credential. Sending it as
-`Authorization: Bearer` is rejected with 403 `budget_browser_session_required`
-on **every** `/api/budget/*` route, GETs included. Household access for a spouse
-or other viewer/operator is browser-only too; a household grant does not make a
-login bearer valid.
-
-The only bearer exception is a receipts-scoped device token obtained through
-browser pairing. It works only on the seven receipts routes (`parse-text`,
-`confirm`, `list`, `search`, `delete`, `detail` and `image`) and on
-`device-token/revoke` to revoke **itself**. It does not authorize pairing,
-device listing, Gmail import, other budget routes or household reads.
 
 Selection/kind/pause writes audit the authenticated username with origin `web` in
 the same transaction, without publishing financial details in the global audit
@@ -105,6 +85,46 @@ connection controls only when the consent service is enabled and ready. The
 callback and clean public completion page are implemented; see
 [Browser consent and renewal](#browser-consent-and-renewal) and
 [BUDGET_2B.md](BUDGET_2B.md) for their authentication and activation requirements.
+
+### Budget API authentication and scopes
+
+Browser clients use the `hestia_session` cookie. Browser writes require an exact
+`Origin` matching `HESTIA_BUDGET_PUBLIC_ORIGIN`. Household access and Gmail
+import use browser sessions. When `GET /api/auth/features` advertises
+`device_exchange`, native clients with a current native login bearer use
+`POST /api/auth/device-token` to obtain a scoped device credential before
+calling Budget. Send the device credential as `Authorization: Bearer` on allowed
+endpoints. Combining a device token and a cookie returns
+`400 budget_auth_ambiguous`. [OpenAPI operations](api/openapi.json)
+
+Receipt device tokens can also be obtained through a pairing code or the
+receipt-device password login. The following receipt operations under
+`/api/budget/receipts` accept device tokens with the required permissions.
+
+- POST `/parse-text`, `/confirm`, `/list`, `/search`, `/delete`,
+  `/group/candidates` and `/device-token/transaction-search`.
+- GET `/detail` and `/image`.
+- POST `/device-token/revoke` for the token's own ID.
+
+An exchanged device token with live and issued `budget.view` also allows
+`GET /api/budget/status` and GET `/monthly-budget`,
+`/monthly-budget/charts`, `/transactions`, `/overview` and `/categories` under
+`/api/budget/analytics`. Owner management of devices uses a browser session.
+
+The browser's `POST /api/budget/receipts/transaction-search` is available from
+contract `0.67.0`. A receipt-review device token uses
+`POST /api/budget/receipts/device-token/transaction-search` with
+`X-Hestia-Contract-Version: 0.71.0` and the owner's `budget.receipts.match`
+permission. Submit the selected receipt-scoped transaction ID as
+`link.transaction_id` on `POST /api/budget/receipts/confirm` with the same
+contract header and credential. Version 0.71.0 device search and receipt detail
+share a limit of 30 requests per minute per token. Probe
+`GET /api/auth/features` with the same contract header for the
+`receipt_device_transaction_search` flag, which reports installation support.
+
+**TODO(owner)** Refresh the generated operation descriptions in
+`hestia/api_contract.py` where they still show the earlier receipt token
+allowlist or describe access solely in terms of the legacy role floors.
 
 ## Refresh jobs and opt-in background polling (2B.jobs)
 
@@ -216,9 +236,9 @@ lease and cooldowns stay in force, and it is not replayed.
 
 ## Budget screens (2C)
 
-Admins see a **💰 Budget** tab only after `GET /api/budget/connections` succeeds for
-them: the HTTP flag is on, users are authoritative in SQLite, and the signed-in
-admin owns the configured connections. Each admin sees only their own budget.
+The owner sees the **Budget** tab when `GET /api/me/capabilities` reports
+`own_budget.can_view`. The screen loads connections through
+`GET /api/budget/connections` on that owner's ledger.
 
 - **Import and selection are separate.** Imported history is stored whether or not
   an account is selected. *Include in budget* is the owner's persisted, audited
@@ -248,9 +268,12 @@ admin owns the configured connections. Each admin sees only their own budget.
   on demand. It summarises bank consent validity, external vs. Hestia-managed counts,
   and advisory classification counts with localized attention diagnostics, without any
   remote close, delete or bank-request controls.
-- **Analytics tabs** (visible when `capabilities.analytics` is true) add **Inbox**,
-  **Month**, **Year**, **Spending limits**, **Recurring**, **Mortgages**, and
-  **Categories and rules** alongside **Accounts**; see [BUDGET_2D.md](BUDGET_2D.md).
+- **Analytics views** (visible when `capabilities.analytics` is true) include
+  **Monthly budget**, **Month**, **Year**, **Inbox**, **Spending limits**,
+  **Recurring**, **Mortgages**, **Forecast**, **Quarantine** and
+  **Categories and rules** alongside **Accounts**. The receipts view has a
+  separate feature flag and permission check. [Budget analytics](BUDGET_2D.md)
+- **Month** can export filtered transactions to XLSX or CSV.
 - **Account detail** shows current balances from the bank interface. Earlier
   imported balance snapshots are listed as metadata only, never as current funds.
   Transactions are newest first, with 30/90-day, this-year and all-time presets,
@@ -701,9 +724,9 @@ history, pauses, quotas and deadlines are preserved. New sessions are adopted on
 after provider verification and an owner/browser/version check. A failed or
 interrupted code exchange is not replayed automatically.
 
-Keep the same Enable Banking application and key. Its registered redirect is:
-`https://hestia.klatt.ie/api/budget/enable-banking/callback`. Localhost has been
-removed from that production application's redirects by the operator.
+Keep the same Enable Banking application and key. Register the callback on
+your configured HTTPS origin, for example
+`https://hestia.example.test/api/budget/enable-banking/callback`.
 
 To enable the browser flow, pass these environment variables to the container
 (for example in its Compose override), in addition to the existing budget config:
@@ -714,7 +737,7 @@ services:
     environment:
       HESTIA_BUDGET_HTTP_ENABLED: "1"
       HESTIA_BUDGET_CONSENT_ENABLED: "1"
-      HESTIA_BUDGET_PUBLIC_ORIGIN: "https://hestia.klatt.ie"
+      HESTIA_BUDGET_PUBLIC_ORIGIN: "https://hestia.example.test"
       HESTIA_BUDGET_CONSENT_DIR: "/data/budget-consent"
       HESTIA_COOKIE_SECURE: "1"
       HESTIA_BUDGET_TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128"
@@ -770,14 +793,12 @@ no-store/no-referrer responses and fixed diagnostics without raw secrets.
    live in-app **Inbox** (`GET /api/budget/analytics/inbox`) and evaluation-only
    renewal/mortgage schedules, including private owner destination settings without
    storing PII targets on schedules.
-3. Uncertain/unresolved transaction quarantine inspection and reconciliation UI.
-4. Effective-dated spending limits, multi-month / cashflow forecasting, or optional
-   budget export, erasure and retention workflows. Disabling a connection stops
-   acquisition and retains history; provider revocation is not local erasure.
-5. Owner-facing HTTP limit recovery/review beyond the implemented read-only limit
+3. Effective-dated spending limits and broader budget export, erasure and
+   retention workflows. Disabling a connection stops acquisition and retains history.
+4. Owner-facing HTTP limit recovery/review beyond the implemented read-only limit
    panel; operator recovery remains in the CLI. Preserve deadlines and audit, and
    never erase quota history to compensate for a partial result.
-6. Verify additional bank (ASPSP) field shapes with owner-approved sessions before
+5. Verify additional bank (ASPSP) field shapes with owner-approved sessions before
    expanding bank support; never infer card debt, pending entries or due dates from
    bank branding, and never send bank data to external AI tools.
 
@@ -805,6 +826,6 @@ limits, evaluation-only mortgage reminder schedules and payment marks, and a liv
 active alerts inbox with durable anti-ABA read markers. The feature is off by default
 and makes no additional provider requests. Structured account evidence is stored
 separately from display labels and original ledger records. See
-[BUDGET_2D.md](BUDGET_2D.md) and the draft [RELEASE_v1.8.0.md](RELEASE_v1.8.0.md)
+[BUDGET_2D.md](BUDGET_2D.md) and [RELEASE_v1.8.0.md](RELEASE_v1.8.0.md)
 for routes, exact totals, conflicts, optional evidence import, operational limits and
 migration rollback notes.
