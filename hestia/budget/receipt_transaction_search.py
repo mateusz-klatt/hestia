@@ -27,6 +27,7 @@ from .receipt_store import (BudgetReceiptStore, _ACTIVE_LINK, _ROW_ID, _enabled_
 from .views import BudgetHTTPStore, BudgetQueryError, _date_filter
 
 MANUAL_LINK_VERSION = (0, 67, 0)
+PICKER_DETAILS_VERSION = (0, 76, 0)
 _BOOKING_DATE = literal_column("""CASE WHEN json_valid(budget_transactions.payload_json) THEN coalesce(
     json_extract(budget_transactions.payload_json, '$.booking_date'),
     json_extract(budget_transactions.payload_json, '$.value_date'),
@@ -37,6 +38,7 @@ _MASKED_SUFFIX = re.compile(r"[A-Za-z0-9]{1,4}\Z")
 _ACCOUNT_DIGITS = re.compile(r"\d{8,}")
 _STALE = "budget_receipt_stale_source"
 _OCCUPIED = "budget_receipt_tx_already_linked"
+_SORT_KEYS = {"amount": ("amount_rank", "date_distance"), "date": ("date_distance", "amount_rank")}
 
 
 class SearchFilters(NamedTuple):
@@ -147,12 +149,16 @@ def _private_text(value):
         return None
 
 
-def _other_receipt(owner, receipt_id, account_id, reference):
-    return exists().where(
+def _other_receipt_filters(owner, receipt_id, account_id, reference):
+    return (
         Receipt.owner == owner, Receipt.id != receipt_id, _ACTIVE_LINK,
         Receipt.linked_account_id.is_not(None), Receipt.linked_entry_ref.is_not(None),
         Receipt.linked_account_id == account_id, Receipt.linked_entry_ref == reference,
     )
+
+
+def _other_receipt(owner, receipt_id, account_id, reference):
+    return exists().where(*_other_receipt_filters(owner, receipt_id, account_id, reference))
 
 
 def _group_reserved(owner, account_id, reference, *, own_receipt_id=None):
@@ -168,13 +174,15 @@ def _transfer_leg(account_id, reference):
     return exists().where(Leg.account_id == account_id, Leg.entry_reference == reference)
 
 
-def _query(owner, receipt_id, filters, after, limit):
+def _query(owner, receipt_id, filters, after, limit, *, sort="amount", include_linked=False):
     account_id, reference = Transaction.account_id, Transaction.entry_reference
     payload = Transaction.payload_json
     # CASE protects the JSON functions even when SQLite reorders predicates.
     valid_payload = func.iif(func.json_valid(payload), payload, None)
     amount_rank = func.hestia_receipt_tx_rank(payload, Metadata.payload_json, Metadata.ledger_fingerprint)
     date_distance = func.abs(func.julianday(_BOOKING_DATE) - func.julianday(filters.closest_date))
+    transfer_leg = _transfer_leg(account_id, reference)
+    sort_keys = _SORT_KEYS[sort]
     statement = (
         select(_BOOKING_DATE.label("booking_date"), _ROW_ID.label("row_id"), account_id, reference, payload,
                amount_rank.label("amount_rank"), date_distance.label("date_distance"),
@@ -194,19 +202,46 @@ def _query(owner, receipt_id, filters, after, limit):
             func.json_extract(valid_payload, "$.status") == "BOOK",
             func.json_extract(valid_payload, "$.credit_debit_indicator") == "DBIT",
             func.json_extract(valid_payload, "$.currency") == filters.currency,
+        )
+    )
+    if include_linked:
+        statement = statement.outerjoin(
+            Receipt, and_(*_other_receipt_filters(owner, receipt_id, account_id, reference)),
+        ).add_columns(
+            Receipt.id.label("linked_receipt_id"),
+            Receipt.raw_shop_name.label("linked_shop"),
+            Receipt.receipt_date.label("linked_date"),
+            _group_reserved(owner, account_id, reference).label("group_reserved"),
+            transfer_leg.label("transfer_leg"),
+        )
+    else:
+        statement = statement.where(
             ~_other_receipt(owner, receipt_id, account_id, reference),
             ~_group_reserved(owner, account_id, reference, own_receipt_id=receipt_id),
-            ~_transfer_leg(account_id, reference),
-            amount_rank.is_not(None),
+            ~transfer_leg,
         )
-        .order_by("amount_rank", "date_distance", _ROW_ID)
-        .limit(limit + 1)
-    )
+    statement = statement.where(amount_rank.is_not(None)).order_by(*sort_keys, _ROW_ID).limit(limit + 1)
     if filters.account_id is not None:
         statement = statement.where(account_id == filters.account_id)
     if after is not None:
-        statement = statement.where(tuple_(amount_rank, date_distance, _ROW_ID) > tuple_(*after))
+        ranks = {"amount_rank": amount_rank, "date_distance": date_distance}
+        statement = statement.where(tuple_(*(ranks[key] for key in sort_keys), _ROW_ID) > tuple_(*after))
     return statement
+
+
+def _linked_to(entry, evidence_target):
+    if entry.linked_receipt_id is not None:
+        linked = {"kind": "receipt", "raw_shop_name": redact_digit_field(entry.linked_shop),
+                  "receipt_date": entry.linked_date}
+        if evidence_target is not None and evidence_target.id == entry.linked_receipt_id:
+            linked["evidence"] = {"target_receipt_id": evidence_target.id,
+                                  "target_expected_version": evidence_target.version}
+        return linked
+    if entry.group_reserved:
+        return {"kind": "group"}
+    if entry.transfer_leg:
+        return {"kind": "transfer"}
+    return None
 
 
 class ReceiptTransactionSearch(BudgetReceiptStore):
@@ -215,7 +250,7 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
         digest = hmac.new(self._evidence_key, b"manual-transaction-v1\0" + data.encode("ascii"), hashlib.sha256)
         return f"{row_id}.{digest.hexdigest()}"
 
-    def search_transactions(self, owner, values):
+    def search_transactions(self, owner, values, *, include_picker_details=False):
         with self.sessions() as session:
             session.execute(text("BEGIN"))
             owner = self._owner(session, owner, "budget.receipts.match", require_same_target=True)
@@ -224,6 +259,10 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             filters = _filters(values, receipt, datetime.fromtimestamp(now, UTC).date())
             context = {"operation": "receipt-transaction-search", "owner": owner, "receipt": receipt.id,
                        "filters": json.dumps(filters, separators=(",", ":"))}
+            sort = values.get("sort", "date") if include_picker_details else "amount"
+            include_linked = include_picker_details and values.get("include_linked", False)
+            if include_picker_details:
+                context.update(sort=sort, include_linked=include_linked)
             try:
                 after = BudgetHTTPStore._decode_cursor(self, values.get("cursor"), context, now)
             except BudgetQueryError:
@@ -231,7 +270,10 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             connection = session.connection().connection.driver_connection
             connection.create_function("hestia_receipt_tx_rank", 3, partial(_rank, filters=filters), deterministic=True)
             limit = values.get("limit", 25)
-            statement = _query(owner, receipt.id, filters, None if after is None else json.loads(after[1]), limit)
+            statement = _query(
+                owner, receipt.id, filters, None if after is None else json.loads(after[1]), limit,
+                sort=sort, include_linked=include_linked,
+            )
             if self._device_id is not None and filters.account_id is not None:
                 # The manual picker uses enabled accounts without card-suffix filtering.
                 accounts, _ = self._scope_accounts(session, owner, None)
@@ -241,14 +283,27 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             next_cursor = None
             if len(results) > limit:
                 last = page[-1]
-                rank = json.dumps((last.amount_rank, last.date_distance, last.row_id), separators=(",", ":"))
+                rank = json.dumps([*(getattr(last, key) for key in _SORT_KEYS[sort]), last.row_id],
+                                  separators=(",", ":"))
                 next_cursor = self._cursor(context, (last.booking_date, rank), now)
-            result = {"items": [self._item(owner, receipt.id, entry, filters) for entry in page],
-                      "next_cursor": next_cursor}
+            items = [self._item(owner, receipt.id, entry, filters) for entry in page]
+            if include_picker_details:
+                self._add_picker_details(session, owner, receipt, filters, page, items, include_linked=include_linked)
+            result = {"items": items, "next_cursor": next_cursor}
         if self._device_id is not None:
             with self.transaction() as session:
                 write_device_audit(session, owner, self._device_id, "receipt_transaction_search", now)
         return result
+
+    def _add_picker_details(self, session, owner, receipt, filters, page, items, *, include_linked):
+        anchor = date.fromisoformat(filters.closest_date)
+        target = None
+        if (include_linked and self._can_attach_evidence(owner)
+                and any(entry.linked_receipt_id is not None for entry in page)):
+            target = self._evidence_target(session, owner, receipt)
+        for entry, item in zip(page, items):
+            item["date_delta_days"] = (date.fromisoformat(entry.booking_date) - anchor).days
+            item["linked_to"] = _linked_to(entry, target) if include_linked else None
 
     def _item(self, owner, receipt_id, entry, filters):
         payload = _json(entry.payload_json)

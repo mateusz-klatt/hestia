@@ -2245,6 +2245,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Line.raw_name_key.like("%" + _like_escape(needle) + "%", escape="\\"),
         ).limit(1)) is not None
 
+    def _can_attach_evidence(self, owner):
+        return (self._session_actor == owner and self._match_allowed
+                and "budget.receipts.edit" in self._permissions)
+
     def _evidence_target(self, session, owner, source):
         if (source.status != "imported" or source.receipt_kind != "purchase"
                 or not _group_common_eligible(source, allow_imported=True)
@@ -2308,7 +2312,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
     def attach_evidence(self, owner, values):
         with self.transaction() as session:
             owner = self._owner(session, owner, "budget.receipts.edit")
-            if self._session_actor != owner or not self._match_allowed:
+            if not self._can_attach_evidence(owner):
                 raise DeviceTokenError(403, "budget_forbidden")
             receipt_id = values["receipt_id"]
             if self._device_id is None:
@@ -2375,8 +2379,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 len(candidates) == 1 and candidates[0].get("match_rule") == "rounded_up"
                 and candidates[0].get("match_strength") == "weak"
             )
-            if (include_evidence_target and (not candidates or weak_round_up)
-                    and self._session_actor == owner and "budget.receipts.edit" in self._permissions
+            if (include_evidence_target and (not candidates or weak_round_up) and self._can_attach_evidence(owner)
                     and (target := self._evidence_target(session, owner, row)) is not None):
                 if weak_round_up:
                     result["candidates"] = []

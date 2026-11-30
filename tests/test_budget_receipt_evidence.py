@@ -1,6 +1,7 @@
 """Owner-private receipt evidence suggestions and transactional attachment."""
 import json
 import unittest
+from time import time
 from unittest import mock
 from uuid import uuid4
 
@@ -8,7 +9,8 @@ from hestia import api_contract, authz, db, store_sql, web
 from hestia.budget import device_token, receipt_api, receipt_store
 from hestia.budget.analytics_core import financial_fingerprint
 from hestia.budget.gmail_store import (
-    ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key, digest,
+    GMAIL_MESSAGE_DOMAIN, ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN,
+    _payment_order_key, _payment_payee_key, digest,
 )
 from tests import test_budget_api as api_fixture
 from tests import test_budget_receipt_group_api as group_fixture
@@ -84,6 +86,18 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
             row = session.get(db.BudgetReceipt, receipt_id)
             for name, value in updates.items():
                 setattr(row, name, value)
+
+    def add_payment_provenance(self, key_for_receipt, value, *receipt_ids):
+        now = time()
+        with self.sessions.begin() as session:
+            for receipt_id in receipt_ids:
+                # The startup sweep removes provenance without a live Gmail message.
+                session.add(db.BudgetGmailMessage(
+                    owner="alice", gmail_id_hmac=digest(self._HMAC_SECRET, GMAIL_MESSAGE_DOMAIN, receipt_id),
+                    internal_date=now, created_at=now, trust_path="direct_allowlist",
+                    outcome="imported", receipt_id=receipt_id,
+                ))
+                session.add(db.AppMeta(key=key_for_receipt(receipt_id), value=value))
 
     async def detail_response(self, receipt_id, *, user="alice", version="0.69.0", device_token_secret=None):
         return await self.client.get(
@@ -181,10 +195,9 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 "booking_date": "2026-06-15", "remittance_information": ["OtherGateway Fikcjusz"],
             })
             self.assertNotIn("evidence_target", await self.detail(source))
-            with self.sessions.begin() as session:
-                session.add(db.AppMeta(
-                    key=_payment_payee_key(source), value=digest(self._HMAC_SECRET, PAYMENT_PAYEE_DOMAIN, "fikcjusz"),
-                ))
+            self.add_payment_provenance(
+                _payment_payee_key, digest(self._HMAC_SECRET, PAYMENT_PAYEE_DOMAIN, "fikcjusz"), source,
+            )
             self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
 
     async def test_no_bank_data_only_counts_valid_dates(self):
@@ -203,8 +216,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         source = self.source(shop_name="Mistberry")
         target = self.target("order-hmac")
         order = digest(self._HMAC_SECRET, ORDER_REFERENCE_DOMAIN, "ORDER-DEMO-412")
-        with self.sessions.begin() as session:
-            session.add_all(db.AppMeta(key=_payment_order_key(rid), value=order) for rid in (source, target))
+        self.add_payment_provenance(_payment_order_key, order, source, target)
         self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
 
         target = self.target("invoice-number", receipt_date="2026-05-15", tx={"booking_date": "2026-05-15"})

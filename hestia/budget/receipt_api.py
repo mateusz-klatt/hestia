@@ -19,7 +19,7 @@ from .receipt_bulk import ReceiptBulkPreview
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
 from .receipt_store import BudgetReceiptStore
-from .receipt_transaction_search import MANUAL_LINK_VERSION, ReceiptTransactionSearch
+from .receipt_transaction_search import MANUAL_LINK_VERSION, PICKER_DETAILS_VERSION, ReceiptTransactionSearch
 from .views import BudgetUsersBackendRequired
 
 PREFIX = "/api/budget/receipts"
@@ -120,9 +120,11 @@ def _receipt_id(request, *, field="receipt_id"):
 
 
 def _run(owner, operation, values, secret, device_id, actor=None, *,
-         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False):
+         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False,
+         include_picker_details=False):
     if operation == _TX_SEARCH:
-        return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).search_transactions(owner, values)
+        store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
+        return store.search_transactions(owner, values, include_picker_details=include_picker_details)
     if operation == _BULK_PREVIEW:
         store = _store(secret, device_id, actor, extended_matching=True, store_type=ReceiptBulkPreview)
         return store.bulk_preview(owner)
@@ -297,6 +299,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if (operation == "list" and version < _MULTI_STATUS_VERSION
                     and isinstance(body, dict) and "statuses" in body):
                 raise ReceiptError()
+            if (operation == _TX_SEARCH and version < PICKER_DETAILS_VERSION
+                    and isinstance(body, dict) and body.keys() & {"sort", "include_linked"}):
+                raise ReceiptError()
             validated = WRITES[operation][0].model_validate(body)
             if operation == "confirm" and isinstance(validated.link, api_contract.BudgetReceiptManualLinkRequest):
                 if version < MANUAL_LINK_VERSION:
@@ -313,7 +318,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if not enabled():
                 raise api._Rejected(404, "budget_receipts_disabled")
             actor = request.get(device_token.ACTOR_REQUEST_KEY, owner) if device_id is not None else owner
-            if operation in ("list", "search") and version >= _LINK_INDICATORS_VERSION:
+            if operation == _TX_SEARCH:
+                result = await api._settled_thread(lambda: _run(
+                    owner, operation, values, secret, device_id, actor,
+                    include_picker_details=version >= PICKER_DETAILS_VERSION,
+                ))
+            elif operation in ("list", "search") and version >= _LINK_INDICATORS_VERSION:
                 result = await api._settled_thread(
                     lambda: _run(
                         owner, operation, values, secret, device_id, actor, include_linked_transaction=True,
