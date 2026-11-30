@@ -104,15 +104,49 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual(self.preview(), {})
 
     def test_preview_respects_a_peers_medium_round_up(self):
-        # The exact receipt is in the ordinary match window but outside the
-        # round-up rule's two-day peer window.
-        first = self.receipt(amount="43", day="2026-11-16")
-        self.bank(amount="43")
+        peer = self.receipt(day="2026-11-24")
+        self.bank(amount="43", day="2026-11-27", transaction_date=None)
+        medium, = self.candidates(peer)
+        self.assertEqual((medium["match_strength"], medium["match_rule"], medium["date_distance"]),
+                         ("medium", "rounded_up", 3))
+        self.assertEqual(self.preview(), {})
+
+        first = self.receipt(amount="43", day="2026-11-24")
+        # The matcher now suppresses a round-up if a same-currency receipt
+        # has an exact claim. Exercise the preview's reservation independently.
+        self.assertEqual(self.candidates(peer), [])
         self.assertEqual(set(self.preview()), {first})
 
-        peer = self.receipt(day="2026-11-20")
-        candidate, = self.candidates(peer)
-        self.assertEqual((candidate["match_strength"], candidate["match_rule"]), ("medium", "rounded_up"))
+        def candidates(store, session, owner, row, parsed, **options):
+            if row.id == peer:
+                return [medium]
+            return BudgetReceiptStore._candidates(store, session, owner, row, parsed, **options)
+
+        with mock.patch.object(ReceiptBulkPreview, "_candidates", candidates):
+            self.assertEqual(self.preview(), {})
+
+    def test_preview_offers_late_booked_strong_round_up_until_lagged_peer_reserves_it(self):
+        # Tomorrow is the last receipt day in the preview. The debit's booking
+        # date is three days past it, but its purchase date matches the receipt.
+        rounded = self.receipt(day="2026-11-24")
+        self.bank(amount="43", day="2026-11-27", transaction_date="2026-11-24", value_date=None,
+                  remittance_information=[f"Płatność kartą {_MERCHANT}", "Original amount: EUR 10"])
+        row = self.preview()[rounded]
+        candidate = row["candidate"]
+        self.assertEqual(
+            (candidate["match_strength"], candidate["match_rule"], candidate["date_distance"], row["amount_delta"]),
+            ("strong", "rounded_up", 0, "0.09"),
+        )
+        self.assertEqual((candidate["transaction_date"], candidate["booking_date"]), ("2026-11-24", "2026-11-27"))
+
+        # A cross-currency receipt can claim the same debit without triggering
+        # the round-up matcher's own same-currency peer suppression.
+        peer = self.receipt(day="2026-11-23", currency="EUR", amount="10")
+        competing, = self.candidates(peer)
+        self.assertEqual(competing["fx"]["source"], "bank_remittance")
+        self.assertEqual(competing["date_distance"], 1)
+        self.assertEqual(competing["entry_reference"], candidate["entry_reference"])
+        self.assertEqual(self.candidates(rounded)[0]["match_strength"], "strong")
         self.assertEqual(self.preview(), {})
 
     def test_preview_respects_a_peers_strength_none_suggestion(self):

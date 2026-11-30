@@ -200,7 +200,9 @@ najwyżej 92 dni; równe daty dają pusty zakres. Opcjonalny `tz` przyjmuje stre
 aliasy są rozpoznawane przez istniejący mechanizm kanonizacji stref. Klucze hosta,
 takie jak `localtime`, `posixrules`, `posix/*` i `right/*`, są odrzucane. Opcjonalny `group`
 działa jak w `GET /api/calendars`, czyli bez parametru wybiera pierwszą skonfigurowaną
-grupę. Odczyt wymaga roli `viewer` i obsługuje natywną sesję `Authorization: Bearer`.
+grupę. Odczyt korzysta z uprawnienia `calendar.view` i obsługuje natywną sesję
+`Authorization: Bearer`. Klient może wykryć trasę przez funkcję
+`calendar_instances` w `GET /api/auth/features`. [Kontrakt OpenAPI 0.71.0](api/openapi.json)
 
 Odpowiedź `{"enabled": bool, "groups": [{"id": ...}], "truncated": bool,
 "instances": [...]}` jest posortowana według początku. `groups` jest identyczne jak

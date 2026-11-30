@@ -18,7 +18,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select
+from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, union, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -40,12 +40,13 @@ from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_ord
 from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, receipt_conversion_fields,
                          write_receipt_conversion)
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
-from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, invoice_number_pattern, remittance_has_invoice_number,
-                                  rounded_up_candidates, rounding_delta, stored_rounding_delta)
+from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, invoice_number_pattern,
+                                  remittance_has_invoice_number, rounded_up_candidates, rounding_delta,
+                                  stored_rounding_delta)
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
                              _REMOVED, _STOP_TOKENS,
-                             CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, ReceiptError,
-                             _iban_checksum, chain_for, contains_gateway_marker, merchant_score_groups,
+                             CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS,
+                             ReceiptError, _iban_checksum, chain_for, contains_gateway_marker, merchant_score_groups,
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
                              redact_digit_field, valid_nip, validate_confirm, validate_confirm_line_totals)
 from .receipt_reconcile import (_payload_party_name, audit_payload, entry_reference_digest, evidence_json,
@@ -143,12 +144,59 @@ def _match_date_bounds(target, *, document_kind=None, due_date=None, invoice_id=
     return start, end
 
 
-def _transaction_date_filter(ranges):
-    raw = Transaction.payload_json
-    valid_json = case((func.json_valid(raw), raw), else_="{}")
-    bank_dates = [func.json_extract(valid_json, "$." + key) for key in _BANK_DATE_FIELDS]
-    return or_(*(column.between(start.isoformat(), end.isoformat())
-                 for start, end in ranges for column in bank_dates))
+def _indexed_payload_date(key):
+    """Match migration 0038. The table qualifier is required in the query and omitted in the index."""
+    return literal_column(
+        "(CASE WHEN json_valid(budget_transactions.payload_json) "
+        f"THEN json_extract(budget_transactions.payload_json, '$.{key}') END)"
+    )
+
+
+def _indexed_date_probe(account_ids, ranges=(), *, per_key=None):
+    """One UNION arm per date field and range, each matching a single expression index.
+
+    An OR of the three expressions makes SQLite search by account alone when the
+    table has no statistics. Each arm constrains account_id and exactly one expression.
+    """
+    if per_key is None:
+        per_key = {key: ranges for key in _BANK_DATE_FIELDS}
+    ids = list(account_ids)
+    table = Transaction.__table__
+    arms = []
+    for key, key_ranges in per_key.items():
+        expr = _indexed_payload_date(key)
+        for start, end in key_ranges:
+            arms.append(select(
+                table.c.account_id.label("probe_account_id"),
+                table.c.entry_reference.label("probe_entry_reference"),
+            ).where(
+                table.c.account_id.in_(ids),
+                expr.between(start.isoformat(), end.isoformat()),
+            ))
+    return union(*arms).subquery("date_probe")
+
+
+def _join_date_probe(query, probe):
+    return query.join(probe, and_(
+        Transaction.account_id == probe.c.probe_account_id,
+        Transaction.entry_reference == probe.c.probe_entry_reference,
+    ))
+
+
+def _indexed_date_exists(session, account_ids, start, end):
+    """True when any indexed date for these accounts falls inside the inclusive range."""
+    table = Transaction.__table__
+    ids = list(account_ids)
+    arms = []
+    for key in _BANK_DATE_FIELDS:
+        day = _indexed_payload_date(key)
+        arms.append(select(literal(1)).where(
+            table.c.account_id.in_(ids),
+            day.between(start, end),
+            # The modifier forces SQLite to normalize impossible calendar dates.
+            func.date(day, "+0 days") == day,
+        ))
+    return session.scalar(select(union_all(*arms).exists()))
 
 
 def _with_transaction_metadata(query, owner):
@@ -173,6 +221,24 @@ def _date_distance(payload, receipt_date, *, document_kind=None, due_date=None, 
 def _receipt_bank_distance(payload, row):
     return _date_distance(payload, row.receipt_date, document_kind=getattr(row, "document_kind", None),
                           due_date=getattr(row, "due_date", None))
+
+
+def _exact_claimable(payload, row, amount, total, *, id_fee_total=None, invoice_pattern=None, late_id_hit=False):
+    """Return the regular distance, effective distance and invoice-ID flag for an eligible match."""
+    if amount != total and amount != id_fee_total:
+        return None
+    distance = _receipt_bank_distance(payload, row)
+    if amount == total and (
+        (invoice_pattern is not None and remittance_has_invoice_number(invoice_pattern, payload))
+        or (distance is None and late_id_hit)
+    ):
+        wide_distance = _date_distance(
+            payload, row.receipt_date, document_kind=getattr(row, "document_kind", None),
+            due_date=getattr(row, "due_date", None), invoice_id=True,
+        )
+        if wide_distance is not None:
+            return distance, wide_distance, True
+    return (distance, distance, False) if distance is not None else None
 
 
 _TX_DIGIT_RUN_RE = re.compile(r"[0-9]+(?:[\s/.\-\u2010-\u2015]+[0-9]+)*")
@@ -826,20 +892,6 @@ def _secondary_payee_guard(row, counterparty, remit_texts, matched_ref_tokens) -
     return True
 
 
-def _earliest_payload_date(raw_json):
-    try:
-        payload = _json(raw_json)
-    except (ValueError, TypeError, RecursionError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    dates = [
-        value for value in (payload.get("transaction_date"), payload.get("booking_date"), payload.get("value_date"))
-        if _valid_date(value)
-    ]
-    return min(dates) if dates else None
-
-
 def _enabled_account_filters(owner, *, require_enabled_connection):
     filters = [Account.owner == owner, Connection.owner == owner, Account.enabled.is_(True)]
     if require_enabled_connection:
@@ -1219,17 +1271,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
         scope_accounts, card_filtered = self._scope_accounts(session, owner, row, for_group=for_group)
         if not scope_accounts:
             return False
-        raw_payloads = session.scalars(select(Transaction.payload_json).where(
-            Transaction.account_id.in_(scope_accounts),
-        )).all()
-        earliest = None
-        for raw_json in raw_payloads:
-            found = _earliest_payload_date(raw_json)
-            if found is not None and (earliest is None or found < earliest):
-                earliest = found
-        if earliest is None:
-            return card_filtered
-        return row.receipt_date < earliest
+        # On or before the receipt: bank data already covers this date.
+        if _indexed_date_exists(session, scope_accounts, date.min.isoformat(), row.receipt_date):
+            return False
+        # Every dated row is later, which is the same answer as receipt_date < earliest.
+        later = _shift_clamped(date.fromisoformat(row.receipt_date), 1).isoformat()
+        if _indexed_date_exists(session, scope_accounts, later, date.max.isoformat()):
+            return True
+        return card_filtered
 
     def _unique_id_matches(self, session, owner, row, *, require_enabled_connection=False,
                            invoice_window=False) -> set[tuple[str, str]]:
@@ -1245,10 +1294,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
         date_bounds = _match_date_bounds(
             date.fromisoformat(row.receipt_date), document_kind=doc_kind, due_date=due, invoice_id=invoice_window,
         )
-        # Receipt-linked and grouped transactions still count when testing ID uniqueness.
-        query = select(Transaction).join(Account).join(Connection).where(
+        account_ids = session.scalars(select(Account.id).join(Connection).where(
             *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
-            Transaction.uncertain.is_(False), ~transfer_leg, _transaction_date_filter((date_bounds,)),
+        )).all()
+        # Receipt-linked and grouped transactions still count when testing ID uniqueness.
+        query = _join_date_probe(
+            select(Transaction).join(Account).join(Connection),
+            _indexed_date_probe(account_ids, (date_bounds,)),
+        ).where(
+            *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
+            Transaction.uncertain.is_(False), ~transfer_leg,
         )
         matches_by_target: dict[tuple[str, str, bool], set[tuple[str, str]]] = {target: set() for target in targets}
         tx_context: dict[tuple[str, str], tuple[str, list[str]]] = {}
@@ -1296,7 +1351,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @staticmethod
     def _candidate_rows(session, owner, *, include_receipt_id=None, require_enabled_connection=False,
-                        card_filters=(), filters=(), with_metadata=False):
+                        card_filters=(), filters=(), with_metadata=False, with_row_id=False, date_probe=None):
         # Confirmed and needs_review rows reserve a transaction. Re-issuing for one
         # needs_review receipt must still see that receipt's own reservation.
         held = [
@@ -1316,7 +1371,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # Automatic card matching checks whether the only plausible transaction is free.
         # An already occupied debit must still count when two purchases look identical.
         columns = (Transaction, Account.kind, occupied) if card_filters else (Transaction, _ROW_ID)
-        query = select(*columns).join_from(Transaction, Account).join(Connection).where(
+        if with_row_id and card_filters:
+            columns = (*columns, _ROW_ID)
+        query = select(*columns).join_from(Transaction, Account).join(Connection)
+        if date_probe is not None:
+            query = _join_date_probe(query, date_probe)
+        query = query.where(
             *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
             Transaction.uncertain.is_(False), ~transfer_leg, *(card_filters or (~occupied,)), *filters,
         )
@@ -1328,10 +1388,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # A peer can be two days from any date on the chosen debit, with another two days to its own debit.
         days = 2 * _SUGGESTION_WINDOW_DAYS
         ranges = [(_shift_clamped(day, -days), _shift_clamped(day, days)) for day in bank_dates]
+        account_ids = session.scalars(select(Account.id).join(Connection).where(
+            *_enabled_account_filters(owner, require_enabled_connection=False),
+        )).all()
         linked_key = (getattr(row, "linked_account_id", None), getattr(row, "linked_entry_ref", None))
         exact_debits = {}
         for tx, _ in self._candidate_rows(
-            session, owner, include_receipt_id=include_receipt_id, filters=(_transaction_date_filter(ranges),),
+            session, owner, include_receipt_id=include_receipt_id,
+            date_probe=_indexed_date_probe(account_ids, ranges),
         ):
             tx_key = (tx.account_id, tx.entry_reference)
             if tx_key in (debit_key, linked_key):
@@ -1390,6 +1454,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 return True
         return False
 
+    def _invoice_match_pattern(self, row):
+        if self._extended_matching and getattr(row, "document_kind", None) == "invoice":
+            return invoice_number_pattern(getattr(row, "invoice_number", None))
+        return None
+
     def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None,
                     uncapped=False):
         if (row.total_amount is None or row.currency is None or not _valid_date(row.receipt_date)
@@ -1413,8 +1482,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         )[0] if include_fx else ()
         doc_kind = getattr(row, "document_kind", None)
         due = getattr(row, "due_date", None)
-        invoice_matching = self._extended_matching and doc_kind == "invoice"
-        invoice_pattern = invoice_number_pattern(getattr(row, "invoice_number", None)) if invoice_matching else None
+        invoice_pattern = self._invoice_match_pattern(row)
         late_id_txs = set()
         target = date.fromisoformat(row.receipt_date)
         bounds = [_match_date_bounds(target, document_kind=doc_kind, due_date=due)]
@@ -1429,10 +1497,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
         linked_key = (getattr(row, "linked_account_id", None), getattr(row, "linked_entry_ref", None))
         ranked, fx_ranked = [], []
         nearby_exact_count = 0
+        exact_in_round_up_window = False
         weak_candidate = None
         for transaction, tx_row_id, metadata in self._candidate_rows(
             session, owner, include_receipt_id=include_receipt_id,
-            filters=(Transaction.account_id.in_(scope_accounts), _transaction_date_filter(bounds)),
+            filters=(Transaction.account_id.in_(scope_accounts),),
+            date_probe=_indexed_date_probe(scope_accounts, bounds),
             with_metadata=True,
         ):
             tx_key = (transaction.account_id, transaction.entry_reference)
@@ -1446,10 +1516,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 if cross_currency and transaction.account_id not in fx_accounts:
                     continue
                 tx_amount = canonical_money(payload.get("amount"))
-                if not cross_currency and tx_amount != total and not (
-                    id_hit and fee_adjusted is not None and tx_amount == fee_adjusted
-                ):
-                    continue
+                if cross_currency:
+                    bank_distance = _receipt_bank_distance(payload, row)
+                    if bank_distance is None:
+                        continue
+                    distance, invoice_id_hit = bank_distance, False
+                else:
+                    claim = _exact_claimable(
+                        payload, row, tx_amount, total, id_fee_total=fee_adjusted if id_hit else None,
+                        invoice_pattern=invoice_pattern, late_id_hit=tx_key in late_id_txs,
+                    )
+                    if claim is None:
+                        continue
+                    bank_distance, distance, invoice_id_hit = claim
             except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError):
                 continue
             try:
@@ -1457,23 +1536,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             except AnalyticsError:
                 continue
             exact_debit = not cross_currency and direction == "DBIT" and tx_amount == total and tx_key != linked_key
-            distance = _receipt_bank_distance(payload, row)
-            if exact_debit and distance is not None and distance <= _SUGGESTION_WINDOW_DAYS:
+            if exact_debit and bank_distance is not None and bank_distance <= _SUGGESTION_WINDOW_DAYS:
                 nearby_exact_count += 1
+            if exact_debit and debit_in_round_up_window(payload, target):
+                exact_in_round_up_window = True
             try:
-                invoice_id_hit = False
-                if not cross_currency and tx_amount == total and (
-                    (invoice_pattern is not None and remittance_has_invoice_number(invoice_pattern, payload))
-                    or (distance is None and tx_key in late_id_txs)
-                ):
-                    wide_distance = _date_distance(
-                        payload, row.receipt_date, document_kind=doc_kind, due_date=due, invoice_id=True,
-                    )
-                    if wide_distance is not None:
-                        invoice_id_hit = True
-                        distance = wide_distance
-                if distance is None:
-                    continue
                 creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
                 evidence = link_evidence(
                     owner, transaction.account_id, transaction.entry_reference, payload,
@@ -1543,8 +1610,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
             tx_key, item, payload = weak_candidate
             if not self._sole_debit_for_another_receipt(session, owner, row, total, tx_key, payload, include_receipt_id):
                 ranked.append(item)
+        if exact_in_round_up_window:
+            # Exact precedence covers the whole round-up window, including a booking at d+3.
+            nearby_exact_count = max(1, nearby_exact_count)
         limit = None if uncapped else MAX_CANDIDATES
-        ranked.sort(key=lambda item: item[:7])  # Rank before slicing to retain the strongest matches and current link.
+        # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
+        ranked.sort(key=lambda item: item[:7])
         # Ambiguous exact debits still take priority even when no suggestion is shown.
         if not ranked and self._extended_matching and nearby_exact_count == 0:
             candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts)
@@ -1631,7 +1702,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         return account
 
     def _verify_link(self, session, owner, cleaned, link, receipt_id, *, row=None, issued_as_id=False, rule=None, fx=False):
-        self._owned_account(session, owner, link["account_id"], require_enabled_connection=fx)
+        account = self._owned_account(session, owner, link["account_id"], require_enabled_connection=fx)
         transaction = session.get(Transaction, (link["account_id"], link["entry_reference"]))
         if transaction is None:
             raise ReceiptError("budget_receipt_stale_source", 409)
@@ -1670,11 +1741,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 if tx_amount != cleaned["total_amount"] and (fee_adjusted is None or tx_amount != fee_adjusted):
                     raise ReceiptError()
             elif rule == "rounded_up":
+                from .gmail_card_match import _payment_matches
+
                 assert row is not None
                 if (canonical_money(row.total_amount) != cleaned["total_amount"]
                         or any(cleaned[key] != getattr(row, key) for key in (
                             "receipt_date", "receipt_kind", "currency",
                         ))):
+                    raise ReceiptError("budget_receipt_stale_source", 409)
+                # Both card and unknown confirmations require the ledger debit to be a card purchase.
+                lines = payload.get("remittance_information", [])
+                if not isinstance(lines, list) or not _payment_matches(
+                    SimpleNamespace(payment_method="card"), transaction, account.kind, lines, None,
+                ):
                     raise ReceiptError("budget_receipt_stale_source", 409)
                 candidates = self._candidates(session, owner, row, {}, include_receipt_id=row.id)
                 if not any(
@@ -1820,6 +1899,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
             shop_name=normalize_shop_name(cleaned["raw_shop_name"]), raw_nip=cleaned["raw_nip"],
         )
         resolved = {**link, "entry_reference": reference}
+        if rule == "rounded_up":
+            # A card account permits a missing method, which is saved as unknown.
+            if cleaned["payment_method"] not in (None, "card", "unknown"):
+                raise ReceiptError()
+            if cleaned["payment_method"] is None:
+                cleaned["payment_method"] = "unknown"
+        elif cleaned["payment_method"] not in PAYMENT_METHODS:
+            raise ReceiptError()
         verified = self._verify_link(
             session, owner, cleaned, resolved, row.id, row=row, issued_as_id=issued_as_id, rule=rule, fx=fx,
         )
@@ -1880,6 +1967,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             effective["due_date"] = row.due_date
             grouped = _receipt_in_group(session, owner, row.id)
             link = effective["link"]
+            if link is None and effective["payment_method"] is None:
+                raise ReceiptError()
             sensitive_changed = any(
                 effective[key] != getattr(row, key)
                 for key in ("raw_shop_name", "raw_nip", "receipt_kind", "receipt_date",
@@ -2266,9 +2355,17 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 result["no_bank_data"] = False if candidates else self._no_bank_data(session, owner, preview)
             if want_group:
                 result["group_candidates"] = self._group_candidates(session, owner, row)["proposals"]
-            if (include_evidence_target and not candidates and self._device_id is None
+            # The receipt UI hides the evidence button while any candidate is present.
+            # A sole weak round-up must not cover a qualifying evidence target.
+            weak_round_up = (
+                len(candidates) == 1 and candidates[0].get("match_rule") == "rounded_up"
+                and candidates[0].get("match_strength") == "weak"
+            )
+            if (include_evidence_target and (not candidates or weak_round_up) and self._device_id is None
                     and self._session_actor == owner and "budget.receipts.edit" in self._permissions
                     and (target := self._evidence_target(session, owner, row)) is not None):
+                if weak_round_up:
+                    result["candidates"] = []
                 result["evidence_target"] = {
                     "receipt_id": target.id, "version": target.version,
                     "raw_shop_name": target.raw_shop_name, "receipt_date": target.receipt_date,
@@ -2394,13 +2491,18 @@ class BudgetReceiptStore(BudgetHTTPStore):
             for peer in peer_pool_all
         }
         ranked_txs = []
-        for transaction, tx_row_id in self._candidate_rows(session, owner, require_enabled_connection=True):
-            if transaction.account_id not in scope_accounts:
-                continue
+        # The same window _date_distance applies, so a date outside it never becomes a proposal.
+        bounds = (_match_date_bounds(
+            anchor_date, document_kind=anchor.document_kind, due_date=anchor.due_date,
+        ),)
+        for transaction, tx_row_id, metadata in self._candidate_rows(
+            session, owner, require_enabled_connection=True, with_metadata=True,
+            filters=(Transaction.account_id.in_(scope_accounts),),
+            date_probe=_indexed_date_probe(scope_accounts, bounds),
+        ):
             try:
                 payload = _json(transaction.payload_json)
-                if (not isinstance(payload, dict) or payload.get("status") != "BOOK"
-                        or payload.get("credit_debit_indicator") != direction
+                if (payload.get("status") != "BOOK" or payload.get("credit_debit_indicator") != direction
                         or payload.get("currency") != anchor.currency):
                     continue
                 tx_amount = canonical_money(payload.get("amount"))
@@ -2412,9 +2514,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 if distance is None:
                     continue
                 fingerprint = financial_fingerprint(payload)
-                creditor, debtor = resolved_party_names(
-                    session, owner, transaction.account_id, transaction.entry_reference, payload, fingerprint,
-                )
+                creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
                 bank_ev = link_evidence(
                     owner, transaction.account_id, transaction.entry_reference, payload,
                     None, None, creditor, fingerprint, debtor=debtor,
@@ -2424,7 +2524,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     id_match=(transaction.account_id, transaction.entry_reference) in anchor_id_txs,
                     group=True,
                 )
-            except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError):
+            except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError, AttributeError):
                 continue
             tx_key = (transaction.account_id, transaction.entry_reference)
             anchor_id_hit = tx_key in anchor_id_txs

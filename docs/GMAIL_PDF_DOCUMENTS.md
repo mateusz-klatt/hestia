@@ -1,10 +1,13 @@
 # Gmail PDF documents beyond issuer templates (receipts v1f-pdf)
 
-Status: spec, 2026-11-26. Author: holzera (operator), drawing on a survey of the owner's real mailbox (681 emails with 921 PDF attachments over 400 days, aggregates only). **Every example in this repository is synthetic.**
+This design describes the configured-sender PDF import introduced in contract
+0.56.0. For the current sender policy and setup, see [Gmail receipt import](DEPLOY.md#gmail-receipt-import).
 
 ## Why
 
-Today PDF text is only matched against four fixed issuer templates in `gmail_invoice.py` (T-Mobile, Play, Orange, a utility). On the real mailbox they recognise 18 of 921 PDFs. Most of the owner's real purchase documents are PDF invoices or receipts from senders without a template:
+The original PDF importer matched against fixed issuer templates in
+`gmail_invoice.py`. The generic parser also covers invoices and receipts from
+senders without a template.
 
 | family | approx. count | shape |
 |---|---|---|
@@ -32,7 +35,9 @@ Out of scope:
 
 - A new optional Gmail config key `document_senders`: `[{"sender": "@vendor.example.test", "merchant": "Vendor"}]`. It uses the same grammar and validation as `payment_senders`, with at most 200 entries.
 - A sender may appear in both `payment_senders` and `document_senders`. The email body goes through the payment path and the PDF parts through the document path. A sender listed in `sender_allowlist` (issuer templates) may also be a document sender. The issuer template is tried first, and the generic extractor runs only when no template matches.
-- PDFs from any other sender are not read.
+- The configured-sender path matches these rules. The default sender policy
+  also scans for purchase documents from other senders and requires bank
+  corroboration before listing those documents as receipts.
 - Forwards (spouse/owner) follow v1f.2: the inner sender must match a `document_senders` rule.
 
 ## Extraction (`gmail_document.py`, new)
@@ -96,11 +101,18 @@ The receipt date is the issue date. The email date is only a cross-check: if the
   - a Stripe-style "Receipt" PDF for an invoice number already imported marks that row paid (provenance only) and is `skipped_duplicate`. The reverse order works too: the invoice arrives after the receipt and becomes skipped_duplicate, with the paid flag kept.
   - A single email with two PDFs for the same number (invoice + receipt) produces ONE receipt row.
 - **Evidence:** a newly imported document runs v1f's reverse attachment (`_attach_gateway_for_document`), so an already-imported gateway row for the same purchase attaches to it. The v1f rules are unchanged: exactly one candidate, never re-point confirmed rows.
-- **Cap:** documents count toward the 200 pending-import cap, the same as other imports.
+- **Cap:** strict sender authentication includes these documents in the
+  200 pending-import cap. The default sender policy continues processing past
+  that threshold. [Gmail sync quotas](BUDGET_RECEIPTS.md#134-quota-resumable-sync-hmac-dedupe-and-sandboxed-worker)
 
 ## Contract
 
-There are no new fields. `document_kind` already includes `receipt` and `invoice`. If the receipt detail gains `paid` or `receipt_number`, that is a contract minor bump, which the operator assigns at merge.
+`document_kind` includes `receipt` and `invoice`. On
+`GET /api/budget/receipts/gmail-status`, contract 0.56.0 added
+`pdf_no_text` and `multiple_documents` diagnostics. Contract 0.66.0 added
+`worker_crash` and `discovery_pdf_too_large`. Older negotiated versions group
+`worker_crash` under `worker_rejected` and the other unavailable diagnostics
+under `other`. [OpenAPI 0.71.0](api/openapi.json)
 
 ## Tests (synthetic only: fake sellers, NIPs that pass the checksum but are fake, *.example.test)
 
@@ -120,7 +132,7 @@ Fixtures go in `tests/fixtures/gmail/documents/*.txt` as rendered PDF text. At m
 
 Coverage must be 100% line+branch.
 
-## Operator validation (holzera, not CI)
+## Validation on the operator host
 
 The operator re-runs the PDF survey against the branch and reports aggregates only: per sender family, how many imported, rejected and deduplicated, and how many gateway rows attached. The operator then adds `document_senders` to the prod config.
 
