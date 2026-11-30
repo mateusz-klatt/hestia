@@ -36,7 +36,7 @@ WRITES = {
     _TX_SEARCH: (api_contract.BudgetReceiptTransactionSearchRequest, 16384),
     "delete": (api_contract.BudgetReceiptDeleteRequest, 16384),
     _ATTACH_EVIDENCE: (api_contract.BudgetReceiptAttachEvidenceRequest, 16384),
-    _BULK_PREVIEW: (api_contract.BudgetReceiptDeviceBrowserRequest, 1024),
+    _BULK_PREVIEW: (api_contract.BudgetReceiptBulkPreviewRequest, 1024),
     "group/candidates": (api_contract.BudgetReceiptGroupCandidatesRequest, 16384),
     "group/link": (api_contract.BudgetReceiptGroupLinkRequest, 16384),
     "group/unlink": (api_contract.BudgetReceiptGroupUnlinkRequest, 16384),

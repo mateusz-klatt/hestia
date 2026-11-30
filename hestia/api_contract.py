@@ -137,7 +137,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.68.0: late invoice-ID matches and unambiguous card round-up matches on receipts.
 # 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
 # 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
-CONTRACT_VERSION = "0.70.0"
+# 0.73.0: owner-private preview of certain receipt matches for explicit bulk confirmation.
+CONTRACT_VERSION = "0.73.0"
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -153,6 +154,7 @@ _P_CALENDAR_INSTANCES = _P_CALENDARS + "/instances"
 _P_CALENDAR_EVENTS = _P_CALENDARS + "/events"
 _P_CALENDAR_DELETE = _P_CALENDAR_EVENTS + "/delete"
 _P_BUDGET = "/api/budget/"
+_P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
 _P_BUDGET_ACCOUNTS = _P_BUDGET + "accounts"
 _P_BUDGET_STATUS = _P_BUDGET + "status"
@@ -3527,6 +3529,25 @@ class BudgetReceiptCandidate(BaseModel):
     )] = None
 
 
+class BudgetReceiptBulkPreviewRequest(BaseModel):
+    """Empty JSON object. The authenticated owner determines the receipt set."""
+
+    model_config = _STRICT
+
+
+class BudgetReceiptBulkPreviewRow(BaseModel):
+    model_config = _READ
+    receipt: BudgetReceiptSummary
+    candidate: BudgetReceiptCandidate
+    counterparty: str | None
+    amount_delta: str = Field(description="Booked debit minus receipt total in the receipt currency.")
+
+
+class BudgetReceiptBulkPreviewResult(BaseModel):
+    model_config = _READ
+    rows: Annotated[list[BudgetReceiptBulkPreviewRow], Field(max_length=100)]
+
+
 class BudgetReceiptParseResult(BaseModel):
     model_config = _READ
     receipt_id: BudgetReceiptId
@@ -3832,6 +3853,7 @@ _RECEIPT_MODELS = (
     BudgetReceiptGroupCandidatesResult, BudgetReceiptDetailResult, BudgetReceiptGroupDetailResult,
     BudgetReceiptGroupLinkResult, BudgetReceiptGroupUnlinkResult, BudgetReceiptConfirmResult,
     BudgetReceiptAttachEvidenceRequest, BudgetReceiptEvidenceTarget,
+    BudgetReceiptBulkPreviewRequest, BudgetReceiptBulkPreviewResult,
     BudgetReceiptListResult, BudgetReceiptDeleteResult,
     BudgetReceiptManualLinkRequest, BudgetReceiptTransactionSearchRequest,
     BudgetReceiptTransactionSearchItem, BudgetReceiptTransactionSearchResult,
@@ -4289,6 +4311,7 @@ _PATH_ROLES = {
     ("POST", "/api/budget/analytics/quarantine-dismiss-batch"): "admin",
     ("POST", "/api/budget/receipts/parse-text"): "admin",
     ("POST", "/api/budget/receipts/confirm"): "admin",
+    ("POST", _P_RECEIPT_BULK_PREVIEW): "admin",
     ("POST", "/api/budget/receipts/list"): "admin",
     ("POST", "/api/budget/receipts/search"): "admin",
     ("POST", "/api/budget/receipts/transaction-search"): "admin",
@@ -5252,6 +5275,25 @@ def _receipt_paths():
             ]
         elif name != "delete":
             paths[prefix + name]["post"]["parameters"] = [contract_version]
+    responses = _budget_responses("BudgetReceiptBulkPreviewResult")
+    responses.update({
+        "404": _receipt_error("Receipts disabled or contract version below 0.73.0."),
+        "409": _receipt_error("SQLite users backend is required (budget_requires_sqlite_users)."),
+        "411": _receipt_error("Content-Length is required."),
+        "413": _receipt_error("JSON body exceeds 1024 bytes."),
+        "415": _receipt_error("Content-Type must be application/json."),
+    })
+    paths[_P_RECEIPT_BULK_PREVIEW] = {"post": {
+        "operationId": "previewBudgetReceiptBulkMatches",
+        "summary": "Preview up to 100 certain receipt matches from the owner's ledger.",
+        "description": "Read-only. Requires a same-origin owner browser session and the receipt grants "
+                       "needed to confirm each match. Each receipt has a sole strong, unreserved debit "
+                       "candidate with no competing receipt. Submit selected candidates individually "
+                       "to the existing confirm operation with their preview version and token.",
+        "parameters": [{**contract_version, "required": True, "description": "Available from 0.73.0."}],
+        "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetReceiptBulkPreviewRequest")}}},
+        "responses": responses,
+    }}
     responses = _budget_responses("BudgetReceiptTransactionSearchResult")
     responses.update({
         "400": _receipt_error("Invalid filters or cursor. The effective date span must be between 0 and 400 days."),

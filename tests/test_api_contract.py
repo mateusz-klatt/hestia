@@ -59,7 +59,21 @@ class OpenApiArtifactTests(unittest.TestCase):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.70.0")
+        self.assertEqual(document["info"]["version"], "0.73.0")
+        preview = document["paths"].pop("/api/budget/receipts/bulk-preview")["post"]
+        confirm = document["paths"]["/api/budget/receipts/confirm"]["post"]
+        self.assertEqual(preview["x-required-permission"], confirm["x-required-permission"])
+        header, = preview["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        for schema in ("BudgetReceiptBulkPreviewRequest", "BudgetReceiptBulkPreviewRow", "BudgetReceiptBulkPreviewResult"):
+            schemas.pop(schema)
+        document["info"]["version"] = "0.70.0"
+        canonical_0_70 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_70).hexdigest(),
+                         "6a33e167a421b85ff0318ed59b3c81c2288ddb6ea903e5e996da99d4ea04bc0e")
+
+        # Unwind the cross-currency matching surface.
         schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
         candidate = schemas["BudgetReceiptCandidate"]["properties"]
         candidate.pop("fx")
@@ -1089,7 +1103,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsInboxKeyRequest",
         "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsTransactionsByKeysRequest",
         "BudgetAnalyticsQuarantineBatchRequest",
-        "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest",
+        "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest", "BudgetReceiptBulkPreviewRequest",
         "BudgetReceiptLineInput", "BudgetReceiptLinkRequest", "BudgetReceiptListRequest",
         "BudgetReceiptSearchRequest", "BudgetReceiptDeleteRequest",
         "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",

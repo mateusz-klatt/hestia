@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete
 
-from hestia import authz, db, store_sql
+from hestia import api_contract, authz, db, store_sql
 from hestia.budget import receipt_api
 from hestia.budget.device_token import DeviceTokenError
 from hestia.budget.receipt_bulk import MAX_PREVIEW_ROWS, ReceiptBulkPreview, _strong_debit
@@ -41,7 +41,9 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
 
     def preview(self, owner="owner"):
         store = ReceiptBulkPreview(self.sessions, clock=lambda: self.now, cursor_secret=b"bulk-test", actor=owner)
-        return {row["receipt"]["receipt_id"]: row for row in store.bulk_preview(owner)["rows"]}
+        payload = store.bulk_preview(owner)
+        api_contract.BudgetReceiptBulkPreviewResult.model_validate(payload)
+        return {row["receipt"]["receipt_id"]: row for row in payload["rows"]}
 
     def candidates(self, receipt_id):
         return self.single_store.detail("owner", receipt_id, include_fx=True)["candidates"]
@@ -232,7 +234,6 @@ class ReceiptBulkHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(mock.patch.dict(os.environ, {receipt_api.FLAG: "1", "HESTIA_BUDGET_JOBS_ENABLED": "0",
                                                        "HESTIA_BUDGET_POLLER_ENABLED": "0"}))
-        self.enterContext(mock.patch.object(receipt_api, "_CURRENT_VERSION", (0, 73, 0)))
         await http_fixture.BudgetAPITests.asyncSetUp(self)
 
     async def test_preview_requires_supported_contract_private_browser_and_strict_body(self):
