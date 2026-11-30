@@ -570,9 +570,10 @@ def _receipt_preview(row):
         payment_method=row.payment_method, receipt_kind=row.receipt_kind,
         raw_shop_name=row.raw_shop_name, raw_nip=row.raw_nip,
         document_kind=row.document_kind, due_date=row.due_date, id=row.id,
+        source_kind=row.source_kind, status=row.status,
         invoice_number=row.invoice_number,
         forwarded_sender_domain=row.forwarded_sender_domain,
-        gateway=row.gateway, gateway_ref_hmac=row.gateway_ref_hmac,
+        gateway=row.gateway, gateway_ref_hmac=row.gateway_ref_hmac, payee_host=row.payee_host,
         blik_ref_hmac=row.blik_ref_hmac, card_last4=row.card_last4,
         fee_amount=row.fee_amount, evidence_for_receipt_id=row.evidence_for_receipt_id,
         linked_account_id=row.linked_account_id, linked_entry_ref=row.linked_entry_ref,
@@ -1007,7 +1008,8 @@ def _platform_evidence_matches(session, owner, source, target, label, source_ord
                    for peer in peers)
 
 
-def _related_evidence(source, target, payload, source_order, target_order, source_payee, target_payee, secret):
+def _related_evidence(source, target, payload, source_order, target_order, source_payee, target_payee, secret, *,
+                      target_is_linked=True):
     source_invoice = (source.invoice_number or "").casefold()
     if (source_order and source_order == target_order) or (
         len(source_invoice) >= MIN_DOCUMENT_ID_LENGTH and source_invoice == (target.invoice_number or "").casefold()
@@ -1028,7 +1030,7 @@ def _related_evidence(source, target, payload, source_order, target_order, sourc
     bank_words = frozenset(merchant_word_tokens(bank_payee_texts(bank_text, set())[0]))
     for descriptor, merchant, merchant_words, payee, payment_is_linked in (
         (source, target, target_tokens, source_payee, False),
-        (target, source, source_tokens, target_payee, True),
+        (target, source, source_tokens, target_payee, target_is_linked),
     ):
         providers = _payment_descriptors(descriptor.raw_shop_name) | _payment_descriptors(descriptor.gateway)
         if not providers or not merchant_words:
@@ -1511,6 +1513,35 @@ class BudgetReceiptStore(BudgetHTTPStore):
             exact_debits[tx_key] = payload
         return exact_debits
 
+    def _related_payment_evidence(self, session, owner, source, target, payload, source_order, target_order,
+                                  source_payee, target_payee, *, within_legacy_window=True, target_is_linked=True):
+        label = _gateway_merchant_label(source, target)
+        if label in _EVIDENCE_ORDER_PLATFORM_LABELS:
+            return _platform_evidence_matches(session, owner, source, target, label, source_order, target_order)
+        return label is not None or (within_legacy_window and _related_evidence(
+            source, target, payload, source_order, target_order, source_payee, target_payee, self._ref_hmac_secret,
+            target_is_linked=target_is_linked,
+        ))
+
+    def _prefers_payment_confirmation(self, session, owner, row, peer, payload, bank_distance):
+        if (row.document_kind != "payment_confirmation" or getattr(row, "source_kind", None) != "email"
+                or row.status != "imported" or peer.source_kind != "email" or peer.status != "imported"):
+            return False
+        if peer.document_kind == "payment_confirmation" and (row.gateway is None or peer.gateway is not None):
+            return False
+        receipt_distance = abs((date.fromisoformat(row.receipt_date) - date.fromisoformat(peer.receipt_date)).days)
+        if max(receipt_distance, bank_distance) > _SUGGESTION_WINDOW_DAYS:
+            return False
+        peer_order, row_order = _payment_order_key(peer.id), _payment_order_key(row.id)
+        peer_payee, row_payee = _payment_payee_key(peer.id), _payment_payee_key(row.id)
+        refs = dict(session.execute(select(AppMeta.key, AppMeta.value).where(
+            AppMeta.key.in_((peer_order, row_order, peer_payee, row_payee)),
+        )).all())
+        return self._related_payment_evidence(
+            session, owner, peer, row, payload, refs.get(peer_order), refs.get(row_order),
+            refs.get(peer_payee), refs.get(row_payee), target_is_linked=False,
+        )
+
     def _sole_debit_for_another_receipt(self, session, owner, row, total, debit_key, payload, include_receipt_id):
         bank_dates = [date.fromisoformat(day) for day in map(payload.get, _BANK_DATE_FIELDS) if _valid_date(day)]
         receipt_ranges = [
@@ -1550,6 +1581,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 continue
             scope, _ = self._scope_accounts(session, owner, peer)
             if account_id not in scope:
+                continue
+            # Related imported documents can be attached after the payment confirmation is linked.
+            if self._prefers_payment_confirmation(session, owner, row, peer, payload, distance):
                 continue
             # Another debit may be in this receipt's window or account scope only.
             if peer.document_kind == "invoice":
@@ -2456,16 +2490,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             bank_amount = _positive_money(payload.get("amount"))
             if bank_amount is None or amount not in (bank_amount, _positive_money(target.total_amount)):
                 continue
-            label = _gateway_merchant_label(source, target)
-            if label in _EVIDENCE_ORDER_PLATFORM_LABELS:
-                related = _platform_evidence_matches(session, owner, source, target, label,
-                                                     source_order_ref, target_order_ref)
-            else:
-                related = label is not None or (within_legacy_window and _related_evidence(
-                    source, target, payload, source_order_ref, target_order_ref, source_payee_ref,
-                    target_payee_ref, self._ref_hmac_secret,
-                ))
-            if not related:
+            if not self._related_payment_evidence(
+                session, owner, source, target, payload, source_order_ref, target_order_ref,
+                source_payee_ref, target_payee_ref, within_legacy_window=within_legacy_window,
+            ):
                 continue
             if match is not None:
                 return None
