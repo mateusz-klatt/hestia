@@ -115,41 +115,6 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         for version in (1, 2):
             self.assertEqual((await self.attach(source, target, source_version=version)).status, 409)
 
-    async def test_weak_round_up_yields_to_evidence_suggestion(self):
-        source = self.source()
-        self.bank(
-            "weak-ceil", "alice", amount="38", booking_date="2026-04-18", transaction_date=None, value_date=None,
-            remittance_information=["Card purchase Fikcyjny Targ"],
-        )
-        preview = await self.detail(source)
-        self.assertEqual(
-            [(item["match_rule"], item["match_strength"]) for item in preview["candidates"]],
-            [("rounded_up", "weak")],
-        )
-        self.assertNotIn("evidence_target", preview)
-        self.assertIs(preview["no_bank_data"], False)
-
-        target = self.target(
-            "evidence-debit", receipt_date="2026-04-14", total_amount="36.42",
-            tx={"amount": "37.42", "booking_date": "2026-04-15", "transaction_date": "2026-04-15", "value_date": None},
-        )
-        preview = await self.detail(source)
-        self.assertEqual(preview["candidates"], [])
-        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
-        self.assertIs(preview["no_bank_data"], False)
-
-        with self.sessions.begin() as session:
-            row = session.get(db.BudgetTransaction, (self.alice_id, "weak-ceil"))
-            payload = json.loads(row.payload_json)
-            payload["remittance_information"] = ["Card purchase Fikcjusz Bistro"]
-            row.payload_json = json.dumps(payload)
-        preview = await self.detail(source)
-        self.assertEqual(
-            [(item["match_rule"], item["match_strength"]) for item in preview["candidates"]],
-            [("rounded_up", "medium")],
-        )
-        self.assertNotIn("evidence_target", preview)
-
     async def test_gateway_and_platform_relations_from_payment_evidence(self):
         with (
             mock.patch.object(receipt_store, "GATEWAY_TOKENS", {"fauxgateway", "othergateway"}),
@@ -175,6 +140,18 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                     key=_payment_payee_key(source), value=digest(self._HMAC_SECRET, PAYMENT_PAYEE_DOMAIN, "fikcjusz"),
                 ))
             self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
+
+    async def test_no_bank_data_only_counts_valid_dates(self):
+        source = self.source()
+        self.bank("invalid-date", "alice", amount="1.00", booking_date="2026-02-30")
+        preview = await self.detail(source)
+        self.assertEqual(preview["candidates"], [])
+        self.assertIs(preview["no_bank_data"], True)
+
+        self.bank("covered-date", "alice", amount="1.00", booking_date=None, value_date="2026-04-15")
+        preview = await self.detail(source)
+        self.assertEqual(preview["candidates"], [])
+        self.assertIs(preview["no_bank_data"], False)
 
     async def test_shared_order_reference_or_invoice_number(self):
         source = self.source(shop_name="Mistberry")
@@ -331,4 +308,39 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.bank("free", "alice", remittance_information=["Fikcjusz Bistro"])
         preview = await self.detail(source)
         self.assertEqual(len(preview["candidates"]), 1)
+        self.assertNotIn("evidence_target", preview)
+
+    async def test_weak_round_up_yields_to_evidence_suggestion(self):
+        source = self.source()
+        self.bank(
+            "weak-ceil", "alice", amount="38", booking_date="2026-04-18", transaction_date=None, value_date=None,
+            remittance_information=["Card purchase Fikcyjny Targ"],
+        )
+        preview = await self.detail(source)
+        self.assertEqual(
+            [(item["match_rule"], item["match_strength"]) for item in preview["candidates"]],
+            [("rounded_up", "weak")],
+        )
+        self.assertNotIn("evidence_target", preview)
+        self.assertIs(preview["no_bank_data"], False)
+
+        target = self.target(
+            "evidence-debit", receipt_date="2026-04-14", total_amount="36.42",
+            tx={"amount": "37.42", "booking_date": "2026-04-15", "transaction_date": "2026-04-15", "value_date": None},
+        )
+        preview = await self.detail(source)
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+        self.assertIs(preview["no_bank_data"], False)
+
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, "weak-ceil"))
+            payload = json.loads(row.payload_json)
+            payload["remittance_information"] = ["Card purchase Fikcjusz Bistro"]
+            row.payload_json = json.dumps(payload)
+        preview = await self.detail(source)
+        self.assertEqual(
+            [(item["match_rule"], item["match_strength"]) for item in preview["candidates"]],
+            [("rounded_up", "medium")],
+        )
         self.assertNotIn("evidence_target", preview)

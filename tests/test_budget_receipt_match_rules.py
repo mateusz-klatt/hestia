@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from datetime import date, timedelta
 from unittest import mock
@@ -747,6 +748,82 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         identified, = self.candidates(invoice)
         self.assertEqual(identified["match_strength"], "id")
 
+    def test_late_gateway_id_peer_blocks_round_up_in_both_confirmation_orders(self):
+        self.use_card_account()
+        for first, day, provider_ref in (
+            ("round-up", "2026-11-21", "P24-SYN-654-321"),
+            ("gateway", "2026-12-18", "P24-SYN-654-322"),
+        ):
+            with self.subTest(first=first):
+                ride = self.add_ride(day=day)
+                reference = f"gateway-debit-{day}"
+                self.add_ride_debit(reference, "13.00", transaction_date=None, booking_date=day,
+                                    remittance_information=[provider_ref])
+                rounded, = self.candidates(ride)
+                round_request = self.confirmation(ride, rounded)
+                peer = self.add_receipt(
+                    total_amount="13", document_kind="invoice", invoice_number=_INVOICE_NUMBER,
+                    receipt_date=_INVOICE_DATE, due_date=_DUE_DATE, gateway="p24",
+                    gateway_ref_hmac=digest(_REFERENCE_KEY, GATEWAY_REF_DOMAIN, provider_ref),
+                )
+                self.assertEqual(self.candidates(ride), [])
+                gateway, = self.candidates(peer)
+                self.assertEqual((gateway["match_strength"], gateway["entry_reference"]),
+                                 ("id", fixtures.reference_digest(reference)))
+                gateway_request = self.confirmation(peer, gateway)
+                if first == "gateway":
+                    self.assertTrue(self.receipts.confirm("owner", gateway_request)["receipt"]["linked"])
+                with self.assertRaises(ReceiptError) as stale:
+                    self.receipts.confirm("owner", round_request)
+                self.assertEqual(stale.exception.code, "budget_receipt_stale_source" if first == "round-up"
+                                 else "budget_receipt_tx_already_linked")
+                if first == "round-up":
+                    self.assertTrue(self.receipts.confirm("owner", gateway_request)["receipt"]["linked"])
+                self.assertEqual(self.candidates(ride), [])
+
+    def test_mapped_exact_peer_allows_round_up_in_both_confirmation_orders(self):
+        self.use_card_account()
+        self.receipts = BudgetReceiptStore(
+            self.sessions, clock=lambda: self.now, cursor_secret=b"synthetic-only",
+            ref_hmac_secret=_REFERENCE_KEY, card_accounts={"1234": [self.accounts["b"]]},
+        )
+        for first, day in (("round-up", "2026-11-21"), ("exact", "2026-12-10")):
+            with self.subTest(first=first):
+                ride = self.add_ride(day=day)
+                peer = self.add_receipt(total_amount="13", receipt_date=day, card_last4="1234")
+                self.add_ride_debit(f"ride-{day}", "13.00", transaction_date=day, booking_date=day,
+                                    remittance_information=[_SHOP])
+                self.add_ride_debit(f"peer-{day}", "13.00", transaction_date=day, booking_date=day, account="b",
+                                    remittance_information=[_SHOP])
+
+                rounded, = self.candidates(ride)
+                self.assertEqual((rounded["match_rule"], rounded["account_id"]), ("rounded_up", self.accounts["a"]))
+                exact, = self.candidates(peer)
+                self.assertNotIn("match_rule", exact)
+                self.assertEqual(exact["account_id"], self.accounts["b"])
+                requests = {"round-up": self.confirmation(ride, rounded), "exact": self.confirmation(peer, exact)}
+                second = "exact" if first == "round-up" else "round-up"
+                for rule in (first, second):
+                    saved = self.receipts.confirm("owner", requests[rule])["receipt"]
+                    self.assertEqual(saved["linked_account_id"], self.accounts["a" if rule == "round-up" else "b"])
+
+    def test_gateway_fee_adjusted_peer_blocks_round_up(self):
+        self.use_card_account()
+        provider_ref = "P24-SYN-654-321"
+        ride = self.add_ride()
+        peer = self.add_receipt(
+            total_amount="13.25", fee_amount="0.25", gateway="p24",
+            gateway_ref_hmac=digest(_REFERENCE_KEY, GATEWAY_REF_DOMAIN, provider_ref),
+        )
+        self.add_ride_debit("gateway-debit", "13.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE,
+                            remittance_information=[provider_ref])
+        self.assertEqual(self.candidates(ride), [])
+        gateway, = self.candidates(peer)
+        self.assertEqual((gateway["match_strength"], gateway["amount"]), ("id", "13"))
+        self.change_transaction("a", "gateway-debit", remittance_information=[_RIDE_TEXT])
+        rounded, = self.candidates(ride)
+        self.assertEqual(rounded["match_rule"], "rounded_up")
+
     def test_exact_debit_in_the_round_up_window_suppresses_the_ceil(self):
         self.use_card_account()
         booked = self.add_ride()
@@ -764,31 +841,22 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
     def test_imported_detail_lookups_stay_indexed_as_the_ledger_grows(self):
         self.use_card_account()
         identifier = self.add_ride()
+        outside_ledger = self.add_ride(total="52.50", day="2018-12-01")
         self.add_ride_debit("ride-ceil", "13.00", transaction_date=_RIDE_DATE, booking_date="2026-11-20")
-        small = self.detail_transaction_plans(identifier)
-        self.assert_expression_ranges(small[2])
-        # A few dozen rows is still small, and large enough that statistics do not
-        # prefer a scan over the expression indexes.
-        self.insert_far_ledger(80)
-        small_plain = self.detail_transaction_plans(identifier)
-        self.assert_expression_ranges(small_plain[2])
-        with self.engine.begin() as connection:
-            connection.exec_driver_sql("ANALYZE")
-        small_stats = self.detail_transaction_plans(identifier)
-        self.assert_expression_ranges(small_stats[2])
-        self.drop_planner_stats()
-        self.insert_far_ledger(8000, start=80)
-        large = self.detail_transaction_plans(identifier)
-        self.assert_expression_ranges(large[2])
-        with self.engine.begin() as connection:
-            connection.exec_driver_sql("ANALYZE")
-        large_stats = self.detail_transaction_plans(identifier)
-        self.assert_expression_ranges(large_stats[2])
-        for measured in (small, small_plain, small_stats, large, large_stats):
-            self.assertEqual(measured[0], small[0])
-            self.assertEqual(measured[1], 0)
-        self.assertLessEqual(small[0], 8)
-        self.assertGreaterEqual(small[0], 2)
+        baseline = self.detail_transaction_plans(identifier, outside_ledger)
+        self.assertGreaterEqual(baseline, 2)
+        self.assertLessEqual(baseline, 8)
+        # Statistics can prefer a scan on a nearly empty table.
+        start = 0
+        for far_rows in (80, 8000):
+            self.insert_far_ledger(far_rows - start, start=start)
+            for analyze in (False, True):
+                with self.subTest(far_rows=far_rows, analyze=analyze):
+                    self.assertEqual(
+                        self.detail_transaction_plans(identifier, outside_ledger, analyze=analyze), baseline,
+                    )
+            self.drop_planner_stats()
+            start = far_rows
 
     def drop_planner_stats(self):
         with self.engine.begin() as connection:
@@ -798,14 +866,21 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
             for name in names:
                 connection.exec_driver_sql(f"DELETE FROM {name}")
 
-    def assert_expression_ranges(self, plans):
-        for plan in plans:
-            self.assertNotIn("SCAN budget_transactions", plan)
-            self.assertIn("SEARCH", plan)
-            self.assertRegex(
-                plan,
-                r"USING INDEX ix_budget_transactions_(transaction_date|booking_date|value_date) \([^)]*<expr>",
-            )
+    def assert_expression_ranges(self, statement, plan):
+        expected = re.findall(
+            r"json_extract\(budget_transactions\.payload_json, "
+            r"'\$\.(transaction_date|booking_date|value_date)'\) END\) BETWEEN",
+            statement,
+        )
+        searches = re.findall(
+            r"SEARCH budget_transactions USING (?:COVERING )?INDEX "
+            r"ix_budget_transactions_(transaction_date|booking_date|value_date)"
+            r" \(account_id=\? AND <expr>>\? AND <expr><\?\)",
+            plan,
+        )
+        self.assertTrue(expected, statement)
+        self.assertNotIn("SCAN budget_transactions", plan)
+        self.assertCountEqual(searches, expected, plan)
 
     def insert_far_ledger(self, count, *, start=0):
         fixture = json.dumps(payload(
@@ -824,7 +899,13 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
                 (start + 1, start + count, self.accounts["a"], fixture),
             )
 
-    def detail_transaction_plans(self, identifier):
+    def detail_transaction_plans(self, identifier, outside_ledger, *, analyze=False):
+        # SQLite retains loaded planner statistics in the connection after the
+        # corresponding on-disk rows have been deleted.
+        self.engine.dispose()
+        if analyze:
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql("ANALYZE")
         statements = []
         metadata_reads = []
 
@@ -840,15 +921,19 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         event.listen(self.engine, "before_cursor_execute", record)
         try:
             candidate, = self.candidates(identifier)
+            missing = self.receipts.detail("owner", outside_ledger)
         finally:
             event.remove(self.engine, "before_cursor_execute", record)
         self.assertEqual(candidate["match_rule"], "rounded_up")
-        plans = []
+        self.assertEqual(missing["candidates"], [])
+        self.assertTrue(missing["no_bank_data"])
+        self.assertEqual(metadata_reads, [])
+        self.assertEqual(sum(statement.startswith("SELECT EXISTS") for statement, _ in statements), 2)
         with self.engine.connect() as connection:
             for statement, parameters in statements:
                 rows = connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters or ()).all()
-                plans.append("\n".join(row[3] for row in rows))
-        return len(statements) + len(metadata_reads), len(metadata_reads), plans
+                self.assert_expression_ranges(statement, "\n".join(row[3] for row in rows))
+        return len(statements)
 
 
 class ReceiptMatchContractTests(unittest.IsolatedAsyncioTestCase):

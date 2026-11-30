@@ -18,7 +18,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, union
+from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, union, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -185,14 +185,16 @@ def _indexed_date_exists(session, account_ids, start, end):
     """True when any indexed date for these accounts falls inside the inclusive range."""
     table = Transaction.__table__
     ids = list(account_ids)
-    arms = [
-        select(table.c.account_id).where(
+    arms = []
+    for key in _BANK_DATE_FIELDS:
+        day = _indexed_payload_date(key)
+        arms.append(select(literal(1)).where(
             table.c.account_id.in_(ids),
-            _indexed_payload_date(key).between(start, end),
-        )
-        for key in _BANK_DATE_FIELDS
-    ]
-    return session.scalars(union(*arms).limit(1)).first() is not None
+            day.between(start, end),
+            # The modifier forces SQLite to normalize impossible calendar dates.
+            func.date(day, "+0 days") == day,
+        ))
+    return session.scalar(select(union_all(*arms).exists()))
 
 
 def _with_transaction_metadata(query, owner):
@@ -1544,12 +1546,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
             tx_key, item, payload = weak_candidate
             if not self._sole_debit_for_another_receipt(session, owner, row, total, tx_key, payload, include_receipt_id):
                 ranked.append(item)
+        if exact_in_round_up_window:
+            # Exact precedence covers the whole round-up window, including a booking at d+3.
+            nearby_exact_count = max(1, nearby_exact_count)
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
         ranked.sort(key=lambda item: item[:7])
+        if parsed is None and not ranked:
+            # An exact peer lookup has no parsed receipt and cannot fall back to a round-up.
+            return []
         # Ambiguous exact debits still take priority even when no suggestion is shown.
-        # Exact precedence covers the whole round-up window, including a booking at d+3.
-        if (not ranked and self._extended_matching and nearby_exact_count == 0
-                and not exact_in_round_up_window):
+        if not ranked and self._extended_matching and nearby_exact_count == 0:
             return rounded_up_candidates(self, session, owner, row, total, scope_accounts)
         return [item[-1] for item in ranked[:MAX_CANDIDATES]]
 
@@ -1566,15 +1572,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
         return account
 
     def _verify_link(self, session, owner, cleaned, link, receipt_id, *, row=None, issued_as_id=False, rule=None):
-        if rule == "rounded_up":
-            # The debit is already on a card account. A missing method is unknown;
-            # an explicit non-card method is not a card round-up.
-            if cleaned["payment_method"] not in (None, "card", "unknown"):
-                raise ReceiptError()
-            if cleaned["payment_method"] is None:
-                cleaned["payment_method"] = "unknown"
-        elif cleaned["payment_method"] not in PAYMENT_METHODS:
-            raise ReceiptError()
         self._owned_account(session, owner, link["account_id"])
         transaction = session.get(Transaction, (link["account_id"], link["entry_reference"]))
         if transaction is None:
@@ -1747,6 +1744,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
             shop_name=normalize_shop_name(cleaned["raw_shop_name"]), raw_nip=cleaned["raw_nip"],
         )
         resolved = {**link, "entry_reference": reference}
+        if rule == "rounded_up":
+            # A card account permits a missing method, which is saved as unknown.
+            if cleaned["payment_method"] not in (None, "card", "unknown"):
+                raise ReceiptError()
+            if cleaned["payment_method"] is None:
+                cleaned["payment_method"] = "unknown"
+        elif cleaned["payment_method"] not in PAYMENT_METHODS:
+            raise ReceiptError()
         verified = self._verify_link(
             session, owner, cleaned, resolved, row.id, row=row, issued_as_id=issued_as_id, rule=rule,
         )
