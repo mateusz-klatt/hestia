@@ -141,7 +141,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
 # 0.73.0: bounded owner-private preview for explicit bulk receipt matching and corrected device-token docs.
 # 0.74.0: owner-scoped receipt device evidence suggestions and attachment.
-CONTRACT_VERSION = "0.74.0"
+# 0.76.0: receipt transaction picker date ordering, signed day deltas and optional linked rows.
+CONTRACT_VERSION = "0.76.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"

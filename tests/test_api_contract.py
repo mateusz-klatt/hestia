@@ -55,11 +55,35 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_73_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_74_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
+        self.assertEqual(document["info"]["version"], "0.76.0")
+        picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
+        for field in ("sort", "include_linked"):
+            self.assertNotIn(field, picker_request["required"])
+            self.assertIn("0.76.0", picker_request["properties"].pop(field)["description"])
+        picker_item = schemas["BudgetReceiptTransactionSearchItem"]
+        for field in ("date_delta_days", "linked_to"):
+            self.assertNotIn(field, picker_item["required"])
+            self.assertIn("0.76.0", picker_item["properties"].pop(field)["description"])
+        for schema in ("BudgetReceiptTransactionEvidenceAction", "BudgetReceiptTransactionReceiptLink",
+                       "BudgetReceiptTransactionReservation"):
+            schemas.pop(schema)
+        browser_picker = paths["/api/budget/receipts/transaction-search"]["post"]
+        browser_picker["description"] = browser_picker["description"].partition("Before 0.76.0")[0] + (
+            "Results sort by absolute amount difference, then by distance from the receipt date "
+            "(most recent first without a receipt date). Confirm with link.transaction_id to link a result."
+        )
+        device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
+        device_picker["description"] = device_picker["description"].partition(" From 0.76.0")[0]
+        document["info"]["version"] = "0.74.0"
+        canonical_0_74 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_74).hexdigest(),
+                         "a29e0de0b106bfdcbb84292330ac7091cdf877d66852185c4571626cf8e38ab6")
+
         schemas["AuthFeatures"]["properties"].pop("receipt_device_evidence")
         feature_header, = paths["/api/auth/features"]["get"]["parameters"]
         feature_header["description"] = feature_header["description"].removesuffix(
