@@ -50,6 +50,7 @@ const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0
 const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" } as const;
 const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
+const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -221,8 +222,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
       for (const fallback of [
-        ...(version === RECEIPT_FX_CONTRACT_HEADERS
+        ...(version === RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS
           ? [
+            RECEIPT_FX_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_MATCH_RULE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
@@ -423,7 +425,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Reads one owned receipt, its line items, and needs_review link candidates when available. */
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
-      undefined, RECEIPT_FX_CONTRACT_HEADERS),
+      undefined, RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS),
   /** Previews owner-private, conflict-free matches without changing any receipts. */
   receiptsBulkPreview: () =>
     post<ReceiptBulkPreviewResult>("receipts/bulk-preview", {}, RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS, false),
@@ -453,12 +455,12 @@ export function createBudgetApi(expectedActor: string | null = null) {
     if (body.link !== null && "transaction_id" in body.link) {
       return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS, true);
     }
-    const result = await post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_FX_CONTRACT_HEADERS, true);
     // Unsupported contract versions are rejected before the server processes the write.
-    if (!result.ok && result.status === 400 && result.error === "budget_receipt_contract_version_invalid") {
-      return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_CONTRACT_HEADERS, true);
+    for (const version of [RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS, RECEIPT_FX_CONTRACT_HEADERS]) {
+      const result = await post<ReceiptConfirmResult>("receipts/confirm", body, version, true);
+      if (result.ok || result.status !== 400 || result.error !== "budget_receipt_contract_version_invalid") return result;
     }
-    return result;
+    return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_CONTRACT_HEADERS, true);
   },
   /** Deletes an owned receipt with expected_version CAS (and optional group dissolution CAS). */
   deleteReceipt: (body: ReceiptDeleteRequest) =>

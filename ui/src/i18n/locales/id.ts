@@ -528,6 +528,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateDays": "selisih {days} h",
   "budget.receipts.candidateMerchantMatch": "Pedagang cocok",
   "budget.receipts.roundingNote": "pembulatan {amount}",
+  "budget.receipts.similarAmountNote": "Jumlah serupa ({amount})",
   "budget.receipts.cashNoLinkNote": "Pembayaran tunai dan campuran tidak dapat tetap tertaut ke entri bank.",
   "budget.receipts.addSummaryLine": "Tambah baris ringkasan",
   "budget.receipts.addLine": "Tambah baris",

@@ -526,6 +526,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateDays": "{days} d verschil",
   "budget.receipts.candidateMerchantMatch": "Verkoper komt overeen",
   "budget.receipts.roundingNote": "afronding {amount}",
+  "budget.receipts.similarAmountNote": "Vergelijkbaar bedrag ({amount})",
   "budget.receipts.cashNoLinkNote": "Contante en gemengde betalingen kunnen niet gekoppeld blijven aan een bankboeking.",
   "budget.receipts.addSummaryLine": "Totaalregel toevoegen",
   "budget.receipts.addLine": "Regel toevoegen",

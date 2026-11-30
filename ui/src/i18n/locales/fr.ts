@@ -526,6 +526,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateDays": "écart {days} j",
   "budget.receipts.candidateMerchantMatch": "Commerçant concordant",
   "budget.receipts.roundingNote": "arrondi {amount}",
+  "budget.receipts.similarAmountNote": "Montant similaire ({amount})",
   "budget.receipts.cashNoLinkNote": "Les paiements en espèces ou mixtes ne peuvent pas rester liés à une opération bancaire.",
   "budget.receipts.addSummaryLine": "Ajouter une ligne récapitulative",
   "budget.receipts.addLine": "Ajouter une ligne",

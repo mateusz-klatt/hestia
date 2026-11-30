@@ -6393,6 +6393,11 @@ export interface components {
             account_id: string;
             /** Amount */
             amount: string;
+            /**
+             * Amount Delta
+             * @description Signed bank debit amount minus receipt total in PLN for similar-amount candidates, from 0.75.0.
+             */
+            amount_delta?: string | null;
             /** Booking Date */
             booking_date: string | null;
             /** Candidate Token */
@@ -6412,9 +6417,9 @@ export interface components {
             fx?: components["schemas"]["BudgetReceiptFx"] | null;
             /**
              * Match Rule
-             * @description Card round-up candidate, from 0.68.0.
+             * @description Card round-up from 0.68.0 or weak similar-amount candidate from 0.75.0.
              */
-            match_rule?: "rounded_up" | null;
+            match_rule?: ("rounded_up" | "similar_amount") | null;
             /**
              * Match Strength
              * @enum {string}

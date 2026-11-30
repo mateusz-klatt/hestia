@@ -13,6 +13,7 @@ from .receipt_parser import chain_for, fold_text, merchant_score_groups, normali
 from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
 
 MIN_DOCUMENT_ID_LENGTH = 6
+_REMITTANCE_SECTION = re.compile(r"(?<=\s)[-–—](?=\s)|[;|]")
 
 
 def invoice_number_pattern(invoice_number):
@@ -84,7 +85,7 @@ def debit_in_round_up_window(payload, target):
     return booking_day is not None and 0 <= (date.fromisoformat(booking_day) - target).days <= 3
 
 
-def _peer_date_clause(payload, accepted):
+def _peer_date_clause(payload):
     """Receipts that can claim this debit as a round-up, an exact match, or an invoice ID.
 
     The reverse booking window [B−3, B] sits inside the purchase exact window of ±4.
@@ -92,11 +93,8 @@ def _peer_date_clause(payload, accepted):
     """
     from .receipt_store import _shift_clamped
 
-    days = [accepted]
-    for key in ("transaction_date", "booking_date", "value_date"):
-        bound = _bound_date(payload.get(key))
-        if bound is not None:
-            days.append(date.fromisoformat(bound))
+    days = [date.fromisoformat(bound) for key in ("transaction_date", "booking_date", "value_date")
+            if (bound := _bound_date(payload.get(key))) is not None]
     earliest, latest = min(days), max(days)
     purchase_start = _shift_clamped(earliest, -4).isoformat()
     purchase_end = _shift_clamped(latest, 4).isoformat()
@@ -111,10 +109,9 @@ def _peer_date_clause(payload, accepted):
     )
 
 
-def _exact_peer_claims(store, session, owner, peer, transaction, match, total):
+def _exact_peer_claims(store, session, owner, peer, transaction, payload, amount, total):
     from .receipt_store import _date_distance, _exact_claimable, _receipt_bank_distance
 
-    payload, amount, *_ = match
     distance = _receipt_bank_distance(payload, peer)
     if distance is None and _date_distance(
         payload, peer.receipt_date, document_kind=peer.document_kind, due_date=peer.due_date, invoice_id=True,
@@ -137,12 +134,24 @@ def _exact_peer_claims(store, session, owner, peer, transaction, match, total):
     ) is not None
 
 
-def _uses_card(store, row, transaction, account_kind, lines):
-    from .gmail_card_match import _payment_matches
+def round_up_card_debit(transaction, account_kind, lines, *, last4=None, mapped_accounts=None):
+    from .gmail_card_match import _payment_matches, has_non_card_payment_phrase
 
+    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
+        return False
+    if has_non_card_payment_phrase(lines):
+        return False
+    # A current-account card debit may put the purchase label after the merchant.
+    # Keep the full lines as well so card suffixes can still be checked.
+    sections = [section for line in lines for section in _REMITTANCE_SECTION.split(line)[1:]]
+    return _payment_matches(SimpleNamespace(card_last4=last4), transaction, account_kind,
+                            [*lines, *sections], mapped_accounts)
+
+
+def _uses_card(store, row, transaction, account_kind, lines):
     last4 = getattr(row, "card_last4", None)
-    return _payment_matches(SimpleNamespace(card_last4=last4), transaction, account_kind, lines,
-                            store._card_accounts.get(last4))
+    return round_up_card_debit(transaction, account_kind, lines, last4=last4,
+                               mapped_accounts=store._card_accounts.get(last4))
 
 
 def _rounded_up_match(store, row, total, target, transaction, account_kind):
@@ -157,20 +166,17 @@ def _rounded_up_match(store, row, total, target, transaction, account_kind):
         return None
     day, distance = accepted
     lines = payload.get("remittance_information", [])
-    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
-        return None
     if not _uses_card(store, row, transaction, account_kind, lines):
         return None
     return payload, amount, delta, day, distance, financial_fingerprint(payload)
 
 
-def _other_receipt_matches(store, session, owner, row, transaction, account_kind, match):
+def _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount):
     from .receipt_store import _fee_adjusted_total, _receipt_grouped
 
-    payload, amount, _delta, day, *_ = match
     peers = select(Receipt).where(
         Receipt.owner == owner, Receipt.currency == row.currency,
-        _peer_date_clause(payload, date.fromisoformat(day)),
+        _peer_date_clause(payload),
         Receipt.receipt_kind == "purchase",
         or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
         Receipt.evidence_for_receipt_id.is_(None), Receipt.linked_account_id.is_(None),
@@ -190,7 +196,7 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
         except AnalyticsError:
             continue
         if not held_by_row and amount in (peer_total, fee_adjusted) and _exact_peer_claims(
-            store, session, owner, peer, transaction, match, peer_total,
+            store, session, owner, peer, transaction, payload, amount, peer_total,
         ):
             return True
         rounds = False
@@ -236,9 +242,9 @@ def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
 
     transaction, account_kind, match, row_id, metadata = sole
     account_id, reference = transaction.account_id, transaction.entry_reference
-    if _other_receipt_matches(store, session, owner, row, transaction, account_kind, match):
-        return []
     payload, amount, delta, _day, distance, fingerprint = match
+    if _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount):
+        return []
     creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
     try:
         merchant_hit = _distinctive_merchant_hit(row, payload, creditor, debtor)

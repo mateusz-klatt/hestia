@@ -55,7 +55,7 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_74_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_75_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
@@ -79,6 +79,20 @@ class OpenApiArtifactTests(unittest.TestCase):
         )
         device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
         device_picker["description"] = device_picker["description"].partition(" From 0.76.0")[0]
+        document["info"]["version"] = "0.75.0"
+        canonical_0_75 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_75).hexdigest(),
+                         "993938bf0567abd33f93108277739b420a75f0cb04c704b89af4ed16d96d41d8")
+
+        candidate_properties = schemas["BudgetReceiptCandidate"]["properties"]
+        amount_delta = candidate_properties.pop("amount_delta")
+        self.assertNotIn("default", amount_delta)
+        self.assertIn("0.75.0", amount_delta["description"])
+        match_rule = candidate_properties["match_rule"]
+        self.assertIn("0.75.0", match_rule["description"])
+        self.assertEqual(match_rule["anyOf"][0].pop("enum"), ["rounded_up", "similar_amount"])
+        match_rule["anyOf"][0]["const"] = "rounded_up"
+        match_rule["description"] = "Card round-up candidate, from 0.68.0."
         document["info"]["version"] = "0.74.0"
         canonical_0_74 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_74).hexdigest(),
