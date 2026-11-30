@@ -524,15 +524,17 @@ def fold_text(text):
     return unicodedata.normalize("NFC", text).casefold()
 
 
+def counterparty_name(payload, metadata):
+    field = "creditor_name" if payload.get("credit_debit_indicator") == "DBIT" else "debtor_name"
+    return metadata.get(field) or ""
+
+
 def match_texts(payload, metadata=None, *, account_secret=None, account_key_id=None, account_evidence=None, owner=None):
     """Fold text once and key only the direction's IBAN-like account identifications."""
     if account_secret is not None and owner is None:
         raise AnalyticsError()
     metadata = {} if metadata is None else metadata
-    if payload.get("credit_debit_indicator") == "DBIT":
-        counterparty = metadata.get("creditor_name") or ""
-    else:
-        counterparty = metadata.get("debtor_name") or ""
+    counterparty = counterparty_name(payload, metadata)
     if account_evidence is None and account_secret is not None:
         account_evidence = counterparty_account_evidence(payload, metadata, account_secret, owner=owner)
     if account_secret is not None and account_key_id is None:
