@@ -59,7 +59,23 @@ class OpenApiArtifactTests(unittest.TestCase):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.68.0")
+        self.assertEqual(document["info"]["version"], "0.69.0")
+        # Unwind the evidence attachment surface to the previous contract.
+        attach = document["paths"].pop("/api/budget/receipts/attach-evidence")["post"]
+        self.assertEqual(attach["x-required-permission"], "legacy_receipts")
+        header, = attach["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        detail = schemas["BudgetReceiptDetailResult"]
+        self.assertNotIn("evidence_target", detail["required"])
+        self.assertNotIn("default", detail["properties"].pop("evidence_target"))
+        schemas.pop("BudgetReceiptAttachEvidenceRequest")
+        schemas.pop("BudgetReceiptEvidenceTarget")
+        document["info"]["version"] = "0.68.0"
+        canonical_0_68 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_68).hexdigest(),
+                         "2dca3ab95a3049a4c0fc69d5dd02d4ec8e6653441c2e3e77ebf19f4a4066f778")
+
         # 0.68.0 additive receipt match rules.
         schemas["BudgetReceiptDetail"]["properties"].pop("rounding_delta")
         receipt_candidate = schemas["BudgetReceiptCandidate"]["properties"]
@@ -1067,7 +1083,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetReceiptLineInput", "BudgetReceiptLinkRequest", "BudgetReceiptListRequest",
         "BudgetReceiptSearchRequest", "BudgetReceiptDeleteRequest",
         "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",
-        "BudgetReceiptGroupCandidatesRequest", "BudgetReceiptGroupMemberInput",
+        "BudgetReceiptGroupCandidatesRequest", "BudgetReceiptGroupMemberInput", "BudgetReceiptAttachEvidenceRequest",
         "BudgetReceiptGroupLinkRequest", "BudgetReceiptGroupUnlinkRequest",
         "BudgetReceiptDeviceBrowserRequest", "BudgetReceiptDeviceRedeemRequest",
         "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
