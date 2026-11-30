@@ -119,6 +119,10 @@ serve(sys.argv[1])
                             self.assertTrue(has_provider_invoice_number(parsed))
                             self.assertFalse(has_provider_invoice_number(parsed.replace(expected.invoice_number,
                                                                                         "unexpected-format")))
+                    with self.assertRaises(worker.WorkerRejected) as rejection:
+                        client.parse("html", b"\xff")
+                    self.assertEqual(rejection.exception.subcode, "encoding")
+                    self.assertEqual(client._exchange(b"H\xff", deadline=time.monotonic() + 1), b"-")
                     writer = _pdf_writer(_pdf_text(
                         b"Orange", b"Numer dokumentu: FV/2026/042", b"Kwota: 12,19 EUR", b"Termin platnosci: 05.02.2026",
                     ), flate=True)
@@ -132,10 +136,9 @@ serve(sys.argv[1])
                                              "Termin platnosci: 05.02.2026")
                     # Extraction only: this generic layout is not the real Orange template.
                     self.assertIsNone(extract_invoice(parsed))
-                    with self.assertRaises(worker.WorkerRejected):
+                    with self.assertRaises(worker.WorkerRejected) as rejection:
                         client.parse("pdf", b"%PDF-synthetic")
-                    with self.assertRaises(worker.WorkerRejected):
-                        client.parse("html", b"\xff")
+                    self.assertEqual(rejection.exception.subcode, "invalid_pdf")
                 finally:
                     sidecar.terminate()
 
@@ -143,7 +146,7 @@ class TestGmailWorker(unittest.TestCase):
     def test_pdf_page_limit_and_empty_text(self):
         pages = [None] * worker.MAX_PDF_PAGES
         self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(*pages))), b"+")
-        self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(*pages, None))), b"-")
+        self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(*pages, None))), b"-pages")
         pdf = _write_pdf(_pdf_writer(_pdf_text(b"First page"), None, _pdf_text(b"Last page")))
         self.assertEqual(worker._render(b"P" + pdf), b"+First page\nLast page")
 
@@ -152,7 +155,7 @@ class TestGmailWorker(unittest.TestCase):
             ("AES-256", "", "synthetic owner", b"+Synthetic invoice"),
             ("AES-256", "", None, b"+Synthetic invoice"),
             ("AES-128", "", None, b"+Synthetic invoice"),
-            ("AES-256", "synthetic user", "synthetic owner", b"-"),
+            ("AES-256", "synthetic user", "synthetic owner", b"-encrypted"),
         ):
             with self.subTest(algorithm=algorithm, empty_user=not user_password, explicit_owner=owner_password is not None):
                 writer = _pdf_writer(_pdf_text(b"Synthetic invoice"), flate=True)
@@ -171,7 +174,7 @@ class TestGmailWorker(unittest.TestCase):
             writer.encrypt(user_password="synthetic user", owner_password="", algorithm="AES-256")
         pdf = _write_pdf(writer)
         self.assertEqual(pypdf.PdfReader(BytesIO(pdf), strict=True).decrypt(b""), PasswordType.OWNER_PASSWORD)
-        self.assertEqual(worker._render(b"P" + pdf), b"-")
+        self.assertEqual(worker._render(b"P" + pdf), b"-encrypted")
 
     def test_pdf_allows_nonzero_xref_subsection_in_strict_mode(self):
         pdf = _without_free_xref_entry(_write_pdf(_pdf_writer(_pdf_text(b"Synthetic invoice"))))
@@ -209,19 +212,19 @@ class TestGmailWorker(unittest.TestCase):
             lambda: logging.getLogger("pypdf.filters").warning(allowed_message),
         ):
             with patch.object(pypdf.PdfReader, "read", side_effect=log), self.assertNoLogs("pypdf", level="WARNING"):
-                self.assertEqual(worker._render(b"P" + pdf), b"-")
+                self.assertEqual(worker._render(b"P" + pdf), b"-invalid_pdf")
 
     def test_pdf_rejects_raw_and_decompressed_stream_overflow(self):
         oversized = b" " * (worker.MAX_PDF_STREAM_BYTES + 1)
-        for flate in (False, True):
+        for flate, expected in ((False, b"-pdf_limit"), (True, b"-stream_size")):
             with self.subTest(flate=flate):
                 pdf = _write_pdf(_pdf_writer(oversized, flate=flate))
                 self.assertLess(len(pdf), worker.MAX_PDF_BYTES)
-                self.assertEqual(worker._render(b"P" + pdf), b"-")
+                self.assertEqual(worker._render(b"P" + pdf), expected)
 
         writer = _pdf_writer(oversized, flate=True)
         del writer.pages[0]["/Resources"]
-        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
+        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-stream_size")
 
     def test_pdf_supports_bounded_ascii85_streams(self):
         writer = _pdf_writer(a85encode(_pdf_text(b"Synthetic text"), adobe=True, wrapcol=17))
@@ -232,7 +235,7 @@ class TestGmailWorker(unittest.TestCase):
         writer.pages[0]["/Contents"][NameObject("/Filter")] = NameObject("/ASCII85Decode")
         pdf = _write_pdf(writer)
         self.assertLess(len(pdf), worker.MAX_PDF_STREAM_BYTES)
-        self.assertEqual(worker._render(b"P" + pdf), b"-")
+        self.assertEqual(worker._render(b"P" + pdf), b"-stream_size")
 
     def test_pdf_rejects_aggregate_decompressed_overflow(self):
         stream = b" " * worker.MAX_PDF_STREAM_BYTES
@@ -242,7 +245,7 @@ class TestGmailWorker(unittest.TestCase):
             with self.subTest(flate=flate):
                 writer = _pdf_writer(stream, stream, flate=True)
                 _add_pdf_page(writer, b"q Q", flate=flate)
-                self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
+                self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-stream_size")
 
     def test_pdf_rejects_filter_output_above_stream_limit(self):
         writer = _pdf_writer(b"\x00" * worker.MAX_PDF_STREAM_BYTES)
@@ -251,7 +254,7 @@ class TestGmailWorker(unittest.TestCase):
         contents[NameObject("/Filter")] = NameObject("/CCITTFaxDecode")
         pdf = _write_pdf(writer)
         self.assertLess(len(pdf), worker.MAX_PDF_BYTES)
-        self.assertEqual(worker._render(b"P" + pdf), b"-")
+        self.assertEqual(worker._render(b"P" + pdf), b"-stream_size")
 
     def test_pdf_applies_stream_budget_to_cross_reference_streams(self):
         original = _write_pdf(_pdf_writer(None))
@@ -260,7 +263,7 @@ class TestGmailWorker(unittest.TestCase):
         pdf = _write_pdf(incremental)
         self.assertEqual(worker._render(b"P" + pdf), b"+")
         with patch.object(worker, "MAX_PDF_DECOMPRESSED_BYTES", 1):
-            self.assertEqual(worker._render(b"P" + pdf), b"-")
+            self.assertEqual(worker._render(b"P" + pdf), b"-stream_size")
 
     def test_pdf_bounds_flate_trailing_whitespace(self):
         writer = _pdf_writer(_pdf_text(b"Synthetic invoice"), flate=True)
@@ -271,20 +274,20 @@ class TestGmailWorker(unittest.TestCase):
             (b"\n", b"+Synthetic invoice"),
             (b"\r\n", b"+Synthetic invoice"),
             (max_padding, b"+Synthetic invoice"),
-            (max_padding + b" ", b"-"),
-            (b"\r\ntrailing bytes\n", b"-"),
-            (b"\v", b"-"),
+            (max_padding + b" ", b"-invalid_pdf"),
+            (b"\r\ntrailing bytes\n", b"-invalid_pdf"),
+            (b"\v", b"-invalid_pdf"),
         ):
             with self.subTest(trailing=trailing):
                 contents._data = encoded + trailing
                 self.assertEqual(worker._render(b"P" + _write_pdf(writer)), expected)
         contents._data = encoded[:-1]
-        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
+        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-invalid_pdf")
 
     def test_pdf_rejects_external_streams(self):
         writer = _pdf_writer(_pdf_text(b"External invoice"))
         writer.pages[0]["/Contents"][NameObject("/F")] = TextStringObject("https://example.test/content")
-        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
+        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-unsupported")
 
     def test_pdf_rejects_nested_page_tree_and_content(self):
         writer = _pdf_writer(_pdf_text(b"Visible invoice"))
@@ -301,24 +304,36 @@ class TestGmailWorker(unittest.TestCase):
             node = parent_ref
         pages[NameObject("/Kids")] = ArrayObject([node])
         node.get_object()[NameObject("/Parent")] = pages.indirect_reference
-        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
+        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-pdf_limit")
 
         brackets = worker.MAX_PDF_RECURSION + 1
         nested = b"BT /F1 12 Tf " + b"[" * brackets + b"(Hidden)" + b"]" * brackets + b" TJ ET"
-        self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(nested))), b"-")
+        self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(nested))), b"-invalid_pdf")
 
     def test_pdf_rejects_malformed_input_and_text_overflow(self):
         truncated = _write_pdf(_pdf_writer(_pdf_text(b"Synthetic invoice"))).removesuffix(b"%%EOF\n")
         for data in (b"%PDF-1.7\n", b"%PDF-1.7\n%%EOF", b"%PDF-synthetic", truncated):
             with self.subTest(data=data):
-                self.assertEqual(worker._render(b"P" + data), b"-")
+                self.assertEqual(worker._render(b"P" + data), b"-invalid_pdf")
         writer = _pdf_writer(None)
         writer.pages[0][NameObject("/Contents")] = NumberObject(1)
-        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
-        for lines in ((b"a" * (worker.MAX_TEXT_BYTES + 1),), (b"line",) * (worker.MAX_TEXT_LINES + 1)):
+        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-invalid_pdf")
+        for lines, expected in (
+            ((b"a" * (worker.MAX_TEXT_BYTES + 1),), b"-text_size"),
+            ((b"line",) * (worker.MAX_TEXT_LINES + 1), b"-text_lines"),
+        ):
             with self.subTest(line_count=len(lines)):
                 pdf = _write_pdf(_pdf_writer(_pdf_text(*lines)))
-                self.assertEqual(worker._render(b"P" + pdf), b"-")
+                self.assertEqual(worker._render(b"P" + pdf), expected)
+
+    def test_pdf_resource_error_subcodes_exclude_exception_details(self):
+        pdf = _write_pdf(_pdf_writer(None))
+        for error, expected in (
+            (RecursionError("synthetic private detail"), b"-pdf_recursion"),
+            (MemoryError("synthetic private detail"), b"-memory"),
+        ):
+            with self.subTest(error=type(error)), patch.object(pypdf.PdfReader, "read", side_effect=error):
+                self.assertEqual(worker._render(b"P" + pdf), expected)
 
     def test_pdf_does_not_resolve_actions(self):
         writer = _pdf_writer(_pdf_text(b"Visible invoice"))
@@ -344,7 +359,7 @@ class TestGmailWorker(unittest.TestCase):
         resources[NameObject("/XObject")] = xobjects
         form[NameObject("/Resources")] = resources
         with self.assertNoLogs("pypdf", level="WARNING"):
-            self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-")
+            self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-invalid_pdf")
 
     def test_timed_out_client_disconnect_kills_real_parser_child(self):
         runnable = """
@@ -375,8 +390,9 @@ worker.serve(sys.argv[1])
                         time.sleep(0.01)
                     self.assertTrue(client.ready())
                     with patch.object(worker, "PARSE_TIMEOUT_SECONDS", 1.0):
-                        with self.assertRaises(worker.WorkerUnavailable):
+                        with self.assertRaises(worker.WorkerUnavailable) as unavailable:
                             client.parse("text", b"synthetic slow fixture")
+                        self.assertEqual(unavailable.exception.subcode, "timeout")
                         self.assertTrue(client.ready())
                     child = int(marker.read_text())
                     with self.assertRaises(ProcessLookupError):
@@ -400,24 +416,76 @@ worker.serve(sys.argv[1])
         self.assertEqual(worker._validate_output(worker._render(b"T" + plain.encode())), "ż\na B\nEND")
 
     def test_request_and_response_bounds(self):
-        for kind, body in ((b"X", b"a"), (b"T", None), (b"H", b""), (b"P", b"not PDF"),
-                           (b"P", b" \n%PDF-1.7"), (b"P", b"\xef\xbb\xbf%PDF-1.7"),
-                           (b"H", b"a" * (worker.MAX_HTML_BYTES + 1)),
-                           (b"P", b"%PDF-" + b"x" * worker.MAX_PDF_BYTES)):
-            with self.subTest(kind=kind), self.assertRaises(worker.WorkerRejected):
-                worker._validate_request(kind, body)
-        for result in (b"???", b"+\xff", b"+\0", b"+" + b"X" * (worker.MAX_TEXT_BYTES + 1),
+        for kind, body, subcode in (
+            (b"X", b"a", "unsupported"), (b"T", None, "payload_type"), (b"H", b"", "empty"),
+            (b"P", b"not PDF", "mime"), (b"P", b" \n%PDF-1.7", "mime"),
+            (b"P", b"\xef\xbb\xbf%PDF-1.7", "mime"),
+            (b"H", b"a" * (worker.MAX_HTML_BYTES + 1), "size"),
+            (b"P", b"%PDF-" + b"x" * worker.MAX_PDF_BYTES, "size"),
+        ):
+            with self.subTest(kind=kind, subcode=subcode):
+                with self.assertRaises(worker.WorkerRejected) as rejection:
+                    worker._validate_request(kind, body)
+                self.assertEqual(rejection.exception.subcode, subcode)
+        for result in (b"???", b"-synthetic detail", b"+\xff", b"+\0", b"+" + b"X" * (worker.MAX_TEXT_BYTES + 1),
                        b"+" + b"\n" * worker.MAX_TEXT_LINES):
-            with self.subTest(result=result[:10]), self.assertRaises(worker.WorkerUnavailable):
-                worker._validate_output(result)
-        for value in ("x" * (worker.MAX_TEXT_BYTES + 1), "é" * (worker.MAX_TEXT_BYTES // 2 + 1),
-                      "x\n" * (worker.MAX_TEXT_LINES + 1), "x" + "\u0301" * 9):
+            with self.subTest(result=result[:10]):
+                with self.assertRaises(worker.WorkerUnavailable) as unavailable:
+                    worker._validate_output(result)
+                self.assertEqual(unavailable.exception.subcode, "protocol")
+        for value, expected in (
+            ("x" * (worker.MAX_TEXT_BYTES + 1), b"-text_size"),
+            ("é" * (worker.MAX_TEXT_BYTES // 2 + 1), b"-text_size"),
+            ("x\n" * (worker.MAX_TEXT_LINES + 1), b"-text_lines"),
+            ("x" + "\u0301" * 9, b"-combining_marks"),
+        ):
             with self.subTest(value=value[:10]):
-                self.assertEqual(worker._render(b"T" + value.encode()), b"-")
+                self.assertEqual(worker._render(b"T" + value.encode()), expected)
+        self.assertEqual(worker._render(b"H\xff"), b"-encoding")
         with self.assertRaises(worker.WorkerRejected):
             worker.ReceiptParserWorker().parse("unknown", b"invalid")
-        with self.assertRaises(worker.PDFUnsupported):
+        with self.assertRaises(worker.PDFUnsupported) as unsupported:
             worker._validate_output(b"!")
+        self.assertEqual(unsupported.exception.subcode, "unsupported")
+
+    def test_worker_exception_subcodes_accept_only_fixed_values(self):
+        for error_type, default in ((worker.WorkerRejected, "parser_rejected"),
+                                    (worker.WorkerUnavailable, "transport"),
+                                    (worker.PDFUnsupported, "unsupported")):
+            for value in ("synthetic private detail", ["mime"]):
+                with self.subTest(error=error_type, value=value):
+                    error = error_type("unchanged", subcode=value)
+                    self.assertEqual(str(error), "unchanged")
+                    self.assertEqual(error.subcode, default)
+
+    def test_client_legacy_fallback_preserves_deadline_and_rejection(self):
+        client = worker.ReceiptParserWorker()
+        with patch.object(client, "_exchange", side_effect=(b"-", b"+fixture")) as exchange:
+            self.assertEqual(client.parse("text", b"fixture"), "fixture")
+        self.assertEqual([call.args for call in exchange.call_args_list], [(b"tfixture",), (b"Tfixture",)])
+        self.assertEqual(exchange.call_args_list[0].kwargs, exchange.call_args_list[1].kwargs)
+
+        with patch.object(client, "_exchange", return_value=b"-") as exchange:
+            with self.assertRaises(worker.WorkerRejected) as rejection:
+                client.parse("text", b"fixture")
+        self.assertEqual(rejection.exception.subcode, "parser_rejected")
+        self.assertEqual(exchange.call_count, 2)
+
+        with patch.object(client, "_exchange", return_value=b"-encoding") as exchange:
+            with self.assertRaises(worker.WorkerRejected) as rejection:
+                client.parse("text", b"\xff")
+        self.assertEqual(rejection.exception.subcode, "encoding")
+        exchange.assert_called_once()
+
+    def test_transport_subcodes(self):
+        client = worker.ReceiptParserWorker()
+        for error, expected in ((TimeoutError, "timeout"), (worker.WorkerRejected, "protocol"),
+                                (ConnectionRefusedError, "connection")):
+            with self.subTest(error=error), patch.object(worker.socket, "socket"), \
+                 patch.object(worker, "_read_frame", side_effect=error):
+                with self.assertRaises(worker.WorkerUnavailable) as unavailable:
+                    client.parse("text", b"fixture")
+                self.assertEqual(unavailable.exception.subcode, expected)
 
     def test_framing_and_deadline(self):
         with self.assertRaises(TimeoutError):
@@ -426,14 +494,17 @@ worker.serve(sys.argv[1])
         deadline = time.monotonic() + 1
         with reader, writer:
             writer.sendall((0).to_bytes(4, "big"))
-            with self.assertRaises(worker.WorkerRejected):
+            with self.assertRaises(worker.WorkerRejected) as rejection:
                 worker._read_frame(reader, 9, deadline)
+            self.assertEqual(rejection.exception.subcode, "empty")
             writer.sendall((10).to_bytes(4, "big"))
-            with self.assertRaises(worker.WorkerRejected):
+            with self.assertRaises(worker.WorkerRejected) as rejection:
                 worker._read_frame(reader, 9, deadline)
+            self.assertEqual(rejection.exception.subcode, "size")
             writer.close()
-            with self.assertRaises(worker.WorkerUnavailable):
+            with self.assertRaises(worker.WorkerUnavailable) as unavailable:
                 worker._read_frame(reader, 9, deadline)
+            self.assertEqual(unavailable.exception.subcode, "worker_eof")
         with patch.object(worker.ReceiptParserWorker, "_exchange", return_value=b"-"):
             self.assertFalse(worker.ReceiptParserWorker().ready())
 
@@ -504,6 +575,16 @@ worker.serve(sys.argv[1])
             worker._parser_child(listener, client, reader, writer, request, deadline)
         set_limit.assert_called_once_with(worker.resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
         send.assert_called_once_with(writer, b"+Synthetic invoice", deadline)
+
+    def test_diagnostic_pdf_child_preserves_legacy_reply_and_sandbox(self):
+        deadline = time.monotonic() + 1
+        for kind, expected in ((b"P", b"-"), (b"p", b"-invalid_pdf")):
+            with self.subTest(kind=kind):
+                listener, client, reader, writer = (MagicMock() for _ in range(4))
+                with patch.object(worker.resource, "setrlimit") as set_limit, patch.object(worker, "_send_frame") as send:
+                    worker._parser_child(listener, client, reader, writer, kind + b"%PDF-synthetic", deadline)
+                set_limit.assert_called_once_with(worker.resource.RLIMIT_AS, (192 * 1024 * 1024,) * 2)
+                send.assert_called_once_with(writer, expected, deadline)
 
     def test_supervisor_survives_a_rejected_client(self):
         listener, first, second = MagicMock(), MagicMock(), MagicMock()

@@ -8,7 +8,7 @@ from itertools import chain, islice
 from .gmail_document import ImportedDocument, extract_document
 from .gmail_invoice import _FORWARDED_INVOICE_NUMBERS, extract_invoice
 from .gmail_payment import _CURRENCY, _body_marker, _subject_rejected, confirms_order_cancellation, purchase_payment_scope
-from .gmail_trust import classify_sender, mime_parts
+from .gmail_trust import classify_sender
 from .gmail_worker import WorkerRejected
 from .receipt_parser import fold_text
 
@@ -72,11 +72,12 @@ def _extract_purchase(text, *, pdf=False, merchant=""):
                             invoice.issue_date, invoice.due_date, "invoice", False, None)
 
 
-def discover_document(processor, message, pending, *, inline_outer=None, attachments_only=False,
+def discover_document(processor, message, pending, *, attachment_envelopes=(), attachments_only=False,
                       review_merchant=None):
     """Extract a purchase for manual review or for corroboration against a unique bank match."""
     from .gmail_message import (
-        _PartOversized, _document_parts, _document_payload, _is_pdf_part, _parse_failed, _worker_reason,
+        _PartOversized, _document_parts, _document_payload, _has_tnef_attachment, _parse_failed, _pdf_parts,
+        _worker_failure,
     )
 
     subjects = message.get_all("Subject", ())
@@ -86,11 +87,10 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
            for subject in subjects):
         return replace(pending, outcome="skipped_non_receipt")
     parts = ((kind, part, message) for kind, part in _document_parts(message))
-    if inline_outer is not None:
-        parts = chain(parts, (("pdf", part, inline_outer) for part in mime_parts(inline_outer) if _is_pdf_part(part)))
+    parts = chain(parts, (("pdf", part, outer) for outer in attachment_envelopes for part in _pdf_parts(outer)))
     parts = list(islice(parts, _MAX_PARTS + 1))
     if len(parts) > _MAX_PARTS:
-        return None
+        return None if review_merchant is None else _parse_failed(pending, "other", "part_limit")
     # Check the decoded PDFs before sending any part of an untrusted discovery hit to the worker.
     pdf_payloads = {part: part.get_payload(decode=True) or b"" for kind, part, _ in parts if kind == "pdf"}
     if attachments_only and not pdf_payloads:
@@ -98,30 +98,38 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
     oversized_envelopes = {envelope for kind, part, envelope in parts
                            if kind == "pdf" and len(pdf_payloads[part]) > _MAX_DISCOVERY_PDF_BYTES}
     settings = processor.settings
-    for envelope in oversized_envelopes:
-        if review_merchant is None and (attachments_only or pending.review_only or classify_sender(
-            envelope.raw_items(), settings.sender_allowlist, settings.spouse_forward_senders,
-            getattr(settings, "owner_mailbox", None),
-            document_senders=getattr(settings, "document_senders", ()),
-            require_authentication=processor.require_auth,
-        ) != "direct_allowlist"):
-            return _parse_failed(pending, "discovery_pdf_too_large")
+    if review_merchant is None or processor.discover_documents:
+        for envelope in oversized_envelopes:
+            if attachments_only or pending.review_only or classify_sender(
+                envelope.raw_items(), settings.sender_allowlist, settings.spouse_forward_senders,
+                getattr(settings, "owner_mailbox", None),
+                document_senders=getattr(settings, "document_senders", ()),
+                require_authentication=processor.require_auth,
+            ) != "direct_allowlist":
+                return _parse_failed(pending, "discovery_pdf_too_large")
     selected = None
     source_kind = "email"
     payment_lines = []
+    body_failure = None
     for kind, part, _ in parts:
         try:
             payload = _document_payload(kind, part, decoded=pdf_payloads.get(part))
             if not payload:
+                if kind == "pdf" and review_merchant is not None:
+                    return _parse_failed(pending, "pdf_no_text")
                 continue
             text = processor.worker.parse(kind, payload)
         except WorkerRejected as error:
-            # A second unreadable document cannot safely corroborate the first.
             if review_merchant is None:
                 return None
             if isinstance(error, _PartOversized):
                 return replace(pending, outcome="skipped_oversized")
-            return _parse_failed(pending, _worker_reason(error))
+            failure = _worker_failure(pending, error)
+            # Every PDF candidate must be readable before importing a manual document.
+            if kind == "pdf":
+                return failure
+            body_failure = failure
+            continue
         if kind == "pdf" and not text.strip():
             return None if review_merchant is None else _parse_failed(pending, "pdf_no_text")
         lines = [line.strip() for line in text.splitlines()]
@@ -143,7 +151,13 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
         if kind == "pdf":
             source_kind = "attachment"
     if selected is None:
-        return None
+        if review_merchant is None:
+            return None
+        if body_failure is not None:
+            return body_failure
+        if _has_tnef_attachment(message, *attachment_envelopes):
+            return _parse_failed(pending, "other", "unsupported_tnef")
+        return _parse_failed(pending, "other", "no_fields" if payment_lines else "no_document")
     last4, payment_method = purchase_payment_scope(payment_lines)
     selected = replace(selected, card_last4=last4, payment_method=payment_method)
     return replace(processor._document_result(message, pending, selected, source_kind), card_required=review_merchant is None)

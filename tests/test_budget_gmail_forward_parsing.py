@@ -98,7 +98,7 @@ class GmailForwardParsingTests(TestCase):
                 self.assertEqual((pending.outcome, pending.parse_failed_reason, pending.trust_path),
                                  ("parse_failed", "worker_rejected", "owner_forward"))
                 self.assertEqual(logs.output, [
-                    "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected",
+                    "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected subcode=parser_rejected",
                 ])
 
     def test_no_invoice_in_original_body_preserves_registered_pdf_failure(self):

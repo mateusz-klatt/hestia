@@ -1,0 +1,17 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: Fwd: Example forward invoice
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test;
+ dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <invoice-base64-text@example.test>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+
+RXhhbXBsZSBjb3ZlciBub3RlLgoKLS0tLS0tLS0tLSBGb3J3YXJkZWQgbWVzc2FnZSAtLS0tLS0t
+LS0KRnJvbTogRml4dHVyZSBTdXBwbGllcyA8YWNjb3VudHNAdmVuZG9yLmV4YW1wbGUudGVzdD4K
+RGF0ZTogRnJpLCAyMCBOb3YgMjAyNiAxNToyNzowMCArMDEwMApTdWJqZWN0OiBFeGFtcGxlIGZv
+cndhcmQgaW52b2ljZQoKSW52b2ljZSBudW1iZXI6IFNZTi1CNjQtMjAyNi0xNwpTZWxsZXI6IEZp
+eHR1cmUgU3VwcGxpZXMKRGF0ZSBvZiBpc3N1ZTogMjAyNi0xMS0yMApEYXRlIGR1ZTogMjAyNi0x
+Mi0wNApUb3RhbCBhbW91bnQ6IDE5LjI3IFBMTgo=

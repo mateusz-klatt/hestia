@@ -574,9 +574,9 @@ class GmailHTTPTests(IsolatedAsyncioTestCase):
             await asyncio.to_thread(gmail_api._Runtime().poll, lambda: True, lambda: _SESSION)
 
         self.assertEqual(sorted(logs.output), [
-            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=charset_error",
-            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported",
-            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported",
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=charset_error subcode=charset_error",
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
         ])
         for entry in logs.output:
             for secret in (*messages, "Sensitive", "billing@merchant.example.test", "sensitive-pdf-detail"):

@@ -389,7 +389,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
             pending = self._process(_metadata(message), _raw(message))
         self.assertEqual((pending.outcome, pending.parse_failed_reason), ("parse_failed", "worker_rejected"))
         self.assertEqual(logs.output, [
-            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected",
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected subcode=parser_rejected",
         ])
 
     def test_payment_sender_does_not_pass_pdfs_to_worker_or_use_invoice_parser(self):
@@ -909,7 +909,12 @@ class GmailMessageProcessorTests(unittest.TestCase):
                     else:
                         pending = self._process(meta, raw_response)
                 self.assertEqual((pending.outcome, pending.parse_failed_reason), ("parse_failed", expected_reason))
-                self.assertEqual(logs.output, [f"WARNING:hestia.budget.gmail_message:gmail parse_failed reason={expected_reason}"])
+                subcode = {"worker_rejected": "parser_rejected", "pdf_unsupported": "unsupported"}.get(
+                    expected_reason, expected_reason)
+                self.assertEqual(pending.parse_failed_subcode, subcode)
+                self.assertEqual(logs.output, [
+                    f"WARNING:hestia.budget.gmail_message:gmail parse_failed reason={expected_reason} subcode={subcode}",
+                ])
                 for forbidden in (MESSAGE_ID, MERCHANT, SPOUSE, "Sensitive", "sensitive", "RE/2026/00042"):
                     self.assertNotIn(forbidden, logs.output[0])
 
@@ -938,7 +943,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
         with self.assertLogs("hestia.budget.gmail_message", level="WARNING") as logs:
             pending = self._process(_metadata(two_failures), _raw(two_failures))
         self.assertEqual((pending.outcome, pending.parse_failed_reason), ("parse_failed", "pdf_unsupported"))
-        self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported"])
+        self.assertEqual(logs.output, [
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
+        ])
 
         # Earlier PDFUnsupported followed by non-invoice HTML stays parse_failed with pdf_unsupported.
         pdf_then_non_invoice = _email(text="Cover note without invoice fields")
@@ -947,7 +954,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
         with self.assertLogs("hestia.budget.gmail_message", level="WARNING") as logs:
             pending = self._process(_metadata(pdf_then_non_invoice), _raw(pdf_then_non_invoice))
         self.assertEqual((pending.outcome, pending.parse_failed_reason), ("parse_failed", "pdf_unsupported"))
-        self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported"])
+        self.assertEqual(logs.output, [
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
+        ])
 
         # A failed forward retains the same PDF diagnostic as a direct invoice.
         inner = _email(MERCHANT)
@@ -959,10 +968,12 @@ class GmailMessageProcessorTests(unittest.TestCase):
             pending = self._process(_metadata(outer), _raw(outer))
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.parse_failed_reason),
                          ("parse_failed", True, "pdf_unsupported"))
-        self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported"])
+        self.assertEqual(logs.output, [
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
+        ])
 
-    def test_octet_stream_pdf_detection_requires_pdf_extension_and_header(self):
-        for filename in ("invoice.pdf", "Faktura.PDF", "bill.Pdf"):
+    def test_octet_stream_pdf_detection_uses_magic_independent_of_filename(self):
+        for filename in ("invoice.pdf", "Faktura.PDF", "bill.Pdf", "invoice.bin", None):
             with self.subTest(filename=filename):
                 message = _email()
                 message.set_content(b"%PDF-1.4 fixture", maintype="application", subtype="octet-stream",
@@ -978,7 +989,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 with self.assertLogs("hestia.budget.gmail_message", level="WARNING") as logs:
                     failed = self._process(_metadata(message), _raw(message))
                 self.assertEqual((failed.outcome, failed.parse_failed_reason), ("parse_failed", "pdf_unsupported"))
-                self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported"])
+                self.assertEqual(logs.output, [
+                    "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
+                ])
                 self.worker.parse.reset_mock()
 
         # Multipart message with a non-invoice cover body also imports the octet-stream PDF attachment.
@@ -1001,18 +1014,11 @@ class GmailMessageProcessorTests(unittest.TestCase):
         self.worker.parse.assert_called_once_with("pdf", b"%PDF-1.4 fixture")
         self.worker.parse.reset_mock()
 
-        # Missing filename, wrong extension, or missing %PDF- header must NOT be sent as PDF.
-        for kwargs, body in (
-            ({}, b"%PDF-1.4 fixture"),
-            ({"filename": "invoice.bin"}, b"%PDF-1.4 fixture"),
-            ({"filename": "invoice.pdf"}, b"Not a PDF payload"),
-        ):
-            with self.subTest(kwargs=kwargs, body=body):
-                message = _email()
-                message.set_content(body, maintype="application", subtype="octet-stream", **kwargs)
-                pending = self._process(_metadata(message), _raw(message))
-                self.assertEqual(pending.outcome, "skipped_non_receipt")
-                self.worker.parse.assert_not_called()
+        message = _email()
+        message.set_content(b"Not a PDF payload", maintype="application", subtype="octet-stream", filename="invoice.pdf")
+        pending = self._process(_metadata(message), _raw(message))
+        self.assertEqual(pending.outcome, "skipped_non_receipt")
+        self.worker.parse.assert_not_called()
 
         oversized = _email()
         oversized.set_content(b"%PDF-" + b"x" * 16, maintype="application", subtype="octet-stream",
@@ -1028,7 +1034,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
         with self.assertLogs("hestia.budget.gmail_message", level="WARNING") as logs:
             pending = self._process(_metadata(), _raw(_email()))
         self.assertEqual((pending.outcome, pending.parse_failed_reason), ("parse_failed", "other"))
-        self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=other"])
+        self.assertEqual(logs.output, [
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=other subcode=unknown_reason",
+        ])
         self.assertNotIn(secret, logs.output[0])
 
     def test_respect_settlement_pdf_is_itemized_directly_without_email_summary(self):

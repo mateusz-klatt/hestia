@@ -43,6 +43,14 @@ _MAX_REQUEST_BYTES = 11 * 1024 * 1024 // 2
 _MAX_RESPONSE_BYTES = 64 * 1024
 _KINDS = {"html": b"H", "text": b"T", "pdf": b"P"}
 _LIMITS = {b"H": MAX_HTML_BYTES, b"T": MAX_HTML_BYTES, b"P": MAX_PDF_BYTES}
+_DIAGNOSTIC_KINDS = frozenset(kind.lower() for kind in _LIMITS)
+_REJECTION_SUBCODES = frozenset({
+    "parser_rejected", "unsupported", "payload_type", "empty", "size", "mime", "encoding",
+    "pages", "encrypted", "invalid_pdf", "stream_size", "pdf_limit", "pdf_recursion", "memory",
+    "text_size", "text_lines", "combining_marks",
+})
+_REJECTION_RESPONSES = {b"-" + subcode.encode("ascii"): subcode for subcode in _REJECTION_SUBCODES}
+_TRANSPORT_SUBCODES = frozenset({"transport", "timeout", "protocol", "connection", "worker_eof"})
 _HIDDEN = frozenset({"head", "script", "style", "noscript", "template", "iframe", "object", "svg"})
 _BLOCKS = frozenset({"div", "p", "table", "tr", "td", "th", "li", "ul", "ol", "article", "section",
                      "hr", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd"})
@@ -60,13 +68,25 @@ _PDF_BENIGN_WARNINGS = frozenset({
 class WorkerUnavailable(RuntimeError):
     """Retryable parser transport or deadline failure."""
 
+    def __init__(self, *args, subcode: str = "transport"):
+        super().__init__(*args)
+        self.subcode = subcode if isinstance(subcode, str) and subcode in _TRANSPORT_SUBCODES else "transport"
+
 
 class WorkerRejected(ValueError):
     """Terminal malformed or oversized document."""
 
+    default_subcode = "parser_rejected"
+
+    def __init__(self, *args, subcode: str | None = None):
+        super().__init__(*args)
+        self.subcode = subcode if isinstance(subcode, str) and subcode in _REJECTION_SUBCODES else self.default_subcode
+
 
 class PDFUnsupported(WorkerRejected):
     """The parser reported an unsupported PDF."""
+
+    default_subcode = "unsupported"
 
 
 def _remaining(deadline: float) -> float:
@@ -87,23 +107,31 @@ def _read_exactly(connection: socket.socket, size: int, deadline: float) -> byte
         connection.settimeout(_remaining(deadline))
         chunk = connection.recv(size - len(body))
         if not chunk:
-            raise WorkerUnavailable
+            raise WorkerUnavailable(subcode="worker_eof")
         body.extend(chunk)
     return bytes(body)
 
 
 def _read_frame(connection: socket.socket, limit: int, deadline: float) -> bytes:
     size = int.from_bytes(_read_exactly(connection, 4, deadline), "big")
-    if not 1 <= size <= limit:
-        raise WorkerRejected
+    if not size:
+        raise WorkerRejected(subcode="empty")
+    if size > limit:
+        raise WorkerRejected(subcode="size")
     return _read_exactly(connection, size, deadline)
 
 
 def _validate_request(kind: bytes, payload: bytes) -> None:
-    if kind not in _LIMITS or not isinstance(payload, bytes) or not 0 < len(payload) <= _LIMITS[kind]:
-        raise WorkerRejected
+    if kind not in _LIMITS:
+        raise WorkerRejected(subcode="unsupported")
+    if not isinstance(payload, bytes):
+        raise WorkerRejected(subcode="payload_type")
+    if not payload:
+        raise WorkerRejected(subcode="empty")
+    if len(payload) > _LIMITS[kind]:
+        raise WorkerRejected(subcode="size")
     if kind == b"P" and not payload.startswith(b"%PDF-"):
-        raise WorkerRejected
+        raise WorkerRejected(subcode="mime")
 
 
 def _validate_output(response: bytes) -> str:
@@ -111,16 +139,19 @@ def _validate_output(response: bytes) -> str:
         raise PDFUnsupported
     if response == b"-":
         raise WorkerRejected
+    subcode = _REJECTION_RESPONSES.get(response)
+    if subcode is not None:
+        raise WorkerRejected(subcode=subcode)
     if not response.startswith(b"+") or len(response) > MAX_TEXT_BYTES + 1:
-        raise WorkerUnavailable
+        raise WorkerUnavailable(subcode="protocol")
     try:
         text = response[1:].decode("utf-8")
     except UnicodeDecodeError:
-        raise WorkerUnavailable from None
+        raise WorkerUnavailable(subcode="protocol") from None
     if text.count("\n") >= MAX_TEXT_LINES or any(
         char != "\n" and unicodedata.category(char) in _CONTROL_CATEGORIES for char in text
     ):
-        raise WorkerUnavailable
+        raise WorkerUnavailable(subcode="protocol")
     return text
 
 
@@ -130,8 +161,7 @@ class ReceiptParserWorker:
     def __init__(self, socket_path: str = PARSER_SOCKET):
         self.socket_path = socket_path
 
-    def _exchange(self, request: bytes, *, timeout: float) -> bytes:
-        deadline = time.monotonic() + timeout
+    def _exchange(self, request: bytes, *, deadline: float) -> bytes:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
                 connection.settimeout(_remaining(deadline))
@@ -140,19 +170,28 @@ class ReceiptParserWorker:
                 response = _read_frame(connection, _MAX_RESPONSE_BYTES, deadline)
                 _remaining(deadline)
                 return response
-        except (OSError, WorkerRejected):
-            raise WorkerUnavailable from None
+        except TimeoutError:
+            raise WorkerUnavailable(subcode="timeout") from None
+        except WorkerRejected:
+            raise WorkerUnavailable(subcode="protocol") from None
+        except OSError:
+            raise WorkerUnavailable(subcode="connection") from None
 
     def ready(self) -> bool:
         try:
-            return self._exchange(b"?", timeout=_READY_TIMEOUT_SECONDS) == b"+"
+            return self._exchange(b"?", deadline=time.monotonic() + _READY_TIMEOUT_SECONDS) == b"+"
         except WorkerUnavailable:
             return False
 
     def parse(self, kind: str, payload: bytes) -> str:
         code = _KINDS.get(kind, b"")
         _validate_request(code, payload)
-        return _validate_output(self._exchange(code + payload, timeout=PARSE_TIMEOUT_SECONDS))
+        deadline = time.monotonic() + PARSE_TIMEOUT_SECONDS
+        response = self._exchange(code.lower() + payload, deadline=deadline)
+        if response == b"-":
+            # An older sidecar rejects the lowercase kind before parsing the document.
+            response = self._exchange(code + payload, deadline=deadline)
+        return _validate_output(response)
 
 
 class _InvoiceHTML(HTMLParser):
@@ -195,8 +234,10 @@ class _InvoiceHTML(HTMLParser):
 
 def _bounded_text(raw: str, *, html: bool) -> bytes:
     text = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ").strip()
-    if len(text) > MAX_TEXT_BYTES or text.count("\n") >= MAX_TEXT_LINES:
-        raise WorkerRejected
+    if len(text) > MAX_TEXT_BYTES:
+        raise WorkerRejected(subcode="text_size")
+    if text.count("\n") >= MAX_TEXT_LINES:
+        raise WorkerRejected(subcode="text_lines")
     if html:
         text = _REMOTE.sub("", text)
     visible = []
@@ -206,12 +247,12 @@ def _bounded_text(raw: str, *, html: bool) -> bytes:
             continue
         combining_run = combining_run + 1 if unicodedata.combining(char) else 0
         if combining_run > 8:
-            raise WorkerRejected
+            raise WorkerRejected(subcode="combining_marks")
         visible.append(char)
     normalized = unicodedata.normalize("NFC", "".join(visible))
     result = "\n".join(line.strip() for line in normalized.split("\n")).strip().encode("utf-8")
     if len(result) > MAX_TEXT_BYTES:
-        raise WorkerRejected
+        raise WorkerRejected(subcode="text_size")
     return result
 
 
@@ -220,6 +261,7 @@ def _pdf_text(payload: bytes) -> bytes:
     # cover streams pypdf reads before it exposes any pages (xref and objects).
     from pypdf import PasswordType, PdfReader, apply_configuration, filters
     from pypdf._encryption import AlgV4, AlgV5
+    from pypdf.errors import FileNotDecryptedError, LimitReachedError
     from pypdf.generic import StreamObject
 
     class RejectPDF(BaseException):
@@ -230,7 +272,7 @@ def _pdf_text(payload: bytes) -> bytes:
             # Match pinned pypdf templates without formatting document data.
             if record.levelno == logging.WARNING and (record.name, record.msg) in _PDF_BENIGN_WARNINGS:
                 return
-            raise RejectPDF
+            raise RejectPDF("invalid_pdf")
 
     class EmptyUserPasswordReader(PdfReader):
         def _handle_encryption(self, password):
@@ -254,7 +296,7 @@ def _pdf_text(payload: bytes) -> bytes:
                     values.user_encryption_value,
                 )
             if user_key != encryption._key:
-                raise RejectPDF
+                raise RejectPDF("encrypted")
 
     initialize_stream = StreamObject.initialize_from_dictionary
     decode_stream = filters.decode_stream_data
@@ -269,11 +311,11 @@ def _pdf_text(payload: bytes) -> bytes:
         nonlocal total
         total += len(data)
         if len(data) > MAX_PDF_STREAM_BYTES or total > MAX_PDF_DECOMPRESSED_BYTES:
-            raise RejectPDF
+            raise RejectPDF("stream_size")
 
     def read_stream(data):
         if "/F" in data:
-            raise RejectPDF
+            raise RejectPDF("unsupported")
         if "/Filter" not in data:
             charge_stream(data["__streamdata__"])
         return initialize_stream(data)
@@ -297,9 +339,10 @@ def _pdf_text(payload: bytes) -> bytes:
         result = decoder.decompress(data, limit + 1)
         # Some producers count the EOL before endstream in the stream length.
         padding = decoder.unused_data
-        if (len(result) > limit or not decoder.eof
-                or len(padding) > _MAX_FLATE_PADDING_BYTES or padding.strip(_PDF_WHITESPACE)):
-            raise RejectPDF
+        if len(result) > limit:
+            raise RejectPDF("stream_size")
+        if not decoder.eof or len(padding) > _MAX_FLATE_PADDING_BYTES or padding.strip(_PDF_WHITESPACE):
+            raise RejectPDF("invalid_pdf")
         return result
 
     def bounded_ascii85(data):
@@ -307,7 +350,7 @@ def _pdf_text(payload: bytes) -> bytes:
         digits = data.translate(None, _PDF_WHITESPACE).removeprefix(b"<~").removesuffix(b"~>")
         zero_groups = digits.count(b"z")
         if 4 * zero_groups + 4 * (len(digits) - zero_groups) // 5 > remaining_stream_bytes():
-            raise RejectPDF
+            raise RejectPDF("stream_size")
         return decode_ascii85(data)
 
     logger = logging.getLogger("pypdf")
@@ -340,7 +383,7 @@ def _pdf_text(payload: bytes) -> bytes:
             sys.setrecursionlimit(depth + MAX_PDF_RECURSION)
             reader = EmptyUserPasswordReader(BytesIO(payload), strict=True)
             if len(reader.pages) > MAX_PDF_PAGES:
-                raise RejectPDF
+                raise RejectPDF("pages")
             pages = []
             characters = 0
             for page in reader.pages:
@@ -349,11 +392,21 @@ def _pdf_text(payload: bytes) -> bytes:
                 page_text = page.extract_text().strip()
                 characters += len(page_text)
                 if characters > MAX_TEXT_BYTES:
-                    raise RejectPDF
+                    raise RejectPDF("text_size")
                 if page_text:
                     pages.append(page_text)
-    except (Exception, RejectPDF):
-        raise WorkerRejected from None
+    except RejectPDF as error:
+        raise WorkerRejected(subcode=error.args[0]) from None
+    except FileNotDecryptedError:
+        raise WorkerRejected(subcode="encrypted") from None
+    except LimitReachedError:
+        raise WorkerRejected(subcode="pdf_limit") from None
+    except RecursionError:
+        raise WorkerRejected(subcode="pdf_recursion") from None
+    except MemoryError:
+        raise WorkerRejected(subcode="memory") from None
+    except Exception:
+        raise WorkerRejected(subcode="invalid_pdf") from None
     finally:
         sys.setrecursionlimit(recursion_limit)
         filters.ASCII85Decode.decode = staticmethod(decode_ascii85)
@@ -367,7 +420,7 @@ def _pdf_text(payload: bytes) -> bytes:
 
 def _render(request: bytes) -> bytes:
     """Run only in the sidecar child or the bounded fixture subprocess."""
-    kind, payload = request[:1], request[1:]
+    kind, payload = request[:1].upper(), request[1:]
     try:
         _validate_request(kind, payload)
         if kind == b"P":
@@ -379,8 +432,10 @@ def _render(request: bytes) -> bytes:
             parser.close()
             text = "".join(parser.fragments)
         return b"+" + _bounded_text(text, html=kind == b"H")
-    except (WorkerRejected, UnicodeDecodeError):
-        return b"-"
+    except WorkerRejected as error:
+        return b"-" + error.subcode.encode("ascii")
+    except UnicodeDecodeError:
+        return b"-encoding"
 
 
 def _parser_child(listener: socket.socket, client: socket.socket, parent: socket.socket,
@@ -389,10 +444,16 @@ def _parser_child(listener: socket.socket, client: socket.socket, parent: socket
     client.close()
     parent.close()
     with writer:
-        if request.startswith(b"P"):
+        # Lowercase kinds opt in to reason codes. Legacy clients keep their
+        # original reply format when the parser is deployed ahead of Hestia.
+        kind = request[:1]
+        if kind.upper() == b"P":
             # Leave headroom for the supervisor under the 256 MiB cgroup cap.
             resource.setrlimit(resource.RLIMIT_AS, (_PDF_CHILD_ADDRESS_SPACE,) * 2)
-        _send_frame(writer, _render(request), deadline)
+        response = _render(request)
+        if kind not in _DIAGNOSTIC_KINDS and response.startswith(b"-"):
+            response = b"-"
+        _send_frame(writer, response, deadline)
 
 
 def _kill_and_wait(pid: int) -> None:

@@ -1,0 +1,33 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: Fwd: Example forward invoice
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test;
+ dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <invoice-declared-pdf-without-magic@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="synthetic-invoice-declared-pdf-without-magic-0"
+
+--synthetic-invoice-declared-pdf-without-magic-0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Example cover note.
+
+---------- Forwarded message ---------
+From: Fixture Supplies <accounts@vendor.example.test>
+Date: Fri, 20 Nov 2026 15:27:00 +0100
+Subject: Example forward invoice
+
+The example invoice is attached.
+
+--synthetic-invoice-declared-pdf-without-magic-0
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="synthetic-invoice.pdf"
+MIME-Version: 1.0
+
+U3ludGhldGljIG5vbi1QREYgYnl0ZXM=
+
+--synthetic-invoice-declared-pdf-without-magic-0--
