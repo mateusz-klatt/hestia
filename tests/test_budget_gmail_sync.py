@@ -2014,7 +2014,9 @@ class GmailSyncTests(TestCase):
         self.tick(60)
         with self.assertLogs("hestia.budget.gmail_message", level="WARNING") as logs:
             real_service.sync(OWNER, force_full_resync=True)
-        self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=other"])
+        self.assertEqual(logs.output, [
+            "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=other subcode=unknown_reason",
+        ])
         self.assertNotIn(raw_secret, logs.output[0])
         self.assertEqual(self.store.status(OWNER)["parse_failed_reasons"], {"other": 1})
         with self.sessions() as session:

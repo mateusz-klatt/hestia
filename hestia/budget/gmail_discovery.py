@@ -76,7 +76,7 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
                       review_merchant=None):
     """Extract a purchase for manual review or for corroboration against a unique bank match."""
     from .gmail_message import (
-        _PartOversized, _document_parts, _document_payload, _is_pdf_part, _parse_failed, _worker_reason,
+        _PartOversized, _document_parts, _document_payload, _is_pdf_part, _parse_failed, _worker_failure,
     )
 
     subjects = message.get_all("Subject", ())
@@ -90,7 +90,7 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
         parts = chain(parts, (("pdf", part, inline_outer) for part in mime_parts(inline_outer) if _is_pdf_part(part)))
     parts = list(islice(parts, _MAX_PARTS + 1))
     if len(parts) > _MAX_PARTS:
-        return None
+        return None if review_merchant is None else _parse_failed(pending, "other", "part_limit")
     # Check the decoded PDFs before sending any part of an untrusted discovery hit to the worker.
     pdf_payloads = {part: part.get_payload(decode=True) or b"" for kind, part, _ in parts if kind == "pdf"}
     if attachments_only and not pdf_payloads:
@@ -121,7 +121,7 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
                 return None
             if isinstance(error, _PartOversized):
                 return replace(pending, outcome="skipped_oversized")
-            return _parse_failed(pending, _worker_reason(error))
+            return _worker_failure(pending, error)
         if kind == "pdf" and not text.strip():
             return None if review_merchant is None else _parse_failed(pending, "pdf_no_text")
         lines = [line.strip() for line in text.splitlines()]
@@ -143,7 +143,13 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
         if kind == "pdf":
             source_kind = "attachment"
     if selected is None:
-        return None
+        if review_merchant is None:
+            return None
+        envelopes = (message,) if inline_outer is None else (message, inline_outer)
+        if any(part.get_content_type() in ("application/ms-tnef", "application/vnd.ms-tnef")
+               for envelope in envelopes for part in mime_parts(envelope)):
+            return _parse_failed(pending, "other", "unsupported_tnef")
+        return _parse_failed(pending, "other", "no_fields" if payment_lines else "no_document")
     last4, payment_method = purchase_payment_scope(payment_lines)
     selected = replace(selected, card_last4=last4, payment_method=payment_method)
     return replace(processor._document_result(message, pending, selected, source_kind), card_required=review_merchant is None)

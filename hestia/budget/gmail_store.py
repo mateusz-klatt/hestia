@@ -200,6 +200,7 @@ class PendingMessage:
     diagnostic_reason: str | None = None
     card_required: bool = False
     fx_fields: dict | None = None
+    parse_failed_subcode: str | None = None
 
     @property
     def review_only(self):

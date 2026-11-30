@@ -550,9 +550,9 @@ class GmailPipelineTests(TestCase):
             self.assertEqual(store.status(OWNER)["parse_failed_reasons"],
                              {"charset_error": 1, "worker_rejected": 2})
             self.assertEqual(sorted(logs.output), [
-                "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=charset_error",
-                "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected",
-                "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected",
+                "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=charset_error subcode=charset_error",
+                "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected subcode=invalid_pdf",
+                "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=worker_rejected subcode=invalid_pdf",
             ])
 
     @staticmethod

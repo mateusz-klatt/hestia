@@ -103,8 +103,16 @@ def _worker_reason(error):
     return "worker_rejected"
 
 
-def _parse_failed(pending, reason):
-    return replace(pending, outcome=_PARSE_FAILED, parse_failed_reason=normalize_parse_failed_reason(reason))
+def _parse_failed(pending, reason, subcode=None):
+    reason = normalize_parse_failed_reason(reason)
+    if subcode is None:
+        subcode = {"other": "unknown_reason", "pdf_no_text": "empty", "discovery_pdf_too_large": "size"}.get(reason, reason)
+    return replace(pending, outcome=_PARSE_FAILED, parse_failed_reason=reason, parse_failed_subcode=subcode)
+
+
+def _worker_failure(pending, error):
+    subcode = None if isinstance(error, _Rejected) else error.subcode
+    return _parse_failed(pending, _worker_reason(error), subcode)
 
 
 def _metadata(response, message_id):
@@ -288,17 +296,17 @@ class GmailMessageProcessor:
         document_sender = payment_sender_for(original.raw_items(), getattr(self.settings, "document_senders", ()))
         merchant = (document_sender or sender).merchant if document_sender or sender else domain[:128]
         document = discover_document(self, original, pending, inline_outer=outer, review_merchant=merchant)
-        if document is not None and (document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
-                                     or document.parse_failed_reason == "multiple_documents"):
+        if (document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
+                or document.parse_failed_reason == "multiple_documents"):
             return document
-        failure = document or _parse_failed(pending, "other")
+        failure = document
         if not payment_tried:
             inline_outer = None if _has_rfc822_attachment(outer) else outer
             hint = sender or PaymentSender(domain, merchant)
             payment = self._payment(original, pending, hint, inline_outer=inline_outer)
             if payment.outcome == "imported":
                 return replace(payment, diagnostic_reason=(
-                    failure.parse_failed_reason if document is not None else None
+                    failure.parse_failed_reason if failure.parse_failed_reason != "other" else None
                 ))
             if payment.outcome != pending.outcome:
                 failure = payment
@@ -356,10 +364,11 @@ class GmailMessageProcessor:
                     continue
                 text = self.worker.parse(kind, payload)
             except _PartOversized:
-                pending = replace(pending, outcome="skipped_oversized", parse_failed_reason=None)
+                pending = replace(pending, outcome="skipped_oversized", parse_failed_reason=None,
+                                  parse_failed_subcode=None)
                 continue
             except WorkerRejected as error:
-                pending = _parse_failed(pending, _worker_reason(error))
+                pending = _worker_failure(pending, error)
                 continue
             invoice = extract_invoice(text)
             if invoice is not None and any(
@@ -370,7 +379,8 @@ class GmailMessageProcessor:
                 return replace(pending, outcome="imported", invoice=invoice,
                                rfc_message_id_hmac=_rfc_message_hmac(message, pending, self.settings.hmac_secret),
                                source_kind="attachment" if kind == "pdf" else "email",
-                               fx_fields=receipt_conversion_fields(text) or None, parse_failed_reason=None)
+                               fx_fields=receipt_conversion_fields(text) or None, parse_failed_reason=None,
+                               parse_failed_subcode=None)
         return pending
 
     def _document(self, message, pending, sender, *, inline_outer=None, forwarded=False, manual=False,
@@ -395,7 +405,7 @@ class GmailMessageProcessor:
                 failure = replace(pending, outcome="skipped_oversized", parse_failed_reason=None)
                 continue
             except WorkerRejected as error:
-                failure = _parse_failed(pending, _worker_reason(error))
+                failure = _worker_failure(pending, error)
                 continue
             if not text.strip():
                 failure = _parse_failed(pending, "pdf_no_text")
@@ -483,7 +493,7 @@ class GmailMessageProcessor:
         except _PartOversized:
             return replace(pending, outcome="skipped_oversized"), True, False
         except WorkerRejected as error:
-            return _parse_failed(pending, _worker_reason(error)), True, False
+            return _worker_failure(pending, error), True, False
         if cut_inline:
             if sum(_is_forward_marker(line) for line in text.splitlines()) != 1:
                 return pending, False, False
@@ -753,19 +763,20 @@ class GmailMessageProcessor:
         except _PartOversized:
             return replace(pending, outcome="skipped_oversized")
         except WorkerRejected as error:
-            result = _parse_failed(pending, _worker_reason(error))
+            result = _worker_failure(pending, error)
         except MessageError:
             result = _parse_failed(pending, "mime_error")
         except RecursionError:
             result = _parse_failed(pending, "recursion")
         except UnicodeError:
             result = _parse_failed(pending, "unicode_error")
-        except WorkerUnavailable:
+        except WorkerUnavailable as error:
             worker_ready = self.ready()
             reason = "worker_crash" if worker_ready else "worker_rejected"
             raise MessageParserUnavailable(
-                _parse_failed(pending, reason), worker_ready=worker_ready,
+                _parse_failed(pending, reason, error.subcode), worker_ready=worker_ready,
             ) from None
         if result.outcome == _PARSE_FAILED:
-            log.warning("gmail parse_failed reason=%s", result.parse_failed_reason)
+            log.warning("gmail parse_failed reason=%s subcode=%s",
+                        result.parse_failed_reason, result.parse_failed_subcode)
         return result
