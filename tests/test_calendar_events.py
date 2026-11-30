@@ -3,6 +3,9 @@ from copy import deepcopy
 from unittest.mock import patch
 
 import unittest
+import warnings
+
+from icalendar.error import GloballyUniqueTZIDGuessed
 
 from hestia.calendar_sync.events import (
     EventValidationError, default_instance, fingerprint, from_google_bundle,
@@ -99,6 +102,13 @@ class CalendarEventTests(unittest.TestCase):
         ]))
         _, payload = from_ical(raw)
         self.assertEqual(payload["recurrence"], ["EXDATE:20260412T063000Z", "RDATE:20260406T063000Z"])
+        # A vendor-prefixed TZID with a known IANA suffix resolves as before,
+        # even if a VTIMEZONE later in the resource defines a different offset.
+        vendor_raw = raw.replace("Hestia-Synthetic-Plus0230", "/synthetic-icalperf/Europe/Warsaw")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", GloballyUniqueTZIDGuessed)
+            _, vendor_payload = from_ical(vendor_raw)
+        self.assertEqual(vendor_payload["recurrence"], ["EXDATE:20260412T070000Z", "RDATE:20260406T070000Z"])
 
     def test_exception_explicitly_cleared_text_does_not_inherit_master_after_ical_roundtrip(self):
         source = {**timed(), "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=3"], "exceptions": [

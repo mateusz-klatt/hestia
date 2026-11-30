@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 from xml.sax.saxutils import escape
 
-from icalendar import Calendar, LazyCalendar
+from icalendar import Calendar
 from sqlalchemy import event as sqlalchemy_event
 
 from hestia import db
@@ -207,7 +207,7 @@ class CalendarIncrementalFastPathTests(unittest.TestCase):
             http.dav_acl(token="tok-2"),
         ])
         with self.statements() as statements, \
-             patch.object(LazyCalendar, "from_ical", wraps=LazyCalendar.from_ical) as parse:
+             patch.object(Calendar, "from_ical", wraps=Calendar.from_ical) as parse:
             self.assertEqual(engine.run_once(), {"read": 1, "delivered": 0, "errors": {}})
         self.assertEqual(parse.call_count, 1)
         self.assertEqual(transport.responses, [])

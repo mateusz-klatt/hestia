@@ -16,7 +16,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from icalendar import Calendar, Event, LazyCalendar, Timezone, vRecur
+from icalendar import Calendar, Event, Timezone, vRecur
 
 from .time_zones import canonical_zone
 
@@ -402,12 +402,8 @@ def _ical_content(event: Event, parent: dict | None = None, *, floating_time_zon
 
 
 def _ical_series(data: str | bytes) -> tuple[str, Event, list[Event]]:
-    calendar = LazyCalendar.from_ical(data)
-    # Resolve time zones before event properties, even when VTIMEZONE is listed
-    # last. Materialize all components to retain validation of the whole resource.
-    _ = calendar.subcomponents
     masters, exceptions = [], []
-    for event in calendar.walk("VEVENT"):
+    for event in Calendar.from_ical(data).walk("VEVENT"):
         (exceptions if "RECURRENCE-ID" in event else masters).append(event)
     if len(masters) != 1:
         _fail("A CalDAV resource must contain exactly one series master")
