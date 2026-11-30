@@ -334,6 +334,20 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(preview["candidates"]), 1)
         self.assertNotIn("evidence_target", preview)
 
+    async def test_late_unreferenced_invoice_match_yields_to_evidence_suggestion(self):
+        source = self.source(document_kind="invoice", due_date="2026-04-29", invoice_number="SYN-4821")
+        self.bank("late-unreferenced-invoice", "alice", booking_date="2026-05-03",
+                  transaction_date=None, value_date=None)
+        preview = await self.detail(source)
+        candidate, = preview["candidates"]
+        self.assertEqual((candidate["match_strength"], candidate["date_distance"]), ("none", 18))
+
+        target = self.target("linked-invoice-evidence")
+        preview = await self.detail(source)
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+        self.assertFalse(preview["receipt"]["linked"])
+
     async def test_weak_round_up_yields_to_evidence_suggestion(self):
         source = self.source()
         self.bank(

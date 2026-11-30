@@ -699,6 +699,12 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
                         receipt_date=(bank_day - timedelta(days=distance)).isoformat(),
                         due_date=(bank_day - timedelta(days=14)).isoformat() if document_kind == "invoice" else None,
                     )
+                    if document_kind == "invoice":
+                        # A second invoice-only exact debit keeps both amount-only suggestions hidden.
+                        self.add_ride_debit(
+                            f"other-invoice-exact-{booked}", "13.00", transaction_date=None,
+                            booking_date=(bank_day - timedelta(days=distance)).isoformat(),
+                        )
                     self.assertEqual(self.candidates(exact), [])
                     self.assertEqual(self.candidates(ride), [])
                     detail = self.receipts.detail("owner", exact)["receipt"]

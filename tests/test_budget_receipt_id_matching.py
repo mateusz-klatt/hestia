@@ -1,6 +1,7 @@
 """ID-first receipt<->bank matching, card_last4 filter, HESTIA_BUDGET_CARD_ACCOUNTS, and no_bank_data tests."""
 from __future__ import annotations
 
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -133,6 +134,9 @@ class ReceiptIdMatchingTests(AnalyticsCase):
         shop_name: str = "SKLEP PRZYKŁADOWY",
         payment_method: str | None = "card",
         status: str = "imported",
+        document_kind: str = "payment_confirmation",
+        due_date: str | None = None,
+        invoice_number: str | None = None,
     ) -> None:
         gw_hmac = digest(_REF_SECRET, GATEWAY_REF_DOMAIN, raw_ref) if raw_ref is not None else None
         blik_hmac = digest(_REF_SECRET, GATEWAY_REF_DOMAIN, blik_raw_ref) if blik_raw_ref is not None else None
@@ -148,7 +152,9 @@ class ReceiptIdMatchingTests(AnalyticsCase):
                 payment_method=payment_method,
                 status=status,
                 source_kind="email",
-                document_kind="payment_confirmation",
+                document_kind=document_kind,
+                due_date=due_date,
+                invoice_number=invoice_number,
                 gateway=gateway,
                 gateway_status="paid" if gateway else None,
                 gateway_ref_hmac=gw_hmac,
@@ -715,6 +721,73 @@ class ReceiptIdMatchingTests(AnalyticsCase):
         for account, day in (("a", "2026-11-13"), ("b", "2026-11-17")):
             self.add_transaction(account, f"opaque-{account}", amount="18.75", booking_date=day, value_date=None)
         self.assertEqual(self.receipts.detail("owner", identifier)["candidates"], [])
+
+    def test_unreferenced_invoice_exact_debits_in_due_date_window_are_manual_suggestions(self):
+        issue = date(2026, 10, 1)
+        due = issue + timedelta(days=14)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["a"]).kind = "current"
+            session.get(db.BudgetAccount, self.accounts["b"]).kind = "credit_card"
+        for index, (lag, transaction_type, description) in enumerate((
+            (0, "credit_transfer", "Rozliczenie usług"), (4, "credit_transfer", "Przelew"),
+            (10, "direct_debit", "Polecenie zapłaty"),
+        )):
+            with self.subTest(lag=lag, description=description):
+                identifier = f"10000000-0000-4000-8005-{index:012d}"
+                reference, amount = f"invoice-exact-debit-{index}", f"{160 + index}.82"
+                self._insert_receipt(
+                    receipt_id=identifier, receipt_date=issue.isoformat(), due_date=due.isoformat(),
+                    document_kind="invoice", invoice_number="SYN-4821", total_amount=amount,
+                    shop_name="Fikcyjny Operator", payment_method=None, card_last4="2177",
+                )
+                self.add_transaction(
+                    "a", reference, amount=amount, booking_date=(due + timedelta(days=lag)).isoformat(),
+                    value_date=None, transaction_type=transaction_type, remittance_information=[description],
+                )
+                self.add_transaction(
+                    "foreign", reference, amount=amount, booking_date=due.isoformat(),
+                    value_date=None, remittance_information=[description],
+                )
+                detail = self.receipts.detail("owner", identifier)
+                candidate, = detail["candidates"]
+                self.assertEqual(
+                    (candidate["account_id"], candidate["entry_reference"], candidate["match_strength"],
+                     candidate["date_distance"], candidate["merchant_token_hit"]),
+                    (self.accounts["a"], reference_digest(reference), "none", 14 + lag, False),
+                )
+                self.assertEqual((detail["receipt"]["status"], detail["receipt"]["linked"]), ("imported", False))
+                saved = self.receipts.confirm("owner", {
+                    "receipt_id": identifier, "expected_version": 1, "receipt_kind": "purchase",
+                    "receipt_date": issue.isoformat(), "receipt_time": None, "total_amount": amount,
+                    "currency": "PLN", "payment_method": "unknown",
+                    "link": {key: candidate[key] for key in ("account_id", "entry_reference", "candidate_token")},
+                })
+                self.assertTrue(saved["receipt"]["linked"])
+
+    def test_invoice_weak_exact_suggestions_respect_due_date_and_competing_claims(self):
+        invoice = "10000000-0000-4000-8005-000000000003"
+        peer = "10000000-0000-4000-8005-000000000004"
+        self._insert_receipt(
+            receipt_id=invoice, receipt_date="2026-10-01", due_date="2026-10-15",
+            document_kind="invoice", invoice_number="SYN-4821", total_amount="67.99", payment_method=None,
+        )
+        self.add_transaction("a", "due-debit", amount="67.99", booking_date="2026-10-30", value_date=None)
+        self.assertEqual(self.receipts.detail("owner", invoice)["candidates"], [])
+
+        self.change_transaction("a", "due-debit", booking_date="2026-10-29")
+        candidate, = self.receipts.detail("owner", invoice)["candidates"]
+        self.assertEqual(candidate["entry_reference"], reference_digest("due-debit"))
+        self._insert_receipt(
+            receipt_id=peer, receipt_date="2026-09-30", due_date="2026-10-30",
+            document_kind="invoice", total_amount="67.99", payment_method=None,
+        )
+        self.assertEqual(self.receipts.detail("owner", invoice)["candidates"], [])
+        self.assertEqual(self.receipts.detail("owner", peer)["candidates"], [])
+
+        self.add_transaction("b", "peer-only", amount="67.99", booking_date="2026-10-31", value_date=None)
+        candidate, = self.receipts.detail("owner", invoice)["candidates"]
+        self.assertEqual(candidate["entry_reference"], reference_digest("due-debit"))
+        self.assertEqual(self.receipts.detail("owner", peer)["candidates"], [])
 
     def test_amount_only_suggestion_is_hidden_if_another_receipt_also_has_it_as_sole_debit(self):
         first = "10000000-0000-4000-8002-000000000013"

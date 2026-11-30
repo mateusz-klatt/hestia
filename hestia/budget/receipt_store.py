@@ -60,6 +60,8 @@ MAX_ACTOR_DRAFTS = 3
 OWNER_DRAFT_RESERVE = 5
 MAX_CANDIDATES = 100
 _SUGGESTION_WINDOW_DAYS = 2
+_INVOICE_EARLY_DAYS = 1
+_INVOICE_DUE_GRACE_DAYS = 14
 _BANK_DATE_FIELDS = ("transaction_date", "booking_date", "value_date")
 MAX_GROUP_TX_CANDIDATES = 10
 MAX_GROUP_SPAN_DAYS = 14
@@ -137,8 +139,8 @@ def _shift_clamped(day, days):
 def _match_date_bounds(target, *, document_kind=None, due_date=None, invoice_id=False):
     if document_kind == "invoice":
         due = date.fromisoformat(due_date) if _valid_date(due_date) else target
-        start = _shift_clamped(target, -3 if invoice_id else -1)
-        end = _shift_clamped(due, 120) if invoice_id else _shift_clamped(max(due, target), 14)
+        start = _shift_clamped(target, -3 if invoice_id else -_INVOICE_EARLY_DAYS)
+        end = _shift_clamped(due, 120) if invoice_id else _shift_clamped(max(due, target), _INVOICE_DUE_GRACE_DAYS)
     else:
         start = _shift_clamped(target, -4)
         end = _shift_clamped(target, 4)
@@ -210,6 +212,12 @@ def _date_distance(payload, receipt_date, *, document_kind=None, due_date=None, 
 def _receipt_bank_distance(payload, row):
     return _date_distance(payload, row.receipt_date, document_kind=getattr(row, "document_kind", None),
                           due_date=getattr(row, "due_date", None))
+
+
+def _in_exact_suggestion_window(row, bank_distance):
+    return bank_distance is not None and (
+        bank_distance <= _SUGGESTION_WINDOW_DAYS or getattr(row, "document_kind", None) == "invoice"
+    )
 
 
 def _exact_claimable(payload, row, amount, total, *, id_fee_total=None, invoice_pattern=None, late_id_hit=False):
@@ -1392,10 +1400,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             query = _with_transaction_metadata(query, owner)
         return session.execute(query).all()
 
-    def _nearby_exact_debits(self, session, owner, row, total, debit_key, bank_dates, include_receipt_id):
-        # A peer can be two days from any date on the chosen debit, with another two days to its own debit.
-        days = 2 * _SUGGESTION_WINDOW_DAYS
-        ranges = [(_shift_clamped(day, -days), _shift_clamped(day, days)) for day in bank_dates]
+    def _other_exact_debits(self, session, owner, row, total, debit_key, ranges, include_receipt_id):
         account_ids = _enabled_account_ids(session, owner, require_enabled_connection=False)
         linked_key = (getattr(row, "linked_account_id", None), getattr(row, "linked_entry_ref", None))
         exact_debits = {}
@@ -1427,6 +1432,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
             )
             for day in bank_dates
         ]
+        invoice_start = _shift_clamped(min(bank_dates), -_INVOICE_DUE_GRACE_DAYS).isoformat()
+        invoice_end = _shift_clamped(max(bank_dates), _INVOICE_EARLY_DAYS).isoformat()
+        date_ranges.append(and_(
+            Receipt.document_kind == "invoice", Receipt.receipt_date <= invoice_end,
+            or_(Receipt.receipt_date >= invoice_start, Receipt.due_date >= invoice_start),
+        ))
         peers = session.scalars(select(Receipt).where(
             Receipt.owner == owner, Receipt.id != getattr(row, "id", None), Receipt.currency == row.currency,
             Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
@@ -1435,26 +1446,36 @@ class BudgetReceiptStore(BudgetHTTPStore):
             or_(*date_ranges),
         ))
         account_id, _ = debit_key
-        exact_debits = None
+        purchase_debits = None
         for peer in peers:
             if _positive_money(peer.total_amount) != total:
                 continue
             distance = _receipt_bank_distance(payload, peer)
-            if distance is None or distance > _SUGGESTION_WINDOW_DAYS:
+            if not _in_exact_suggestion_window(peer, distance):
                 continue
             scope, _ = self._scope_accounts(session, owner, peer)
             if account_id not in scope:
                 continue
             # Another debit may be in this receipt's window or account scope only.
-            if exact_debits is None:
-                exact_debits = self._nearby_exact_debits(
-                    session, owner, row, total, debit_key, bank_dates, include_receipt_id,
+            if peer.document_kind == "invoice":
+                bounds = _match_date_bounds(
+                    date.fromisoformat(peer.receipt_date), document_kind="invoice", due_date=peer.due_date,
                 )
+                exact_debits = self._other_exact_debits(session, owner, row, total, debit_key, [bounds], include_receipt_id)
+            else:
+                if purchase_debits is None:
+                    # A peer and its other debit can each be two days apart.
+                    days = 2 * _SUGGESTION_WINDOW_DAYS
+                    ranges = [(_shift_clamped(day, -days), _shift_clamped(day, days)) for day in bank_dates]
+                    purchase_debits = self._other_exact_debits(
+                        session, owner, row, total, debit_key, ranges, include_receipt_id,
+                    )
+                exact_debits = purchase_debits
             for other_key, other_payload in exact_debits.items():
                 if other_key[0] not in scope:
                     continue
                 other_distance = _receipt_bank_distance(other_payload, peer)
-                if other_distance is not None and other_distance <= _SUGGESTION_WINDOW_DAYS:
+                if _in_exact_suggestion_window(peer, other_distance):
                     break
             else:
                 return True
@@ -1540,7 +1561,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             except AnalyticsError:
                 continue
             exact_debit = not cross_currency and direction == "DBIT" and tx_amount == total and tx_key != linked_key
-            if exact_debit and bank_distance is not None and bank_distance <= _SUGGESTION_WINDOW_DAYS:
+            if exact_debit and _in_exact_suggestion_window(row, bank_distance):
                 nearby_exact_count += 1
             if exact_debit and debit_in_round_up_window(payload, target):
                 exact_in_round_up_window = True
@@ -1606,7 +1627,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 transaction.entry_reference, transaction.account_id, candidate,
             )
             if exact_debit and strength == "none" and not (merchant_evidence or gateway_evidence):
-                if distance <= _SUGGESTION_WINDOW_DAYS:
+                if _in_exact_suggestion_window(row, bank_distance):
                     weak_candidate = (tx_key, item, payload)
             else:
                 ranked.append(item)
@@ -2360,15 +2381,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if want_group:
                 result["group_candidates"] = self._group_candidates(session, owner, row)["proposals"]
             # The receipt UI hides the evidence button while any candidate is present.
-            # A sole weak round-up must not cover a qualifying evidence target.
-            weak_round_up = (
-                len(candidates) == 1 and candidates[0].get("match_rule") == "rounded_up"
-                and candidates[0].get("match_strength") == "weak"
-            )
-            if (include_evidence_target and (not candidates or weak_round_up) and self._device_id is None
+            # Weak round-ups and late unreferenced invoice matches yield to qualifying evidence.
+            weak_match = False
+            if len(candidates) == 1:
+                candidate = candidates[0]
+                weak_match = (
+                    (candidate.get("match_rule") == "rounded_up" and candidate["match_strength"] == "weak")
+                    or (row.document_kind == "invoice" and candidate["match_strength"] == "none"
+                        and not candidate["merchant_token_hit"] and candidate["date_distance"] > _SUGGESTION_WINDOW_DAYS)
+                )
+            if (include_evidence_target and (not candidates or weak_match) and self._device_id is None
                     and self._session_actor == owner and "budget.receipts.edit" in self._permissions
                     and (target := self._evidence_target(session, owner, row)) is not None):
-                if weak_round_up:
+                if weak_match:
                     result["candidates"] = []
                 result["evidence_target"] = {
                     "receipt_id": target.id, "version": target.version,
