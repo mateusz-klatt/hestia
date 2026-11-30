@@ -1,4 +1,5 @@
 """Exercise synthetic manual forwards through MIME parsing and the worker client."""
+from copy import deepcopy
 from dataclasses import replace
 from email import policy
 from email.parser import BytesParser
@@ -7,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from hestia.budget.gmail_message import GmailMessageProcessor
+from hestia.budget.gmail_trust import PaymentSender
 from hestia.budget.gmail_worker import ReceiptParserWorker, _render
 from tests.test_budget_gmail_message import GMAIL_HASH, MESSAGE_ID, _metadata, _raw
 from tests.test_budget_gmail_sync import SETTINGS
@@ -18,38 +20,107 @@ _LOG = "hestia.budget.gmail_message"
 
 
 class GmailForwardReproductionTests(TestCase):
-    def process(self, name):
+    def process(self, name, *, transform=None, render=_render, settings=_SETTINGS):
         raw = (_FIXTURES / f"{name}.eml").read_bytes()
         envelope = BytesParser(policy=policy.default).parsebytes(raw)
+        if transform is not None:
+            transform(envelope)
+            raw = envelope.as_bytes()
         run = Mock()
         run.message.side_effect = [_metadata(envelope, size=len(raw)), _raw(raw)]
         worker = ReceiptParserWorker()
-        with patch.object(worker, "_exchange", side_effect=lambda request, **_: _render(request)) as exchange:
-            result = GmailMessageProcessor(_SETTINGS, worker).process(run, MESSAGE_ID, GMAIL_HASH)
-        self.assertEqual((result.trust_path, result.forwarded_manually, result.rfc_message_id_hmac,
-                          result.document_provenance), ("owner_forward", True, None, None))
+        with patch.object(worker, "_exchange", side_effect=lambda request, **_: render(request)) as exchange:
+            processor = GmailMessageProcessor(settings, worker, discover_documents=True)
+            result = processor.process(run, MESSAGE_ID, GMAIL_HASH)
+        self.assertEqual((result.trust_path, result.rfc_message_id_hmac, result.document_provenance,
+                          result.failed_gateway), ("owner_forward", None, None, None))
+        if result.outcome == "imported":
+            self.assertTrue(result.forwarded_manually)
         return result, [entry.args[0] for entry in exchange.call_args_list]
+
+    def assert_pdf_import(self, result, requests):
+        self.assertEqual((result.outcome, result.source_kind), ("imported", "attachment"))
+        self.assertIsNotNone(result.invoice)
+        self.assertEqual((result.invoice.invoice_number, result.invoice.amount, result.invoice.issue_date),
+                         ("SYN-PDF-2026-17", "19.27", "2026-11-20"))
+        pdf_requests = [request for request in requests if request[:1].upper() == b"P"]
+        self.assertEqual(len(pdf_requests), 1)
+        self.assertTrue(pdf_requests[0][1:].startswith(b"%PDF-"))
 
     def test_pdf_attachments_use_the_worker_for_declared_named_inline_and_rfc822_parts(self):
         for name in ("invoice_pdf_attachment", "invoice_octet_pdf_filename", "invoice_pdf_inline",
                      "invoice_rfc822_pdf", "invoice_rfc822_octet_pdf"):
             with self.subTest(fixture=name):
-                result, requests = self.process(name)
-                self.assertEqual((result.outcome, result.source_kind, result.invoice.invoice_number,
-                                  result.invoice.amount, result.invoice.issue_date),
-                                 ("imported", "attachment", "SYN-PDF-2026-17", "19.27", "2026-11-20"))
-                pdf_requests = [request for request in requests if request[:1].upper() == b"P"]
-                self.assertEqual(len(pdf_requests), 1)
-                self.assertTrue(pdf_requests[0][1:].startswith(b"%PDF-"))
+                self.assert_pdf_import(*self.process(name))
 
-    def test_unnamed_octet_stream_pdf_is_ignored_before_the_worker(self):
+    def test_unnamed_octet_stream_pdf_reaches_worker_through_bounded_forward_chain(self):
         for name in ("invoice_octet_pdf_magic", "invoice_rfc822_octet_magic", "invoice_rfc822_nested_octet_magic"):
-            with self.subTest(fixture=name), self.assertLogs(_LOG, "WARNING") as logs:
-                result, requests = self.process(name)
-                self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode,
-                                  result.invoice), ("parse_failed", "other", "no_fields", None))
-                self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode=no_fields"])
-                self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+            with self.subTest(fixture=name):
+                self.assert_pdf_import(*self.process(name))
+
+    def test_nested_rfc822_checks_pdf_attachments_on_the_outer_and_middle_envelopes(self):
+        for layer in ("outer", "middle"):
+            def move_pdf(outer):
+                middle = next(outer.iter_attachments()).get_payload(0)
+                innermost = next(middle.iter_attachments()).get_payload(0)
+                pdf = next(innermost.iter_attachments())
+                innermost.set_payload([innermost.get_body()])
+                target = outer if layer == "outer" else middle
+                target.attach(pdf)
+
+            with self.subTest(layer=layer):
+                self.assert_pdf_import(*self.process("invoice_rfc822_nested_octet_magic", transform=move_pdf))
+
+    def test_rfc822_beyond_depth_limit_does_not_reach_worker(self):
+        def nest_one_more(outer):
+            middle = next(outer.iter_attachments()).get_payload(0)
+            inner = next(middle.iter_attachments()).get_payload(0)
+            original = deepcopy(inner)
+            inner.clear_content()
+            inner.set_content("Example additional forward.")
+            inner.replace_header("From", "Example Relay <relay@relay.example.test>")
+            inner.add_attachment(original, filename="synthetic-deep-original.eml")
+
+        result, requests = self.process("invoice_rfc822_nested_octet_magic", transform=nest_one_more)
+        self.assertEqual((result.outcome, result.parse_failed_subcode, result.invoice),
+                         ("skipped_non_receipt", "nested_depth", None))
+        self.assertEqual(requests, [])
+
+    def test_optional_plaintext_rejection_does_not_hide_pdf_invoice(self):
+        def reject_text(request):
+            return b"-text_lines" if request[:1].upper() == b"T" else _render(request)
+
+        result, requests = self.process("invoice_pdf_attachment", render=reject_text)
+        self.assert_pdf_import(result, requests)
+        self.assertIn(b"T", [request[:1].upper() for request in requests])
+
+    def test_unreadable_second_pdf_does_not_import_only_the_first(self):
+        def add_unreadable(outer):
+            outer.add_attachment(b"Synthetic non-PDF bytes", maintype="application", subtype="pdf",
+                                 filename="synthetic-unreadable.pdf")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            result, requests = self.process("invoice_pdf_attachment", transform=add_unreadable)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode, result.invoice),
+                         ("parse_failed", "worker_rejected", "mime", None))
+        self.assertEqual(sum(request[:1].upper() == b"P" for request in requests), 1)
+
+    def test_pdf_invoice_wins_over_body_payment_from_configured_sender(self):
+        def use_payment_body(outer):
+            plain = BytesParser(policy=policy.default).parsebytes((_FIXTURES / "inline_en.eml").read_bytes())
+            outer.get_body().set_content(plain.get_content())
+
+        for require_auth in (True, False):
+            with self.subTest(require_auth=require_auth):
+                settings = replace(_SETTINGS, require_sender_authentication=require_auth,
+                                   payment_senders=(PaymentSender("@merchant.example.test", "Fixture Supplies"),))
+                payment, _ = self.process("inline_en", settings=settings)
+                self.assertEqual(payment.outcome, "imported")
+                self.assertIsNotNone(payment.payment)
+                self.assertEqual(payment.payment.fields.total_amount, "17.25")
+                result, requests = self.process("invoice_pdf_attachment", transform=use_payment_body, settings=settings)
+                self.assert_pdf_import(result, requests)
+                self.assertIsNone(result.payment)
 
     def test_declared_pdf_without_magic_is_rejected_before_the_socket_exchange(self):
         with self.assertLogs(_LOG, "WARNING") as logs:
@@ -69,6 +140,17 @@ class GmailForwardReproductionTests(TestCase):
                                   result.invoice), ("parse_failed", "other", subcode, None))
                 self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode={subcode}"])
                 self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+
+    def test_tnef_magic_in_octet_stream_reports_unsupported(self):
+        def relabel_attachment(outer):
+            next(outer.iter_attachments()).replace_header("Content-Type", "application/octet-stream")
+
+        with self.assertLogs(_LOG, "WARNING") as logs:
+            result, requests = self.process("invoice_outlook_tnef", transform=relabel_attachment)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode),
+                         ("parse_failed", "other", "unsupported_tnef"))
+        self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode=unsupported_tnef"])
+        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
 
     def test_html_only_quoted_printable_and_base64_bodies_reach_the_worker(self):
         for name, prefix, kinds in (

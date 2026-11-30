@@ -972,8 +972,8 @@ class GmailMessageProcessorTests(unittest.TestCase):
             "WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported subcode=unsupported",
         ])
 
-    def test_octet_stream_pdf_detection_requires_pdf_extension_and_header(self):
-        for filename in ("invoice.pdf", "Faktura.PDF", "bill.Pdf"):
+    def test_octet_stream_pdf_detection_uses_magic_independent_of_filename(self):
+        for filename in ("invoice.pdf", "Faktura.PDF", "bill.Pdf", "invoice.bin", None):
             with self.subTest(filename=filename):
                 message = _email()
                 message.set_content(b"%PDF-1.4 fixture", maintype="application", subtype="octet-stream",
@@ -1014,18 +1014,11 @@ class GmailMessageProcessorTests(unittest.TestCase):
         self.worker.parse.assert_called_once_with("pdf", b"%PDF-1.4 fixture")
         self.worker.parse.reset_mock()
 
-        # Missing filename, wrong extension, or missing %PDF- header must NOT be sent as PDF.
-        for kwargs, body in (
-            ({}, b"%PDF-1.4 fixture"),
-            ({"filename": "invoice.bin"}, b"%PDF-1.4 fixture"),
-            ({"filename": "invoice.pdf"}, b"Not a PDF payload"),
-        ):
-            with self.subTest(kwargs=kwargs, body=body):
-                message = _email()
-                message.set_content(body, maintype="application", subtype="octet-stream", **kwargs)
-                pending = self._process(_metadata(message), _raw(message))
-                self.assertEqual(pending.outcome, "skipped_non_receipt")
-                self.worker.parse.assert_not_called()
+        message = _email()
+        message.set_content(b"Not a PDF payload", maintype="application", subtype="octet-stream", filename="invoice.pdf")
+        pending = self._process(_metadata(message), _raw(message))
+        self.assertEqual(pending.outcome, "skipped_non_receipt")
+        self.worker.parse.assert_not_called()
 
         oversized = _email()
         oversized.set_content(b"%PDF-" + b"x" * 16, maintype="application", subtype="octet-stream",

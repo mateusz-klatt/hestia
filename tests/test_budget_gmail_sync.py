@@ -1581,47 +1581,107 @@ class GmailSyncTests(TestCase):
 
     def test_retry_forward_failure_keeps_receipt_and_concurrent_owner_edit_wins(self):
         self.enable()
-        message_ids = ("failed-forward", "edited-during-parse", "auth-changed", "empty-result")
+        message_ids = ("failed-forward", "edited-during-parse", "auth-changed", "empty-result", "legacy-failure",
+                       "too-deep", "too-large", "no-document", "removed-forward")
         hashes = {key: digest(SETTINGS.hmac_secret, GMAIL_MESSAGE_DOMAIN, key) for key in message_ids}
         pending = PendingMessage("", NOW, "spouse_forward", "imported", forwarded_manually=True,
                                  sender_domain="vendor.example.test")
         self.store.commit(OWNER, 1, {}, [replace(pending, gmail_id_hmac=key) for key in hashes.values()])
         ids = {row.gmail_id_hmac: row.receipt_id for row in self.rows(db.BudgetGmailMessage)}
+        with self.sessions.begin() as session:
+            session.get(db.BudgetGmailMessage, (OWNER, hashes["legacy-failure"])).outcome = "parse_failed"
+
+        rejected = {
+            "failed-forward": {"outcome": "parse_failed", "parse_failed_reason": "pdf_unsupported"},
+            "auth-changed": {"trust_path": "direct_allowlist", "invoice": INVOICE},
+            "empty-result": {},
+            "legacy-failure": {"invoice": INVOICE},
+            "too-deep": {"outcome": "skipped_non_receipt", "parse_failed_subcode": "nested_depth"},
+            "too-large": {"outcome": "skipped_oversized"},
+            "no-document": {"outcome": "skipped_non_receipt"},
+            "removed-forward": {"outcome": "deleted"},
+        }
 
         def process(_run, message_id, msg_hash):
-            result = replace(pending, gmail_id_hmac=msg_hash)
-            if message_id == "failed-forward":
-                return replace(result, outcome="parse_failed", parse_failed_reason="pdf_unsupported")
-            if message_id == "auth-changed":
-                return replace(result, trust_path="direct_allowlist", invoice=INVOICE)
-            if message_id == "empty-result":
-                return result
+            if message_id in rejected:
+                return replace(pending, gmail_id_hmac=msg_hash, **rejected[message_id])
             with self.sessions.begin() as session:
                 edited = session.get(db.BudgetReceipt, ids[msg_hash])
                 edited.raw_shop_name, edited.version = "Owner edit during parse", 2
-            return replace(result, invoice=INVOICE)
+            return replace(pending, gmail_id_hmac=msg_hash, invoice=INVOICE)
 
         self.transport.routes["/messages", None] = response(page(*message_ids))
+        self.tick()
         self.service.schedule(OWNER, retry_parse_failed=True)
-        with mock.patch.object(self.processor, "process", side_effect=process) as processor:
+        with mock.patch.object(self.processor, "process", side_effect=process) as processor, \
+                self.assertLogs("hestia.budget.gmail_store", level="WARNING") as logs:
             result = self.sync(poll=True)
-            self.assertEqual((result["imported_count"], result["skipped_count"]), (0, 3))
-            self.assertEqual(processor.call_count, 4)
-            self.assertEqual(self.store.status(OWNER)["parse_failed_reasons"], {"pdf_unsupported": 1, "other": 1})
-            self.tick()
-            self.service.schedule(OWNER, retry_parse_failed=True)
-            self.assertEqual(self.sync(poll=True)["skipped_count"], 0)
-            self.assertEqual(processor.call_count, 4)
+        self.assertEqual((result["imported_count"], result["skipped_count"]), (1, 7))
+        self.assertEqual([call.args[1] for call in processor.call_args_list], list(message_ids))
+        self.assertEqual([record.getMessage() for record in logs.records], [
+            "gmail parse_failed reason=other subcode=no_fields",
+            "gmail parse_failed reason=other subcode=nested_depth",
+            "gmail parse_failed reason=other subcode=size",
+            "gmail parse_failed reason=other subcode=not_receipt",
+        ])
+        self.assertEqual(self.store.status(OWNER)["parse_failed_reasons"], {"pdf_unsupported": 1, "other": 4})
         receipts = {row.id: row for row in self.rows(db.BudgetReceipt)}
         self.assertEqual(set(receipts), set(ids.values()))
         edited = receipts[ids[hashes["edited-during-parse"]]]
         self.assertEqual((edited.raw_shop_name, edited.total_amount), ("Owner edit during parse", None))
         sources = {row.gmail_id_hmac: row for row in self.rows(db.BudgetGmailMessage)}
-        failed = sources[hashes["failed-forward"]]
-        self.assertEqual((failed.outcome, failed.receipt_id), ("parse_failed", ids[failed.gmail_id_hmac]))
+        failed_ids = ("failed-forward", "empty-result", "too-deep", "too-large", "no-document")
+        for key in failed_ids:
+            failed = sources[hashes[key]]
+            self.assertEqual((failed.outcome, failed.receipt_id), ("parse_failed", ids[failed.gmail_id_hmac]))
         untrusted = sources[hashes["auth-changed"]]
         self.assertEqual((untrusted.outcome, untrusted.trust_path, untrusted.receipt_id),
                          ("skipped_untrusted_sender", "spouse_forward", ids[untrusted.gmail_id_hmac]))
+        self.assertEqual(sources[hashes["removed-forward"]].outcome, "deleted")
+
+        def recovered(_run, _message_id, msg_hash):
+            return replace(pending, gmail_id_hmac=msg_hash, invoice=INVOICE)
+
+        self.tick()
+        self.service.schedule(OWNER, retry_parse_failed=True)
+        with mock.patch.object(self.processor, "process", side_effect=recovered) as processor:
+            result = self.sync(poll=True)
+            self.assertEqual((result["imported_count"], result["skipped_count"]), (len(failed_ids), 0))
+            self.assertEqual([call.args[1] for call in processor.call_args_list], list(failed_ids))
+            self.tick()
+            self.service.schedule(OWNER, retry_parse_failed=True)
+            self.assertEqual(self.sync(poll=True)["imported_count"], 0)
+            self.assertEqual(processor.call_count, len(failed_ids))
+        receipts = {row.id: row for row in self.rows(db.BudgetReceipt)}
+        self.assertEqual(set(receipts), set(ids.values()))
+        for key in (*failed_ids, "legacy-failure"):
+            filled = receipts[ids[hashes[key]]]
+            self.assertEqual((filled.status, filled.version, filled.total_amount), ("needs_review", 2, INVOICE.amount))
+
+    def test_retry_linked_forward_failure_resumes_overlapping_page_without_reprocessing(self):
+        self.enable()
+        message_ids = ("failed-forward", "next-forward")
+        hashes = [digest(SETTINGS.hmac_secret, GMAIL_MESSAGE_DOMAIN, key) for key in message_ids]
+        pending = PendingMessage(hashes[0], NOW, "owner_forward", "imported", forwarded_manually=True)
+        self.store.commit(OWNER, 1, {}, (pending, replace(pending, gmail_id_hmac=hashes[1])))
+        self.transport.routes["/messages", None] = response(page(*message_ids))
+        self.service.schedule(OWNER, retry_parse_failed=True)
+
+        def process(_run, message_id, msg_hash):
+            if message_id == message_ids[0]:
+                return replace(pending, outcome="parse_failed", parse_failed_reason="pdf_unsupported")
+            return replace(pending, gmail_id_hmac=msg_hash, invoice=INVOICE)
+
+        with mock.patch.object(sync_module, "MAX_SYNC_MESSAGES_PER_RUN", 1), \
+                mock.patch.object(self.processor, "process", side_effect=process) as processor:
+            paused = self.sync(poll=True)
+            self.assertEqual((paused["skipped_count"], paused["has_more"]), (1, True))
+            self.tick(SETTINGS.sync_interval_seconds)
+            finished = self.sync(poll=True)
+            self.assertEqual((finished["imported_count"], finished["skipped_count"], finished["has_more"]),
+                             (1, 0, False))
+        self.assertEqual([call.args[1] for call in processor.call_args_list], list(message_ids))
+        self.assertEqual(self.store.status(OWNER)["parse_failed_reasons"], {"pdf_unsupported": 1})
 
     def test_concurrent_retry_parse_failed_during_incremental_404_and_resumed_backfill(self):
         self.enable()

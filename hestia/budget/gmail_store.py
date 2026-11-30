@@ -129,7 +129,7 @@ def _already_processed(source, retry_skipped_before):
 
 def _forward_stub(session, source):
     """Find an untouched placeholder during an explicitly requested retry window."""
-    if (source is None or source.outcome != "imported" or source.receipt_id is None
+    if (source is None or source.outcome not in ("imported", "parse_failed") or source.receipt_id is None
             or source.trust_path not in FORWARD_TRUST_PATHS):
         return None
     meta = session.get(AppMeta, _retry_window_key(source.owner))
@@ -138,6 +138,9 @@ def _forward_stub(session, source):
     marker = json.loads(meta.value)
     cutoff = marker.get("forward_stubs_cutoff")
     if marker["state"] != "running" or cutoff is None or source.internal_date < cutoff:
+        return None
+    # A linked failure committed in this window must not be replayed on an unfinished page.
+    if source.outcome == "parse_failed" and source.created_at >= marker.get("forward_stubs_requested_at", 0):
         return None
     return session.scalar(select(BudgetReceipt).where(
         BudgetReceipt.id == source.receipt_id, BudgetReceipt.owner == source.owner,
@@ -437,6 +440,7 @@ class GmailStore(BudgetStore):
         marker = json.loads(meta.value) if meta is not None else {}
         if reprocess_forward_stubs:
             marker["forward_stubs_cutoff"] = min(cutoff, marker.get("forward_stubs_cutoff", cutoff))
+            marker.setdefault("forward_stubs_requested_at", now)
         cutoff = min(cutoff, marker.get("cutoff", cutoff))
         marker.update(state="pending", cutoff=cutoff)
         session.merge(AppMeta(key=key, value=json.dumps(marker)))
@@ -1002,8 +1006,15 @@ class GmailStore(BudgetStore):
             source.outcome = "skipped_untrusted_sender"
             return False
         outcome, reason = item.outcome, item.parse_failed_reason
+        subcode = {"skipped_non_receipt": "not_receipt", "skipped_oversized": "size"}.get(outcome)
         if outcome == "imported" and item.invoice is None and item.payment is None:
+            subcode = "no_fields"
+        if subcode is not None:
             outcome = "parse_failed"
+            reason = normalize_parse_failed_reason(reason)
+            log.warning("gmail parse_failed reason=%s subcode=%s", reason, item.parse_failed_subcode or subcode)
+        if outcome == "parse_failed":
+            source.created_at = now
         _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
         source.outcome = outcome
         if outcome == "imported":
