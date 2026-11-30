@@ -43,6 +43,7 @@ COOKIE = "hestia_session"
 REQUEST_KEY = "hestia_device_token"
 ACTOR_REQUEST_KEY = "hestia_device_actor"
 PROOF_REQUEST_KEY = "hestia_device_proof"
+PERMISSIONS_REQUEST_KEY = "hestia_device_permissions"
 PAIR_PATH = PREFIX + "/device-token/pair-code"
 PAIR_CANCEL_PATH = PREFIX + "/device-token/pair-code-cancel"
 REDEEM_PATH = PREFIX + "/device-token/redeem"
@@ -54,6 +55,7 @@ PARSE_PATH = PREFIX + "/parse-text"
 CONFIRM_PATH = PREFIX + "/confirm"
 LIST_RECEIPTS_PATH = PREFIX + "/list"
 SEARCH_PATH = PREFIX + "/search"
+TRANSACTION_SEARCH_PATH = PREFIX + "/device-token/transaction-search"
 DETAIL_PATH = PREFIX + "/detail"
 GROUP_CANDIDATES_PATH = PREFIX + "/group/candidates"
 IMAGE_PATH = PREFIX + "/image"
@@ -64,6 +66,7 @@ ALLOWED = frozenset({
     ("POST", CONFIRM_PATH),
     ("POST", LIST_RECEIPTS_PATH),
     ("POST", SEARCH_PATH),
+    ("POST", TRANSACTION_SEARCH_PATH),
     ("GET", DETAIL_PATH),
     ("POST", GROUP_CANDIDATES_PATH),
     ("GET", IMAGE_PATH),
@@ -89,6 +92,8 @@ HARD_TTL = 180 * 86400
 SLIDE_WRITE_INTERVAL = 3600
 PARSE_LIMIT = 30
 PARSE_WINDOW = 60
+DETAIL_LIMIT = 30
+DETAIL_WINDOW = 60
 REDEEM_IP_LIMIT = 10
 REDEEM_GLOBAL_LIMIT = 300
 REDEEM_WINDOW = 60
@@ -365,6 +370,10 @@ def redeem_global_limited(moment):
 
 def parse_limited(token_id, moment):
     return _charge(((("parse", token_id), PARSE_LIMIT, None),), moment, PARSE_WINDOW)
+
+
+def detail_limited(token_id, moment):
+    return _charge(((("detail", token_id), DETAIL_LIMIT, None),), moment, DETAIL_WINDOW)
 
 
 def json_error(decision):

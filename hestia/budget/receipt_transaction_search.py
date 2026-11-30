@@ -18,6 +18,7 @@ from ..db import (
     BudgetTransaction as Transaction, BudgetTransactionMetadata as Metadata, BudgetTransferLeg as Leg,
 )
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
+from .device_token import write_device_audit
 from .receipt_parser import (ReceiptError, fold_text, merchant_tokens, merchant_word_tokens, normalize_shop_name,
                              redact_digit_field, redact_pan)
 from .receipt_reconcile import _payload_party_name, evidence_json, link_evidence, resolved_party_names
@@ -230,15 +231,24 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             connection = session.connection().connection.driver_connection
             connection.create_function("hestia_receipt_tx_rank", 3, partial(_rank, filters=filters), deterministic=True)
             limit = values.get("limit", 25)
-            results = session.execute(_query(owner, receipt.id, filters, None if after is None else json.loads(after[1]),
-                                             limit)).all()
+            statement = _query(owner, receipt.id, filters, None if after is None else json.loads(after[1]), limit)
+            if self._device_id is not None and filters.account_id is not None:
+                # The manual picker uses enabled accounts without card-suffix filtering.
+                accounts, _ = self._scope_accounts(session, owner, None)
+                statement = statement.where(filters.account_id in accounts)
+            results = session.execute(statement).all()
             page = results[:limit]
             next_cursor = None
             if len(results) > limit:
                 last = page[-1]
                 rank = json.dumps((last.amount_rank, last.date_distance, last.row_id), separators=(",", ":"))
                 next_cursor = self._cursor(context, (last.booking_date, rank), now)
-            return {"items": [self._item(owner, receipt.id, entry, filters) for entry in page], "next_cursor": next_cursor}
+            result = {"items": [self._item(owner, receipt.id, entry, filters) for entry in page],
+                      "next_cursor": next_cursor}
+        if self._device_id is not None:
+            with self.transaction() as session:
+                write_device_audit(session, owner, self._device_id, "receipt_transaction_search", now)
+        return result
 
     def _item(self, owner, receipt_id, entry, filters):
         payload = _json(entry.payload_json)
@@ -276,11 +286,13 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
         transaction = session.scalar(
             select(Transaction).join(Account).join(Connection).where(
                 _ROW_ID == row_id, *_enabled_account_filters(owner, require_enabled_connection=False),
-                Transaction.uncertain.is_(False),
             )
         )
+        if transaction is None and self._device_id is not None:
+            raise ReceiptError("budget_receipt_not_found", 404)
         currency = row.currency or cleaned["currency"]
-        if transaction is None or cleaned["receipt_kind"] != "purchase" or cleaned["currency"] != currency:
+        if (transaction is None or transaction.uncertain
+                or cleaned["receipt_kind"] != "purchase" or cleaned["currency"] != currency):
             raise ReceiptError(_STALE, 409)
         account_id, reference = transaction.account_id, transaction.entry_reference
         try:

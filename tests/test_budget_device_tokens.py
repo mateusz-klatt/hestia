@@ -1424,7 +1424,7 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
                   for route in self.client.server.app.router.routes()}
         allowed = {("POST", receipt_api.PREFIX + "/" + operation)
                    for operation in ("parse-text", "confirm", "list", "search", "delete",
-                                     "group/candidates", "device-token/revoke")}
+                                     "group/candidates", "device-token/revoke", "device-token/transaction-search")}
         allowed |= {("GET", receipt_api.PREFIX + "/" + operation) for operation in ("detail", "image")}
         self.assertEqual(device_token.ALLOWED, allowed)
         self.assertLessEqual(allowed, routes)

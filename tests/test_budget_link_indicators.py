@@ -688,7 +688,6 @@ class LinkIndicatorsHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(post_body["transactions"][0]["receipt"]["shop_name"], "Apple +2")
 
     async def test_receipts_list_search_detail_contract_gating_and_device_scope(self):
-        # Device-token ALLOWED set is unchanged.
         expected_allowed = {
             ("POST", receipt_api.PREFIX + "/parse-text"),
             ("POST", receipt_api.PREFIX + "/confirm"),
@@ -699,6 +698,7 @@ class LinkIndicatorsHTTPTests(unittest.IsolatedAsyncioTestCase):
             ("GET", receipt_api.PREFIX + "/image"),
             ("POST", receipt_api.PREFIX + "/delete"),
             ("POST", receipt_api.PREFIX + "/device-token/revoke"),
+            ("POST", receipt_api.PREFIX + "/device-token/transaction-search"),
         }
         self.assertEqual(device_token.ALLOWED, expected_allowed)
 

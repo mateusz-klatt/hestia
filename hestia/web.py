@@ -273,6 +273,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/budget/receipts/list"): _ADMIN,
     ("POST", "/api/budget/receipts/search"): _ADMIN,
     ("POST", "/api/budget/receipts/transaction-search"): _ADMIN,
+    ("POST", device_token.TRANSACTION_SEARCH_PATH): _ADMIN,
     ("GET", "/api/budget/receipts/detail"): _ADMIN,
     ("GET", _PATH_RECEIPT_GROUP_DETAIL): _ADMIN,
     ("POST", device_token.GROUP_CANDIDATES_PATH): _ADMIN,
@@ -403,7 +404,9 @@ _OWNER_ONLY_ROUTES = frozenset({
 
 def _operation_requirement(method: str, path: str, floor: str) -> str:
     route = method, path
-    if route == ("POST", "/api/budget/receipts/transaction-search"):
+    if method == "POST" and path in (
+        "/api/budget/receipts/transaction-search", device_token.TRANSACTION_SEARCH_PATH,
+    ):
         return "budget.receipts.match"
     if route in _AUTHENTICATED_ROUTES:
         return _AUTHENTICATED
@@ -717,6 +720,7 @@ async def _auth_middleware(request, handler):
             request[device_token.REQUEST_KEY] = decision["token_id"]
             request[device_token.ACTOR_REQUEST_KEY] = decision["actor"]
             request[device_token.PROOF_REQUEST_KEY] = decision["credential_hmac"]
+            request[device_token.PERMISSIONS_REQUEST_KEY] = decision["permissions"]
             request[_USER_KEY] = decision["owner"]
             request[_ROLE_KEY] = _ADMIN
             return await handler(request)
