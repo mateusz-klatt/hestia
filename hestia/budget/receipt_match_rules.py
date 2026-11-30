@@ -135,12 +135,14 @@ def _exact_peer_claims(store, session, owner, peer, transaction, payload, amount
 
 
 def round_up_card_debit(transaction, account_kind, lines, *, last4=None, mapped_accounts=None):
-    from .gmail_card_match import _payment_matches
+    from .gmail_card_match import _payment_matches, has_non_card_payment_phrase
 
     if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
         return False
+    if has_non_card_payment_phrase(lines):
+        return False
     # A current-account card debit may put the purchase label after the merchant.
-    # Keep the full lines as well, including any card suffix and transfer markers.
+    # Keep the full lines as well so card suffixes can still be checked.
     sections = [section for line in lines for section in _REMITTANCE_SECTION.split(line)[1:]]
     return _payment_matches(SimpleNamespace(card_last4=last4), transaction, account_kind,
                             [*lines, *sections], mapped_accounts)

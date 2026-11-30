@@ -64,6 +64,19 @@ class RuleTests(unittest.TestCase):
             with self.subTest(total=total, bank=bank):
                 self.assertEqual(rounding_delta(total, bank), expected)
 
+    def test_round_up_card_debit_vetoes_non_card_phrases_anywhere_in_remittance(self):
+        for description, expected in (
+            ("Sklep Przelew - Płatność kartą", False),
+            ("Jan BLIK | Transakcja kartą", False),
+            ("Sklep Polecenie zapłaty; Płatność kartą", False),
+            ("Sklep Zlecenie stałe - Płatność kartą", False),
+            ("Sklep Wpłata | Transakcja kartą", False),
+            ("Sklep Cash advance; Płatność kartą", False),
+            ("MERCHANT - Płatność kartą", True),
+        ):
+            with self.subTest(description=description):
+                self.assertEqual(receipt_match_rules.round_up_card_debit(None, "current", [description]), expected)
+
     def test_stored_rounding_delta_is_optional_and_requires_valid_evidence(self):
         for evidence in (None, "{", "[]", "{}", '{"rounding_delta": 0.09}'):
             with self.subTest(evidence=evidence):
@@ -698,13 +711,14 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
 
         candidate, = self.candidates(identifier)
         request = self.confirmation(identifier, candidate)
-        self.change_transaction(
-            "a", reference, remittance_information=[f"{_RIDE_TEXT} | Bank transfer | Card purchase"],
-        )
-        self.assertEqual(self.explain_round_up(identifier, reference), "missing card purchase evidence")
-        with self.assertRaises(ReceiptError) as stale:
-            self.receipts.confirm("owner", request)
-        self.assertEqual(stale.exception.status, 409)
+        for description in (f"{_RIDE_TEXT} | Bank transfer | Card purchase", f"{_RIDE_TEXT} BLIK{final_marker}"):
+            with self.subTest(description=description):
+                self.change_transaction("a", reference, remittance_information=[description])
+                self.assertEqual(self.explain_round_up(identifier, reference), "missing card purchase evidence")
+                self.assertEqual(self.candidates(identifier), [])
+                with self.assertRaises(ReceiptError) as stale:
+                    self.receipts.confirm("owner", request)
+                self.assertEqual(stale.exception.status, 409)
 
         self.change_transaction("a", reference, remittance_information=[_RIDE_TEXT + final_marker])
         saved = self.receipts.confirm("owner", request)["receipt"]

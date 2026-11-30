@@ -27,11 +27,13 @@ _CARD_PURCHASE = re.compile(
     r"^(?:(?:platnosc|transakcja|zakup|operacja)(?: bezgotowkowa)? karta\b|zakup przy uzyciu karty\b"
     r"|(?:debit |credit )?card (?:purchase|payment|transaction)\b|(?:pos|ecommerce) card (?:purchase|payment)\b)"
 )
-_NON_PURCHASE = re.compile(
-    r"^(?:przelew|polecenie zaplaty|splata karty|wyplata (?:z bankomatu|gotowki)|odsetki|prowizja"
+_NON_PURCHASE_PHRASES = (
+    r"przelew|polecenie zaplaty|splata karty|wyplata (?:z bankomatu|gotowki)|odsetki|prowizja"
     r"|oplata za karte|bank transfer|credit transfer|direct debit|card repayment|credit card repayment"
-    r"|cash withdrawal|cash advance|chargeback)\b"
+    r"|cash withdrawal|cash advance|chargeback"
 )
+_NON_PURCHASE = re.compile(rf"^(?:{_NON_PURCHASE_PHRASES})\b")
+_NON_CARD_PAYMENT_PHRASE = re.compile(rf"\b(?:{_NON_PURCHASE_PHRASES}|blik|zlecenie stale|wplata)\b")
 _BLIK_DEBIT = re.compile(r"^(?:(?:platnosc|transakcja|payment|zakup) )?blik\b")
 _DATE_KEYS = ("transaction_date", "booking_date", "value_date")
 _MAX_DUE_DATE_DAYS = 45
@@ -121,6 +123,11 @@ def _merchant_matches(invoice, lines, creditor):
     groups, _ = merchant_score_groups(name, invoice.nip)
     words = frozenset(merchant_word_tokens(text))
     return bool(groups) and all(any(alias <= words for alias in group) for group in groups)
+
+
+def has_non_card_payment_phrase(lines):
+    description = " ".join(merchant_word_tokens(" ".join(lines)))
+    return bool(_NON_CARD_PAYMENT_PHRASE.search(description))
 
 
 def _payment_matches(invoice, transaction, account_kind, lines, mapped_accounts):
