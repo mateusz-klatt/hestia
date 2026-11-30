@@ -60,6 +60,11 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                     linked_fingerprint=financial_fingerprint(payload), linked_evidence="{}")
         return target
 
+    def gateway_target(self, ref, *, payee_host, **overrides):
+        target = self.target(ref, gateway="PayU", **({"shop_name": "PayU"} | overrides))
+        self.change(target, document_kind="payment_confirmation", payee_host=payee_host)
+        return target
+
     def change(self, receipt_id, **updates):
         with self.sessions.begin() as session:
             row = session.get(db.BudgetReceipt, receipt_id)
@@ -164,6 +169,111 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                     key=_payment_payee_key(source), value=digest(self._HMAC_SECRET, PAYMENT_PAYEE_DOMAIN, "fikcjusz"),
                 ))
             self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
+
+    async def test_food_order_suggests_confirmed_gateway_receipt(self):
+        source = self.source(shop_name="Example-Food.pl", document_kind="payment_confirmation")
+        with self.sessions.begin() as session:
+            session.add_all(db.BudgetReceiptLine(
+                receipt_id=source, owner="alice", line_no=index, line_kind="item",
+                raw_name=name, raw_name_key=name.casefold(), quantity="1",
+                gross_line_total=amount, net_line_total=amount,
+            ) for index, (name, amount) in enumerate((
+                ("Kanapka", "28.42"), ("Opłata za usługę", "4.00"), ("Dostawa", "5.00"),
+            ), start=1))
+        target_name = "Synthetic Catering Holdings sp. z o.o."
+        target = self.gateway_target(
+            "food-gateway", payee_host="www.example-food.pl",
+            shop_name=target_name, receipt_date="2026-04-12", tx={"booking_date": "2026-04-12"},
+        )
+
+        preview = await self.detail(source, version="0.73.0")
+        api_contract.BudgetReceiptDetailResult.model_validate(preview)
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"], {
+            "receipt_id": target, "version": 1, "raw_shop_name": target_name, "receipt_date": "2026-04-12",
+        })
+        self.assertEqual(preview["receipt"]["status"], "imported")
+        self.assertIsNone(preview["receipt"]["payment_method"])
+        self.assertIsNone(preview["receipt"]["evidence_for_receipt_id"])
+
+        response = await self.attach(source, target, version="0.73.0")
+        self.assertEqual(response.status, 200, await response.text())
+        receipt = api_contract.BudgetReceiptConfirmResult.model_validate(await response.json()).receipt
+        self.assertEqual(receipt.evidence_for_receipt_id, target)
+        self.assertFalse(receipt.linked)
+
+    async def test_gateway_payee_host_requires_receipt_and_bank_dates_within_three_days(self):
+        source = self.source(shop_name="Quenvale", document_kind="payment_confirmation")
+        self.gateway_target("old-gateway", payee_host="quenvale.pl", receipt_date="2026-04-11")
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
+        source = self.source(shop_name="Quenvale", document_kind="payment_confirmation", receipt_date="2026-06-15")
+        self.gateway_target("late-debit", payee_host="quenvale.pl", receipt_date="2026-06-15",
+                            tx={"booking_date": "2026-06-19"})
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
+        # A shared shop name alone still uses the original, narrower window.
+        self.gateway_target("unrelated-payee", payee_host="mistberry.pl", shop_name="Quenvale",
+                            receipt_date="2026-06-12", tx={"booking_date": "2026-06-12"})
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
+    async def test_ocr_clinic_name_matches_gateway_payee_host(self):
+        source = self.source(shop_name="C1inic Quenvale sp. z o.o.", document_kind="payment_confirmation")
+        target = self.gateway_target("clinic-gateway", payee_host="payments.quenvale.co.uk")
+
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+
+    async def test_forwarded_sender_domain_matches_gateway_payee_host(self):
+        source = self.source(
+            shop_name="C1inic Quenva1e", document_kind="payment_confirmation",
+            forwarded_sender_domain="appointments.quenvale.co.uk",
+        )
+        target = self.gateway_target("clinic-forward-gateway", payee_host="payments.quenvale.co.uk")
+
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+
+    async def test_unrelated_and_generic_gateway_payee_hosts_do_not_suggest(self):
+        source = self.source(shop_name="Quenvale", document_kind="payment_confirmation")
+        target = self.gateway_target("unrelated-gateway", payee_host="quenvale.mistberry.pl")
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
+        for host in (None, "co.uk", "quenvale..pl"):
+            with self.subTest(host=host):
+                self.change(target, payee_host=host)
+                self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
+        for label in ("market", "payu", "przelewy24"):
+            with self.subTest(label=label):
+                self.change(source, raw_shop_name=f"{label}.pl", forwarded_sender_domain=f"orders.{label}.pl")
+                self.change(target, payee_host=f"www.{label}.pl")
+                self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+
+    async def test_two_confirmed_gateway_payee_matches_are_ambiguous(self):
+        source = self.source(shop_name="Example-Food.pl", document_kind="payment_confirmation")
+        target = self.gateway_target("one-gateway", payee_host="example-food.pl")
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+
+        self.gateway_target("another-gateway", payee_host="example-food.pl")
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertNotIn("evidence_target", preview)
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
+
+    async def test_gateway_evidence_attach_rechecks_stale_payee_host(self):
+        source = self.source(shop_name="Quenvale", document_kind="payment_confirmation")
+        target = self.gateway_target("changed-gateway", payee_host="quenvale.pl")
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+
+        self.change(target, payee_host="mistberry.pl")
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
+        preview = await self.detail(source, version="0.73.0")
+        self.assertNotIn("evidence_target", preview)
+        self.assertIsNone(preview["receipt"]["evidence_for_receipt_id"])
 
     async def test_no_bank_data_only_counts_valid_dates(self):
         source = self.source()
