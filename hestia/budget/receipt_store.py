@@ -1196,11 +1196,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 card_filtered = True
         return scoped, card_filtered
 
-    def _scope_accounts(self, session, owner, row, *, for_group=False) -> tuple[set[str], bool]:
-        # A suffix alone cannot restrict manual 1:1 matching when the payment method is missing.
+    def _scope_accounts(
+        self, session, owner, row, *, for_group=False, require_enabled_connection=False,
+    ) -> tuple[set[str], bool]:
+        # A suffix alone cannot restrict 1:1 matching when the payment method is missing.
         rows = (row,) if for_group or row.payment_method is not None else ()
         return self._scope_accounts_for_rows(
-            session, owner, rows, require_enabled_connection=for_group,
+            session, owner, rows, require_enabled_connection=for_group or require_enabled_connection,
         )
 
     @staticmethod
@@ -1405,8 +1407,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if not scope_accounts:
             return []
         unique_id_txs = self._unique_id_matches(session, owner, row)
-        fx_accounts = self._scope_accounts_for_rows(
-            session, owner, (row,), require_enabled_connection=True,
+        fx_accounts = self._scope_accounts(
+            session, owner, row, require_enabled_connection=True,
         )[0] if include_fx else ()
         doc_kind = getattr(row, "document_kind", None)
         due = getattr(row, "due_date", None)
@@ -1651,7 +1653,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 raise ReceiptError()
             tx_amount = canonical_money(payload.get("amount"))
             if fx:
-                scope, _ = self._scope_accounts_for_rows(session, owner, (row,), require_enabled_connection=True)
+                scope, _ = self._scope_accounts(session, owner, row, require_enabled_connection=True)
                 if link["account_id"] not in scope or not self._is_matchable(SimpleNamespace(**cleaned)):
                     raise ReceiptError("budget_receipt_stale_source", 409)
             elif issued_as_id:

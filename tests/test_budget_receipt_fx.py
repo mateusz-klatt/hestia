@@ -568,6 +568,36 @@ class FXReceiptTests(fixture.AnalyticsCase):
             self.assertEqual(reconcile_receipt_links(session, "owner", _NOW + 1), 1)
         self.assertEqual(self.detail(identifier)["receipt"]["status"], "needs_review")
 
+    def test_fx_card_suffix_without_payment_method_keeps_other_accounts_linkable(self):
+        self.bank("card-estimate", account="b")
+        self.bank("actual-booking", account="a", amount="406", original=("EUR", "100"),
+                  remittance=[_MERCHANT, "Original amount: EUR 100"])
+        identifier = self.receipt(payment=None, card_last4="1234")
+        with self.sessions.begin() as session:
+            _cache(session)
+
+        detail = self.detail(identifier)
+        self.assertEqual(
+            [(item["account_id"], item["match_strength"], item["fx"]["source"]) for item in detail["candidates"]],
+            [(self.accounts["a"], "id", "bank_original"), (self.accounts["b"], "medium", "nbp")],
+        )
+        actual, _estimate = detail["candidates"]
+        confirmed = self.receipts.confirm("owner", _values(detail, actual), include_fx=True)["receipt"]
+        self.assertEqual(confirmed["linked_account_id"], self.accounts["a"])
+        self.assertEqual(confirmed["linked_entry_ref"], actual["entry_reference"])
+        self.assertEqual(confirmed["fx_link"], actual["fx"])
+
+    def test_fx_card_suffix_with_payment_method_limits_candidates_to_mapped_accounts(self):
+        self.bank("card-estimate", account="b")
+        self.bank("outside-scope", account="a", amount="406", original=("EUR", "100"))
+        identifier = self.receipt(payment="card", card_last4="1234")
+        with self.sessions.begin() as session:
+            _cache(session)
+
+        candidate, = self.detail(identifier)["candidates"]
+        self.assertEqual((candidate["account_id"], candidate["match_strength"], candidate["fx"]["source"]),
+                         (self.accounts["b"], "medium", "nbp"))
+
     def test_confirmation_rechecks_current_card_account_scope(self):
         self.bank(account="b", original=("EUR", "100"))
         identifier = self.receipt(card_last4="1234")
