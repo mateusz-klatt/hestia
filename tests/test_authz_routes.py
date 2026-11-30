@@ -414,19 +414,19 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             self.assertIs((await response.json())[capability], False)
 
-    async def test_device_evidence_capability_requires_contract_0_75(self):
+    async def test_device_evidence_capability_requires_contract_0_74(self):
         path = "/api/auth/features"
         header = "X-Hestia-Contract-Version"
         capability = "receipt_device_evidence"
         bearer = ("Authorization", "Bearer synthetic")
-        for versions in ([], ["0.71.0"], ["0.72.0"], ["0.74.0"], ["invalid"], ["0.999.0"],
-                         ["0.75.0", "0.75.0"]):
+        for versions in ([], ["0.71.0"], ["0.72.0"], ["0.73.0"], ["invalid"], ["0.999.0"],
+                         ["0.74.0", "0.74.0"]):
             with self.subTest(versions=versions):
                 response = await self.client.get(path, headers=[bearer, *((header, ver) for ver in versions)])
                 self.assertEqual(response.status, 200)
                 self.assertNotIn(capability, await response.json())
 
-        headers = [bearer, (header, "0.75.0")]
+        headers = [bearer, (header, "0.74.0")]
         response = await self.client.get(path, headers=headers)
         self.assertEqual(response.status, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")

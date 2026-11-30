@@ -385,7 +385,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         device = self.device_store().exchange("alice", "Receipt evidence device", generation=0)
         secret = device["token"]
 
-        for version in (None, "0.69.0", "0.71.0", "0.74.0"):
+        for version in (None, "0.69.0", "0.71.0", "0.73.0"):
             with self.subTest(version=version):
                 preview = await self.detail(source, version=version, device_token_secret=secret)
                 self.assertNotIn("evidence_target", preview)

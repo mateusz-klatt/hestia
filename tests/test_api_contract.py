@@ -63,17 +63,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas["AuthFeatures"]["properties"].pop("receipt_device_evidence")
         feature_header, = paths["/api/auth/features"]["get"]["parameters"]
         feature_header["description"] = feature_header["description"].removesuffix(
-            " Request receipt_device_evidence from 0.75.0 with the same negotiation."
+            " Request receipt_device_evidence from 0.74.0 with the same negotiation."
         )
         target = schemas["BudgetReceiptDetailResult"]["properties"]["evidence_target"]
         target["description"] = "Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible."
         detail = paths["/api/budget/receipts/detail"]["get"]
         detail["description"] = detail["description"].removesuffix(
-            " Receipt-review device tokens require the owner's budget.receipts.match grant from 0.75.0."
+            " Receipt-review device tokens require the owner's budget.receipts.match grant from 0.74.0."
         )
         attach = paths["/api/budget/receipts/attach-evidence"]["post"]
         attach["description"] = attach["description"].replace(
-            " From 0.75.0, a receipt-review device bearer can attach evidence on its own ledger "
+            " From 0.74.0, a receipt-review device bearer can attach evidence on its own ledger "
             "with the same owner-scoped grants.", "",
         )
         attach["parameters"][0]["description"] = "Evidence attachment is available from 0.69.0."
@@ -85,11 +85,11 @@ class OpenApiArtifactTests(unittest.TestCase):
         search = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
         for operation in (detail, search):
             limit = operation["responses"]["429"]
-            limit["description"] = limit["description"].removesuffix(" Evidence attachment shares this limit from 0.75.0.")
+            limit["description"] = limit["description"].removesuffix(" Evidence attachment shares this limit from 0.74.0.")
 
         pairing = paths["/api/budget/receipts/device-token/pair-code"]["post"]
         pairing["description"] = pairing["description"].removesuffix(
-            " From 0.75.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants."
+            " From 0.74.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants."
         )
         document["info"]["version"] = "0.73.0"
         canonical_0_73 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -773,12 +773,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual((header["name"], header["in"], header["required"]),
                          ("X-Hestia-Contract-Version", "header", True))
         self.assertIn("0.69.0", header["description"])
-        self.assertIn("0.75.0", header["description"])
+        self.assertIn("0.74.0", header["description"])
         self.assertIn("budget.receipts.match", attach["responses"]["403"]["description"])
         self.assertIn("budget.receipts.match", detail["description"])
         self.assertEqual(attach["responses"]["429"], detail["responses"]["429"])
         feature_header, = paths["/api/auth/features"]["get"]["parameters"]
-        self.assertIn("receipt_device_evidence from 0.75.0", feature_header["description"])
+        self.assertIn("receipt_device_evidence from 0.74.0", feature_header["description"])
         capabilities = document["components"]["schemas"]["AuthFeatures"]
         self.assertEqual(capabilities["properties"]["receipt_device_evidence"]["type"], "boolean")
         self.assertNotIn("receipt_device_evidence", capabilities["required"])
