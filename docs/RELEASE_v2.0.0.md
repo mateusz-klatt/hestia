@@ -1,16 +1,18 @@
 # Informacje o wydaniu v2.0.0
 
-> **Status** · Projekt do UAT właściciela na podstawie `6871ce3`. Zakres zmian od
-> `v1.8.0` obejmuje migracje SQLite `0020`–`0037` oraz kontrakt OpenAPI
-> `0.24.0` → `0.71.0`.
+> **Status** · Projekt do UAT właściciela na podstawie `4c48100`. Zakres zmian od
+> `v1.8.0` obejmuje migracje SQLite `0020`–`0038` oraz kontrakt OpenAPI
+> `0.24.0` → `0.72.0`.
 
 ## Podsumowanie
 
 Budżet zyskuje pulpit miesięczny, prognozę zobowiązań i widok kwarantanny.
 Paragony można przeglądać, poprawiać i powiązać z wyciągiem, a opcjonalny import
-Gmail rozpoznaje więcej dokumentów i potwierdzeń. Wydanie usprawnia też
-synchronizację kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych
-i urządzeń.
+Gmail rozpoznaje więcej dokumentów i potwierdzeń. W miesiącu da się utworzyć
+regułę z transakcji bez kategorii. Zaokrąglona płatność kartą może pasować do
+paragonu z sąsiedniego dnia, a odczyt pozycji zachowuje rabat i kaucję. Wydanie
+usprawnia też synchronizację kalendarzy i rozszerza uprawnienia dla klientów
+przeglądarkowych i urządzeń.
 
 ## Zmiany według obszaru
 
@@ -47,6 +49,8 @@ i urządzeń.
 - Właściciel może zapisać do 5000 reguł budżetu. #246
 - Reguła może dopasować transakcję po rachunku kontrahenta, z numerem maskowanym w interfejsie. #259
 - Regułę rachunku kontrahenta można rozpocząć z listy transakcji. #266
+- W **Transakcjach** panel **Bez kategorii** zbiera wpisy z zakresu **Ostatnie 12 miesięcy**, także po zmianie miesiąca. Pokazuje **Liczba transakcji** i sumę w każdej walucie, a pojedyncze grupy zwija pod **Pozostałe**. Pomija przelewy własne, spłaty kart rozpoznane jako przelew oraz pozycje wykluczone. #351
+- **Utwórz regułę** otwiera edytor wypełniony grupą i jedną sugestią. Najpierw liczy się **Historia transakcji**, potem **Powiązany paragon**, a na końcu **Podobna reguła**. **Podgląd** podaje, ile pozycji obejmie reguła. Zapis następuje po **Zapisz regułę**, a zmiana szkicu usuwa podgląd. #351
 - Kategorie i etykiety mogą mieć tłumaczenia wyświetlane według preferencji użytkownika. #265
 - Interfejs budżetu korzysta z 45 katalogów językowych. #270
 
@@ -65,12 +69,14 @@ i urządzeń.
 - Gdy metoda płatności jest nieznana, potwierdzenie płatności może otrzymać propozycje z wszystkich aktywnych rachunków właściciela. #340
 - Właściciel może ręcznie wyszukać zaksięgowane obciążenie według daty, rachunku, opisu lub zakresu kwot i wybrać je w szczegółach paragonu. #341
 - Numer faktury lub silna referencja pomaga odnaleźć późną spłatę. Jednoznaczne zaokrąglenie płatności kartą jest widoczne osobno od sumy dokumentu. #339
+- Zaokrąglona w górę płatność kartą może pasować, gdy jej data transakcji wypada dzień przed zakupem, w dniu zakupu albo dzień po nim. Gdy brakuje daty transakcji, liczy się data księgowania od dnia zakupu do trzech dni później. Sąsiedni paragon blokuje kandydata tylko wtedy, gdy sam spełnia tę samą regułę. Dokładna kwota ma pierwszeństwo, a powiązanie wymaga wyboru w **Zatwierdź i powiąż**. #348
 - Dopasowanie walutowe wykorzystuje kwotę pierwotną banku lub inne jednoznaczne dane o przewalutowaniu. Przy ich braku kurs NBP może dać sugestię do ręcznego zatwierdzenia. #342
 - Powiązany dokument można dołączyć jako dowód płatności, gdy jest jeden kwalifikujący się, potwierdzony paragon z transakcją. #344
 - Niepełny odczyt pozycji można zatwierdzić według sumy dokumentu, z pozycją wyrównującą lub samą sumą. #321
 - OCR dokładniej odczytuje ilości, rabaty i podział płatności. #309
 - OCR zachowuje zweryfikowane pozycje bez nazw i odzyskuje rozdzielone rabaty. #314
 - OCR potrafi odtworzyć pozycje rozdzielone na kolumny i usuwa zbędne oznaczenia jednostek z nazw. #326
+- OCR odzyskuje nazwy i kwoty pozycji także wtedy, gdy suma częściowa już się zgadza, i zachowuje kolejność identycznych produktów. Rabat OPUST dopisuje do poprzedniej pozycji jako **Rabat**, a kaucja zostaje osobną pozycją. Numeryczna nazwa produktu nie ginie. Z nazw znikają końcówki sztuk i fragmenty obliczeń; wymiary takie jak `Kabel 2x1,5` pozostają. #350
 - Rozpoznany NIP sprzedawcy pozwala wyświetlić jego ujednoliconą nazwę, a edytor zachowuje oryginalny odczyt. #331
 - NIP nabywcy w odczycie OCR nie jest używany jako identyfikator sprzedawcy. #333
 - Etykiety w edytorze pozycji są nad odpowiadającymi im polami. #325
@@ -146,7 +152,7 @@ i urządzeń.
 - **Zmiana synchronizacji Gmail w `0.42.0`** · Żądanie ręcznej synchronizacji jest kolejkowane i zwraca HTTP `202`. Postęp odczytuje się ze statusu importu. #267
 - **Zmiana limitu w `0.71.0`** · Szczegóły paragonu i wyszukiwanie transakcji współdzielą limit 30 żądań na minutę na token urządzenia. Ręczne powiązanie wymaga uprawnienia `budget.receipts.match`. #352
 
-#### Od `0.24.0` do `0.71.0`
+#### Od `0.24.0` do `0.72.0`
 
 Wersje poniżej odpowiadają kontraktowi po scaleniu lub progowi negocjacji danej
 funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
@@ -196,11 +202,13 @@ funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
 - `0.69.0` · Propozycja i zatwierdzanie dołączenia dowodu przez `POST /api/budget/receipts/attach-evidence`. #344
 - `0.70.0` · Kandydaci dopasowania walutowego i zapis podstawy zaakceptowanego powiązania. #342
 - `0.71.0` · `POST /api/budget/receipts/device-token/transaction-search` oraz `link.transaction_id` przy zatwierdzaniu z tokenem urządzenia. #352
+- `0.72.0` · Grupy transakcji bez kategorii z ostatnich 12 miesięcy przez `GET /api/budget/analytics/uncategorised`. Wcześniejszy kontrakt i brak nagłówka zwracają 404. #351
 
 ## Przed UAT
 
 Próba aktualizacji obejmuje kopię SQLite ze schematem `0019` oraz migrację do
-`0037`. Procedura wdrożeniowa opisuje sprawdzanie integralności i wycofanie
+`0038`. Migracja `0038` dodaje indeksy dat używane przy dopasowaniu paragonów.
+Procedura wdrożeniowa opisuje sprawdzanie integralności i wycofanie
 migracji z jawną ścieżką bazy i rewizją. [Procedura wdrożeniowa](DEPLOY.md)
 
 Scenariusze dla właściciela są zebrane w [liście kontrolnej UAT](uat/v2.0.0-checklist.md).
