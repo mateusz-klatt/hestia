@@ -50,18 +50,21 @@ class ReceiptBulkPreview(BudgetReceiptStore):
             choices = []
             can_edit = "budget.receipts.edit" in self._permissions
             for receipt in receipts:
-                # The detail display cap can hide a strong contender on a peer.
+                # Every peer suggestion can reserve a debit, even beyond the detail display cap.
                 candidates = self._candidates(
                     session, owner, receipt, {}, include_fx=True, uncapped=True,
                     include_receipt_id=receipt.id if receipt.linked_account_id is not None else None,
                 )
-                strong = [candidate for candidate in candidates if _strong_debit(receipt, candidate)]
-                contender_counts.update({_debit_key(candidate) for candidate in strong})
+                contender_counts.update({_debit_key(candidate) for candidate in candidates})
                 own_draft = receipt.status == "draft" and receipt.submitted_by in (None, owner)
-                if len(candidates) == len(strong) == 1 and (own_draft or can_edit):
-                    current_link = receipt.linked_account_id, entry_reference_digest(receipt.linked_entry_ref)
-                    if current_link == (None, None) or current_link == _debit_key(strong[0]):
-                        choices.append((receipt, strong[0]))
+                if len(candidates) != 1 or not (own_draft or can_edit):
+                    continue
+                candidate, = candidates
+                if not _strong_debit(receipt, candidate):
+                    continue
+                current_link = receipt.linked_account_id, entry_reference_digest(receipt.linked_entry_ref)
+                if current_link == (None, None) or current_link == _debit_key(candidate):
+                    choices.append((receipt, candidate))
 
             preview = []
             for receipt, candidate in choices:

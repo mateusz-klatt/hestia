@@ -80,6 +80,49 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual(len(self.candidates(second)), 2)
         self.assertEqual(self.preview(), {})
 
+    def test_preview_respects_a_peers_generic_candidate(self):
+        first = self.receipt()
+        self.bank(creditor_name=f"{_MERCHANT} Market")
+        self.assertEqual(set(self.preview()), {first})
+
+        peer = self.receipt(merchant="Market")
+        candidate, = self.candidates(peer)
+        self.assertEqual(candidate["match_strength"], "generic")
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_respects_a_peers_medium_round_up(self):
+        # The exact receipt is in the ordinary match window but outside the
+        # round-up rule's two-day peer window.
+        first = self.receipt(amount="43", day="2026-11-16")
+        self.bank(amount="43")
+        self.assertEqual(set(self.preview()), {first})
+
+        peer = self.receipt(day="2026-11-20")
+        candidate, = self.candidates(peer)
+        self.assertEqual((candidate["match_strength"], candidate["match_rule"]), ("medium", "rounded_up"))
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_respects_a_peers_strength_none_suggestion(self):
+        first = self.receipt()
+        self.bank()
+        self.assertEqual(set(self.preview()), {first})
+
+        # Partial merchant evidence keeps the suggestion visible with strength "none".
+        peer = self.receipt(merchant="Synthetica Unrelated")
+        candidate, = self.candidates(peer)
+        self.assertEqual(candidate["match_strength"], "none")
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_respects_a_peers_fx_candidate(self):
+        first = self.receipt(amount="285.60", day=fx_fixture._DAY, merchant=fx_fixture._MERCHANT)
+        fx_fixture.FXReceiptTests.bank(self, original=("EUR", "70"), rate="4.08", unit="EUR", amount="285.60")
+        self.assertEqual(set(self.preview()), {first})
+
+        peer = self.receipt(currency="EUR", amount="70", day=fx_fixture._DAY, merchant=fx_fixture._MERCHANT)
+        candidate, = self.candidates(peer)
+        self.assertIn("fx", candidate)
+        self.assertEqual(self.preview(), {})
+
     def test_preview_checks_strong_peer_candidates_beyond_the_detail_limit(self):
         first = self.receipt(day="2026-11-16")
         second = self.receipt(day="2026-11-22")
