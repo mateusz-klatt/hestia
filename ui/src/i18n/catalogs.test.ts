@@ -36,6 +36,14 @@ const uncategorisedPlaceholderLocales: readonly Locale[] = [
   "sw", "th", "tr", "uk", "vi", "zh-Hant", "zh",
 ];
 
+// Locales awaiting translations for the receipt transaction picker options and linked rows.
+const pickerPlaceholderLocales: readonly Locale[] = [
+  "ar", "bn", "bs", "cs", "da", "de", "el", "es", "fa", "fi", "fil", "fr",
+  "ga", "he", "hi", "hr", "hu", "hy", "id", "is", "it", "ja", "ko", "lt",
+  "lv", "ms", "my-MM", "nl", "no", "pt", "ro", "ru", "sk", "sq", "sr", "sv",
+  "sw", "th", "tr", "uk", "vi", "zh-Hant", "zh",
+];
+
 // Exact key + value exceptions, never a blanket exemption for a language or an English word.
 const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "header.title": { value: "hestia", locales: "all" },
@@ -213,6 +221,14 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.uncategorised.empty": { value: "No uncategorised transactions in the last 12 months.", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.unknownCounterparty": { value: "Unknown counterparty", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.count": { value: "Entries: {count}", locales: uncategorisedPlaceholderLocales },
+
+  "budget.receipts.transactionPickerDayDelta": { value: "{days} d", locales: "all" },
+  "budget.receipts.transactionPickerSortDate": { value: "Closest date", locales: pickerPlaceholderLocales },
+  "budget.receipts.transactionPickerSortAmount": { value: "Closest amount", locales: pickerPlaceholderLocales },
+  "budget.receipts.transactionPickerIncludeLinked": { value: "Show linked transactions", locales: pickerPlaceholderLocales },
+  "budget.receipts.transactionPickerGroupReservation": { value: "Reserved for a receipt group", locales: pickerPlaceholderLocales },
+  "budget.receipts.transactionPickerTransferLeg": { value: "Part of a transfer", locales: pickerPlaceholderLocales },
+  "budget.receipts.transactionPickerAttachEvidence": { value: "Attach as evidence to receipt", locales: pickerPlaceholderLocales },
 };
 
 function placeholders(message: string): string[] {

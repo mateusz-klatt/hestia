@@ -65,12 +65,12 @@ describe("receipts api", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("uses the 0.67 contract for picker search and for manual selections on the existing confirm endpoint", async () => {
+  it("uses the 0.76 contract for picker search and 0.67 for manual selections on the confirm endpoint", async () => {
     const fetchMock = respond(200, { items: [], next_cursor: null });
     const gate = createBudgetApi("owner");
     await gate.capabilities();
     const client = createReceiptsApi(gate);
-    const search = { receipt_id: "synthetic", query: "shop" };
+    const search = { receipt_id: "synthetic", query: "shop", sort: "amount", include_linked: true } as const;
     await client.searchReceiptTransactions?.(search);
     await client.confirmReceipt({
       receipt_id: "synthetic", expected_version: 1, receipt_kind: "purchase", receipt_date: "2026-11-14",
@@ -81,7 +81,7 @@ describe("receipts api", () => {
     expect(picker.url.pathname).toMatch(/\/api\/budget\/receipts\/transaction-search$/);
     expect(picker.url.search).toBe("");
     expect(picker.init.method).toBe("POST");
-    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.67.0");
+    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.76.0");
     expect(new Headers(picker.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(JSON.parse(picker.init.body as string)).toEqual(search);
     const confirm = sent(fetchMock, 2);

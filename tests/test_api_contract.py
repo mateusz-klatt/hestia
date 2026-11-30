@@ -55,12 +55,35 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_74_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_75_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.75.0")
+        self.assertEqual(document["info"]["version"], "0.76.0")
+        picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
+        for field in ("sort", "include_linked"):
+            self.assertNotIn(field, picker_request["required"])
+            self.assertIn("0.76.0", picker_request["properties"].pop(field)["description"])
+        picker_item = schemas["BudgetReceiptTransactionSearchItem"]
+        for field in ("date_delta_days", "linked_to"):
+            self.assertNotIn(field, picker_item["required"])
+            self.assertIn("0.76.0", picker_item["properties"].pop(field)["description"])
+        for schema in ("BudgetReceiptTransactionEvidenceAction", "BudgetReceiptTransactionReceiptLink",
+                       "BudgetReceiptTransactionReservation"):
+            schemas.pop(schema)
+        browser_picker = paths["/api/budget/receipts/transaction-search"]["post"]
+        browser_picker["description"] = browser_picker["description"].partition("Before 0.76.0")[0] + (
+            "Results sort by absolute amount difference, then by distance from the receipt date "
+            "(most recent first without a receipt date). Confirm with link.transaction_id to link a result."
+        )
+        device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
+        device_picker["description"] = device_picker["description"].partition(" From 0.76.0")[0]
+        document["info"]["version"] = "0.75.0"
+        canonical_0_75 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_75).hexdigest(),
+                         "993938bf0567abd33f93108277739b420a75f0cb04c704b89af4ed16d96d41d8")
+
         candidate_properties = schemas["BudgetReceiptCandidate"]["properties"]
         amount_delta = candidate_properties.pop("amount_delta")
         self.assertNotIn("default", amount_delta)
