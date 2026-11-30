@@ -25,7 +25,7 @@ from icalendar import Calendar
 
 from . import events as codec
 from .diagnostics import diagnostics_enabled
-from .types import CalendarInfo, PollContext, ProviderError, PullMetrics, RemoteEvent, Snapshot
+from .types import CalDAVInventory, CalendarInfo, PollContext, ProviderError, PullMetrics, RemoteEvent, Snapshot
 
 
 def _clocks() -> tuple[float, float]:
@@ -679,14 +679,9 @@ def _ical_record(remote_id: str, body: bytes, etag: str | None, *, floating_time
     if not etag:
         raise ProviderError("CalDAV event is missing a revision", retryable=True)
     try:
-        calendar = Calendar.from_ical(body)
-        entries = calendar.walk("VEVENT")
-        masters = [entry for entry in entries if "RECURRENCE-ID" not in entry]
-        if len(masters) != 1 or any(entry.errors for entry in entries):
-            raise ValueError
-        master = masters[0]
-        uid = str(master.get("UID", ""))
-        if not uid or any(str(entry.get("UID", "")) != uid for entry in entries):
+        uid, master, exceptions = codec._ical_series(body)
+        entries = [master, *exceptions]
+        if any(entry.errors for entry in entries):
             raise ValueError
         stamps = [value.dt for entry in entries
                   for name in ("LAST-MODIFIED", "DTSTAMP")
@@ -695,7 +690,7 @@ def _ical_record(remote_id: str, body: bytes, etag: str | None, *, floating_time
             raise ValueError
         updated = max((value.timestamp() for value in stamps), default=0.0)
         deleted = str(master.get("STATUS", "")).upper() == "CANCELLED"
-        payload = None if deleted else codec.from_ical(body, floating_time_zone=floating_time_zone)[1]
+        payload = None if deleted else codec._ical_series_payload(master, exceptions, floating_time_zone=floating_time_zone)
         return RemoteEvent(remote_id, uid, payload, etag, updated, deleted)
     except (ValueError, TypeError, AttributeError, KeyError):
         raise ProviderError("CalDAV event cannot be safely synchronized") from None
@@ -734,8 +729,8 @@ class CalDAVProvider:
     When the verified collection's DAV:sync-token matches the versioned
     checkpoint for this calendar and floating-time policy, pull skips the
     REPORT and returns a complete empty delta. Otherwise it falls back to a
-    full, unbounded VEVENT REPORT; ETags detect changes and partial REPORTs
-    are rejected.
+    full, unbounded VEVENT REPORT. A verified inventory supplies parsed events
+    for the next REPORT when the href, ETag and calendar data still match.
     """
 
     CURSOR_PREFIX = "hestia-caldav:1:"
@@ -755,6 +750,7 @@ class CalDAVProvider:
         self._auth = "Basic " + base64.b64encode((username + ":" + password).encode()).decode()
         self._credential_hash = hashlib.sha256(self._auth.encode("ascii")).hexdigest()
         self._transport = transport or HTTPTransport()
+        self._inventories: dict[str, CalDAVInventory] = {}
 
     def allocate_id(self, uid: str) -> str:
         return self._resource(self.calendar_id + "h" + hashlib.sha256(uid.encode()).hexdigest() + ".ics")
@@ -956,7 +952,11 @@ class CalDAVProvider:
                 '</c:comp-filter></c:filter></c:calendar-query>').encode()
         response = self._request("REPORT", self.calendar_id, body=body, headers={"Depth": "1"})
         pw0, pc0 = _clocks() if collect else (0.0, 0.0)
-        records = []
+        inventories = self._inventories if poll_context is None else poll_context.caldav_inventories
+        scope = self._credential_hash, before_principal, self.floating_time_zone
+        cached = inventories.get(self.calendar_id)
+        previous = cached.records if cached is not None and cached.scope == scope else {}
+        records = {}
         seen = set()
         for item in _xml(response.body).findall("d:response", NS):
             href = item.findtext("d:href", namespaces=NS)
@@ -972,11 +972,19 @@ class CalDAVProvider:
             if data is None or not data.text or etag is None or remote_id in seen:
                 raise ProviderError("CalDAV returned an incomplete event inventory", retryable=True)
             seen.add(remote_id)
-            records.append(_ical_record(remote_id, data.text.encode(), etag.text, floating_time_zone=self.floating_time_zone))
+            raw = data.text.encode()
+            key = remote_id, etag.text, hashlib.sha256(raw).digest()
+            record = previous.get(key)
+            if record is None:
+                record = _ical_record(remote_id, raw, etag.text, floating_time_zone=self.floating_time_zone)
+            records[key] = record
+        # Snapshot payloads are mutable; callers must not be able to alter the next pull.
+        events = copy.deepcopy(list(records.values()))
         pw1, pc1 = _clocks() if collect else (0.0, 0.0)
         after, after_principal = self._check_collection(principal_cache=principal_cache)
         if before != after or before_principal != after_principal:
             raise ProviderError("CalDAV calendar changed during inventory; retry required", retryable=True)
+        inventories[self.calendar_id] = CalDAVInventory(scope, records)
         metrics = None
         if collect:
             wall1, cpu1 = _clocks()
@@ -985,7 +993,7 @@ class CalDAVProvider:
             fetch_wall_ms = max(0.0, (wall1 - wall0) * 1000.0 - parse_wall_ms)
             fetch_cpu_ms = max(0.0, (cpu1 - cpu0) * 1000.0 - parse_cpu_ms)
             metrics = PullMetrics(reason, fetch_wall_ms, fetch_cpu_ms, parse_wall_ms, parse_cpu_ms)
-        return Snapshot(records, self._checkpoint(after, after_principal), complete=True, full=True, metrics=metrics)
+        return Snapshot(events, self._checkpoint(after, after_principal), complete=True, full=True, metrics=metrics)
 
     def _get(self, remote_id: str) -> tuple[RemoteEvent, bytes]:
         response = self._request("GET", self._resource(remote_id), headers={"Accept": "text/calendar"})
