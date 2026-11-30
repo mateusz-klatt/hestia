@@ -114,7 +114,8 @@ export interface TransactionsProps {
   /** Scroll this section into view when mounted (e.g. opened from the provisional banner link). */
   focusOnMount?: boolean | undefined;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
-  onOrganiseUncategorised?: (() => void) | undefined;
+  /** Reports an exact month-wide count, or null when the available rows cannot establish one. */
+  onUncategorisedCount?: ((period: string, revision: number, count: number | null) => void) | undefined;
 }
 
 const rowKey = transactionRowKey;
@@ -162,7 +163,7 @@ function orderRows(
 
 export function TransactionsPanel({ api, receiptsList, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
   onChanged, rowCap = TRANSACTION_ROW_CAP, initialCurrency, initialProvisionalKeys, initialProvisionalTotal,
-  initialProvisionalTruncated, focusOnMount = false, onCreateRule, onOrganiseUncategorised }: TransactionsProps) {
+  initialProvisionalTruncated, focusOnMount = false, onCreateRule, onUncategorisedCount }: TransactionsProps) {
   const [filter, setFilter] = useState<TransactionFilter>(() => ({
     ...NO_FILTER,
     currency: initialCurrency ?? "",
@@ -175,7 +176,7 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
     () => ({ currency: filter.currency, category: filter.category, kind: serverKind, query: filter.query }),
     [filter.currency, filter.category, serverKind, filter.query],
   );
-  const canCountUncategorised = onOrganiseUncategorised !== undefined && serverFilter.currency === ""
+  const canCountUncategorised = serverFilter.currency === ""
     && (serverFilter.category === "" || serverFilter.category === UNCATEGORISED)
     && serverFilter.kind === "" && serverFilter.query === "";
   const [provisionalFilter, setProvisionalFilter] = useState<{
@@ -197,7 +198,6 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
-  const [uncategorised, setUncategorised] = useState<{ period: string; revision: number; count: number } | null>(null);
   const [sort, setSort] = useState<TransactionSort | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const entryTrigger = useRef<HTMLButtonElement | null>(null);
@@ -249,6 +249,7 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
         setPage((current) => (first
           ? { ...LOADING, loading: false, failed: true, staleError }
           : { ...current, cursor: cursor ?? null, loading: false, failed: true, staleError }));
+        onUncategorisedCount?.(period, revision, null);
         return;
       }
       fetchedAny = true;
@@ -261,16 +262,21 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
       const nextCursor = exhausted ? null : next;
       const stopHere = exhausted || stopAfterOne || rows.length >= rowCap;
       setPage({ rows, cursor: nextCursor, total, loading: !stopHere, failed: false, staleError: false });
-      // A complete walk gives a month-wide count that stays valid when the user changes filters.
-      if (canCountUncategorised && rowKeys === undefined && next === null && rows.length === total) {
-        const count = rows.filter(({ effective }) => effective.category_id === null && !isSkipInBudgetKind(effective.kind)).length;
-        setUncategorised({ period, revision, count });
+      if (stopHere) {
+        if (onUncategorisedCount !== undefined) {
+          // Reuse a complete walk and match the uncategorised endpoint's eligible outflows.
+          const count = canCountUncategorised && rowKeys === undefined && next === null && rows.length === total
+            ? rows.filter((row) => row.credit_debit_indicator === "DBIT" && row.effective.category_id === null
+              && !isSkipInBudgetKind(row.effective.kind)).length
+            : null;
+          onUncategorisedCount(period, revision, count);
+        }
+        return;
       }
-      if (stopHere) return;
       cursor = next;
       first = false;
     }
-  }, [api, period, serverFilter, onAccessLoss, rowCap, canCountUncategorised, revision]);
+  }, [api, period, serverFilter, onAccessLoss, rowCap, canCountUncategorised, revision, onUncategorisedCount]);
 
   useEffect(() => {
     staleReloads.current = 0;
@@ -292,12 +298,13 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
     });
     if (activeProvisionalKeys !== undefined && activeProvisionalKeys.length === 0) {
       setPage({ rows: [], cursor: null, total: 0, loading: false, failed: false, staleError: false });
+      onUncategorisedCount?.(period, revision, null);
       return;
     }
     // The first page paints immediately. Later pages follow the cursor until the cap, the period changes,
     // or the access barrier rejects an answer. A stale cursor restarts from the first page (up to the retry cap).
     void walkPages(token, runToken, undefined, [], false, activeProvisionalKeys);
-  }, [api, period, serverFilter, revision, reloads, onAccessLoss, walkPages, activeProvisionalKeys]);
+  }, [api, period, serverFilter, revision, reloads, onAccessLoss, walkPages, activeProvisionalKeys, onUncategorisedCount]);
   useEffect(() => () => { generation.current += 1; walkToken.current += 1; picker.current += 1; }, []);
 
   const more = useCallback(() => {
@@ -551,8 +558,6 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const selectedRule = selectedRow === undefined ? null : counterpartyRuleCandidate(selectedRow);
   const selectedEditing = selectedRow !== undefined && editing === rowKey(selectedRow);
   const selectedPairing = selectedRow !== undefined && pairing === rowKey(selectedRow);
-  const uncategorisedCount = uncategorised?.period === period && uncategorised.revision === revision
-    ? uncategorised.count : null;
 
   return (
     <>
@@ -604,18 +609,6 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
         )}
         <button type="submit">{t("budget.transactions.apply")}</button>
       </form>
-      {onOrganiseUncategorised === undefined || uncategorisedCount === 0 || (uncategorisedCount === null && page.loading) ? null : (
-        <div className="budget-entries-action budget-muted">
-          <button type="button" className="budget-link" onClick={onOrganiseUncategorised}>
-            {uncategorisedCount === null ? t("budget.uncategorised.organiseAll") : (
-              <>
-                {tPlural("budget.uncategorised.summary", uncategorisedCount)}
-                {" "}<span aria-hidden="true">→</span>{" "}{t("budget.uncategorised.summaryLink")}
-              </>
-            )}
-          </button>
-        </div>
-      )}
       {notice === null || selectedRow !== undefined ? null : <p className="budget-notice" role="alert">{notice}</p>}
       {activeProvisionalKeys !== undefined && initialProvisionalTruncated === true ? (
         <div className="budget-notice budget-entries-action" role="note">

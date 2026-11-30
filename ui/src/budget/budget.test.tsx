@@ -1449,7 +1449,26 @@ describe("analytics views", () => {
     }));
   });
 
-  it("opens the uncategorised section from the Month chip and resets it on ordinary navigation", async () => {
+  it("opens Spending and limits for the month selected in Month", async () => {
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
+    api.monthlyBudgetCharts.mockImplementation((period) => ok(monthlyBudgetChartsOf({ period: period ?? "2026-11" })));
+
+    await render(api);
+    await click(button("View transactions"));
+    const previousMonth = host.querySelector<HTMLButtonElement>('button[aria-label="Previous month"]');
+    if (previousMonth === null) throw new Error("Previous month control missing");
+    await click(previousMonth);
+    expect(api.overview).toHaveBeenLastCalledWith("2026-10");
+
+    await click(button("All categories and limits"));
+    expect(button("Monthly budget").getAttribute("aria-pressed")).toBe("true");
+    expect(api.monthlyBudgetCharts).toHaveBeenLastCalledWith("2026-10", "PLN", 6);
+    expect(host.querySelector(".budget-month-dashboard h3")?.textContent).toBe("October 2026");
+    expect(host.querySelector(".budget-month-dashboard")?.textContent).toContain("Spending and limits");
+  });
+
+  it("opens the uncategorised section from either overview chip and resets it on ordinary navigation", async () => {
     const api = fakeApi();
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
     api.analyticsTransactions.mockImplementation((period) => ok(entriesOf(period, [entry("uncategorised")])));
@@ -1476,6 +1495,14 @@ describe("analytics views", () => {
     await openSecondaryView("Categories and rules");
     expect(disclosure()?.open).toBe(false);
     expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+
+    const transactionReads = api.analyticsTransactions.mock.calls.length;
+    await openSecondaryView("Year");
+    expect(api.analyticsTransactions).toHaveBeenCalledTimes(transactionReads);
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+    await click(button("Organise uncategorised transactions"));
+    expect(disclosure()?.open).toBe(true);
+    expect(api.uncategorised).toHaveBeenCalledTimes(2);
   });
 
   it("switches between accounts and the month view", async () => {

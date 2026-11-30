@@ -20,6 +20,7 @@ export interface YearViewProps {
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
   /** Opens one month ("YYYY-MM") in the month view. */
   onOpenMonth: (month: string) => void;
+  onOrganiseUncategorised?: (() => void) | undefined;
   today?: () => Date;
 }
 
@@ -29,7 +30,7 @@ function monthName(month: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(year, index - 1, 15)));
 }
 
-export function YearView({ api, accounts, connections = [], locale, revision, onAccessLoss, onOpenMonth,
+export function YearView({ api, accounts, connections = [], locale, revision, onAccessLoss, onOpenMonth, onOrganiseUncategorised,
   today = () => new Date() }: YearViewProps) {
   const latest = currentMonth(today()).slice(0, 4);
   const [year, setYear] = useState(latest);
@@ -80,7 +81,8 @@ export function YearView({ api, accounts, connections = [], locale, revision, on
       <ExportMenu filename={exportBasename(year)} periods={monthsOfYear(year)} filter={NO_FILTER}
         accounts={accounts} connections={connections} api={api} onAccessLoss={onAccessLoss} />
       <OverviewPanel overview={overview} period={year} current={year === latest} accounts={accounts} connections={connections}
-        locale={locale} revision={revision} onAccessLoss={onAccessLoss} details={details} loadCategories={loadCategories} />
+        locale={locale} revision={revision} onAccessLoss={onAccessLoss} details={details} loadCategories={loadCategories}
+        uncategorisedCount={null} onOrganiseUncategorised={onOrganiseUncategorised} />
     </section>
   );
 }

@@ -120,8 +120,7 @@ class UncategorisedTests(ProjectionCase):
         self.assertEqual(set(groups), {"synthetic caffè", "synthetic caffe", "synthetic route\ncaffè", ""})
         self.assertEqual(groups["synthetic caffè"]["counterparty_name"], "SYNTHETIC CAFFÈ")
         self.assertCountEqual(groups["synthetic caffè"]["amounts"], [
-            {"amount": "12.00", "currency": "PLN"}, {"amount": "3.50", "currency": "EUR"},
-            {"amount": "4", "currency": "PLN"},
+            {"amount": "12.00", "currency": "PLN"}, {"amount": "4", "currency": "PLN"},
         ])
         fallback_group = groups["synthetic route\ncaffè"]
         self.assertEqual(fallback_group["counterparty_name"], "")
@@ -130,6 +129,39 @@ class UncategorisedTests(ProjectionCase):
         self.assertEqual(groups[""]["counterparty_name"], "")
         self.assertIsNone(groups[""]["suggestion"])
         self.assertEqual(self.groups(period="2026-09"), groups)
+
+    def test_outflows_are_grouped_by_match_key_and_currency(self):
+        self.merchant_transaction("pln-outflow", "Synthetic Merchant", amount="12")
+        self.merchant_transaction("eur-outflow", "Synthetic Merchant", amount="7", currency="EUR")
+        self.merchant_transaction("second-eur-outflow", "Synthetic Merchant", amount="4", currency="EUR")
+        self.merchant_transaction("refund", "Synthetic Merchant", amount="2", credit_debit_indicator="CRDT")
+        self.merchant_transaction("income", "Synthetic Payer", amount="6", credit_debit_indicator="CRDT")
+        groups = self.store.uncategorised("owner")["groups"]
+        self.assertEqual(len(groups), 2)
+        self.assertTrue(all(group["counterparty_key"] == "synthetic merchant" for group in groups))
+        self.assertCountEqual([group["amounts"] for group in groups], [
+            [{"amount": "12", "currency": "PLN"}],
+            [{"amount": "7", "currency": "EUR"}, {"amount": "4", "currency": "EUR"}],
+        ])
+
+    def test_generic_descriptions_form_one_unsuggested_bucket_per_currency(self):
+        category = self.store.create_category("owner", "Synthetic fees")["id"]
+        self.rule(value="opłata za Synthetic Service", operator="equals", category=category)
+        for index, description in enumerate(("WPŁATA", "przelew 1234", "Opłata bankowa", "Polecenie zapłaty"), start=1):
+            self.add_transaction("a", f"generic-{index}", amount=str(index), remittance_information=[description])
+        self.add_transaction("a", "other-currency", amount="5", currency="EUR", remittance_information=["Bank fee"])
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}):
+            groups = self.store.uncategorised("owner")["groups"]
+        self.assertCountEqual(groups, [
+            {"counterparty_key": "", "counterparty_name": "", "suggestion": None,
+             "amounts": [{"amount": str(amount), "currency": "PLN"} for amount in range(1, 5)]},
+            {"counterparty_key": "", "counterparty_name": "", "suggestion": None,
+             "amounts": [{"amount": "5", "currency": "EUR"}]},
+        ])
+
+        self.merchant_transaction("named-fee", "Synthetic Collector", remittance_information=["opłata"])
+        self.add_transaction("a", "descriptive-fee", remittance_information=["Opłata za Synthetic Service invoice"])
+        self.assertEqual(set(self.groups()), {"", "synthetic collector", "opłata za synthetic service invoice"})
 
     def test_trailing_window_at_leap_day_and_invalid_clock(self):
         self.now = datetime(2028, 2, 29, 12, tzinfo=timezone.utc).timestamp()

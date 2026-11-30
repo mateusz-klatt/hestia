@@ -42,10 +42,11 @@ afterEach(async () => {
 async function settle(): Promise<void> {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
-async function show(api: ReturnType<typeof fakeApi>, initialMonth?: string, initialCurrency?: string): Promise<void> {
+async function show(api: ReturnType<typeof fakeApi>, initialMonth?: string, initialCurrency?: string, onOpenMonthBudget = vi.fn()): Promise<void> {
   await act(async () => {
     root.render(<MonthView api={api} accounts={[]} locale="en" revision={0}
-      onAccessLoss={() => false} initialMonth={initialMonth} initialCurrency={initialCurrency} onOrganiseUncategorised={vi.fn()}
+      onAccessLoss={() => false} initialMonth={initialMonth} initialCurrency={initialCurrency}
+      onOrganiseUncategorised={vi.fn()} onOpenMonthBudget={onOpenMonthBudget}
       today={() => new Date(2026, 10, 21, 12)} />);
     await Promise.resolve();
   });
@@ -71,6 +72,26 @@ describe("month view", () => {
     const currency = [...host.querySelectorAll("label")].find((item) => item.textContent.startsWith("Currency"))?.querySelector("select");
     expect([...currency?.options ?? []].map((option) => option.value)).toEqual(["", "EUR", "PLN"]);
     expect(labelled("Next month").disabled).toBe(true);
+  });
+
+  it("shows compact category spending and opens the budget for the selected month", async () => {
+    const api = fakeApi();
+    const onOpenMonthBudget = vi.fn();
+    api.overview.mockImplementation((period) => ok(overviewOf(period, {
+      categories: [{ category_id: "cat-food", name: "Synthetic Food", archived: false, currency: "PLN",
+        expenses: "12", refunds: "0", net_spending: "12" }],
+    })));
+
+    await show(api, undefined, undefined, onOpenMonthBudget);
+    await click(labelled("Previous month"));
+
+    expect(host.textContent).toContain("Top 5 categories");
+    expect(host.textContent).toContain("Synthetic Food");
+    expect(host.querySelector("table.budget-categories")).toBeNull();
+    expect([...host.querySelectorAll("summary")].some((item) => item.textContent === "Show all categories")).toBe(false);
+    const all = [...host.querySelectorAll("button")].find((item) => item.textContent.includes("All categories and limits"));
+    await click(all);
+    expect(onOpenMonthBudget).toHaveBeenCalledExactlyOnceWith("2026-10");
   });
 
   it("moves both panels between months and never past the current one", async () => {
@@ -101,23 +122,26 @@ describe("month view", () => {
     expect(api.overview).toHaveBeenLastCalledWith("2026-11");
   });
 
-  it("counts uncategorised transactions from the month pages and hides the chip when the count is zero", async () => {
+  it("counts uncategorised outflows from the month pages and hides the chip when the count is zero", async () => {
     const api = fakeApi();
     const effective = entry("uncategorised").effective;
     const categorised = entry("categorised", { effective: { ...effective, category_id: "cat-food" } });
     const transfer = entry("transfer", { effective: { ...effective, kind: "transfer" } });
     const excluded = entry("excluded", { effective: { ...effective, kind: "excluded" } });
+    const income = entry("income", { credit_debit_indicator: "CRDT", effective: { ...effective, kind: "income" } });
+    const refund = entry("refund", { credit_debit_indicator: "CRDT", effective: { ...effective, kind: "refund" } });
     api.analyticsTransactions.mockImplementation((period, _filter, cursor) => {
-      if (period === "2026-10") return ok(entriesOf(period, [categorised, transfer, excluded]));
+      if (period === "2026-10") return ok(entriesOf(period, [categorised, transfer, excluded, income, refund]));
       const page = cursor === undefined
-        ? entriesOf(period, [entry("first"), categorised], "page-2")
-        : entriesOf(period, [entry("second"), transfer, excluded]);
-      return ok({ ...page, filtered_total: 5 });
+        ? entriesOf(period, [entry("first"), categorised, income], "page-2")
+        : entriesOf(period, [entry("second"), transfer, excluded, refund]);
+      return ok({ ...page, filtered_total: 7 });
     });
     const chip = () => [...host.querySelectorAll("button")].find((button) => button.textContent.includes("Organise"));
 
     await show(api);
     expect(chip()?.textContent).toMatch(/2 uncategorised transactions\s*→\s*Organise/);
+    expect(host.querySelector(".budget-entries")?.contains(chip() ?? null)).toBe(false);
     expect(host.querySelector(".budget-uncategorised")).toBeNull();
     expect(host.textContent).not.toContain("Last 12 months");
     expect(api.uncategorised).not.toHaveBeenCalled();
@@ -172,7 +196,7 @@ describe("month view", () => {
         root.render(<MonthView api={api} accounts={[]} locale="en" revision={0}
           onAccessLoss={() => false} initialMonth="2026-03" initialCurrency="EUR"
           initialProvisionalKeys={["acc-1/pending-1"]} initialProvisionalTotal={505}
-          initialProvisionalTruncated={true} today={() => new Date(2026, 10, 21, 12)} />);
+          initialProvisionalTruncated={true} onOpenMonthBudget={vi.fn()} today={() => new Date(2026, 10, 21, 12)} />);
         await Promise.resolve();
       });
       await settle();

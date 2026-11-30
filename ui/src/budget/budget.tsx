@@ -136,7 +136,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const [pendingView, setPendingView] = useState<View | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [devicesFocus, setDevicesFocus] = useState(0);
-  // A month chosen in the monthly budget or year view; the month view opens on it.
+  // A month chosen in one analytics view for the destination's initial period.
   const [focusMonth, setFocusMonth] = useState<string | undefined>(undefined);
   const [focusToday, setFocusToday] = useState<(() => Date) | undefined>(undefined);
   const [focusCurrency, setFocusCurrency] = useState<string | undefined>(undefined);
@@ -628,14 +628,18 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
 
   const selectNavView = useCallback((item: View) => {
     openAuthorizedView(item, () => {
+      if (item === "month" || item === "monthly_budget") setFocusMonth(undefined);
       if (item === "month") {
-        setFocusMonth(undefined);
         setFocusToday(undefined);
         setFocusCurrency(undefined);
         setFocusProvisional(undefined);
       }
       if (item === "rules") setRulesFocus(undefined);
     });
+  }, [openAuthorizedView]);
+
+  const openUncategorisedRules = useCallback(() => {
+    openAuthorizedView("rules", () => { setRulesFocus("uncategorised"); });
   }, [openAuthorizedView]);
 
   useEffect(() => {
@@ -756,7 +760,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
       {shownView === "monthly_budget" ? (
-        <MonthBudgetView api={api} accounts={accounts} locale={locale} revision={revision}
+        <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
           onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
             openAuthorizedView("month", () => {
               setFocusMonth(month);
@@ -787,10 +791,12 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           initialProvisionalTotal={focusProvisional?.total}
           initialProvisionalTruncated={focusProvisional?.truncated}
           {...(focusToday === undefined ? {} : { today: focusToday })}
-          onOrganiseUncategorised={() => { openAuthorizedView("rules", () => { setRulesFocus("uncategorised"); }); }}
+          onOpenMonthBudget={(month) => { openAuthorizedView("monthly_budget", () => { setFocusMonth(month); }); }}
+          onOrganiseUncategorised={openUncategorisedRules}
           onCreateRule={(candidate) => { openAuthorizedView("rules", () => { setRulesFocus(candidate); }); }} />
       ) : shownView === "year" ? (
         <YearView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision} onAccessLoss={barrier}
+          onOrganiseUncategorised={openUncategorisedRules}
           onOpenMonth={(month) => {
             openAuthorizedView("month", () => {
               setFocusMonth(month); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined);

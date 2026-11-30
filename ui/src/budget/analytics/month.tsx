@@ -36,16 +36,26 @@ export interface MonthViewProps {
   today?: () => Date;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
   onOrganiseUncategorised?: (() => void) | undefined;
+  onOpenMonthBudget: (month: string) => void;
 }
 
 export function MonthView({ api, receiptsList, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
   initialCurrency, initialProvisionalKeys, initialProvisionalTotal, initialProvisionalTruncated,
-  today = () => new Date(), onCreateRule, onOrganiseUncategorised }: MonthViewProps) {
+  today = () => new Date(), onCreateRule, onOrganiseUncategorised, onOpenMonthBudget }: MonthViewProps) {
   const latest = currentMonth(today());
   const initialPeriod = initialMonth !== undefined && isMonth(initialMonth) && initialMonth < latest ? initialMonth : latest;
   const [month, setMonth] = useState(initialPeriod);
   const [changes, setChanges] = useState(0);
   const [currencies, setCurrencies] = useState<string[]>([]);
+  const [uncategorised, setUncategorised] = useState<{ period: string; revision: number; count: number | null } | null>(null);
+  const periodRevision = revision + changes;
+  const countUncategorised = useCallback((loadedPeriod: string, loadedRevision: number, count: number | null) => {
+    // A partial filtered result does not replace an exact count from the same period and revision.
+    setUncategorised((previous) => count === null && previous?.period === loadedPeriod && previous.revision === loadedRevision
+      ? previous : { period: loadedPeriod, revision: loadedRevision, count });
+  }, []);
+  const uncategorisedCount = uncategorised?.period === month && uncategorised.revision === periodRevision
+    ? uncategorised.count : undefined;
   const changed = useCallback(() => { setChanges((current) => current + 1); }, []);
   const overview = useCallback((period: string) => api.overview(period), [api]);
   const loadCategories = useCallback(() => api.categories(), [api]);
@@ -62,15 +72,16 @@ export function MonthView({ api, receiptsList, accounts, connections = [], local
           onClick={() => { setMonth((value) => (isMonth(value) && value < latest ? shiftMonth(value, 1) : value)); }}>▶</button>
       </nav>
       <OverviewPanel overview={overview} period={month} current={month === latest} accounts={accounts} connections={connections}
-        locale={locale} revision={revision + changes} onAccessLoss={onAccessLoss} onCurrencies={setCurrencies} loadCategories={loadCategories} />
+        locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onCurrencies={setCurrencies} loadCategories={loadCategories}
+        onOpenMonthBudget={onOpenMonthBudget} onOrganiseUncategorised={onOrganiseUncategorised} uncategorisedCount={uncategorisedCount} />
       <TransfersPanel api={api} period={month} accounts={accounts} connections={connections} locale={locale}
-        revision={revision + changes} onAccessLoss={onAccessLoss} onChanged={changed} />
+        revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed} />
       <TransactionsPanel api={api} receiptsList={receiptsList} period={month} currencies={currencies} accounts={accounts} connections={connections}
-        locale={locale} revision={revision + changes} onAccessLoss={onAccessLoss} onChanged={changed}
+        locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed}
         initialCurrency={initialCurrency} initialProvisionalKeys={provisionalKeys}
         initialProvisionalTotal={provisionalTotal} initialProvisionalTruncated={provisionalTruncated}
         focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule}
-        onOrganiseUncategorised={onOrganiseUncategorised} />
+        onUncategorisedCount={onOrganiseUncategorised === undefined ? undefined : countUncategorised} />
     </section>
   );
 }

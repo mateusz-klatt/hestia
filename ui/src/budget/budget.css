@@ -299,6 +299,14 @@
 .budget-month-dashboard .budget-totals { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .budget-total-detail { grid-column: 1 / -1; font-size: .8rem; color: var(--fg-soft); }
 
+.budget-overview-top { border-top: 1px solid var(--border); padding-block-start: .45rem; }
+.budget-overview-top h5 { margin: 0; color: var(--fg-soft); font-size: .82rem; font-weight: 600; }
+.budget-overview-category-list { margin: .25rem 0 0; padding: 0; list-style: none; font-size: .875rem; }
+.budget-overview-category-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 45%); gap: .5rem; padding-block: .12rem; }
+.budget-overview-category-list li > :first-child { overflow-wrap: anywhere; }
+.budget-overview-category-list li > .budget-amount { justify-self: end; text-align: end; }
+.budget-overview-actions { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; }
+.budget-overview-all > summary { cursor: pointer; color: var(--budget-accent-ink); font-size: .875rem; }
 .budget-categories { width: 100%; border-collapse: collapse; font-size: .875rem; margin-top: .35rem; }
 .budget-categories caption { text-align: start; color: var(--fg-soft); font-size: .82rem; font-weight: 600; padding-bottom: .3rem; }
 .budget-categories th,

@@ -834,9 +834,9 @@ describe("uncategorised transactions in categories and rules", () => {
     expect(repeated.map((row) => row.querySelector(".budget-entry-text > strong")?.textContent)).toEqual([
       "Synthetic Frequent", "Synthetic Larger", "Synthetic Smaller",
     ]);
-    expect(repeated[0]?.textContent).toContain("Entries: 4");
+    expect(repeated[0]?.textContent).toContain("Entries: 3");
     expect(repeated[0]?.textContent).toContain("6.00 PLN");
-    expect(repeated[0]?.textContent).toContain("0.25 EUR");
+    expect(repeated[0]?.textContent).not.toContain("EUR");
     expect(repeated[0]?.textContent).toContain("Suggested category Synthetic Food");
     expect(repeated[0]?.querySelector("small")?.textContent).toBe("Linked receipt");
     expect(repeated[1]?.querySelector("small")?.textContent).toBe("Transaction history");
@@ -844,9 +844,37 @@ describe("uncategorised transactions in categories and rules", () => {
     expect(repeated[2]?.textContent).toContain("0.30 PLN");
     const others = panel.querySelector("details");
     expect(others?.open).toBe(false);
-    expect(others?.querySelector("summary")?.textContent).toBe("Other (1)");
+    expect(others?.querySelector("summary")?.textContent).toBe("Other (2)");
+    expect(others?.textContent).toContain("0.25 EUR");
     expect(api.previewRules).not.toHaveBeenCalled();
     expect(api.saveRules).not.toHaveBeenCalled();
+  });
+
+  it("keeps currency groups independent and shows generic debits without a rule action", async () => {
+    const eur = merchant("Synthetic Shop", ["2", "3"], "receipt");
+    eur.amounts = eur.amounts.map((item) => ({ ...item, currency: "EUR" }));
+    const pln = merchant("Synthetic Shop", ["4", "5"], "receipt");
+    const other = merchant("", ["7"]);
+    const api = withUncategorised([eur, pln, other]);
+
+    await show(api);
+    await click(uncategorisedSummary());
+    const panel = section("Uncategorised");
+    const rows = [...panel.querySelectorAll(":scope > ul > li")];
+    expect(rows.map((row) => row.querySelector(".budget-uncategorised-amount")?.textContent)).toEqual([
+      "5.00 EUR", "9.00 PLN", "7.00 PLN",
+    ]);
+    const [eurRow, plnRow, otherRow] = rows;
+    if (eurRow === undefined || plnRow === undefined || otherRow === undefined) throw new Error("Group rows missing");
+    expect(otherRow.querySelector(".budget-entry-text strong")?.textContent).toBe("Other");
+    expect(otherRow.textContent).toContain("No category suggested");
+    expect(otherRow.querySelector("button")).toBeNull();
+
+    await click(button("Create rule", plnRow));
+    expect(eurRow.querySelector("form")).toBeNull();
+    expect(plnRow.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("synthetic shop");
+    await click(button("Preview", plnRow));
+    expect(api.previewRules).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ value: "synthetic shop" })]);
   });
 
   it("prefills a suggested rule and applies it only after preview and explicit save", async () => {

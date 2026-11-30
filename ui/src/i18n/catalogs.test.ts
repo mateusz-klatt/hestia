@@ -20,6 +20,14 @@ interface IdenticalString {
   locales: "all" | readonly Locale[];
 }
 
+// Locales awaiting translations for the compact budget overview.
+const overviewPlaceholderLocales: readonly Locale[] = [
+  "ar", "bn", "bs", "cs", "da", "de", "el", "es", "fa", "fi", "fil", "fr",
+  "ga", "he", "hi", "hr", "hu", "hy", "id", "is", "it", "ja", "ko", "lt",
+  "lv", "ms", "my-MM", "nl", "no", "pt", "ro", "ru", "sk", "sq", "sr", "sv",
+  "sw", "th", "tr", "uk", "vi", "zh-Hant", "zh",
+];
+
 // Locales awaiting translations for the uncategorised panel.
 const uncategorisedPlaceholderLocales: readonly Locale[] = [
   "ar", "bn", "bs", "cs", "da", "de", "el", "es", "fa", "fi", "fil", "fr",
@@ -179,6 +187,9 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.receipts.merchantWithNip": { value: "{merchant} (NIP {nip})", locales: "all" },
 
   // Temporary English placeholders. Remove each locale as its translations land.
+  "budget.overview.topCategories": { value: "Top 5 categories", locales: overviewPlaceholderLocales },
+  "budget.overview.allCategoriesAndLimits": { value: "All categories and limits", locales: overviewPlaceholderLocales },
+  "budget.overview.showAllCategories": { value: "Show all categories", locales: overviewPlaceholderLocales },
   "budget.uncategorised.summary.zero": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.summary.one": { value: "{n} uncategorised transaction", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.summary.two": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
@@ -188,6 +199,7 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.uncategorised.summaryLink": { value: "Organise", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.organiseAll": { value: "Organise uncategorised transactions", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.others": { value: "Other ({count})", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.otherGroup": { value: "Other", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.createRule": { value: "Create rule", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.suggestion": { value: "Suggested category", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.fromReceipt": { value: "Linked receipt", locales: uncategorisedPlaceholderLocales },
