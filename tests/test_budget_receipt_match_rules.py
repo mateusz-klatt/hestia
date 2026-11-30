@@ -115,6 +115,20 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         link = {key: candidate[key] for key in ("account_id", "entry_reference", "candidate_token")}
         return fixtures.confirm_values({"draft": detail, "receipt_id": identifier, "version": detail["version"]}, link=link)
 
+    def test_fx_candidate_uses_the_regular_invoice_window(self):
+        identifier = self.add_receipt(
+            document_kind="invoice", invoice_number=_INVOICE_NUMBER, receipt_date=_INVOICE_DATE, due_date=_DUE_DATE,
+        )
+        remittance = [_SHOP, _INVOICE_NUMBER, "Original amount: 42.91 PLN"]
+        for reference, day in (("fx-regular", _DUE_DATE), ("fx-late", _LATE_DATE)):
+            self.add_transaction(
+                "a", reference, amount="9.35", currency="EUR", booking_date=day, transaction_date=None, value_date=None,
+                remittance_information=remittance,
+            )
+        candidate, = self.receipts.detail("owner", identifier, include_fx=True)["candidates"]
+        self.assertEqual(candidate["entry_reference"], fixtures.reference_digest("fx-regular"))
+        self.assertEqual(candidate["fx"]["source"], "bank_remittance")
+
     def test_late_invoice_id_requires_exact_amount(self):
         identifier = self.add_receipt(document_kind="invoice", payment_method="unknown", invoice_number=_INVOICE_NUMBER,
                                       receipt_date=_INVOICE_DATE, due_date=_DUE_DATE, total_amount="156.82")

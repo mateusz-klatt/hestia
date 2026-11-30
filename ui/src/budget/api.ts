@@ -45,6 +45,7 @@ const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
 const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
 const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" } as const;
+const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -216,8 +217,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
       for (const fallback of [
-        ...(version === RECEIPT_EVIDENCE_CONTRACT_HEADERS
+        ...(version === RECEIPT_FX_CONTRACT_HEADERS
           ? [
+            RECEIPT_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_MATCH_RULE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
           ] : []),
@@ -411,7 +413,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Reads one owned receipt, its line items, and needs_review link candidates when available. */
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
-      undefined, RECEIPT_EVIDENCE_CONTRACT_HEADERS),
+      undefined, RECEIPT_FX_CONTRACT_HEADERS),
   attachReceiptEvidence: (body: ReceiptAttachEvidenceRequest) =>
     post<ReceiptConfirmResult>("receipts/attach-evidence", body, RECEIPT_EVIDENCE_CONTRACT_HEADERS, true),
   searchReceiptTransactions: (body: ReceiptTransactionSearchRequest) =>
@@ -434,10 +436,17 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Fetches the owner-private WebP receipt image only when image_available is true. */
   receiptImage: (receiptId: string) => callBinary(url("receipts/image", { receipt_id: receiptId }), "image/webp"),
   /** Confirms receipt metadata, line items, and optional transaction link with expected_version CAS. */
-  confirmReceipt: (body: ReceiptConfirmRequest) =>
-    post<ReceiptConfirmResult>("receipts/confirm", body,
-      body.link !== null && "transaction_id" in body.link
-        ? RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS : RECEIPT_CONTRACT_HEADERS, true),
+  confirmReceipt: async (body: ReceiptConfirmRequest) => {
+    if (body.link !== null && "transaction_id" in body.link) {
+      return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS, true);
+    }
+    const result = await post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_FX_CONTRACT_HEADERS, true);
+    // Unsupported contract versions are rejected before the server processes the write.
+    if (!result.ok && result.status === 400 && result.error === "budget_receipt_contract_version_invalid") {
+      return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_CONTRACT_HEADERS, true);
+    }
+    return result;
+  },
   /** Deletes an owned receipt with expected_version CAS (and optional group dissolution CAS). */
   deleteReceipt: (body: ReceiptDeleteRequest) =>
     post<ReceiptDeleteResult>("receipts/delete", body,

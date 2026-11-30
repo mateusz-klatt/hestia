@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import time
@@ -14,6 +15,7 @@ from ..db import init_db
 from . import api, consent_context, device_token, gmail_config
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
+from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
 from .receipt_store import BudgetReceiptStore
 from .receipt_transaction_search import MANUAL_LINK_VERSION, ReceiptTransactionSearch
@@ -48,6 +50,8 @@ _DISPLAY_SHOP_NAME_VERSION = (0, 61, 0)
 _MULTI_STATUS_VERSION = (0, 65, 0)
 _RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
 _EVIDENCE_TARGET_VERSION = (0, 69, 0)
+_FX_VERSION = (0, 70, 0)
+_DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}
@@ -61,6 +65,10 @@ _GATEWAY_EVIDENCE_FIELDS = ("gateway", "gateway_status", "fee_amount", "payee_ho
 def enabled():
     return os.environ.get(FLAG) == "1"
 
+
+_FX_PREFETCH_INITIAL_SECONDS = 60
+_FX_PREFETCH_SECONDS = 300
+_log = logging.getLogger(__name__)
 
 _RETENTION_SECRET = b"hestia/budget/receipts/retention/v1"
 
@@ -95,6 +103,12 @@ def retain_expired(path=None, clock=time.time):
     return BudgetReceiptStore(sessions, clock=clock, cursor_secret=_RETENTION_SECRET).purge_expired()
 
 
+def _prefetch_rates():
+    engine, sessions = init_db()
+    if store_sql.is_users_db_authoritative(engine):
+        prefetch_nbp_quotes(sessions, time.time())
+
+
 def _receipt_id(request, *, field="receipt_id"):
     if set(request.query) != {field} or len(request.query.getall(field)) != 1:
         raise ReceiptError()
@@ -102,14 +116,16 @@ def _receipt_id(request, *, field="receipt_id"):
 
 
 def _run(owner, operation, values, secret, device_id, actor=None, *,
-         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False):
+         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False):
     if operation == _TX_SEARCH:
-        return _store(secret, actor=actor, store_type=ReceiptTransactionSearch).search_transactions(owner, values)
+        return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).search_transactions(owner, values)
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
-        return _store(secret, actor=actor, store_type=ReceiptTransactionSearch).confirm_manual(owner, values)
+        return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).confirm_manual(owner, values)
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm")
     if operation == "parse-text":
-        return store.parse_text(owner, values["text"], source_kind=values["source_kind"])
+        return store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx)
+    if operation == "confirm":
+        return store.confirm(owner, values, include_fx=include_fx)
     if operation == _ATTACH_EVIDENCE:
         return store.attach_evidence(owner, values)
     if operation in ("list", "search"):
@@ -151,6 +167,16 @@ def _receipt_contract(request, operation):
 def _response(operation, result, version):
     if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
         result["receipt"].pop("rounding_delta", None)
+    if version < _FX_VERSION and operation in _RECEIPT_RESULT_KEY:
+        key = _RECEIPT_RESULT_KEY[operation]
+        receipts = result[key] if key == "receipts" else (result[key],)
+        for receipt in receipts:
+            receipt.pop("fx_link", None)
+        if "candidates" in result:
+            result["candidates"] = [
+                candidate for candidate in result["candidates"]
+                if candidate.pop("fx", None) is None
+            ]
     if version < _DISPLAY_SHOP_NAME_VERSION and operation in _RECEIPT_RESULT_KEY:
         key = _RECEIPT_RESULT_KEY[operation]
         receipts = result[key] if key == "receipts" else (result[key],)
@@ -202,15 +228,34 @@ def _response(operation, result, version):
 def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter):
     async def handle(request):
         device_id = request.get(device_token.REQUEST_KEY)
-        operation = request.path.removeprefix(PREFIX + "/")
+        device_search = request.path == device_token.TRANSACTION_SEARCH_PATH
+        operation = _TX_SEARCH if device_search else request.path.removeprefix(PREFIX + "/")
         try:
             owner = api._principal(request, auth_enabled)
             secret = api._secret(session_secret)
             if not enabled():
                 raise api._Rejected(404, "budget_receipts_disabled")
             actor = request.get(device_token.ACTOR_REQUEST_KEY, owner) if device_id is not None else owner
+            if request.method != "GET":
+                if device_id is None:
+                    if device_search:
+                        raise api._Rejected(403, "budget_forbidden")
+                    api._browser(request, owner, secret)
+                elif operation == "parse-text":
+                    retry = device_token.parse_limited(device_id, time.monotonic())
+                    if retry is not None:
+                        return _device_error(429, "device_token_rate_limited", retry)
+            version = _receipt_contract(request, operation)
+            if device_search and version < _DEVICE_MANUAL_LINK_VERSION:
+                raise ReceiptError("budget_receipt_not_found", 404)
+            if device_search:
+                _require_device_match(request)
+            if (device_id is not None and version >= _DEVICE_MANUAL_LINK_VERSION
+                    and (operation == "detail" or device_search)):
+                retry = device_token.detail_limited(device_id, time.monotonic())
+                if retry is not None:
+                    return _device_error(429, "device_token_rate_limited", retry)
             if request.method == "GET":
-                version = _receipt_contract(request, operation)
                 if operation == "group/detail" and version < _MANY_TO_ONE_VERSION:
                     raise ReceiptError("budget_receipt_not_found", 404)
                 identifier = _receipt_id(request, field="group_id" if operation == "group/detail" else "receipt_id")
@@ -220,16 +265,10 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         include_display_shop_name=version >= _DISPLAY_SHOP_NAME_VERSION,
                         extended_matching=version >= _RECEIPT_MATCH_RULES_VERSION,
                         include_evidence_target=version >= _EVIDENCE_TARGET_VERSION,
+                        include_fx=version >= _FX_VERSION,
                     ),
                 )
                 return _response(operation, result, version)
-            if device_id is None:
-                api._browser(request, owner, secret)
-            elif operation == "parse-text":
-                retry = device_token.parse_limited(device_id, time.monotonic())
-                if retry is not None:
-                    return _device_error(429, "device_token_rate_limited", retry)
-            version = _receipt_contract(request, operation)
             if ((operation in _GROUP_OPERATIONS and version < _MANY_TO_ONE_VERSION)
                     or (operation == _ATTACH_EVIDENCE and version < _EVIDENCE_TARGET_VERSION)):
                 raise ReceiptError("budget_receipt_not_found", 404)
@@ -246,7 +285,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 if version < MANUAL_LINK_VERSION:
                     raise ReceiptError()
                 if device_id is not None:
-                    raise api._Rejected(403, "budget_browser_session_required")
+                    if version < _DEVICE_MANUAL_LINK_VERSION:
+                        raise api._Rejected(403, "budget_browser_session_required")
+                    _require_device_match(request)
             values = validated.model_dump(exclude_unset=operation in ("confirm", "list", _TX_SEARCH))
             owner = api._principal(request, auth_enabled)
             secret = api._secret(session_secret)
@@ -264,8 +305,13 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 )
             elif operation == "parse-text" and version >= _RECEIPT_MATCH_RULES_VERSION:
                 result = await api._settled_thread(lambda: _run(
-                    owner, operation, values, secret, device_id, actor, extended_matching=True,
+                    owner, operation, values, secret, device_id, actor,
+                    extended_matching=True, include_fx=version >= _FX_VERSION,
                 ))
+            elif operation == "confirm" and version >= _FX_VERSION:
+                result = await api._settled_thread(
+                    lambda: _run(owner, operation, values, secret, device_id, actor, include_fx=True),
+                )
             else:
                 result = await api._settled_thread(lambda: _run(owner, operation, values, secret, device_id, actor))
             return _response(operation, result, version)
@@ -426,23 +472,49 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
         # catch that exception here, so a cancellation of this cleanup still propagates.
         await asyncio.gather(task, return_exceptions=True)
 
-    app.cleanup_ctx.append(retention)
+    async def fx_prefetch(_app):
+        if not (enabled() and device_token.budget_http_enabled() and auth_enabled()
+                and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"):
+            yield
+            return
+
+        async def poll():
+            await asyncio.sleep(_FX_PREFETCH_INITIAL_SECONDS)
+            while True:
+                try:
+                    await api._settled_thread(_prefetch_rates)
+                except Exception:
+                    _log.warning("Receipt exchange-rate prefetch failed")
+                await asyncio.sleep(_FX_PREFETCH_SECONDS)
+
+        task = asyncio.create_task(poll())
+        yield
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    app.cleanup_ctx.extend((fx_prefetch, retention))
     for operation in READS:
         app.router.add_get(PREFIX + "/" + operation, handle, allow_head=False)
     for operation in WRITES:
         app.router.add_post(PREFIX + "/" + operation, handle)
+    app.router.add_post(device_token.TRANSACTION_SEARCH_PATH, handle)
     for operation in _DEVICE_BROWSER_REQUESTS:
         app.router.add_post(PREFIX + "/device-token/" + operation, browser_device)
     app.router.add_post(device_token.REDEEM_PATH, redeem)
     app.router.add_post(device_token.LOGIN_PATH, login)
 
 
+def _require_device_match(request):
+    if "budget.receipts.match" not in request[device_token.PERMISSIONS_REQUEST_KEY]:
+        raise api._Rejected(403, "budget_forbidden")
+
+
 def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, *,
-              include_display_shop_name=False, extended_matching=False, include_evidence_target=False):
+              include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False):
     store = _store(secret, device_id, actor, extended_matching=extended_matching)
     if operation == "detail":
         return store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
-                            include_evidence_target=include_evidence_target)
+                            include_evidence_target=include_evidence_target, include_fx=include_fx)
     if operation == "group/detail":
         return store.group_detail(owner, identifier)
     store.image(owner, identifier)

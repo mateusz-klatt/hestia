@@ -72,7 +72,7 @@ def sync_lock(path):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def run_once(config, *, path=None):
+def run_once(config, *, path=None, caldav_inventories=None):
     from ..db import db_path, init_db
     from .engine import SyncEngine
     from .store import SyncStore
@@ -82,7 +82,7 @@ def run_once(config, *, path=None):
         _, sessions = init_db(target)
         store = SyncStore(sessions)
         store.configure(config.store_groups())
-        return SyncEngine(store, make_providers(config)).run_once()
+        return SyncEngine(store, make_providers(config), caldav_inventories=caldav_inventories).run_once()
 
 
 async def _settled_thread(operation):
@@ -112,9 +112,10 @@ async def poll_calendars() -> None:
             return
         configure_diagnostics()
         log.info("Calendar synchronization enabled for %d explicit groups", len(config.groups))
+        caldav_inventories = {}
         while True:
             try:
-                await _settled_thread(lambda: run_once(config))
+                await _settled_thread(lambda: run_once(config, caldav_inventories=caldav_inventories))
             except SyncBusyError:
                 log.info("Calendar synchronization round skipped: another worker is active")
             except ConfigError as exc:

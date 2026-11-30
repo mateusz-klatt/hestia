@@ -43,15 +43,16 @@ def validate_snapshot(snapshot):
 
 
 class SyncEngine:
-    def __init__(self, store, providers):
+    def __init__(self, store, providers, *, caldav_inventories=None):
         self.store = store
         self.providers = providers
+        self._caldav_inventories = {} if caldav_inventories is None else caldav_inventories
         self._lock = threading.Lock()
 
     def run_once(self):
         with self._lock:
             collector = round_collector()
-            poll_context = PollContext()
+            poll_context = PollContext(caldav_inventories=self._caldav_inventories)
             snapshots, errors = {}, {}
             for endpoint in self.store.endpoints():
                 endpoint_id = endpoint["id"]

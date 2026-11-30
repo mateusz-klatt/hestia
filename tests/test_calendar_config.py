@@ -217,7 +217,7 @@ class CalendarRuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.run_once(parsed), {"pulled": 2})
             runtime.run_once(parsed, path=Path(directory) / "other.db")
         store.configure.assert_called_with(parsed.store_groups())
-        engines.SyncEngine.assert_called_with(store, {"apple": "provider"})
+        engines.SyncEngine.assert_called_with(store, {"apple": "provider"}, caldav_inventories=None)
 
 
 class CalendarPollerTests(unittest.IsolatedAsyncioTestCase):
@@ -249,7 +249,7 @@ class CalendarPollerTests(unittest.IsolatedAsyncioTestCase):
         # Execute the per-round closure as well; it calls the blocking shared entrypoint.
         with mock.patch.object(runtime, "run_once", return_value={}) as run:
             rounds.call_args.args[0]()
-            run.assert_called_once_with(parsed)
+            run.assert_called_once_with(parsed, caldav_inventories={})
 
     async def test_settled_thread_success_and_error(self):
         self.assertEqual(await runtime._settled_thread(lambda: 3), 3)

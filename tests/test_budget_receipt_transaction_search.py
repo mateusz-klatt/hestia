@@ -8,10 +8,10 @@ import os
 from unittest import IsolatedAsyncioTestCase, mock
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from hestia import api_contract, db
-from hestia.budget import device_token, receipt_api, receipt_transaction_search as picker
+from hestia import api_contract, authz, db, store_sql, web
+from hestia.budget import device_token, gmail_config, receipt_api, receipt_transaction_search as picker
 from hestia.budget.receipt_parser import ReceiptError
 from tests import test_budget_api as api_fixture
 from tests.test_budget_analytics_store import AnalyticsCase
@@ -342,19 +342,57 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         flags = mock.patch.dict(os.environ, {receipt_api.FLAG: "1", "HESTIA_BUDGET_JOBS_ENABLED": "0",
-                                            "HESTIA_BUDGET_POLLER_ENABLED": "0"})
+                                            "HESTIA_BUDGET_POLLER_ENABLED": "0",
+                                            "HESTIA_BUDGET_CONSENT_ENABLED": "0"})
         flags.start()
         self.addCleanup(flags.stop)
+        self.addCleanup(device_token.reset_limits)
         await api_fixture.BudgetAPITests.asyncSetUp(self)
-        response = await self.post("receipts/parse-text", {"text": receipt_text()})
+        key_file = self.path.parent / "synthetic-rule.key"
+        key_file.touch(mode=0o600)
+        key_file.write_bytes(b"k" * 32)
+        key = mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": str(key_file)})
+        key.start()
+        self.addCleanup(key.stop)
+        self.anchor = await self._draft()
+
+    async def _draft(self, user="alice", text=None):
+        response = await self.post("receipts/parse-text", {"text": text or receipt_text()}, user=user)
         self.assertEqual(response.status, 200, await response.text())
-        self.anchor = await response.json()
+        return await response.json()
 
     async def _post(self, endpoint, body, *, user="alice", version="0.67.0", origin=True):
         headers = self.headers(user, origin=origin)
         if version is not None:
             headers["X-Hestia-Contract-Version"] = version
         return await self.post("receipts/" + endpoint, body, headers=headers)
+
+    async def _device(self, user="alice", name="Synthetic picker"):
+        response = await self.client.post(device_token.PAIR_PATH, json={}, headers=self.headers(user, origin=True))
+        self.assertEqual(response.status, 200, await response.text())
+        code = (await response.json())["code"]
+        response = await self.client.post(device_token.REDEEM_PATH, json={"code": code, "device_name": name})
+        self.assertEqual(response.status, 200, await response.text())
+        token = await response.json()
+        self.assertEqual(token["scope"], "receipts")
+        return token
+
+    def _device_headers(self, device):
+        return {"Authorization": "Bearer " + device["token"],
+                "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
+
+    def _filters(self, **changes):
+        return {"receipt_id": self.anchor["receipt_id"], "wide": True, "amount_min": "0", **changes}
+
+    async def _device_search(self, device, **changes):
+        return await self.client.post(device_token.TRANSACTION_SEARCH_PATH, json=self._filters(**changes),
+                                      headers=self._device_headers(device))
+
+    @staticmethod
+    def _add_transaction(session, account, reference, **changes):
+        payload = api_fixture.transaction(reference, **({"amount": "100", "booking_date": "2026-11-30"} | changes))
+        session.add(db.BudgetTransaction(account_id=account, entry_reference=reference,
+                                         payload_json=json.dumps(payload), observed_at=web._now(), uncertain=False))
 
     async def test_contract_owner_privacy_framing_and_advertisement(self):
         body = {"receipt_id": self.anchor["receipt_id"], "wide": True, "amount_min": "0"}
@@ -415,22 +453,240 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         response = await self._post("confirm", selections[1])
         self.assertEqual((response.status, (await response.json())["error"]), (409, "budget_receipt_tx_already_linked"))
 
-    async def test_picker_and_manual_confirmation_require_browser(self):
-        key_file = self.path.parent / "synthetic-rule.key"
-        key_file.touch(mode=0o600)
-        key_file.write_bytes(b"k" * 32)
-        key = mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": str(key_file)})
-        key.start()
-        self.addCleanup(key.stop)
-        response = await self.client.post(device_token.PAIR_PATH, json={}, headers=self.headers(origin=True))
-        self.assertEqual(response.status, 200, await response.text())
-        code = (await response.json())["code"]
-        response = await self.client.post(device_token.REDEEM_PATH, json={"code": code, "device_name": "Synthetic"})
-        self.assertEqual(response.status, 200, await response.text())
-        bearer = (await response.json())["token"]
-        headers = {"Authorization": "Bearer " + bearer, "X-Hestia-Contract-Version": "0.67.0"}
-        response = await self.post("receipts/transaction-search", {"receipt_id": self.anchor["receipt_id"]}, headers=headers)
-        self.assertIn(response.status, (401, 403))
-        confirm = confirm_values(self.anchor, link={"transaction_id": "1." + "0" * 64})
-        response = await self.post("receipts/confirm", confirm, headers=headers)
+    async def test_browser_picker_still_requires_browser(self):
+        device = await self._device()
+        response = await self.post("receipts/transaction-search", self._filters(), headers=self._device_headers(device))
+        self.assertEqual(response.status, 403)
+
+    async def test_device_picker_and_manual_confirm_require_contract_0_71(self):
+        device = await self._device()
+        path = device_token.TRANSACTION_SEARCH_PATH
+        bearer = {"Authorization": "Bearer " + device["token"]}
+        header = "X-Hestia-Contract-Version"
+        old_headers = {**bearer, header: "0.70.0"}
+        picker_headers = {**bearer, header: "0.71.0"}
+
+        for headers in (bearer, old_headers):
+            response = await self.client.post(path, json=self._filters(), headers=headers)
+            self.assertEqual((response.status, (await response.json())["error"]), (404, "budget_receipt_not_found"))
+
+        with mock.patch.object(device_token, "DETAIL_LIMIT", 1):
+            response = await self.client.post(path, json=self._filters(), headers=picker_headers)
+            self.assertEqual(response.status, 200, await response.text())
+            item, = (await response.json())["items"]
+            params = {"receipt_id": self.anchor["receipt_id"]}
+            for headers, status in ((picker_headers, 429), (old_headers, 200), (bearer, 200)):
+                response = await self.client.get(device_token.DETAIL_PATH, params=params, headers=headers)
+                self.assertEqual(response.status, status, await response.text())
+
+        confirm = confirm_values(self.anchor, link={"transaction_id": item["id"]})
+        response = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=old_headers)
         self.assertEqual((response.status, (await response.json())["error"]), (403, "budget_browser_session_required"))
+        response = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=picker_headers)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertTrue((await response.json())["receipt"]["linked"])
+
+    async def test_device_picker_requires_token_and_rejects_browser_credentials(self):
+        path = device_token.TRANSACTION_SEARCH_PATH
+        for headers, status in (({}, 401), ({"Authorization": "Bearer invalid"}, 401),
+                                ({"Authorization": "Bearer " + "A" * 43}, 401),
+                                (self.headers(origin=True), 403)):
+            with self.subTest(headers=tuple(headers)):
+                response = await self.client.post(path, json=self._filters(), headers={
+                    **headers, "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION,
+                })
+                self.assertEqual(response.status, status, await response.text())
+
+    async def test_device_picker_requires_live_owner_match_grant_and_issued_permission(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.execute(delete(db.PermissionGrant).where(
+                db.PermissionGrant.username == "alice", db.PermissionGrant.target_owner == "alice",
+                db.PermissionGrant.permission_id.in_(("budget.view", "budget.edit")),
+            ))
+        tokens = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=api_fixture.SECRET)
+        allowed = tokens.exchange("alice", "Synthetic review", generation=0)
+        view_only = tokens.exchange("alice", "Synthetic receipt viewer", generation=0)
+        self.assertEqual(allowed["scope"], "receipts")
+        self.assertIn("budget.receipts.match", allowed["issued_permissions"])
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="alice", permission_id="budget.view", target_owner="alice"))
+            session.get(db.BudgetReceiptDeviceToken, view_only["token_id"]).issued_permissions = json.dumps([
+                "budget.receipts.view", "budget.receipts.add",
+            ])
+        wrong_scope = tokens.exchange("alice", "Synthetic budget viewer", generation=0)
+        self.assertEqual(wrong_scope["scope"], "device")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, wrong_scope["token_id"]).issued_permissions = json.dumps([
+                "budget.view",
+            ])
+        response = await self._device_search(allowed)
+        self.assertEqual(response.status, 200, await response.text())
+        item, = (await response.json())["items"]
+        confirm = confirm_values(self.anchor, link={"transaction_id": item["id"]})
+        for unauthorized in (view_only, wrong_scope):
+            with self.subTest(device=unauthorized["token_id"]):
+                denied = await self._device_search(unauthorized)
+                self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
+                denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm,
+                                                headers=self._device_headers(unauthorized))
+                self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(
+                db.PermissionGrant.username == "alice", db.PermissionGrant.target_owner == "alice",
+                db.PermissionGrant.permission_id == "budget.receipts.match",
+            ))
+            session.add(db.PermissionGrant(username="alice", permission_id="budget.receipts.match", target_owner="bob"))
+        denied = await self._device_search(allowed)
+        self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
+        denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=self._device_headers(allowed))
+        self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
+
+    async def test_device_picker_rejects_foreign_receipt_cursor_and_manual_link(self):
+        alice, bob = await self._device(), await self._device("bob")
+        bob_draft = await self._draft("bob")
+        with self.sessions.begin() as session:
+            self._add_transaction(session, self.bob_id, "bob-picker-row")
+        response = await self._device_search(bob, receipt_id=bob_draft["receipt_id"], limit=1)
+        self.assertEqual(response.status, 200, await response.text())
+        bob_page = await response.json()
+        bob_item, = bob_page["items"]
+        self.assertIsNotNone(bob_page["next_cursor"])
+        response = await self._device_search(alice)
+        self.assertEqual(response.status, 200, await response.text())
+        item, = (await response.json())["items"]
+        self.assertEqual(item["title"], "Alice private description")
+        response = await self._device_search(alice, account_id=self.bob_id)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(await response.json(), {"items": [], "next_cursor": None})
+        self.assertEqual((await self._device_search(alice, receipt_id=bob_draft["receipt_id"])).status, 404)
+        self.assertEqual((await self._device_search(alice, limit=1, cursor=bob_page["next_cursor"])).status, 400)
+        for draft in (self.anchor, bob_draft):
+            values = confirm_values(draft, link={"transaction_id": bob_item["id"]})
+            response = await self.client.post(device_token.CONFIRM_PATH, json=values, headers=self._device_headers(alice))
+            self.assertEqual(response.status, 404, await response.text())
+        self.assertEqual([(row.version, row.linked_account_id) for row in self.rows(db.BudgetReceipt)],
+                         [(1, None), (1, None)])
+
+    async def test_device_picker_matches_browser_account_scope_cap_order_and_keyset(self):
+        device = await self._device()
+        extra, disabled = (str(uuid4()) for _ in range(2))
+        mapping = mock.patch.dict(os.environ, {gmail_config.CARD_ACCOUNTS_ENV: json.dumps({"5555": [self.alice_id]})})
+        mapping.start()
+        self.addCleanup(mapping.stop)
+        with self.sessions.begin() as session:
+            alice = session.get(db.BudgetAccount, self.alice_id)
+            session.get(db.BudgetReceipt, self.anchor["receipt_id"]).card_last4 = "5555"
+            session.add_all(db.BudgetAccount(id=account, connection_id=alice.connection_id, owner="alice",
+                                             identification_hash=account, enabled=enabled, balances_json="[]")
+                            for account, enabled in ((extra, True), (disabled, False)))
+            session.flush()
+            self._add_transaction(session, extra, "extra", amount="99", remittance_information=["Extra owned account"])
+            self._add_transaction(session, disabled, "disabled", remittance_information=["Disabled owned account"])
+            for index in range(51):
+                self._add_transaction(session, self.alice_id, f"page-row-{index}", amount=str(100 + index))
+
+        response = await self._post("transaction-search", self._filters(limit=50))
+        self.assertEqual(response.status, 200, await response.text())
+        browser = await response.json()
+        response = await self._device_search(device, limit=50)
+        self.assertEqual(response.status, 200, await response.text())
+        api_fixture.BudgetAPITests.assert_private_headers(self, response)
+        page = await response.json()
+        self.assertEqual(page["items"], browser["items"])
+        self.assertEqual(len(page["items"]), 50)
+        self.assertEqual([item["amount_delta"] for item in page["items"]], ["0", "-1", *map(str, range(1, 49))])
+        self.assertEqual(page["items"][1]["title"], "Extra owned account")
+        self.assertNotIn("Disabled owned account", json.dumps(page))
+        for account, items in ((extra, [page["items"][1]]), (disabled, [])):
+            response = await self._device_search(device, account_id=account)
+            self.assertEqual(response.status, 200, await response.text())
+            self.assertEqual(await response.json(), {"items": items, "next_cursor": None})
+        cursor = page["next_cursor"]
+        self.assertIsNotNone(cursor)
+        response = await self._device_search(device, limit=50, cursor=cursor)
+        self.assertEqual(response.status, 200, await response.text())
+        final = await response.json()
+        self.assertEqual([item["amount_delta"] for item in final["items"]], ["49", "50", "12345678901234567790.12345"])
+        self.assertIsNone(final["next_cursor"])
+        self.assertEqual(len({item["id"] for item in page["items"] + final["items"]}), 53)
+        tampered = ("A" if cursor[0] != "A" else "B") + cursor[1:]
+        for invalid in ({"limit": 51}, {"cursor": tampered}, {"cursor": cursor, "query": "changed filter"}):
+            with self.subTest(changes=tuple(invalid)):
+                self.assertEqual((await self._device_search(device, **invalid)).status, 400)
+
+    async def test_device_picker_shares_per_device_detail_quota(self):
+        device, second = await self._device(), await self._device(name="Synthetic second picker")
+        params = {"receipt_id": self.anchor["receipt_id"]}
+        with mock.patch.object(device_token, "DETAIL_LIMIT", 2):
+            detail = await self.client.get(device_token.DETAIL_PATH, params=params, headers=self._device_headers(device))
+            self.assertEqual(detail.status, 200, await detail.text())
+            result = await self._device_search(device)
+            self.assertEqual(result.status, 200, await result.text())
+            for denied in (await self._device_search(device), await self.client.get(
+                device_token.DETAIL_PATH, params=params, headers=self._device_headers(device),
+            )):
+                self.assertEqual((denied.status, (await denied.json())["error"]), (429, "device_token_rate_limited"))
+                self.assertGreater(int(denied.headers["Retry-After"]), 0)
+            self.assertEqual((await self._device_search(second)).status, 200)
+            self.assertEqual((await self._post("transaction-search", self._filters())).status, 200)
+
+    async def test_device_manual_confirm_revalidates_without_fx_and_audits_actor(self):
+        draft = await self._draft(text=receipt_text() + "\nCharged amount: EUR 25.00")
+        device = await self._device()
+        reference = "synthetic-manual-link"
+        with self.sessions.begin() as session:
+            self._add_transaction(session, self.alice_id, reference, amount="100",
+                                  remittance_information=["Biedronka synthetic purchase"])
+        response = await self._device_search(device, receipt_id=draft["receipt_id"], amount_max="120")
+        self.assertEqual(response.status, 200, await response.text())
+        item, = (await response.json())["items"]
+        confirm = confirm_values(draft, link={"transaction_id": item["id"]})
+        headers = self._device_headers(device)
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, reference))
+            row.uncertain = True
+        denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=headers)
+        self.assertEqual((denied.status, (await denied.json())["error"]), (409, "budget_receipt_stale_source"))
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, reference))
+            row.uncertain = False
+            original = row.payload_json
+            row.payload_json = json.dumps({**json.loads(original), "amount": "101"})
+        denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=headers)
+        self.assertEqual((denied.status, (await denied.json())["error"]), (409, "budget_receipt_stale_source"))
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, reference))
+            row.payload_json = json.dumps({**json.loads(original), "currency": "EUR", "amount": "25"})
+        detail = await self.client.get(device_token.DETAIL_PATH, params={"receipt_id": draft["receipt_id"]},
+                                       headers=headers)
+        self.assertEqual(detail.status, 200, await detail.text())
+        fx, = (await detail.json())["candidates"]
+        self.assertEqual(fx["fx"]["source"], "receipt_charged")
+        denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=headers)
+        self.assertEqual((denied.status, (await denied.json())["error"]), (409, "budget_receipt_stale_source"))
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, reference))
+            row.payload_json = original
+        response = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=headers)
+        self.assertEqual(response.status, 200, await response.text())
+        saved = (await response.json())["receipt"]
+        self.assertEqual((saved["linked"], saved["linked_account_id"], saved["version"]), (True, self.alice_id, 2))
+        self.assertNotIn("fx_link", saved)
+        with self.sessions() as session:
+            receipt = session.get(db.BudgetReceipt, draft["receipt_id"])
+            self.assertEqual(receipt.linked_entry_ref, reference)
+            self.assertNotIn("fx", json.loads(receipt.linked_evidence))
+
+        actor = {"actor": "device:" + device["token_id"]}
+        audits = self.rows(db.BudgetAnalyticsAudit)
+        search_audit, = (row for row in audits if row.action == "receipt_transaction_search")
+        self.assertEqual((search_audit.owner, search_audit.subject_type, search_audit.subject_id),
+                         ("alice", "receipt_device_token", device["token_id"]))
+        self.assertEqual(json.loads(search_audit.after_json), actor)
+        confirm_audit, = (row for row in audits if row.action == "confirm")
+        self.assertEqual((confirm_audit.owner, confirm_audit.subject_type, confirm_audit.subject_id),
+                         ("alice", "receipt", draft["receipt_id"]))
+        self.assertEqual(json.loads(confirm_audit.after_json)["actor"], actor["actor"])

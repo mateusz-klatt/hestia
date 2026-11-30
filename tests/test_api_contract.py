@@ -55,11 +55,33 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_monthly_budget_contract_chain_from_0_27_0(self):
+    def test_openapi_preserves_0_70_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.69.0")
+        self.assertEqual(document["info"]["version"], "0.71.0")
+        document["paths"].pop("/api/budget/receipts/device-token/transaction-search")
+        document["paths"]["/api/auth/features"]["get"].pop("parameters")
+        schemas["AuthFeatures"]["properties"].pop("receipt_device_transaction_search")
+        document["paths"]["/api/budget/receipts/detail"]["get"]["responses"].pop("429")
+        confirm_post = document["paths"]["/api/budget/receipts/confirm"]["post"]
+        parse_post = document["paths"]["/api/budget/receipts/parse-text"]["post"]
+        confirm_post["parameters"] = parse_post["parameters"]
+        document["info"]["version"] = "0.70.0"
+        # SHA-256 of canonical JSON parsed from b7f49ff6:docs/api/openapi.json.
+        canonical_0_70 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_70).hexdigest(), "6a33e167a421b85ff0318ed59b3c81c2288ddb6ea903e5e996da99d4ea04bc0e")
+
+        schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
+        candidate = schemas["BudgetReceiptCandidate"]["properties"]
+        candidate.pop("fx")
+        candidate["match_strength"]["enum"].remove("ambiguous")
+        for schema in ("BudgetReceiptFx", "BudgetReceiptFxFee", "BudgetReceiptFxQuote", "BudgetReceiptFxStatedRate"):
+            schemas.pop(schema)
+        document["info"]["version"] = "0.69.0"
+        canonical_0_69 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_69).hexdigest(), "9045c6c0f62525d1ef9514906458aa08942244aaae721811daa1036c0f422e1c")
+
         # Unwind the evidence attachment surface to the previous contract.
         attach = document["paths"].pop("/api/budget/receipts/attach-evidence")["post"]
         self.assertEqual(attach["x-required-permission"], "legacy_receipts")
@@ -634,6 +656,36 @@ class OpenApiArtifactTests(unittest.TestCase):
         # every oneOf branch resolves to a defined schema
         for ref in schemas["ControlRequest"]["oneOf"]:
             self.assertIn(ref["$ref"].rsplit("/", 1)[-1], schemas)
+
+    def test_device_picker_openapi_reuses_browser_dtos_and_declares_negotiation(self):
+        document = api_contract.build_openapi()
+        paths = document["paths"]
+        browser = paths["/api/budget/receipts/transaction-search"]["post"]
+        operations = paths["/api/budget/receipts/device-token/transaction-search"]
+        self.assertEqual(set(operations), {"post"})
+        device = operations["post"]
+        self.assertEqual(device["x-required-permission"], "budget.receipts.match")
+        self.assertEqual(device["requestBody"], browser["requestBody"])
+        self.assertEqual(device["responses"]["200"], browser["responses"]["200"])
+        header, = device["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        self.assertIn("0.71.0", header["description"])
+        shared_limit = paths["/api/budget/receipts/detail"]["get"]["responses"]["429"]
+        self.assertEqual(device["responses"]["429"], shared_limit)
+        self.assertIn("Retry-After", shared_limit["headers"])
+        confirm_header, = paths["/api/budget/receipts/confirm"]["post"]["parameters"]
+        self.assertIn("link.transaction_id from 0.71.0", confirm_header["description"])
+        feature_header, = paths["/api/auth/features"]["get"]["parameters"]
+        self.assertEqual((feature_header["name"], feature_header["in"], feature_header["required"]),
+                         ("X-Hestia-Contract-Version", "header", False))
+        features = document["components"]["schemas"]["AuthFeatures"]
+        self.assertEqual(features["properties"]["receipt_device_transaction_search"]["type"], "boolean")
+        self.assertNotIn("receipt_device_transaction_search", features["required"])
+        ts_path = Path(__file__).resolve().parent.parent / "ui" / "src" / "api" / "openapi.ts"
+        ts_text = ts_path.read_text(encoding="utf-8")
+        self.assertIn('"/api/budget/receipts/device-token/transaction-search":', ts_text)
+        self.assertIn("receipt_device_transaction_search?: boolean;", ts_text)
 
     def test_control_op_paths_and_responses_match_the_handler(self):
         post = api_contract.build_openapi()["paths"]["/api/control"]["post"]

@@ -2276,6 +2276,7 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/budget/receipts/device-token/redeem"): 403,
     ("POST", "/api/budget/receipts/device-token/list"): 403,
     ("POST", "/api/budget/receipts/device-token/revoke"): 403,
+    ("POST", "/api/budget/receipts/device-token/transaction-search"): 403,
 
     ("GET", "/api/budget/receipts/gmail-status"): 403,
     ("POST", "/api/budget/receipts/gmail-grant"): 403,

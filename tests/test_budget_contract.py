@@ -299,7 +299,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                          ("parse-text", "confirm", "list", "search", "transaction-search", "detail", "group/detail",
                           "group/candidates", "group/link", "group/unlink", "image", "delete", "attach-evidence",
                           "device-token/pair-code", "device-token/pair-code-cancel", "device-token/login",
-                          "device-token/redeem", "device-token/list",
+                          "device-token/redeem", "device-token/list", "device-token/transaction-search",
                           "device-token/revoke", "gmail-status", "gmail-grant", "gmail-sync", "gmail-revoke")})
         for path, methods in receipts.items():
             name = path.rsplit("/", 1)[1]
@@ -876,7 +876,7 @@ class BudgetOpenApiTests(unittest.TestCase):
         document = contract.build_openapi()
         cand_schema = document["components"]["schemas"]["BudgetReceiptCandidate"]
         self.assertIn("match_strength", cand_schema["required"])
-        strengths = ["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak"]
+        strengths = ["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak", "ambiguous"]
         self.assertEqual(
             cand_schema["properties"]["match_strength"]["enum"],
             strengths,
