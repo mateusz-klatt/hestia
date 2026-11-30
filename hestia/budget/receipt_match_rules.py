@@ -5,7 +5,7 @@ from datetime import date
 import re
 from types import SimpleNamespace
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from ..db import BudgetReceipt as Receipt, BudgetTransaction as Transaction
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
@@ -13,7 +13,6 @@ from .receipt_parser import chain_for, fold_text, merchant_score_groups, normali
 from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
 
 MIN_DOCUMENT_ID_LENGTH = 6
-_ROUNDING_DAYS = 2
 
 
 def invoice_number_pattern(invoice_number):
@@ -76,10 +75,60 @@ def _distinctive_merchant_hit(row, payload, creditor, debtor):
     )["distinctive_score"] > 0
 
 
-def _date_limits(day):
+def debit_in_round_up_window(payload, target):
+    """Exact precedence uses either date, not the transaction-date fallback."""
+    transaction_day = _bound_date(payload.get("transaction_date"))
+    if transaction_day is not None and abs((date.fromisoformat(transaction_day) - target).days) <= 1:
+        return True
+    booking_day = _bound_date(payload.get("booking_date"))
+    return booking_day is not None and 0 <= (date.fromisoformat(booking_day) - target).days <= 3
+
+
+def _peer_date_clause(payload, accepted):
+    """Receipts that can claim this debit as a round-up, an exact match, or an invoice ID.
+
+    The reverse booking window [B−3, B] sits inside the purchase exact window of ±4.
+    Invoice ID reaches due+120, so an older invoice with a near due date is included too.
+    """
     from .receipt_store import _shift_clamped
 
-    return (_shift_clamped(day, -_ROUNDING_DAYS).isoformat(), _shift_clamped(day, _ROUNDING_DAYS).isoformat())
+    days = [accepted]
+    for key in ("transaction_date", "booking_date", "value_date"):
+        bound = _bound_date(payload.get(key))
+        if bound is not None:
+            days.append(date.fromisoformat(bound))
+    earliest, latest = min(days), max(days)
+    purchase_start = _shift_clamped(earliest, -4).isoformat()
+    purchase_end = _shift_clamped(latest, 4).isoformat()
+    invoice_due = _shift_clamped(earliest, -120).isoformat()
+    return or_(
+        Receipt.receipt_date.between(purchase_start, purchase_end),
+        and_(
+            Receipt.document_kind == "invoice",
+            Receipt.receipt_date <= purchase_end,
+            or_(
+                Receipt.due_date >= invoice_due,
+                and_(Receipt.due_date.is_(None), Receipt.receipt_date >= invoice_due),
+            ),
+        ),
+    )
+
+
+def _exact_peer_claims(payload, peer):
+    from .receipt_store import _date_distance
+
+    kind = getattr(peer, "document_kind", None)
+    due = getattr(peer, "due_date", None)
+    if _date_distance(payload, peer.receipt_date, document_kind=kind, due_date=due) is not None:
+        return True
+    if kind != "invoice":
+        return False
+    pattern = invoice_number_pattern(getattr(peer, "invoice_number", None))
+    if pattern is None or not remittance_has_invoice_number(pattern, payload):
+        return False
+    return _date_distance(
+        payload, peer.receipt_date, document_kind=kind, due_date=due, invoice_id=True,
+    ) is not None
 
 
 def _uses_card(store, row, transaction, account_kind, lines):
@@ -115,7 +164,7 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
     payload, amount, _delta, day, *_ = match
     peers = select(Receipt).where(
         Receipt.owner == owner, Receipt.currency == row.currency,
-        Receipt.receipt_date.between(*_date_limits(date.fromisoformat(day))),
+        _peer_date_clause(payload, date.fromisoformat(day)),
         Receipt.receipt_kind == "purchase",
         or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
         Receipt.evidence_for_receipt_id.is_(None), Receipt.linked_account_id.is_(None),
@@ -133,9 +182,11 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
         if peer_total != amount and rounding_delta(peer_total, amount) is not None:
             peer_day = _bound_date(peer.receipt_date)
             rounds = peer_day is not None and _accepted_round_up(payload, date.fromisoformat(peer_day)) is not None
-        if (peer_total == amount or rounds) and _uses_card(
+        # An exact or invoice-ID claim does not require a card. A round-up peer still does.
+        exact = peer_total == amount and _exact_peer_claims(payload, peer)
+        if exact or (rounds and _uses_card(
             store, peer, transaction, account_kind, payload.get("remittance_information", []),
-        ):
+        )):
             return True
     return False
 

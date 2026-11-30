@@ -38,8 +38,9 @@ from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_ord
                           digest, receipt_ref_hmacs,
                           retain_imports, tombstone_receipt)
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
-from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, invoice_number_pattern, remittance_has_invoice_number,
-                                  rounded_up_candidates, rounding_delta, stored_rounding_delta)
+from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, invoice_number_pattern,
+                                  remittance_has_invoice_number, rounded_up_candidates, rounding_delta,
+                                  stored_rounding_delta)
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
                              _REMOVED, _STOP_TOKENS,
                              CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, ReceiptError,
@@ -1414,6 +1415,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         linked_key = (getattr(row, "linked_account_id", None), getattr(row, "linked_entry_ref", None))
         ranked = []
         nearby_exact_count = 0
+        exact_in_round_up_window = False
         weak_candidate = None
         for transaction, tx_row_id, metadata in self._candidate_rows(
             session, owner, include_receipt_id=include_receipt_id,
@@ -1441,6 +1443,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             distance = _receipt_bank_distance(payload, row)
             if exact_debit and distance is not None and distance <= _SUGGESTION_WINDOW_DAYS:
                 nearby_exact_count += 1
+            if exact_debit and debit_in_round_up_window(payload, target):
+                exact_in_round_up_window = True
             try:
                 invoice_id_hit = False
                 if tx_amount == total and (
@@ -1508,7 +1512,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
         ranked.sort(key=lambda item: item[:7])
         # Ambiguous exact debits still take priority even when no suggestion is shown.
-        if not ranked and self._extended_matching and nearby_exact_count == 0:
+        # Exact precedence covers the whole round-up window, including a booking at d+3.
+        if (not ranked and self._extended_matching and nearby_exact_count == 0
+                and not exact_in_round_up_window):
             return rounded_up_candidates(self, session, owner, row, total, scope_accounts)
         return [item[-1] for item in ranked[:MAX_CANDIDATES]]
 
@@ -2139,9 +2145,17 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 result["no_bank_data"] = False if candidates else self._no_bank_data(session, owner, preview)
             if want_group:
                 result["group_candidates"] = self._group_candidates(session, owner, row)["proposals"]
-            if (include_evidence_target and not candidates and self._device_id is None
+            # The receipt UI hides the evidence button while any candidate is present.
+            # A sole weak round-up must not cover a qualifying evidence target.
+            weak_round_up = (
+                len(candidates) == 1 and candidates[0].get("match_rule") == "rounded_up"
+                and candidates[0].get("match_strength") == "weak"
+            )
+            if (include_evidence_target and (not candidates or weak_round_up) and self._device_id is None
                     and self._session_actor == owner and "budget.receipts.edit" in self._permissions
                     and (target := self._evidence_target(session, owner, row)) is not None):
+                if weak_round_up:
+                    result["candidates"] = []
                 result["evidence_target"] = {
                     "receipt_id": target.id, "version": target.version,
                     "raw_shop_name": target.raw_shop_name, "receipt_date": target.receipt_date,

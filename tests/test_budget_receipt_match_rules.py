@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from datetime import date, timedelta
 from unittest import mock
 from uuid import uuid4
 
@@ -612,8 +613,89 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         ride = self.add_ride(day="2026-02-28")
         self.add_ride_debit("feb-ceil", "13.00", transaction_date="2026-02-28", booking_date="2026-02-28")
         self.add_receipt(total_amount="12.50", receipt_date="2026-02-29", payment_method=None)
+        self.add_receipt(total_amount="13", receipt_date="2026-02-29", payment_method=None)
         candidate, = self.candidates(ride)
         self.assertEqual(candidate["match_rule"], "rounded_up")
+
+    def test_exact_booking_peer_is_not_offered_as_a_round_up(self):
+        self.use_card_account()
+        # Booked d+2 from the round-up and d+3 from the exact receipt. Either confirm
+        # order must leave the exact link possible.
+        for book, reference, first in (
+            ("2026-11-21", "shared-round-first", "round"),
+            ("2026-12-10", "shared-exact-first", "exact"),
+        ):
+            with self.subTest(first=first):
+                booked = date.fromisoformat(book)
+                rounded = self.add_receipt(
+                    total_amount="12.95", receipt_date=(booked - timedelta(days=2)).isoformat(),
+                    raw_shop_name="Inny Sklep", payment_method="card", card_last4=None,
+                )
+                self.add_ride_debit(
+                    reference, "13.00", transaction_date=None, booking_date=book,
+                    remittance_information=["Płatność kartą Synthetica Transit"],
+                )
+                rounded_candidate, = self.candidates(rounded)
+                rounded_request = self.confirmation(rounded, rounded_candidate)
+                exact = self.add_receipt(
+                    total_amount="13", receipt_date=(booked - timedelta(days=3)).isoformat(),
+                    raw_shop_name="Synthetica Transit",
+                )
+                self.assertEqual(self.candidates(rounded), [])
+                exact_candidate, = self.candidates(exact)
+                self.assertNotIn("match_rule", exact_candidate)
+                exact_request = self.confirmation(exact, exact_candidate)
+                if first == "round":
+                    with self.assertRaises(ReceiptError) as error:
+                        self.receipts.confirm("owner", rounded_request)
+                    self.assertEqual((error.exception.status, error.exception.code),
+                                     (409, "budget_receipt_stale_source"))
+                    saved = self.receipts.confirm("owner", exact_request)["receipt"]
+                    self.assertTrue(saved["linked"])
+                else:
+                    saved = self.receipts.confirm("owner", exact_request)["receipt"]
+                    self.assertTrue(saved["linked"])
+                    with self.assertRaises(ReceiptError) as error:
+                        self.receipts.confirm("owner", rounded_request)
+                    self.assertEqual((error.exception.status, error.exception.code),
+                                     (409, "budget_receipt_tx_already_linked"))
+                self.assertEqual(self.candidates(rounded), [])
+
+    def test_invoice_id_peer_blocks_a_round_up(self):
+        self.use_card_account()
+        ride = self.add_ride(total="18.40", day="2027-03-10")
+        self.add_ride_debit("invoice-ceil", "19.00", transaction_date=None, booking_date="2027-03-12")
+        outside = self.add_receipt(
+            total_amount="19", receipt_date="2027-03-16", document_kind="invoice", invoice_number="AB",
+            due_date="2027-03-16", payment_method=None,
+        )
+        self.assertEqual([item["match_rule"] for item in self.candidates(ride)], ["rounded_up"])
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, outside).invoice_number = _INVOICE_NUMBER
+        self.assertEqual([item["match_rule"] for item in self.candidates(ride)], ["rounded_up"])
+        self.change_transaction("a", "invoice-ceil", remittance_information=[_INVOICE_NUMBER])
+        self.assertEqual([item["match_rule"] for item in self.candidates(ride)], ["rounded_up"])
+        invoice = self.add_receipt(
+            total_amount="19", receipt_date="2027-01-01", document_kind="invoice",
+            invoice_number=_INVOICE_NUMBER, due_date="2027-01-15", payment_method=None,
+        )
+        self.assertEqual(self.candidates(ride), [])
+        identified, = self.candidates(invoice)
+        self.assertEqual(identified["match_strength"], "id")
+
+    def test_exact_debit_in_the_round_up_window_suppresses_the_ceil(self):
+        self.use_card_account()
+        booked = self.add_ride()
+        self.add_ride_debit("ceil-booked", "13.00", transaction_date=None, booking_date="2026-11-22")
+        self.add_ride_debit("exact-booked", "12.95", transaction_date=None, booking_date="2026-11-22")
+        self.assertEqual(self.candidates(booked), [])
+
+        later = self.add_ride(day="2026-12-10")
+        self.add_ride_debit("ceil-later", "13.00", transaction_date=None, booking_date="2026-12-13")
+        self.add_ride_debit(
+            "exact-later", "12.95", transaction_date="2026-12-15", booking_date="2026-12-13",
+        )
+        self.assertEqual(self.candidates(later), [])
 
     def test_imported_detail_lookups_stay_indexed_as_the_ledger_grows(self):
         self.use_card_account()
