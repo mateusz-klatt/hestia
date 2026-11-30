@@ -9,11 +9,112 @@ from hestia.budget.receipt_parser import _SPLIT_DEPOSIT_SECTION, _orphan_name, p
 _HEADER = "SKLEP FIKCYJNY\nPARAGON FISKALNY\n"
 
 
+def _item_layouts(rows):
+    names, amounts = zip(*rows, strict=True)
+    return (
+        ("row", "\n".join(f"{name} {amount}" for name, amount in rows)),
+        ("column", "\n".join((*names, *amounts))),
+    )
+
+
 class ReceiptColumnSplitTests(TestCase):
     def assert_keeps_legacy_parse(self, body, subtotal):
         # This label still supplies the legacy total without offering a fiscal subtotal to the fallback.
         legacy = parse_receipt(f"{_HEADER}{body}\nSUMA PLN RAZEM {subtotal}")
         self.assertEqual(parse_receipt(f"{_HEADER}{body}\nSUMA PLN {subtotal}"), legacy)
+
+    def test_keeps_identical_item_rows_in_both_layouts(self):
+        drink = ("NAPOJ 0,5L", "1szt * 9,00 9,00 A")
+        rows = (("PALIWO 95", "10L * 6,00 60,00 B"), drink, drink)
+        for layout, body in _item_layouts(rows):
+            with self.subTest(layout=layout):
+                parsed = parse_receipt(f"{_HEADER}{body}\nSUMA 78,00")
+                self.assertEqual(parsed["math_delta"], "0")
+                self.assertEqual(
+                    [(line["line_no"], line["raw_name"], line["quantity"], line["gross_line_total"])
+                     for line in parsed["lines"]],
+                    [(1, "PALIWO 95", "10", "60"), (2, "NAPOJ 0,5L", "1", "9"), (3, "NAPOJ 0,5L", "1", "9")],
+                )
+
+    def test_applies_opust_to_preceding_item_in_both_layouts(self):
+        for discounted in ("NAPOJ 0,5L", "PALIWO 95"):
+            rows = (
+                ("PLYN SPRYSK.", "1szt * 12,00 12,00 A"),
+                (discounted, "2szt * 4,00 8,00 A"),
+                (f"OPUST {discounted}", "-1,50 A"),
+                ("KUBEK", "1szt * 3,00 3,00 A"),
+            )
+            for layout, body in _item_layouts(rows):
+                with self.subTest(discounted=discounted, layout=layout):
+                    parsed = parse_receipt(f"{_HEADER}{body}\nSUMA PLN 21,50")
+                    self.assertEqual(parsed["math_delta"], "0")
+                    self.assertEqual(
+                        [(line["raw_name"], line["discount_amount"], line["net_line_total"])
+                         for line in parsed["lines"]],
+                        [("PLYN SPRYSK.", "0", "12"), (discounted, "1.5", "6.5"), ("KUBEK", "0", "3")],
+                    )
+
+    def test_does_not_name_items_after_unpaired_discount_amounts(self):
+        for layout, body in _item_layouts((("PALIWO 95", "10L * 6,00 60,00 B"),)):
+            for amount in ("-1,50 A", "-1,50 ZŁ A", "-1,50 ZŁ"):
+                with self.subTest(layout=layout, amount=amount):
+                    parsed = parse_receipt(f"{_HEADER}{body}\n{amount}\n1szt * 4,00 4,00 A\nSUMA PLN 64,00")
+                    self.assertEqual(parsed["math_delta"], "0")
+                    self.assertEqual([line["raw_name"] for line in parsed["lines"]], ["PALIWO 95", "Pozycja bez nazwy"])
+
+    def test_keeps_drs_deposit_between_totals_in_both_layouts(self):
+        item_layouts = _item_layouts((("NAPOJ 0,5L", "2szt * 4,00 8,00 A"),))
+        for amount, quantity in (("2 * 0,50 1,00", "2"), ("2 * 0,50", "2"), ("1,00", "1")):
+            deposit_layouts = _item_layouts((("DRS KAUCJA PUSZKA", amount),))
+            for (layout, items), (_, deposit) in zip(item_layouts, deposit_layouts, strict=True):
+                with self.subTest(layout=layout, amount=amount):
+                    parsed = parse_receipt(f"{_HEADER}{items}\nSUMA 8,00\n{deposit}\nDO ZAPŁATY 9,00")
+                    self.assertEqual((parsed["total_amount"], parsed["math_delta"]), ("9", "0"))
+                    self.assertEqual(
+                        [(line["raw_name"], line["line_kind"], line["quantity"], line["net_line_total"])
+                         for line in parsed["lines"]],
+                        [("NAPOJ 0,5L", "item", "2", "8"), ("DRS KAUCJA PUSZKA", "deposit", quantity, "1")],
+                    )
+
+    def test_attaches_quantity_price_fragments_in_both_layouts(self):
+        rows = (("PLYN SPRYSK.", "1szt. x70,00"), ("NAPOJ 0,5L", "2 szt x 3,49"), ("KUBEK", "1 x 12,99"))
+        for layout, body in _item_layouts(rows):
+            with self.subTest(layout=layout):
+                parsed = parse_receipt(f"{_HEADER}{body}\nSUMA PLN 89,97")
+                self.assertEqual(parsed["math_delta"], "0")
+                self.assertEqual(
+                    [(line["raw_name"], line["quantity"], line["raw_unit"], line["unit_price_raw"], line["gross_line_total"])
+                     for line in parsed["lines"]],
+                    [("PLYN SPRYSK.", "1", "szt", "70", "70"), ("NAPOJ 0,5L", "2", "szt", "3.49", "6.98"),
+                     ("KUBEK", "1", None, "12.99", "12.99")],
+                )
+
+    def test_drops_unlabeled_quantity_price_fragments(self):
+        rows = (("PALIWO 95", "10L * 6,00 60,00 B"), ("KUBEK", "1szt * 12,99 12,99 A"))
+        fragments = "1szt. x70,00 A\n2 szt x 3,49 A\n1 x 12,99 A"
+        for layout, body in _item_layouts(rows):
+            with self.subTest(layout=layout):
+                parsed = parse_receipt(f"{_HEADER}{fragments}\n\n{body}\nSUMA PLN 72,99")
+                self.assertEqual(parsed["math_delta"], "0")
+                self.assertEqual([line["raw_name"] for line in parsed["lines"]], ["PALIWO 95", "KUBEK"])
+
+    def test_uses_unnamed_item_when_printed_label_is_entirely_numeric(self):
+        for fragment in ("1szt. x70,00", "2 szt x 3,49 6,98 A", "-1,50 ZŁ A"):
+            with self.subTest(fragment=fragment):
+                parsed = parse_receipt(f"{_HEADER}{fragment} 1szt * 4,00 4,00 A\nSUMA PLN 4,00")
+                self.assertEqual(parsed["math_delta"], "0")
+                self.assertEqual([line["raw_name"] for line in parsed["lines"]], ["Pozycja bez nazwy"])
+
+    def test_keeps_product_name_with_dimensions_in_both_layouts(self):
+        rows = (("Kabel 2x1,5", "2szt * 3,00 6,00 A"), ("KUBEK", "1szt * 12,99 12,99 A"))
+        for layout, body in _item_layouts(rows):
+            with self.subTest(layout=layout):
+                parsed = parse_receipt(f"{_HEADER}{body}\nSUMA PLN 18,99")
+                self.assertEqual(parsed["math_delta"], "0")
+                self.assertEqual(
+                    [(line["raw_name"], line["quantity"]) for line in parsed["lines"]],
+                    [("Kabel 2x1,5", "2"), ("KUBEK", "1")],
+                )
 
     def test_column_split_matches_row_order_with_duplicate_items_and_deposit(self):
         labels = (
@@ -241,13 +342,13 @@ Płatność Mastercard-C 106,00
         columns = ", szt\nHERBATA\nOPUST HERBATA\n1szt * 2,00 2,00 A\n1szt * 3,00 3,00 A\n-1,00 A"
         self.assert_keeps_legacy_parse(columns, "4,00")
 
-    def test_unverified_wrapped_arithmetic_preserves_legacy_result(self):
+    def test_unverified_wrapped_arithmetic_keeps_gross_without_using_arithmetic_as_name(self):
         columns = "MIÓD\n2szt * 4,00 9,00 A"
         self.assert_keeps_legacy_parse(columns, "9,00")
         parsed = parse_receipt(f"{_HEADER}{columns}\nSUMA PLN 9,00")
         [item] = parsed["lines"]
         self.assertEqual((item["raw_name"], item["quantity"], item["gross_line_total"], parsed["math_delta"]),
-                         ("2szt * 4,00", "1", "9", "0"))
+                         ("Pozycja bez nazwy", "1", "9", "0"))
 
     def test_rejects_unverified_arithmetic_even_when_columns_would_reconcile(self):
         columns = "MIÓD\nOPUST MIÓD\n2szt * 4,00 9,00 A\n-1,00 A"
@@ -264,6 +365,7 @@ Płatność Mastercard-C 106,00
             "UL. FIKCYJNA 10", "al. TESTOWA 3", "Pl. PRÓBNY 9", "ADRES UL. FIKCYJNA 10", "00-000 FIKCYJNE",
             "NIP: 0000000000", "SPRZEDAWCA NIP0000000000", "Kasjer TESTOWY", "KASA 3", "Nr 10", "2026-01-02",
             "03.01.2026", "03/01/2026", "12:34", "PARAGON FISKALNY", "12345", "---", "(?.!)",
+            "OPUST KAWA -1,50 ZŁ A", "OPUST KAWA 1 PLN",
         ):
             with self.subTest(line=line):
                 self.assertFalse(_orphan_name(line))
@@ -285,15 +387,16 @@ Płatność Mastercard-C 106,00
                 self.assertEqual([line["raw_name"] for line in parsed["lines"]], ["KAWA", "HERBATA"])
                 self.assertEqual(parsed["math_delta"], delta)
 
-    def test_strips_only_trailing_comma_unit_suffixes_in_both_layouts(self):
-        labels = ("KAWA, szt", "HERBATA, sz", "WODA,szt", "KAKAO  ,  SzT  ", "SOK,sZ", "NAPÓJ, szt XXL", "MIÓD SZT")
-        expected = ["KAWA", "HERBATA", "WODA", "KAKAO", "SOK", "NAPÓJ, szt XXL", "MIÓD SZT"]
-        amount = "1szt × 2,00=2,00 A"
-        row_ordered = "\n".join(f"{name} {amount}" for name in labels) + "\nOPUST MIÓD SZT -1,00 A"
-        column_split = "\n".join([*labels, "OPUST MIÓD SZT"] + [amount] * len(labels) + ["-1,00 A"])
-        for body in (row_ordered, column_split):
-            with self.subTest(body=body):
-                parsed = parse_receipt(f"{_HEADER}{body}\nSUMA PLN 13,00")
+    def test_strips_trailing_unit_suffixes_in_both_layouts(self):
+        labels = (
+            "KAWA, szt", "HERBATA, sz", "WODA,szt", "KAKAO  ,  SzT  ", "SOK,sZ", "SOK POM. szt.",
+            "NAPOJ, szt.", "NAPÓJ, szt XXL", "MIÓD SZT",
+        )
+        expected = ["KAWA", "HERBATA", "WODA", "KAKAO", "SOK", "SOK POM.", "NAPOJ", "NAPÓJ, szt XXL", "MIÓD SZT"]
+        rows = tuple((name, "1szt × 2,00=2,00 A") for name in labels) + (("OPUST MIÓD SZT", "-1,00 A"),)
+        for layout, body in _item_layouts(rows):
+            with self.subTest(layout=layout):
+                parsed = parse_receipt(f"{_HEADER}{body}\nSUMA PLN 17,00")
                 self.assertEqual([line["raw_name"] for line in parsed["lines"]], expected)
                 self.assertEqual([line["raw_unit"] for line in parsed["lines"]], ["szt"] * len(expected))
                 self.assertEqual(parsed["math_delta"], "0")
