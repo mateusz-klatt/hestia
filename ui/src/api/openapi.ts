@@ -1495,7 +1495,7 @@ export interface paths {
         put?: never;
         /**
          * Attach an imported receipt as evidence for a confirmed bank-linked receipt.
-         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.
+         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. From 0.75.0, a receipt-review device bearer can attach evidence on its own ledger with the same owner-scoped grants. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.
          */
         post: operations["attachBudgetReceiptEvidence"];
         delete?: never;
@@ -1553,7 +1553,7 @@ export interface paths {
         };
         /**
          * Read one owned receipt and its structured lines.
-         * @description Default-off owner-private read using a browser cookie or receipts device token. Unknown and foreign receipt IDs both return 404. Cookie plus Authorization returns 400 budget_auth_ambiguous.
+         * @description Default-off owner-private read using a browser cookie or receipts device token. Unknown and foreign receipt IDs both return 404. Cookie plus Authorization returns 400 budget_auth_ambiguous. Receipt-review device tokens require the owner's budget.receipts.match grant from 0.75.0.
          */
         get: operations["getBudgetReceiptDetail"];
         put?: never;
@@ -2656,6 +2656,11 @@ export interface components {
             features: string[];
             /** Qr Origin */
             qr_origin: string | null;
+            /**
+             * Receipt Device Evidence
+             * @description Whether the installation has enabled receipt device evidence attachment. Available from 0.75.0.
+             */
+            receipt_device_evidence?: boolean;
             /**
              * Receipt Device Transaction Search
              * @description Whether the installation has enabled receipt device transaction search. Available from 0.71.0.
@@ -6612,7 +6617,7 @@ export interface components {
         BudgetReceiptDetailResult: {
             /** Candidates */
             candidates?: components["schemas"]["BudgetReceiptCandidate"][] | null;
-            /** @description Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible. */
+            /** @description Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible. Receipt-review device tokens require contract 0.75.0 and the owner's budget.receipts.match and budget.receipts.edit grants for evidence suggestions. */
             evidence_target?: components["schemas"]["BudgetReceiptEvidenceTarget"] | null;
             /** Group Candidates */
             group_candidates?: components["schemas"]["BudgetReceiptGroupCandidate"][] | null;
@@ -9129,7 +9134,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. */
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.75.0 with the same negotiation. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -15874,7 +15879,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Evidence attachment is available from 0.69.0. */
+                /** @description Evidence attachment is available from 0.69.0. Receipt-review device bearers require 0.75.0 or later. */
                 "X-Hestia-Contract-Version": string;
             };
             path?: never;
@@ -15913,7 +15918,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            /** @description Owner-scoped budget.receipts.edit and budget.receipts.match, and a same-origin browser session or device bearer with contract 0.75.0 or later required. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15922,7 +15927,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description Receipts disabled or contract version below 0.69.0. */
+            /** @description Receipts disabled or contract version below 0.69.0. Unknown or foreign evidence source for a device bearer. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -15961,6 +15966,16 @@ export interface operations {
             /** @description Content-Type must be application/json. */
             415: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.75.0. */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -16287,7 +16302,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). */
+            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.75.0. */
             429: {
                 headers: {
                     "Retry-After"?: number;
@@ -17080,7 +17095,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). */
+            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.75.0. */
             429: {
                 headers: {
                     "Retry-After"?: number;

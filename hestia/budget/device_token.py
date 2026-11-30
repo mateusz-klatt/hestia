@@ -57,6 +57,7 @@ LIST_RECEIPTS_PATH = PREFIX + "/list"
 SEARCH_PATH = PREFIX + "/search"
 TRANSACTION_SEARCH_PATH = PREFIX + "/device-token/transaction-search"
 DETAIL_PATH = PREFIX + "/detail"
+ATTACH_EVIDENCE_PATH = PREFIX + "/attach-evidence"
 GROUP_CANDIDATES_PATH = PREFIX + "/group/candidates"
 IMAGE_PATH = PREFIX + "/image"
 DELETE_PATH = PREFIX + "/delete"
@@ -68,6 +69,7 @@ ALLOWED = frozenset({
     ("POST", SEARCH_PATH),
     ("POST", TRANSACTION_SEARCH_PATH),
     ("GET", DETAIL_PATH),
+    ("POST", ATTACH_EVIDENCE_PATH),
     ("POST", GROUP_CANDIDATES_PATH),
     ("GET", IMAGE_PATH),
     ("POST", DELETE_PATH),

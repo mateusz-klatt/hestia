@@ -295,6 +295,11 @@
             ],
             "title": "Qr Origin"
           },
+          "receipt_device_evidence": {
+            "description": "Whether the installation has enabled receipt device evidence attachment. Available from 0.75.0.",
+            "title": "Receipt Device Evidence",
+            "type": "boolean"
+          },
           "receipt_device_transaction_search": {
             "description": "Whether the installation has enabled receipt device transaction search. Available from 0.71.0.",
             "title": "Receipt Device Transaction Search",
@@ -12255,7 +12260,7 @@
                 "type": "null"
               }
             ],
-            "description": "Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible."
+            "description": "Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible. Receipt-review device tokens require contract 0.75.0 and the owner's budget.receipts.match and budget.receipts.edit grants for evidence suggestions."
           },
           "group_candidates": {
             "anyOf": [
@@ -19292,7 +19297,7 @@
         "operationId": "authFeatures",
         "parameters": [
           {
-            "description": "Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field.",
+            "description": "Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.75.0 with the same negotiation.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -27628,11 +27633,11 @@
     },
     "/api/budget/receipts/attach-evidence": {
       "post": {
-        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.",
+        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. From 0.75.0, a receipt-review device bearer can attach evidence on its own ledger with the same owner-scoped grants. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.",
         "operationId": "attachBudgetReceiptEvidence",
         "parameters": [
           {
-            "description": "Evidence attachment is available from 0.69.0.",
+            "description": "Evidence attachment is available from 0.69.0. Receipt-review device bearers require 0.75.0 or later.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": true,
@@ -27691,7 +27696,7 @@
                 }
               }
             },
-            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+            "description": "Owner-scoped budget.receipts.edit and budget.receipts.match, and a same-origin browser session or device bearer with contract 0.75.0 or later required."
           },
           "404": {
             "content": {
@@ -27701,7 +27706,7 @@
                 }
               }
             },
-            "description": "Receipts disabled or contract version below 0.69.0."
+            "description": "Receipts disabled or contract version below 0.69.0. Unknown or foreign evidence source for a device bearer."
           },
           "409": {
             "content": {
@@ -27742,6 +27747,24 @@
               }
             },
             "description": "Content-Type must be application/json."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.75.0.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "500": {
             "content": {
@@ -28045,7 +28068,7 @@
     },
     "/api/budget/receipts/detail": {
       "get": {
-        "description": "Default-off owner-private read using a browser cookie or receipts device token. Unknown and foreign receipt IDs both return 404. Cookie plus Authorization returns 400 budget_auth_ambiguous.",
+        "description": "Default-off owner-private read using a browser cookie or receipts device token. Unknown and foreign receipt IDs both return 404. Cookie plus Authorization returns 400 budget_auth_ambiguous. Receipt-review device tokens require the owner's budget.receipts.match grant from 0.75.0.",
         "operationId": "getBudgetReceiptDetail",
         "parameters": [
           {
@@ -28138,7 +28161,7 @@
                 }
               }
             },
-            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited).",
+            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.75.0.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -29070,7 +29093,7 @@
                 }
               }
             },
-            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited).",
+            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.75.0.",
             "headers": {
               "Retry-After": {
                 "schema": {

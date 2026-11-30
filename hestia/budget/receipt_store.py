@@ -2306,9 +2306,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
     def attach_evidence(self, owner, values):
         with self.transaction() as session:
             owner = self._owner(session, owner, "budget.receipts.edit")
-            if self._device_id is not None or self._session_actor != owner or not self._match_allowed:
+            if self._session_actor != owner or not self._match_allowed:
                 raise DeviceTokenError(403, "budget_forbidden")
-            source = session.scalar(select(Receipt).where(Receipt.id == values["receipt_id"], Receipt.owner == owner))
+            receipt_id = values["receipt_id"]
+            if self._device_id is None:
+                source = session.scalar(select(Receipt).where(Receipt.id == receipt_id, Receipt.owner == owner))
+            else:
+                source = self._owned(session, owner, receipt_id)
             if source is None or source.version != values["expected_version"]:
                 raise ReceiptError("budget_receipt_conflict", 409)
             target = self._evidence_target(session, owner, source)
@@ -2324,12 +2328,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
             source.version, source.updated_at = source.version + 1, now
             write_audit(session, owner, source, _ATTACH_EVIDENCE, before,
                         audit_payload(source, _ATTACH_EVIDENCE, self._actor), now)
+            if self._device_id is not None:
+                write_device_audit(session, owner, self._device_id, "receipt_attach_evidence", now)
             session.flush()
             return {"ok": True, "receipt": self._detail(session, source)}
 
     def detail(self, owner, receipt_id, *, include_display_shop_name=False, include_evidence_target=False, include_fx=False):
+        permission = ("budget.receipts.match" if self._device_id is not None and include_evidence_target
+                      else "budget.receipts.view")
         with self.transaction() as session:
-            owner = self._owner(session, owner, "budget.receipts.view")
+            owner = self._owner(session, owner, permission)
             now = self._now()
             self._purge(session, owner, now)
             row = self._owned(session, owner, receipt_id)
@@ -2344,7 +2352,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             # own reservation; confirm and group/link re-verify inside BEGIN IMMEDIATE.
             preview = _receipt_preview(row)
         with self._read(owner, permission=None) as session:
-            self._owner(session, owner, "budget.receipts.view", require_same_target=True)
+            self._owner(session, owner, permission, require_same_target=True)
             row = self._owned(session, owner, receipt_id)
             receipt = self._detail(session, row, include_fx=include_fx)
             result = _detail_result(session, row, receipt, include_display_shop_name)
@@ -2365,7 +2373,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 len(candidates) == 1 and candidates[0].get("match_rule") == "rounded_up"
                 and candidates[0].get("match_strength") == "weak"
             )
-            if (include_evidence_target and (not candidates or weak_round_up) and self._device_id is None
+            if (include_evidence_target and (not candidates or weak_round_up)
                     and self._session_actor == owner and "budget.receipts.edit" in self._permissions
                     and (target := self._evidence_target(session, owner, row)) is not None):
                 if weak_round_up:
