@@ -414,6 +414,30 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             self.assertIs((await response.json())[capability], False)
 
+    async def test_device_evidence_capability_requires_contract_0_75(self):
+        path = "/api/auth/features"
+        header = "X-Hestia-Contract-Version"
+        capability = "receipt_device_evidence"
+        bearer = ("Authorization", "Bearer synthetic")
+        for versions in ([], ["0.71.0"], ["0.72.0"], ["0.74.0"], ["invalid"], ["0.999.0"],
+                         ["0.75.0", "0.75.0"]):
+            with self.subTest(versions=versions):
+                response = await self.client.get(path, headers=[bearer, *((header, ver) for ver in versions)])
+                self.assertEqual(response.status, 200)
+                self.assertNotIn(capability, await response.json())
+
+        headers = [bearer, (header, "0.75.0")]
+        response = await self.client.get(path, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        payload = api_contract.AuthFeatures.model_validate(await response.json())
+        self.assertIs(payload.receipt_device_evidence, True)
+        self.assertIs(payload.receipt_device_transaction_search, True)
+        with mock.patch.dict(os.environ, {device_token.FLAG: "0"}):
+            response = await self.client.get(path, headers=headers)
+            self.assertEqual(response.status, 200)
+            self.assertIs((await response.json())[capability], False)
+
     async def test_capabilities_exact_shape_and_whoami_stays_vesta_compatible(self):
         response = await self.client.get("/api/me/capabilities", headers=self._cookie("admin"))
         self.assertEqual(response.status, 200)

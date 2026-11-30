@@ -139,7 +139,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
 # 0.71.0: receipt device transaction search and manual linking.
 # 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
-CONTRACT_VERSION = "0.72.0"
+# 0.75.0: owner-scoped receipt device evidence suggestions and attachment.
+CONTRACT_VERSION = "0.75.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 75, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
