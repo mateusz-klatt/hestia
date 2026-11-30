@@ -5,16 +5,14 @@ from datetime import date
 import re
 from types import SimpleNamespace
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, or_, select
 
 from ..db import BudgetReceipt as Receipt, BudgetTransaction as Transaction
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .receipt_parser import chain_for, fold_text, merchant_score_groups, normalize_shop_name
-from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names
+from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
 
 MIN_DOCUMENT_ID_LENGTH = 6
-_BANK_DATE_FIELDS = ("transaction_date", "booking_date", "value_date")
-_ROUNDING_DAYS = 2
 
 
 def invoice_number_pattern(invoice_number):
@@ -53,8 +51,17 @@ def stored_rounding_delta(evidence_json):
     return delta if isinstance(delta, str) else None
 
 
-def _purchase_date(payload):
-    return next((day for key in _BANK_DATE_FIELDS if (day := _bound_date(payload.get(key)))), None)
+def _accepted_round_up(payload, target):
+    """Use transaction_date in [d−1, d+1]. Fall back to booking_date in [d, d+3] only when it is absent."""
+    transaction_day = _bound_date(payload.get("transaction_date"))
+    if transaction_day is not None:
+        distance = abs((date.fromisoformat(transaction_day) - target).days)
+        return (transaction_day, distance) if distance <= 1 else None
+    booking_day = _bound_date(payload.get("booking_date"))
+    if booking_day is None:
+        return None
+    distance = (date.fromisoformat(booking_day) - target).days
+    return (booking_day, distance) if 0 <= distance <= 3 else None
 
 
 def _distinctive_merchant_hit(row, payload, creditor, debtor):
@@ -68,10 +75,66 @@ def _distinctive_merchant_hit(row, payload, creditor, debtor):
     )["distinctive_score"] > 0
 
 
-def _date_limits(day):
+def debit_in_round_up_window(payload, target):
+    """Exact precedence uses either date, not the transaction-date fallback."""
+    transaction_day = _bound_date(payload.get("transaction_date"))
+    if transaction_day is not None and abs((date.fromisoformat(transaction_day) - target).days) <= 1:
+        return True
+    booking_day = _bound_date(payload.get("booking_date"))
+    return booking_day is not None and 0 <= (date.fromisoformat(booking_day) - target).days <= 3
+
+
+def _peer_date_clause(payload, accepted):
+    """Receipts that can claim this debit as a round-up, an exact match, or an invoice ID.
+
+    The reverse booking window [B−3, B] sits inside the purchase exact window of ±4.
+    Invoice windows can extend from either the receipt date or the due date.
+    """
     from .receipt_store import _shift_clamped
 
-    return (_shift_clamped(day, -_ROUNDING_DAYS).isoformat(), _shift_clamped(day, _ROUNDING_DAYS).isoformat())
+    days = [accepted]
+    for key in ("transaction_date", "booking_date", "value_date"):
+        bound = _bound_date(payload.get(key))
+        if bound is not None:
+            days.append(date.fromisoformat(bound))
+    earliest, latest = min(days), max(days)
+    purchase_start = _shift_clamped(earliest, -4).isoformat()
+    purchase_end = _shift_clamped(latest, 4).isoformat()
+    invoice_due = _shift_clamped(earliest, -120).isoformat()
+    return or_(
+        Receipt.receipt_date.between(purchase_start, purchase_end),
+        and_(
+            Receipt.document_kind == "invoice",
+            Receipt.receipt_date <= purchase_end,
+            or_(Receipt.due_date >= invoice_due, Receipt.receipt_date >= invoice_due),
+        ),
+    )
+
+
+def _exact_peer_claims(store, session, owner, peer, transaction, match, total):
+    from .receipt_store import _date_distance, _exact_claimable, _receipt_bank_distance
+
+    payload, amount, *_ = match
+    distance = _receipt_bank_distance(payload, peer)
+    if distance is None and _date_distance(
+        payload, peer.receipt_date, document_kind=peer.document_kind, due_date=peer.due_date, invoice_id=True,
+    ) is None:
+        return False
+    scope_accounts, _ = store._scope_accounts(session, owner, peer)
+    if transaction.account_id not in scope_accounts:
+        return False
+    tx_key = (transaction.account_id, transaction.entry_reference)
+    invoice_pattern = store._invoice_match_pattern(peer)
+    late_id_hit = (
+        amount == total and distance is None and invoice_pattern is not None
+        and tx_key in store._unique_id_matches(session, owner, peer, invoice_window=True)
+    )
+    # The caller has established that a different amount matches the fee-adjusted total.
+    id_fee_total = amount if amount != total and tx_key in store._unique_id_matches(session, owner, peer) else None
+    return _exact_claimable(
+        payload, peer, amount, total, id_fee_total=id_fee_total,
+        invoice_pattern=invoice_pattern, late_id_hit=late_id_hit,
+    ) is not None
 
 
 def _uses_card(store, row, transaction, account_kind, lines):
@@ -82,34 +145,32 @@ def _uses_card(store, row, transaction, account_kind, lines):
                             store._card_accounts.get(last4))
 
 
-def _rounded_up_match(store, session, owner, row, total, target, transaction, account_kind):
+def _rounded_up_match(store, row, total, target, transaction, account_kind):
     payload = _json(transaction.payload_json)
+    if (payload.get("status") != "BOOK" or payload.get("credit_debit_indicator") != "DBIT"
+            or payload.get("currency") != row.currency):
+        return None
     amount = canonical_money(payload.get("amount"))
     delta = rounding_delta(total, amount)
-    day = _purchase_date(payload)
-    if delta is None or day is None:
+    accepted = _accepted_round_up(payload, target)
+    if delta is None or accepted is None:
         return None
-    distance = abs((date.fromisoformat(day) - target).days)
-    if distance > _ROUNDING_DAYS:
-        return None
+    day, distance = accepted
     lines = payload.get("remittance_information", [])
     if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
         return None
     if not _uses_card(store, row, transaction, account_kind, lines):
         return None
-    fingerprint = financial_fingerprint(payload)
-    creditor, debtor = resolved_party_names(session, owner, transaction.account_id, transaction.entry_reference,
-                                           payload, fingerprint)
-    return payload, amount, delta, day, distance, fingerprint, creditor, debtor
+    return payload, amount, delta, day, distance, financial_fingerprint(payload)
 
 
 def _other_receipt_matches(store, session, owner, row, transaction, account_kind, match):
-    from .receipt_store import _receipt_grouped
+    from .receipt_store import _fee_adjusted_total, _receipt_grouped
 
     payload, amount, _delta, day, *_ = match
     peers = select(Receipt).where(
         Receipt.owner == owner, Receipt.currency == row.currency,
-        Receipt.receipt_date.between(*_date_limits(date.fromisoformat(day))),
+        _peer_date_clause(payload, date.fromisoformat(day)),
         Receipt.receipt_kind == "purchase",
         or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
         Receipt.evidence_for_receipt_id.is_(None), Receipt.linked_account_id.is_(None),
@@ -118,57 +179,66 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
     row_id = getattr(row, "id", None)
     if row_id is not None:
         peers = peers.where(Receipt.id != row_id)
+    held_by_row = (
+        transaction.account_id == getattr(row, "linked_account_id", None)
+        and transaction.entry_reference == getattr(row, "linked_entry_ref", None)
+    )
     for peer in session.scalars(peers):
         try:
             peer_total = canonical_money(peer.total_amount)
-            amount_matches = peer_total == amount or rounding_delta(peer_total, amount) is not None
+            fee_adjusted = _fee_adjusted_total(peer_total, peer.fee_amount)
         except AnalyticsError:
             continue
-        if amount_matches and _uses_card(store, peer, transaction, account_kind, payload.get("remittance_information", [])):
+        if not held_by_row and amount in (peer_total, fee_adjusted) and _exact_peer_claims(
+            store, session, owner, peer, transaction, match, peer_total,
+        ):
+            return True
+        rounds = False
+        if peer_total != amount and rounding_delta(peer_total, amount) is not None:
+            peer_day = _bound_date(peer.receipt_date)
+            rounds = peer_day is not None and _accepted_round_up(payload, date.fromisoformat(peer_day)) is not None
+        if rounds and _uses_card(
+            store, peer, transaction, account_kind, payload.get("remittance_information", []),
+        ):
             return True
     return False
 
 
 def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
-    from .receipt_store import _ROW_ID, _valid_date
+    from .receipt_store import _indexed_date_probe, _shift_clamped, _valid_date
 
     if row.receipt_kind != "purchase" or "." not in total or not _valid_date(row.receipt_date):
         return []
     target = date.fromisoformat(row.receipt_date)
-    start, end = _date_limits(target)
-    raw = Transaction.payload_json
-    valid_json = case((func.json_valid(raw), raw), else_="{}")
-    filters = (
-        Transaction.account_id.in_(scope_accounts),
-        func.json_extract(valid_json, "$.status") == "BOOK",
-        func.json_extract(valid_json, "$.credit_debit_indicator") == "DBIT",
-        func.json_extract(valid_json, "$.currency") == row.currency,
-        or_(*(func.json_extract(valid_json, "$." + key).between(start, end) for key in _BANK_DATE_FIELDS)),
-    )
+    # Separate arms so each date field uses its own expression index.
+    probe = _indexed_date_probe(scope_accounts, per_key={
+        "transaction_date": ((_shift_clamped(target, -1), _shift_clamped(target, 1)),),
+        "booking_date": ((target, _shift_clamped(target, 3)),),
+    })
     sole = None
-    for transaction, account_kind, occupied in store._candidate_rows(
-        session, owner, include_receipt_id=getattr(row, "id", None), card_filters=filters,
+    for transaction, account_kind, occupied, row_id, metadata in store._candidate_rows(
+        session, owner, include_receipt_id=getattr(row, "id", None),
+        card_filters=(Transaction.account_id.in_(list(scope_accounts)),),
+        date_probe=probe, with_metadata=True, with_row_id=True,
     ):
         try:
-            match = _rounded_up_match(store, session, owner, row, total, target, transaction, account_kind)
-        except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError):
+            match = _rounded_up_match(store, row, total, target, transaction, account_kind)
+        except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError, AttributeError):
             continue
         if match is None:
             continue
         if occupied or sole is not None:
             return []
-        sole = transaction, account_kind, match
+        sole = transaction, account_kind, match, row_id, metadata
     if sole is None:
         return []
 
-    transaction, account_kind, match = sole
+    transaction, account_kind, match, row_id, metadata = sole
     account_id, reference = transaction.account_id, transaction.entry_reference
     if _other_receipt_matches(store, session, owner, row, transaction, account_kind, match):
         return []
-    payload, amount, delta, _day, distance, fingerprint, creditor, debtor = match
-    row_id = session.scalar(select(_ROW_ID).select_from(Transaction).where(
-        Transaction.account_id == account_id, Transaction.entry_reference == reference,
-    ))
+    payload, amount, delta, _day, distance, fingerprint = match
+    creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
     try:
         merchant_hit = _distinctive_merchant_hit(row, payload, creditor, debtor)
         evidence = link_evidence(
