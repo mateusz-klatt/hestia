@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { t, tPlural } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, formatCents, formatEstimate, roundToCents } from "../model";
 import type { BudgetAccount, BudgetConnection } from "../model";
+import { ForecastScheduleLink } from "./forecast_schedule_link";
 import { FORECAST_CONFIDENCE_KEYS, accountName, isScheduledForecastItem, isZero, labelOf, monthLabel, mortgageCurrencies,
   parseScaledInt, validCurrency } from "./model";
-import type { AnalyticsForecast, AnalyticsForecastCurrencyTotal, AnalyticsForecastMonth } from "./model";
+import type { AnalyticsForecast, AnalyticsForecastCurrencyTotal, AnalyticsForecastItem, AnalyticsForecastMonth,
+  MortgageMatchReference } from "./model";
 
 type CategoryNames = ReadonlyMap<string, string> | "error" | "loading";
 
@@ -15,11 +18,12 @@ type Horizon = typeof horizons[number];
 type Shown = { state: "loading" | "limit" | "error" } | { state: "ready"; data: AnalyticsForecast };
 
 interface ForecastViewProps {
-  api: Pick<BudgetApi, "forecast" | "mortgages" | "categories">;
+  api: Pick<BudgetApi, "forecast" | "mortgages" | "categories" | "saveMortgage">;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[];
   locale: string;
   revision?: number;
+  canLinkSchedules: boolean;
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
   onOpenMortgages: () => void;
 }
@@ -189,7 +193,11 @@ function ForecastChart({ months, currency, locale }: {
   );
 }
 
-function ForecastMonth({ month, locale }: { month: AnalyticsForecastMonth; locale: string }) {
+function ForecastMonth({ month, locale, scheduleLink }: {
+  month: AnalyticsForecastMonth;
+  locale: string;
+  scheduleLink: (item: AnalyticsForecastItem, index: number) => ReactNode;
+}) {
   const label = monthLabel(month.month, locale);
   return (
     <section className="budget-total budget-month" aria-label={label}>
@@ -224,6 +232,7 @@ function ForecastMonth({ month, locale }: { month: AnalyticsForecastMonth; local
                   {item.past_due ? <span className="budget-chip">{t("budget.forecast.unmarked")}</span> : null}
                   {item.account_stale ? <span className="budget-chip">{t("budget.forecast.accountStale")}</span> : null}
                 </div>
+                {item.source === "recurring" ? scheduleLink(item, index) : null}
               </li>
             ))}
           </ul>
@@ -233,7 +242,8 @@ function ForecastMonth({ month, locale }: { month: AnalyticsForecastMonth; local
   );
 }
 
-export function ForecastView({ api, accounts, connections = [], locale, revision = 0, onAccessLoss, onOpenMortgages }: ForecastViewProps) {
+export function ForecastView({ api, accounts, connections = [], locale, revision = 0, canLinkSchedules,
+  onAccessLoss, onOpenMortgages }: ForecastViewProps) {
   const [horizon, setHorizon] = useState<Horizon>(3);
   const [currency, setCurrency] = useState("");
   const [discovered, setDiscovered] = useState<string[]>([]);
@@ -241,12 +251,17 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
   const [manualCode, setManualCode] = useState("");
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const [categoryNames, setCategoryNames] = useState<CategoryNames>(new Map());
+  const [openLink, setOpenLink] = useState<string | null>(null);
+  const [savingLink, setSavingLink] = useState(false);
+  const [linkSaved, setLinkSaved] = useState(false);
+  const [changes, setChanges] = useState(0);
   const generation = useRef(0);
 
   useEffect(() => {
     const token = ++generation.current;
     setShown({ state: "loading" });
     setCategoryNames(new Map());
+    setOpenLink(null);
     void api.forecast(horizon, currency || undefined).then((result) => {
       // Superseded responses can still report access loss, so run the barrier first on both reads.
       if (onAccessLoss(result) || token !== generation.current) return;
@@ -286,13 +301,36 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
       }
     });
     return () => { generation.current += 1; };
-  }, [api, currency, horizon, revision, onAccessLoss]);
+  }, [api, currency, horizon, revision, changes, onAccessLoss]);
 
   const currencies = currencyOptions([
     ...discovered, currency,
     ...accounts.flatMap((account) => [account.display?.currency ?? "", ...(account.observed_balance_currencies ?? [])]),
   ]);
   const data = shown.state === "ready" ? shown.data : null;
+
+  const scheduleLink = (key: string, { currency, match_references: candidates }: {
+    currency: string;
+    match_references?: MortgageMatchReference[];
+  }, suggestedScheduleId?: string) => {
+    if (!canLinkSchedules || candidates === undefined) return null;
+    const references = candidates.filter(({ last4 }, index) =>
+      !candidates.some((reference, other) => other !== index && reference.last4 === last4));
+    if (references.length === 0) return null;
+    return (
+      <ForecastScheduleLink api={api} locale={locale} currency={currency} references={references}
+        {...(suggestedScheduleId === undefined ? {} : { suggestedScheduleId })}
+        open={openLink === key} saving={savingLink} onAccessLoss={onAccessLoss}
+        onOpenChange={(open) => {
+          setOpenLink(open ? key : null);
+          setLinkSaved(false);
+        }} onSaving={setSavingLink} onLinked={() => {
+          setOpenLink(null);
+          setLinkSaved(true);
+          setChanges((current) => current + 1);
+        }} />
+    );
+  };
 
   const title = t("budget.forecast.title");
   return (
@@ -301,7 +339,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
       <p className="budget-notice" role="note">{t("budget.forecast.intro")}</p>
       <div className="budget-range">
         <label>{t("budget.forecast.horizon")}
-          <select value={horizon} onChange={(event) => {
+          <select value={horizon} disabled={savingLink} onChange={(event) => {
             const selected = horizons.find((value) => String(value) === event.currentTarget.value);
             if (selected !== undefined) setHorizon(selected);
           }}>
@@ -309,7 +347,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
           </select>
         </label>
         <label>{t("budget.forecast.currencyFilter")}
-          <select value={currency} onChange={(event) => { setCurrency(event.currentTarget.value); }}>
+          <select value={currency} disabled={savingLink} onChange={(event) => { setCurrency(event.currentTarget.value); }}>
             <option value="">{t("budget.forecast.allCurrencies")}</option>
             {currencies.map((code) => <option key={code} value={code}>{code}</option>)}
           </select>
@@ -318,6 +356,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
       {shown.state === "loading" ? <p className="budget-muted" role="status">{t("budget.forecast.loading")}</p> : null}
       {shown.state === "error" ? <p className="budget-notice" role="alert">{t("budget.forecast.error")}</p> : null}
       {shown.state === "limit" ? <p className="budget-notice" role="alert">{t("budget.forecast.limit")}</p> : null}
+      {linkSaved ? <p className="budget-notice" role="status">{t("budget.forecast.scheduleLinked")}</p> : null}
       {manualEnabled ? (
         <form className="budget-rule-editor" onSubmit={(event) => {
           event.preventDefault();
@@ -327,7 +366,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
             <input type="text" name="currency" autoComplete="off" maxLength={3} value={manualCode}
               onChange={(event) => { setManualCode(event.currentTarget.value); }} />
           </label>
-          <button type="submit" disabled={!validCurrency(manualCode)}>{t("budget.forecast.applyCurrency")}</button>
+          <button type="submit" disabled={savingLink || !validCurrency(manualCode)}>{t("budget.forecast.applyCurrency")}</button>
         </form>
       ) : null}
       {data === null ? null : (
@@ -345,7 +384,8 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
                   <ForecastChart key={code} months={data.months} currency={code} locale={locale} />
                 ))}
               </div>
-              {data.months.map((month) => <ForecastMonth key={month.month} month={month} locale={locale} />)}
+              {data.months.map((month) => <ForecastMonth key={month.month} month={month} locale={locale}
+                scheduleLink={(item, index) => scheduleLink(`${month.month}/${String(index)}`, item)} />)}
             </>
           )}
           {data.deduplications.length > 0 ? (
@@ -359,6 +399,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
                       <strong className="budget-recurring-amount">{formatAmount(item.amount, item.currency, locale)}</strong>
                     </div>
                     <div className="budget-entry-facts">
+                      <span>{t("budget.forecast.coveredBySchedule")}</span>
                       <span>{t("budget.forecast.matchedDue", { date: item.matched_due_date })}</span>
                       <span>{t("budget.forecast.lastObserved", { date: item.last_observed_date })}</span>
                       {typeof item.amount_delta === "string" ? (
@@ -369,6 +410,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
                       {item.match_type === "inferred" ? <span className="budget-chip">{t("budget.forecast.inferredMatch")}</span> : null}
                       {item.account_stale ? <span className="budget-chip">{t("budget.forecast.accountStale")}</span> : null}
                     </div>
+                    {item.match_type !== "linked" ? scheduleLink(`audit/${String(index)}`, item, item.schedule_id) : null}
                   </li>
                 ))}
               </ul>
