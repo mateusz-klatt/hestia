@@ -500,6 +500,9 @@ export interface ReceiptConfirmDraft {
 
 function candidateEvidenceFingerprint(candidate: ReceiptCandidate): string | null {
   if (candidate.fx != null) return JSON.stringify(candidate.fx);
+  if (candidate.match_rule === "similar_amount") {
+    return JSON.stringify([candidate.match_rule, candidate.amount_delta]);
+  }
   const extra = candidate as ReceiptCandidate & { evidence_fingerprint?: unknown };
   return typeof extra.evidence_fingerprint === "string" && extra.evidence_fingerprint !== ""
     ? extra.evidence_fingerprint
