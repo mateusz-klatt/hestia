@@ -28,6 +28,8 @@ _INVOICE_DATE = "2026-08-04"
 _DUE_DATE = "2026-08-20"
 _LATE_DATE = "2026-09-20"
 _CARD_DATE = "2026-11-19"
+_RIDE_DATE = "2026-11-19"
+_RIDE_TEXT = "Fikcyjna Przejazd"
 
 
 class RuleTests(unittest.TestCase):
@@ -454,6 +456,217 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         self.change_transaction("a", "card-charge", remittance_information=[f"Płatność kartą {_SHOP}"])
         with mock.patch.object(self.receipts, "_candidate_token", side_effect=AnalyticsError):
             self.assertEqual(self.candidates(identifier), [])
+
+    def use_card_account(self, *names):
+        with self.sessions.begin() as session:
+            for name in names or ("a",):
+                session.get(db.BudgetAccount, self.accounts[name]).kind = "credit_card"
+
+    def add_ride(self, total="12.95", day=_RIDE_DATE, **overrides):
+        return self.add_receipt(
+            total_amount=total, receipt_date=day, payment_method=None, card_last4=None, **overrides,
+        )
+
+    def add_ride_debit(self, reference, amount, *, transaction_date, booking_date, account="a", value_date=None,
+                       **changes):
+        values = dict(
+            amount=amount, transaction_date=transaction_date, booking_date=booking_date, value_date=value_date,
+            remittance_information=[_RIDE_TEXT],
+        )
+        values.update(changes)
+        self.add_transaction(account, reference, **values)
+
+    def test_ride_round_up_follows_transaction_date_then_booking_date(self):
+        self.use_card_account()
+        self.add_transaction(
+            "a", "noise-credit", amount="13.00", credit_debit_indicator="CRDT", transaction_date=_RIDE_DATE,
+            booking_date=_RIDE_DATE, value_date=None, remittance_information=[_RIDE_TEXT],
+        )
+        self.add_transaction(
+            "a", "noise-euro", amount="13.00", currency="EUR", transaction_date=_RIDE_DATE,
+            booking_date=_RIDE_DATE, value_date=None, remittance_information=[_RIDE_TEXT],
+        )
+        self.add_transaction(
+            "a", "noise-odd-date", amount="40.00", transaction_date="2026-11-1a", booking_date=None, value_date=None,
+            remittance_information=[_RIDE_TEXT],
+        )
+        self.add_transaction(
+            "a", "noise-small", amount="1.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE, value_date=None,
+            remittance_information=[_RIDE_TEXT],
+        )
+        identifier = self.add_ride()
+        self.add_ride_debit("ride-ceil", "13.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE)
+        cases = (
+            ("tx d-1", {"transaction_date": "2026-11-18", "booking_date": "2026-10-01"}, 1),
+            ("tx d and booking d+1", {"transaction_date": _RIDE_DATE, "booking_date": "2026-11-20"}, 0),
+            ("tx d and booking d", {"transaction_date": _RIDE_DATE, "booking_date": _RIDE_DATE}, 0),
+            ("tx d and booking d-1", {"transaction_date": _RIDE_DATE, "booking_date": "2026-11-18"}, 0),
+            ("tx d+1", {"transaction_date": "2026-11-20", "booking_date": "2026-12-15"}, 1),
+            ("booking only on d", {"transaction_date": None, "booking_date": _RIDE_DATE}, 0),
+            ("booking only on d+3", {"transaction_date": None, "booking_date": "2026-11-22"}, 3),
+        )
+        for name, dates, distance in cases:
+            with self.subTest(name=name):
+                self.change_transaction(
+                    "a", "ride-ceil", amount="13.00", value_date=None, currency="PLN", status="BOOK",
+                    credit_debit_indicator="DBIT", remittance_information=[_RIDE_TEXT], **dates,
+                )
+                candidate, = self.candidates(identifier)
+                self.assertEqual(candidate["match_rule"], "rounded_up")
+                self.assertEqual(
+                    (candidate["match_strength"], candidate["date_distance"], candidate["rounding_delta"]),
+                    ("weak", distance, "0.05"),
+                )
+                self.assertFalse(candidate["merchant_token_hit"])
+                self.assertFalse(self.receipts.detail("owner", identifier)["receipt"]["linked"])
+
+    def test_ride_round_up_rejects_dates_just_outside_the_lag_window(self):
+        self.use_card_account()
+        identifier = self.add_ride()
+        self.add_ride_debit("ride-ceil", "13.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE)
+        cases = (
+            ("tx d-2", {"transaction_date": "2026-11-17", "booking_date": _RIDE_DATE, "value_date": None}),
+            ("tx d+2", {"transaction_date": "2026-11-21", "booking_date": "2026-11-20", "value_date": None}),
+            ("booking only d-1", {"transaction_date": None, "booking_date": "2026-11-18", "value_date": None}),
+            ("booking only d+4", {"transaction_date": None, "booking_date": "2026-11-23", "value_date": None}),
+            ("value date only", {"transaction_date": None, "booking_date": None, "value_date": _RIDE_DATE}),
+        )
+        for name, dates in cases:
+            with self.subTest(name=name):
+                self.change_transaction(
+                    "a", "ride-ceil", amount="13.00", currency="PLN", status="BOOK",
+                    credit_debit_indicator="DBIT", remittance_information=[_RIDE_TEXT], **dates,
+                )
+                self.assertEqual(self.candidates(identifier), [])
+
+    def test_dense_ride_cluster_keeps_each_unique_ceil_debit(self):
+        self.use_card_account()
+        rides = (
+            ("2026-11-18", "12.95", "13.00", "2026-11-18", "2026-11-18", "ceil-13"),
+            ("2026-11-19", "15.10", "16.00", "2026-11-19", "2026-11-20", "ceil-16"),
+            ("2026-11-20", "8.40", "9.00", "2026-11-20", "2026-11-19", "ceil-9"),
+            ("2026-11-21", "21.05", "22.00", None, "2026-11-21", "ceil-22"),
+            ("2026-11-10", "30.95", "31.00", "2026-11-10", "2026-11-10", "ceil-31-early"),
+            ("2026-11-12", "30.40", "31.00", "2026-11-12", "2026-11-12", "ceil-31-later"),
+        )
+        created = []
+        for day, total, amount, tx_day, book_day, reference in rides:
+            created.append((self.add_ride(total=total, day=day), reference))
+            self.add_ride_debit(reference, amount, transaction_date=tx_day, booking_date=book_day)
+        for identifier, reference in created:
+            with self.subTest(reference=reference):
+                candidate, = self.candidates(identifier)
+                self.assertEqual(candidate["match_rule"], "rounded_up")
+                self.assertEqual(candidate["entry_reference"], fixtures.reference_digest(reference))
+        ambiguous = []
+        for day, total, reference in (
+            ("2026-11-15", "30.95", "shared-15"), ("2026-11-16", "30.40", "shared-16"),
+        ):
+            ambiguous.append(self.add_ride(total=total, day=day))
+            self.add_ride_debit(reference, "31.00", transaction_date=day, booking_date=day)
+        for identifier in ambiguous:
+            self.assertEqual(self.candidates(identifier), [])
+
+    def test_exact_debit_beats_a_ride_round_up(self):
+        self.use_card_account()
+        identifier = self.add_ride()
+        self.add_ride_debit("ceil-charge", "13.00", transaction_date=_RIDE_DATE, booking_date="2026-11-20")
+        self.add_ride_debit("exact-charge", "12.95", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE)
+        exact, = self.candidates(identifier)
+        self.assertEqual(exact["entry_reference"], fixtures.reference_digest("exact-charge"))
+        self.assertNotIn("match_rule", exact)
+        self.add_ride_debit("exact-other", "12.95", transaction_date="2026-11-20", booking_date="2026-11-20",
+                            account="b")
+        self.assertEqual(self.candidates(identifier), [])
+
+    def test_linked_ceil_debit_is_not_a_round_up_candidate(self):
+        self.use_card_account()
+        ride = self.add_ride()
+        self.add_ride_debit("ceil-charge", "13.00", transaction_date=_RIDE_DATE, booking_date="2026-11-20")
+        rounded, = self.candidates(ride)
+        self.assertEqual(rounded["match_rule"], "rounded_up")
+        exact = self.add_receipt(total_amount="13", receipt_date=_RIDE_DATE)
+        exact_candidate, = self.candidates(exact)
+        self.assertNotIn("match_rule", exact_candidate)
+        saved = self.receipts.confirm("owner", self.confirmation(exact, exact_candidate))["receipt"]
+        self.assertTrue(saved["linked"])
+        self.assertEqual(self.candidates(ride), [])
+
+    def test_ride_round_up_uses_the_card_account(self):
+        identifier = self.add_ride()
+        self.add_ride_debit("merchant-only", "13.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE)
+        self.assertEqual(self.candidates(identifier), [])
+        self.use_card_account()
+        candidate, = self.candidates(identifier)
+        self.assertEqual((candidate["account_id"], candidate["match_rule"]), (self.accounts["a"], "rounded_up"))
+        self.add_ride_debit(
+            "plain-duplicate", "13.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE, account="b",
+        )
+        candidate, = self.candidates(identifier)
+        self.assertEqual(candidate["account_id"], self.accounts["a"])
+        self.change_transaction("a", "merchant-only", remittance_information=["Bank transfer Fikcyjna"])
+        self.assertEqual(self.candidates(identifier), [])
+
+    def test_invalid_peer_receipt_date_does_not_cancel_a_unique_round_up(self):
+        self.use_card_account()
+        ride = self.add_ride(day="2026-02-28")
+        self.add_ride_debit("feb-ceil", "13.00", transaction_date="2026-02-28", booking_date="2026-02-28")
+        self.add_receipt(total_amount="12.50", receipt_date="2026-02-29", payment_method=None)
+        candidate, = self.candidates(ride)
+        self.assertEqual(candidate["match_rule"], "rounded_up")
+
+    def test_imported_detail_lookups_stay_indexed_as_the_ledger_grows(self):
+        self.use_card_account()
+        identifier = self.add_ride()
+        self.add_ride_debit("ride-ceil", "13.00", transaction_date=_RIDE_DATE, booking_date="2026-11-20")
+        self.insert_far_ledger(4000)
+        first = self.detail_transaction_plans(identifier)
+        self.insert_far_ledger(4000, start=4000)
+        second = self.detail_transaction_plans(identifier)
+        self.assertEqual(first[0], second[0])
+        self.assertLessEqual(first[0], 8)
+        self.assertGreaterEqual(first[0], 2)
+        for plan in first[1]:
+            self.assertNotIn("SCAN budget_transactions", plan)
+            self.assertIn("SEARCH", plan)
+
+    def insert_far_ledger(self, count, *, start=0):
+        fixture = json.dumps(payload(
+            amount="13.00", transaction_date="2019-01-01", booking_date="2019-01-02", value_date="2019-01-03",
+            remittance_information=[_RIDE_TEXT],
+        ))
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(
+                """
+                WITH RECURSIVE synthetic(i) AS (
+                    VALUES (?) UNION ALL SELECT i + 1 FROM synthetic WHERE i < ?
+                )
+                INSERT INTO budget_transactions(account_id, entry_reference, payload_json, observed_at, uncertain)
+                SELECT ?, 'far-' || i, ?, 1, 0 FROM synthetic
+                """,
+                (start + 1, start + count, self.accounts["a"], fixture),
+            )
+            connection.exec_driver_sql("ANALYZE")
+
+    def detail_transaction_plans(self, identifier):
+        statements = []
+
+        def record(_conn, _cursor, statement, parameters, _context, _executemany):
+            if statement.lstrip().upper().startswith("SELECT") and "budget_transactions" in statement:
+                statements.append((statement, parameters))
+
+        event.listen(self.engine, "before_cursor_execute", record)
+        try:
+            candidate, = self.candidates(identifier)
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record)
+        self.assertEqual(candidate["match_rule"], "rounded_up")
+        plans = []
+        with self.engine.connect() as connection:
+            for statement, parameters in statements:
+                rows = connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters or ()).all()
+                plans.append("\n".join(row[3] for row in rows))
+        return len(statements), plans
 
 
 class ReceiptMatchContractTests(unittest.IsolatedAsyncioTestCase):
