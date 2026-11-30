@@ -291,7 +291,7 @@ class GmailMessageProcessor:
         if payment is not None:
             payment = replace(payment, sender_hmac=None, order_reference_hmac=None, payee_hmac=None,
                               status=None, gateway_name=None, gateway_ref_hmac=None, gateway_ref_secondary_hmac=None,
-                              blik_ref_hmac=None, apple_document_hmac=None)
+                              blik_ref_hmac=None, apple_document_hmac=None, strong_order_reference=False)
         return replace(result, forwarded_manually=True, payment=payment,
                        sender_domain=forward_sender_domain(original) if original is not None else None,
                        rfc_message_id_hmac=None, failed_gateway=None, document_provenance=None, card_required=False,
@@ -565,6 +565,8 @@ class GmailMessageProcessor:
                                              if inspected.gateway_ref_secondary is not None else None),
                 blik_ref_hmac=(digest(secret, GATEWAY_REF_DOMAIN, inspected.blik_ref)
                                if inspected.blik_ref is not None else None),
+                # The order parser requires at least six characters. Qualify the digest before discarding the value.
+                strong_order_reference=reference is not None and any(char.isdigit() for char in reference),
             )
         return replace(pending, outcome="imported", payment=provenance,
                        rfc_message_id_hmac=_rfc_message_hmac(message, pending, secret)), False, False

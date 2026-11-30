@@ -22,7 +22,7 @@ from hestia.budget.gmail_payment import ImportedPayment, _payee_key
 from hestia.budget.gmail_shop_items import extract_shop_items
 from hestia.budget.gmail_store import (GMAIL_MESSAGE_DOMAIN, IMPORT_TTL, ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN,
                                       PROVENANCE_TTL, GmailStore, PendingMessage, PendingPayment, _payment_order_key,
-                                      _payment_payee_key, _payment_sender_key, digest)
+                                      _payment_payee_key, _payment_sender_key, _payment_strong_order_key, digest)
 from hestia.budget.gmail_sync import GmailSync
 from hestia.budget.gmail_trust import PaymentSender
 from hestia.budget.gmail_worker import ReceiptParserWorker
@@ -98,7 +98,7 @@ class GmailPaymentDedupeTests(TestCase):
         self._import_payments(owner, (payment,), 1)
         pending = tuple(
             PendingMessage(f"{index:064x}", self.clock.now, "direct_allowlist", "imported",
-                           payment=replace(payment, order_reference_hmac=str(index) * 64))
+                           payment=replace(payment, order_reference_hmac=str(index) * 64, strong_order_reference=True))
             for index in (2, 3)
         )
         with patch.object(self.store, "_payment", side_effect=RuntimeError("Synthetic write failure")):
@@ -107,7 +107,30 @@ class GmailPaymentDedupeTests(TestCase):
         with self.sessions() as session:
             receipt, = session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.owner == owner))
             self.assertIsNone(session.get(db.AppMeta, _payment_order_key(receipt.id)))
+            self.assertIsNone(session.get(db.AppMeta, _payment_strong_order_key(receipt.id)))
             self.assertIsNone(session.get(db.BudgetGmailMessage, (owner, pending[0].gmail_id_hmac)))
+
+    def test_only_a_gateway_id_merge_qualifies_order_reference_on_an_existing_payment(self):
+        fields = ImportedPayment("Example Shop", "Example purchase", "50", "PLN", ())
+        reference = digest(SETTINGS.hmac_secret, ORDER_REFERENCE_DOMAIN, "demo001")
+        legacy = PendingPayment(fields, date(2026, 11, 25), "a" * 64, reference)
+        gateway = replace(legacy, gateway=True, gateway_name="PayU", status="paid", gateway_ref_hmac="b" * 64)
+        different = digest(SETTINGS.hmac_secret, ORDER_REFERENCE_DOMAIN, "demo002")
+        for owner, original, incoming_reference, strong in (
+            ("shop-reference", legacy, reference, False),
+            ("shop-new-reference", replace(legacy, order_reference_hmac=None), reference, False),
+            ("gateway-legacy-reference", gateway, reference, True),
+            ("gateway-new-reference", replace(gateway, order_reference_hmac=None), reference, True),
+            ("gateway-conflicting-reference", gateway, different, False),
+        ):
+            with self.subTest(owner=owner):
+                incoming = replace(original, order_reference_hmac=incoming_reference, strong_order_reference=True)
+                references, _ = self._import_payments(owner, (original, incoming), 1)
+                self.assertEqual(references, [reference])
+                with self.sessions() as session:
+                    receipt, = session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.owner == owner))
+                    marker = session.get(db.AppMeta, _payment_strong_order_key(receipt.id))
+                    self.assertEqual(marker.value if marker is not None else None, reference if strong else None)
 
     def test_gateway_payee_and_reference_matching_in_both_import_orders(self):
         day = date(2026, 11, 25)
@@ -180,8 +203,9 @@ class GmailPipelineTests(TestCase):
             day = date(2026, 11, 25)
             gateway_hmac, shop_hmac = "a" * 64, "b" * 64
             payee_hmac = digest(SETTINGS.hmac_secret, PAYMENT_PAYEE_DOMAIN, _payee_key(fields.merchant))
-            gateway = PendingPayment(fields, day, gateway_hmac, "2" * 64, gateway=True, payee_hmac=payee_hmac)
-            shop = PendingPayment(fields, day, shop_hmac, "3" * 64)
+            gateway = PendingPayment(fields, day, gateway_hmac, "2" * 64, gateway=True, payee_hmac=payee_hmac,
+                                     strong_order_reference=True)
+            shop = PendingPayment(fields, day, shop_hmac, "3" * 64, strong_order_reference=True)
 
             def commit(owner, message_hmac, payment, rfc_hmac=None):
                 pending = PendingMessage(message_hmac, clock.now, "direct_allowlist", "imported",
@@ -201,6 +225,7 @@ class GmailPipelineTests(TestCase):
                 receipt.status, receipt.payment_method = "confirmed", "card"
                 self.assertEqual(session.get(db.AppMeta, _payment_sender_key(receipt_id)).value, gateway_hmac)
                 self.assertEqual(session.get(db.AppMeta, _payment_order_key(receipt_id)).value, "2" * 64)
+                self.assertEqual(session.get(db.AppMeta, _payment_strong_order_key(receipt_id)).value, "2" * 64)
                 self.assertEqual(session.get(db.AppMeta, _payment_payee_key(receipt_id)).value, payee_hmac)
 
             clock.now += PROVENANCE_TTL + 1
@@ -209,14 +234,17 @@ class GmailPipelineTests(TestCase):
                 self.assertIsNotNone(session.get(db.BudgetReceipt, receipt_id))
                 self.assertIsNone(session.get(db.AppMeta, _payment_sender_key(receipt_id)))
                 self.assertIsNone(session.get(db.AppMeta, _payment_order_key(receipt_id)))
+                self.assertIsNone(session.get(db.AppMeta, _payment_strong_order_key(receipt_id)))
                 self.assertIsNone(session.get(db.AppMeta, _payment_payee_key(receipt_id)))
                 other_receipt_id = session.get(db.BudgetGmailMessage, (other, "d" * 64)).receipt_id
                 self.assertIsNotNone(session.get(db.AppMeta, _payment_sender_key(other_receipt_id)))
+                self.assertEqual(session.get(db.AppMeta, _payment_strong_order_key(other_receipt_id)).value, "3" * 64)
 
             store.transition(other, store.state(other).version, "revoked")
             with sessions() as session:
                 self.assertIsNone(session.get(db.AppMeta, _payment_sender_key(other_receipt_id)))
                 self.assertIsNone(session.get(db.AppMeta, _payment_order_key(other_receipt_id)))
+                self.assertIsNone(session.get(db.AppMeta, _payment_strong_order_key(other_receipt_id)))
 
     def test_direct_payments_over_socket_dedupe_by_sender_reference_and_payee(self):
         shop = "orders@billing.shop.example.test"
