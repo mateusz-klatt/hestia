@@ -299,6 +299,14 @@
 .budget-month-dashboard .budget-totals { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .budget-total-detail { grid-column: 1 / -1; font-size: .8rem; color: var(--fg-soft); }
 
+.budget-overview-top { border-top: 1px solid var(--border); padding-block-start: .45rem; }
+.budget-overview-top h5 { margin: 0; color: var(--fg-soft); font-size: .82rem; font-weight: 600; }
+.budget-overview-category-list { margin: .25rem 0 0; padding: 0; list-style: none; font-size: .875rem; }
+.budget-overview-category-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 45%); gap: .5rem; padding-block: .12rem; }
+.budget-overview-category-list li > :first-child { overflow-wrap: anywhere; }
+.budget-overview-category-list li > .budget-amount { justify-self: end; text-align: end; }
+.budget-overview-actions { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; }
+.budget-overview-all > summary { cursor: pointer; color: var(--budget-accent-ink); font-size: .875rem; }
 .budget-categories { width: 100%; border-collapse: collapse; font-size: .875rem; margin-top: .35rem; }
 .budget-categories caption { text-align: start; color: var(--fg-soft); font-size: .82rem; font-weight: 600; padding-bottom: .3rem; }
 .budget-categories th,
@@ -343,8 +351,9 @@
 .budget-export-progress { display: inline-flex; align-items: center; gap: .5rem; }
 .budget-entries-action { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 
-.budget-uncategorised { display: grid; gap: .55rem; border: 1px solid var(--border); border-radius: .6rem; padding: .65rem .8rem; }
-.budget-uncategorised h5 { margin: 0; font-size: .95rem; }
+.budget-uncategorised-disclosure { border: 1px solid var(--border); border-radius: .6rem; padding: .65rem .8rem; }
+.budget-uncategorised-disclosure > summary { cursor: pointer; font-weight: 650; }
+.budget-uncategorised { display: grid; gap: .55rem; padding-block-start: .45rem; }
 .budget-uncategorised summary { cursor: pointer; font-size: .9rem; }
 .budget-uncategorised details[open] summary { margin-block-end: .45rem; }
 .budget-uncategorised-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }

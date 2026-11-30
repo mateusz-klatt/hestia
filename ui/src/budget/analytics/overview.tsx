@@ -8,9 +8,10 @@ import { formatAmount } from "../model";
 import { t, tPlural } from "../../i18n";
 import { CategorySwatch } from "./category_badge";
 import { buildCategoryColors, oneOffCategoryColor } from "./category_colors";
-import type { CategoryColorInput } from "./category_colors";
+import type { CategoryColorInput, CategoryColorResolver } from "./category_colors";
 import { groupCategoryTotals, hasCategoryParents, visibleCategoryRows } from "./category_tree";
-import { accountName, isZero, oneOffRowKey, staleAccounts } from "./model";
+import type { CategoryTreeRow } from "./category_tree";
+import { accountName, canonicalAmount, compareCanonical, isMonth, isZero, oneOffRowKey, staleAccounts } from "./model";
 import type { AnalyticsCategory, AnalyticsCategoryTotal, AnalyticsOverview, AnalyticsTotals } from "./model";
 
 type Shown = { state: "loading" } | { state: "error" } | { state: "ready"; data: AnalyticsOverview };
@@ -32,10 +33,14 @@ export interface OverviewProps {
   details?: ((data: AnalyticsOverview) => ReactNode) | undefined;
   /** Owner categories. When any has a parent, the spending list becomes a collapsible tree. */
   loadCategories?: (() => Promise<BudgetResult<{ categories: AnalyticsCategory[] }>>) | undefined;
+  onOpenMonthBudget?: ((month: string) => void) | undefined;
+  onOrganiseUncategorised?: (() => void) | undefined;
+  /** Undefined while awaiting the count, null when there is no exact count. */
+  uncategorisedCount?: number | null | undefined;
 }
 
 export function OverviewPanel({ overview, period, current, accounts, connections = [], locale, revision, onAccessLoss,
-  onCurrencies, details, loadCategories }: OverviewProps) {
+  onCurrencies, details, loadCategories, onOpenMonthBudget, onOrganiseUncategorised, uncategorisedCount }: OverviewProps) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const [links, setLinks] = useState<readonly AnalyticsCategory[]>([]);
   // Every period change or reload takes a new generation; an older answer can never replace a newer period.
@@ -66,22 +71,25 @@ export function OverviewPanel({ overview, period, current, accounts, connections
 
   const name = (id: string) => accountName(accounts, connections, id, t("budget.overview.account"));
 
-  if (shown.state === "loading") return <p className="budget-muted" role="status">{t("budget.overview.loading")}</p>;
+  if (shown.state === "loading" || (shown.state === "ready" && shown.data.period !== period)) {
+    return <p className="budget-muted" role="status">{t("budget.overview.loading")}</p>;
+  }
   if (shown.state === "error") return <p className="budget-notice" role="alert">{t("budget.overview.error")}</p>;
   return (
     <>
-      <OverviewBody data={shown.data} current={current} name={name} locale={locale} links={links} />
+      <OverviewBody data={shown.data} current={current} name={name} locale={locale} links={links}
+        onOpenMonthBudget={onOpenMonthBudget} onOrganiseUncategorised={onOrganiseUncategorised} uncategorisedCount={uncategorisedCount} />
       {details?.(shown.data)}
     </>
   );
 }
 
-interface BodyProps {
+interface BodyProps extends Pick<OverviewProps, "onOpenMonthBudget" | "onOrganiseUncategorised" | "uncategorisedCount"> {
   data: AnalyticsOverview; current: boolean; name: (id: string) => string; locale: string;
   links: readonly AnalyticsCategory[];
 }
 
-function OverviewBody({ data, current, name, locale, links }: BodyProps) {
+function OverviewBody({ data, current, name, locale, links, onOpenMonthBudget, onOrganiseUncategorised, uncategorisedCount }: BodyProps) {
   const { scope, transfer_summary: transfers } = data;
   const stale = staleAccounts(scope);
   const notCounted = [
@@ -98,28 +106,78 @@ function OverviewBody({ data, current, name, locale, links }: BodyProps) {
   const scopeText = scope.excluded_accounts > 0
     ? t("budget.overview.scopeWithExcluded", { selected: scope.selected_accounts, excluded: scope.excluded_accounts })
     : t("budget.overview.scopeAll", { selected: scope.selected_accounts });
+  const tree = hasCategoryParents(links);
+  const colors = overviewColors(data.categories, links);
+  const currencies = data.currencies.map((total) => {
+    const categories = data.categories.filter((item) => item.currency === total.currency);
+    const regular = categories.filter((item) => item.one_off !== true);
+    const oneOffs = categories.filter((item) => item.one_off === true);
+    const treeRows = tree ? groupCategoryTotals(regular, links, locale) : null;
+    return { total, regular, oneOffs, treeRows };
+  });
+  const showUncategorised = onOrganiseUncategorised !== undefined && uncategorisedCount !== undefined && uncategorisedCount !== 0;
   return (
     <>
       <p className="budget-muted">{scopeText}</p>
       {current ? <p className="budget-muted">{t("budget.overview.current")}</p> : null}
       {stale.length > 0 ? <p className="budget-notice" role="note">{t("budget.overview.stale")} {stale.map(name).join(", ")}</p> : null}
       {notes.map((note) => <p key={note} className="budget-notice" role="note">{note}</p>)}
-      {data.currencies.length === 0 ? <p className="budget-status">{t("budget.overview.empty")}</p> : (
+      {currencies.length === 0 ? <p className="budget-status">{t("budget.overview.empty")}</p> : (
         <div className="budget-totals">
-          {data.currencies.map((total) => (
-            <CurrencyCard key={total.currency} total={total} partial={stale.length > 0} locale={locale}
-              categories={data.categories.filter((item) => item.currency === total.currency)} links={links} />
+          {currencies.map(({ total, regular, treeRows }) => (
+            <CurrencyCard key={total.currency} total={total} partial={stale.length > 0} locale={locale}>
+              <TopCategories rows={treeRows === null ? regular : treeRows.filter((row) => row.depth === 0)}
+                currency={total.currency} locale={locale} colors={colors} />
+            </CurrencyCard>
           ))}
         </div>
       )}
       {notCounted.length > 0 ? <p className="budget-muted">{t("budget.overview.notCounted", { items: notCounted.join(" · ") })}</p> : null}
+      {onOpenMonthBudget !== undefined || showUncategorised ? (
+        <div className="budget-overview-actions budget-muted">
+          {showUncategorised ? (
+            <button type="button" className="budget-link" onClick={() => { onOrganiseUncategorised(); }}>
+              {uncategorisedCount === null ? t("budget.uncategorised.organiseAll") : (
+                <>
+                  {tPlural("budget.uncategorised.summary", uncategorisedCount)}
+                  {" "}<span aria-hidden="true">→</span>{" "}{t("budget.uncategorised.summaryLink")}
+                </>
+              )}
+            </button>
+          ) : null}
+          {onOpenMonthBudget === undefined ? null : (
+            <button type="button" className="budget-link" onClick={() => { onOpenMonthBudget(data.period); }}>
+              {t("budget.overview.allCategoriesAndLimits")}{" "}<span aria-hidden="true">→</span>
+            </button>
+          )}
+        </div>
+      ) : null}
+      {!isMonth(data.period) && data.categories.length > 0 ? (
+        <AllCategories key={data.period}>
+          {currencies.map(({ total, regular, oneOffs, treeRows }) => regular.length + oneOffs.length === 0 ? null : (
+            <CategoryTable key={total.currency} currency={total.currency} locale={locale}
+              regular={regular} oneOffs={oneOffs} treeRows={treeRows} colors={colors} />
+          ))}
+        </AllCategories>
+      ) : null}
     </>
   );
 }
 
+function overviewColors(categories: readonly AnalyticsCategoryTotal[], links: readonly AnalyticsCategory[]): CategoryColorResolver {
+  const inputs: CategoryColorInput[] = [...links];
+  const seenIds = new Set(links.map((item) => item.id));
+  for (const item of categories) {
+    if (item.category_id !== null && !seenIds.has(item.category_id)) {
+      seenIds.add(item.category_id);
+      inputs.push({ id: item.category_id, parent_id: null });
+    }
+  }
+  return buildCategoryColors(inputs);
+}
+
 interface CardProps {
-  total: AnalyticsTotals; categories: AnalyticsCategoryTotal[]; links: readonly AnalyticsCategory[];
-  partial: boolean; locale: string;
+  total: AnalyticsTotals; partial: boolean; locale: string; children: ReactNode;
 }
 
 function Amount({ value }: { value: string }) {
@@ -136,30 +194,8 @@ function Compound({ parts }: { parts: readonly (readonly [string, string])[] }) 
   ));
 }
 
-function CurrencyCard({ total, categories, links, partial, locale }: CardProps) {
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+function CurrencyCard({ total, partial, locale, children }: CardProps) {
   const money = (amount: string) => formatAmount(amount, total.currency, locale);
-  const tree = hasCategoryParents(links);
-  const regular = categories.filter((item) => item.one_off !== true);
-  const oneOffs = categories.filter((item) => item.one_off === true);
-  const rows = tree ? visibleCategoryRows(groupCategoryTotals(regular, links, locale), collapsed) : [];
-  const colorInputs: CategoryColorInput[] = [...links];
-  const seenColorIds = new Set(links.map((item) => item.id));
-  for (const item of categories) {
-    if (item.category_id !== null && !seenColorIds.has(item.category_id)) {
-      seenColorIds.add(item.category_id);
-      colorInputs.push({ id: item.category_id, parent_id: null });
-    }
-  }
-  const categoryColors = buildCategoryColors(colorInputs);
-  const toggle = (id: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
   const transfers = !isZero(total.transfer_debits) || !isZero(total.transfer_credits);
   const excluded = !isZero(total.excluded_debits) || !isZero(total.excluded_credits);
   return (
@@ -198,65 +234,126 @@ function CurrencyCard({ total, categories, links, partial, locale }: CardProps) 
           </>
         ) : null}
       </dl>
-      {categories.length === 0 ? null : (
-        <table className="budget-categories" aria-label={t("budget.overview.categoriesForCurrency", { currency: total.currency })}>
-          <caption>{t("budget.overview.categories")}</caption>
-          <tbody>
-            {tree ? rows.map((item) => {
-              const id = item.category_id;
-              const label = id === null ? t("budget.overview.uncategorised") : item.name;
-              const open = id === null || !collapsed.has(id);
-              return (
-                <tr key={id ?? "uncategorised"} data-depth={item.depth}
-                  className={[
-                    `budget-tree-depth-${String(item.depth)}`,
-                    id === null ? "is-uncategorised" : "",
-                  ].filter(Boolean).join(" ")}>
-                  <th scope="row">
-                    <span className="budget-tree-cell">
-                      {item.has_children && id !== null ? (
-                        <button type="button" className="budget-tree-toggle" aria-expanded={open}
-                          aria-label={open ? t("budget.overview.collapseCategory", { name: label }) : t("budget.overview.expandCategory", { name: label })}
-                          onClick={() => { toggle(id); }}>
-                          {open ? "▾" : "▸"}
-                        </button>
-                      ) : (
-                        <span className="budget-tree-spacer" aria-hidden="true" />
-                      )}
-                      <CategorySwatch color={categoryColors.get(id)} />
-                      <span className="budget-tree-label">
-                        {label}
-                        {item.archived ? <small> ({t("budget.overview.archived")})</small> : null}
-                      </span>
-                    </span>
-                  </th>
-                  <td>{money(item.net_spending)}</td>
-                </tr>
-              );
-            }) : regular.map((item, index) => (
-              <tr key={oneOffRowKey(item, index)}
-                className={item.category_id === null ? "is-uncategorised" : undefined}>
-                <th scope="row">
-                  <CategorySwatch color={categoryColors.get(item.category_id)} />
-                  {item.category_id === null ? t("budget.overview.uncategorised") : item.name ?? t("budget.overview.uncategorised")}
-                  {item.archived ? <small> ({t("budget.overview.archived")})</small> : null}
-                </th>
-                <td>{money(item.net_spending)}</td>
-              </tr>
-            ))}
-            {oneOffs.map((item, index) => (
-              <tr key={oneOffRowKey(item, index)} className="budget-one-off">
-                <th scope="row">
-                  <CategorySwatch color={oneOffCategoryColor(categoryColors, item.category_id)} />
-                  {item.name ?? t("budget.overview.uncategorised")}
-                  <small className="budget-one-off-tag">{t("budget.overview.oneOff")}</small>
-                </th>
-                <td>{money(item.net_spending)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {children}
     </article>
+  );
+}
+
+function TopCategories({ rows, currency, locale, colors }: {
+  rows: readonly (AnalyticsCategoryTotal | CategoryTreeRow)[];
+  currency: string;
+  locale: string;
+  colors: CategoryColorResolver;
+}) {
+  const ranked = rows.flatMap((row) => {
+    const amount = canonicalAmount(row.net_spending);
+    return row.category_id === null || amount === null || amount === "0" ? [] : [{ row, amount }];
+  }).sort((a, b) => compareCanonical(b.amount, a.amount)).slice(0, 5);
+  if (ranked.length === 0) return null;
+  return (
+    <div className="budget-overview-top">
+      <h5>{t("budget.overview.topCategories")}</h5>
+      <ol role="list" className="budget-overview-category-list">
+        {ranked.map(({ row }) => (
+          <li key={row.category_id}>
+            <span>
+              <CategorySwatch color={colors.get(row.category_id)} />
+              {row.name === null || row.name === row.category_id ? t("budget.monthBudget.unknownCategory") : row.name}
+              {row.archived ? <small> ({t("budget.overview.archived")})</small> : null}
+            </span>
+            <Amount value={formatAmount(row.net_spending, currency, locale)} />
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function AllCategories({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="budget-overview-all" open={open} onToggle={(event) => { setOpen(event.currentTarget.open); }}>
+      <summary>{t("budget.overview.showAllCategories")}</summary>
+      {open ? <div className="budget-totals">{children}</div> : null}
+    </details>
+  );
+}
+
+function CategoryTable({ currency, locale, regular, oneOffs, treeRows, colors }: {
+  currency: string;
+  locale: string;
+  regular: readonly AnalyticsCategoryTotal[];
+  oneOffs: readonly AnalyticsCategoryTotal[];
+  treeRows: readonly CategoryTreeRow[] | null;
+  colors: CategoryColorResolver;
+}) {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const money = (amount: string) => formatAmount(amount, currency, locale);
+  const toggle = (id: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  return (
+    <table className="budget-categories" aria-label={t("budget.overview.categoriesForCurrency", { currency })}>
+      <caption>{t("budget.overview.categories")}</caption>
+      <tbody>
+        {treeRows !== null ? visibleCategoryRows(treeRows, collapsed).map((item) => {
+          const id = item.category_id;
+          const label = id === null ? t("budget.overview.uncategorised") : item.name;
+          const open = id === null || !collapsed.has(id);
+          return (
+            <tr key={id ?? "uncategorised"} data-depth={item.depth}
+              className={[
+                `budget-tree-depth-${String(item.depth)}`,
+                id === null ? "is-uncategorised" : "",
+              ].filter(Boolean).join(" ")}>
+              <th scope="row">
+                <span className="budget-tree-cell">
+                  {item.has_children && id !== null ? (
+                    <button type="button" className="budget-tree-toggle" aria-expanded={open}
+                      aria-label={open ? t("budget.overview.collapseCategory", { name: label }) : t("budget.overview.expandCategory", { name: label })}
+                      onClick={() => { toggle(id); }}>
+                      {open ? "▾" : "▸"}
+                    </button>
+                  ) : (
+                    <span className="budget-tree-spacer" aria-hidden="true" />
+                  )}
+                  <CategorySwatch color={colors.get(id)} />
+                  <span className="budget-tree-label">
+                    {label}
+                    {item.archived ? <small> ({t("budget.overview.archived")})</small> : null}
+                  </span>
+                </span>
+              </th>
+              <td>{money(item.net_spending)}</td>
+            </tr>
+          );
+        }) : regular.map((item, index) => (
+          <tr key={oneOffRowKey(item, index)}
+            className={item.category_id === null ? "is-uncategorised" : undefined}>
+            <th scope="row">
+              <CategorySwatch color={colors.get(item.category_id)} />
+              {item.category_id === null ? t("budget.overview.uncategorised") : item.name ?? t("budget.overview.uncategorised")}
+              {item.archived ? <small> ({t("budget.overview.archived")})</small> : null}
+            </th>
+            <td>{money(item.net_spending)}</td>
+          </tr>
+        ))}
+        {oneOffs.map((item, index) => (
+          <tr key={oneOffRowKey(item, index)} className="budget-one-off">
+            <th scope="row">
+              <CategorySwatch color={oneOffCategoryColor(colors, item.category_id)} />
+              {item.name ?? t("budget.overview.uncategorised")}
+              <small className="budget-one-off-tag">{t("budget.overview.oneOff")}</small>
+            </th>
+            <td>{money(item.net_spending)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
