@@ -221,6 +221,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/budget/consent/cancel"): _ADMIN,
     ("GET", "/api/budget/analytics/overview"): _ADMIN,
     ("GET", "/api/budget/analytics/transactions"): _ADMIN,
+    ("GET", "/api/budget/analytics/uncategorised"): _ADMIN,
     ("POST", "/api/budget/analytics/transactions-by-keys"): _ADMIN,
     ("GET", "/api/budget/analytics/categories"): _ADMIN,
     ("GET", "/api/budget/analytics/rules"): _ADMIN,

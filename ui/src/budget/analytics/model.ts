@@ -23,6 +23,9 @@ export type AnalyticsTransferSummary = Schemas["BudgetAnalyticsTransferSummary"]
 
 export type AnalyticsOverview = Schemas["BudgetAnalyticsOverview"];
 
+export type UncategorisedGroup = Schemas["BudgetAnalyticsUncategorisedGroup"];
+export type UncategorisedGroups = Schemas["BudgetAnalyticsUncategorisedGroups"];
+
 export type AnalyticsRecurring = Schemas["BudgetAnalyticsRecurring"];
 export type AnalyticsRecurringHint = Schemas["BudgetAnalyticsRecurringHint"];
 export type AnalyticsRecurringOccurrence = Schemas["BudgetAnalyticsRecurringOccurrence"];
@@ -497,6 +500,19 @@ export function canonicalAmount(value: string): string | null {
   return decimal === "" ? whole : `${whole}.${decimal}`;
 }
 
+/** Compare canonical non-negative decimals without converting them to binary floating point. */
+export function compareCanonical(a: string, b: string): number {
+  const [aw = "0", af = ""] = a.split(".");
+  const [bw = "0", bf = ""] = b.split(".");
+  if (aw.length !== bw.length) return aw.length < bw.length ? -1 : 1;
+  if (aw !== bw) return aw < bw ? -1 : 1;
+  const length = Math.max(af.length, bf.length);
+  const as = af.padEnd(length, "0");
+  const bs = bf.padEnd(length, "0");
+  if (as === bs) return 0;
+  return as < bs ? -1 : 1;
+}
+
 /** The date used by transfer matching: the booking date, falling back to the value date. */
 export function pairDate(row: AnalyticsTransaction): string | null {
   return row.booking_date ?? row.value_date;
@@ -780,7 +796,7 @@ const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 const FORBIDDEN_LABEL_CHAR = /\p{Cc}|\p{Cf}|\p{Cs}/u;
 
-function codePointLength(value: string): number {
+export function codePointLength(value: string): number {
   let count = 0;
   for (let index = 0; index < value.length; index += (value.codePointAt(index) ?? 0) > 0xffff ? 2 : 1) {
     count += 1;

@@ -14,13 +14,14 @@ import { buildCategoryColors } from "./category_colors";
 import { ExportMenu } from "./export_menu";
 import { exportBasename } from "./export_rows";
 import { ANALYTICS_ERROR, EFFECTIVE_KINDS, NO_FILTER, RELOAD_ERRORS, TRANSACTION_KIND_KEYS,
-  TRANSACTION_TRANSFER_STATUS_KEYS, UNCATEGORISED, annotationRequest, canPair, canonicalAmount,
+  TRANSACTION_TRANSFER_STATUS_KEYS, UNCATEGORISED, annotationRequest, canPair, canonicalAmount, compareCanonical,
   counterparty, counterpartyRuleCandidate, accountName as nameOf, currentChoice, daysBetween, kindChoice, kindChoicesFor, labelOf, manualPairRequest,
   pairCandidates, pairDate, pairPeriods, transactionRowKey } from "./model";
 import { KIND_FILTER_EXCLUDE_SKIPPED, isSkipInBudgetKind, readKindFilterPreference, writeKindFilterPreference } from "./kind_filter";
 import type { AnalyticsCategory, AnalyticsTransaction, AnalyticsTransactionReceipt, AnalyticsTransactionsByKeysRequest, CategoryChoice, KindChoice,
   RuleCandidate, TransactionFilter } from "./model";
 import { useTransactionDocuments } from "./transaction_documents";
+import { UncategorisedPanel } from "./uncategorised";
 
 /** Background pagination stops once this many rows are in memory; remaining pages load on demand. */
 export const TRANSACTION_ROW_CAP = 5000;
@@ -45,19 +46,6 @@ export function nextSort(current: TransactionSort | null, key: TransactionSortKe
 
 function absoluteAmount(amount: string): string | null {
   return canonicalAmount(amount.trim().replace(/^-/, ""));
-}
-
-/** Compare canonical non-negative decimals without converting them to binary floating point. */
-function compareCanonical(a: string, b: string): number {
-  const [aw = "0", af = ""] = a.split(".");
-  const [bw = "0", bf = ""] = b.split(".");
-  if (aw.length !== bw.length) return aw.length < bw.length ? -1 : 1;
-  if (aw !== bw) return aw < bw ? -1 : 1;
-  const length = Math.max(af.length, bf.length);
-  const as = af.padEnd(length, "0");
-  const bs = bf.padEnd(length, "0");
-  if (as === bs) return 0;
-  return as < bs ? -1 : 1;
 }
 
 function directed(diff: number, direction: TransactionSortDirection): number {
@@ -103,7 +91,8 @@ interface PairPage { rows: AnalyticsTransaction[]; loading: boolean; failed: boo
 const PAIR_LOADING: PairPage = { rows: [], loading: true, failed: false, limited: false };
 
 export interface TransactionsProps {
-  api: Pick<BudgetApi, "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "decideTransfer">;
+  api: Pick<BudgetApi, "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "decideTransfer">
+    & Partial<Pick<BudgetApi, "uncategorised" | "previewRules" | "saveRules">>;
   receiptsList?: ReceiptsApi["receiptsList"] | undefined;
   period: string;
   currencies: readonly string[];
@@ -127,6 +116,7 @@ export interface TransactionsProps {
   /** Scroll this section into view when mounted (e.g. opened from the provisional banner link). */
   focusOnMount?: boolean | undefined;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
+  canCreateRules?: boolean | undefined;
 }
 
 const rowKey = transactionRowKey;
@@ -174,7 +164,7 @@ function orderRows(
 
 export function TransactionsPanel({ api, receiptsList, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
   onChanged, rowCap = TRANSACTION_ROW_CAP, initialCurrency, initialProvisionalKeys, initialProvisionalTotal,
-  initialProvisionalTruncated, focusOnMount = false, onCreateRule }: TransactionsProps) {
+  initialProvisionalTruncated, focusOnMount = false, onCreateRule, canCreateRules = true }: TransactionsProps) {
   const [filter, setFilter] = useState<TransactionFilter>(() => ({
     ...NO_FILTER,
     currency: initialCurrency ?? "",
@@ -206,6 +196,7 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
+  const [expandedSingles, setExpandedSingles] = useState(false);
   const [sort, setSort] = useState<TransactionSort | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const entryTrigger = useRef<HTMLButtonElement | null>(null);
@@ -554,6 +545,8 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const selectedRule = selectedRow === undefined ? null : counterpartyRuleCandidate(selectedRow);
   const selectedEditing = selectedRow !== undefined && editing === rowKey(selectedRow);
   const selectedPairing = selectedRow !== undefined && pairing === rowKey(selectedRow);
+  const ruleApi = canCreateRules && api.previewRules !== undefined && api.saveRules !== undefined
+    ? { previewRules: api.previewRules, saveRules: api.saveRules } : undefined;
 
   return (
     <>
@@ -605,6 +598,12 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
         )}
         <button type="submit">{t("budget.transactions.apply")}</button>
       </form>
+      {api.uncategorised === undefined ? null : (
+        <UncategorisedPanel key={`${String(revision)}:${String(canCreateRules)}`} readGroups={api.uncategorised}
+          ruleApi={ruleApi} locale={locale} categories={categories} accountName={accountName}
+          openSingles={expandedSingles} onSinglesToggle={setExpandedSingles}
+          onAccessLoss={onAccessLoss} onChanged={onChanged} />
+      )}
       {notice === null || selectedRow !== undefined ? null : <p className="budget-notice" role="alert">{notice}</p>}
       {activeProvisionalKeys !== undefined && initialProvisionalTruncated === true ? (
         <div className="budget-notice budget-entries-action" role="note">

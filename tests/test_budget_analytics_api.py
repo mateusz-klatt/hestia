@@ -21,6 +21,7 @@ from tests.test_budget_store import prepare_selected, transaction
 
 PREFIX = analytics_api.PREFIX
 PERIOD = {"period": "2026-11"}
+REQUIRED_READ_CONTRACTS = {"mortgage-reference-candidates": "0.64.0", "uncategorised": "0.72.0"}
 
 
 class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
@@ -109,6 +110,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_all_reads_are_private_local_bounded_and_match_wire_models(self):
         models = {"overview": api_contract.BudgetAnalyticsOverview, "transactions": api_contract.BudgetAnalyticsTransactions,
+                  "uncategorised": api_contract.BudgetAnalyticsUncategorisedGroups,
                   "categories": api_contract.BudgetAnalyticsCategories, "rules": api_contract.BudgetAnalyticsRules,
                   "transfers": api_contract.BudgetAnalyticsTransfers, "recurring": api_contract.BudgetAnalyticsRecurring,
                   "spending-limits": api_contract.BudgetAnalyticsSpendingLimits,
@@ -126,8 +128,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
              mock.patch("urllib.request.OpenerDirector.open") as http, mock.patch.object(web, "_audit") as audit:
             for operation, model in models.items():
                 headers = self.headers()
-                if operation == "mortgage-reference-candidates":
-                    headers["X-Hestia-Contract-Version"] = "0.64.0"
+                if operation in REQUIRED_READ_CONTRACTS:
+                    headers["X-Hestia-Contract-Version"] = REQUIRED_READ_CONTRACTS[operation]
                 response = await self.get(operation, headers=headers)
                 self.assertEqual(response.status, 200, await response.text())
                 self.assert_private_headers(response)
@@ -138,7 +140,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(private, serialized)
                 head = await self.client.head(PREFIX + "/" + operation, headers=self.headers())
                 self.assertEqual(head.status, 405)
-            for operation in ("overview", "forecast", "monthly-budget", "monthly-budget/charts"):
+            for operation in ("overview", "forecast", "monthly-budget", "monthly-budget/charts", "uncategorised"):
                 bearer = await self.get(operation, headers=self.headers(bearer=True))
                 self.assertEqual(bearer.status, 403)
         credentials.assert_not_called()
@@ -183,8 +185,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_queries_and_json_are_strict_and_missing_fingerprints_cannot_write(self):
         for operation in analytics_api.READS:
             headers = self.headers()
-            if operation == "mortgage-reference-candidates":
-                headers["X-Hestia-Contract-Version"] = "0.64.0"
+            if operation in REQUIRED_READ_CONTRACTS:
+                headers["X-Hestia-Contract-Version"] = REQUIRED_READ_CONTRACTS[operation]
             for params in ({"unexpected": "x", **(PERIOD if operation in analytics_api._QUERY_FIELDS else {})},
                            MultiDict([("period", "2026-11"), ("period", "2026-10")])):
                 response = await self.get(operation, params=params, headers=headers)
@@ -210,6 +212,35 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         # query parser directly without asking the transport to log a huge URL.
         with self.assertRaises(analytics_api.AnalyticsError):
             analytics_api._query(SimpleNamespace(query=MultiDict({**PERIOD, "cursor": "x" * 8193})), "transactions")
+
+    async def test_uncategorised_groups_require_current_contract_and_ignore_legacy_month(self):
+        header = "X-Hestia-Contract-Version"
+        for version in ({}, {header: "0.70.0"}, {header: "0.71.0"}):
+            response = await self.get("uncategorised", headers={**self.headers(), **version})
+            self.assertEqual(response.status, 404)
+            self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_not_found"})
+        for version in ("0.073.0", "0.73.0"):
+            response = await self.get("uncategorised", headers={**self.headers(), header: version})
+            self.assertEqual(response.status, 400)
+            self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_contract_version_invalid"})
+        headers = {**self.headers(), header: REQUIRED_READ_CONTRACTS["uncategorised"]}
+        for params in ({"period": "2026"}, {"period": "2026-13"}):
+            response = await self.get("uncategorised", params=params, headers=headers)
+            self.assertEqual(response.status, 400)
+        response = await self.get("uncategorised", headers=headers)
+        self.assertEqual(response.status, 200)
+        result = await response.json()
+        self.assertEqual(set(result), {"groups"})
+        old_query = await self.get("uncategorised", params={"period": "2025-01"}, headers=headers)
+        self.assertEqual(old_query.status, 200)
+        self.assertEqual(await old_query.json(), result)
+        with mock.patch.object(analytics_api, "MAX_UNCATEGORISED_RESPONSE_BYTES", 1):
+            response = await self.get("uncategorised", headers=headers)
+            self.assertEqual(response.status, 413)
+            self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_limit"})
+        legacy = await self.get("transactions", headers={**self.headers(), header: "0.71.0"})
+        self.assertEqual(legacy.status, 200)
+        self.assertNotIn("groups", await legacy.json())
 
     async def test_forecast_strict_queries_and_stored_json_error_mapping(self):
         valid = await self.get("forecast", params={"months": "01", "currency": "PLN"})
