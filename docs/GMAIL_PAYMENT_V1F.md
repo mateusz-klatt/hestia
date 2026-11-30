@@ -136,7 +136,7 @@ Attach only when **exactly one** D qualifies after this tie-break: prefer a `_pa
 - An owner-confirmed G or D is never re-pointed automatically.
 - Evidence attached by the owner is out of scope for v1f; the column allows it later.
 
-## Counting and API (contract: next minor after master at merge time)
+## Counting and API in contract 0.52.0
 
 - The receipt list gains filter `evidence: "exclude"|"only"|"include"`, default **exclude**. Gateway rows attached as evidence therefore disappear from the default list and from the pending-import cap (`_unconfirmed_import`).
 - The receipt detail of D gains `payment_evidence: [{receipt_id, gateway, gateway_status, total_amount, fee_amount, receipt_date}]`.
