@@ -144,4 +144,5 @@ class GmailForwardWorkerTests(TestCase):
             self.assertEqual((failed.outcome, failed.trust_path, failed.receipt_id),
                              ("parse_failed", "spouse_forward", None))
             self.assertEqual((good.outcome, good.trust_path, good.receipt_id), ("imported", "owner_forward", receipt.id))
-            self.assertEqual((receipt.raw_shop_name, receipt.total_amount), ("Example Merchant", "17.25"))
+            self.assertEqual((receipt.status, receipt.raw_shop_name, receipt.total_amount),
+                             ("needs_review", "Example Merchant", "17.25"))

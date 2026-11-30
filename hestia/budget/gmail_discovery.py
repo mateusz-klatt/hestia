@@ -99,7 +99,7 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
                            if kind == "pdf" and len(pdf_payloads[part]) > _MAX_DISCOVERY_PDF_BYTES}
     settings = processor.settings
     for envelope in oversized_envelopes:
-        if review_merchant is None and (attachments_only or classify_sender(
+        if review_merchant is None and (attachments_only or pending.review_only or classify_sender(
             envelope.raw_items(), settings.sender_allowlist, settings.spouse_forward_senders,
             getattr(settings, "owner_mailbox", None),
             document_senders=getattr(settings, "document_senders", ()),

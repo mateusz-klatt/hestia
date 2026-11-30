@@ -47,7 +47,7 @@ class GmailForwardStorageTests(TestCase):
 
     def test_manual_gateway_cannot_shadow_or_attach_to_verified_payment(self):
         parsed = self._parse("inline_en.eml")
-        payment = replace(parsed.payment, gateway=True, gateway_name="Fixture Gateway", status="paid",
+        payment = replace(parsed.payment, gateway=True, gateway_name="Fixture Gateway", status="paid", sender_hmac="a" * 64,
                           gateway_ref_hmac="b" * 64, gateway_ref_secondary_hmac="c" * 64,
                           order_reference_hmac="d" * 64, payee_hmac="e" * 64, blik_ref_hmac="f" * 64)
         manual = replace(parsed, payment=payment, rfc_message_id_hmac="1" * 64)
@@ -80,8 +80,10 @@ class GmailForwardStorageTests(TestCase):
 
     def test_manual_invoice_can_prune_a_direct_card_candidate_after_owner_confirmation(self):
         manual = self._parse("invoice_inline.eml")
+        provenance = {"number_hmac": "3" * 64, "seller_key": "fixture supplies", "receipt_number_hmac": None,
+                      "paid": False}
         discovery = replace(manual, gmail_id_hmac="2" * 64, trust_path="untrusted", forwarded_manually=False,
-                            sender_domain=None, card_required=True)
+                            sender_domain=None, card_required=True, document_provenance=provenance)
         stage = waiting_key(OWNER, discovery.gmail_id_hmac)
         self.assertEqual(self.store.commit(OWNER, 1, {}, (manual, discovery), settle_cards=True), (1, 0, True))
         with self.sessions.begin() as session:

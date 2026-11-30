@@ -52,9 +52,9 @@ class GmailForwardParsingTests(TestCase):
             PaymentSender("@merchant.example.test", "Fixture Merchant"),
         ))
         pending = self.process(self.envelope("inline_en"), settings=settings)
-        self.assertEqual((pending.outcome, pending.trust_path, pending.payment.fields.merchant,
+        self.assertEqual((pending.outcome, pending.trust_path, pending.forwarded_manually, pending.payment.fields.merchant,
                           pending.payment.fields.total_amount, pending.payment.receipt_date),
-                         ("imported", "owner_forward", "Fixture Merchant", "17.25", date(2026, 11, 20)))
+                         ("imported", "owner_forward", True, "Fixture Merchant", "17.25", date(2026, 11, 20)))
 
     def test_nested_inline_alternatives_have_to_identify_the_same_original(self):
         outer = self.envelope("inline_en")

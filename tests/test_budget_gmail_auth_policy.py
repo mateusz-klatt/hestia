@@ -83,17 +83,19 @@ class GmailSenderAuthPolicyTests(TestCase):
                 del message["Authentication-Results"]
                 pending = self._process(message)
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually),
-                                 (path, "imported", False))
+                                 (path, "imported", True))
                 self.assertEqual(pending.invoice.amount, "123.45")
+                self.assertEqual((pending.sender_domain, pending.rfc_message_id_hmac), ("respectenergy.pl", None))
 
-    def test_strict_mode_checks_the_forwarder_and_leaves_unknown_original_for_review(self):
+    def test_strict_mode_checks_the_forwarder_and_keeps_originals_in_review(self):
         strict = replace(self.settings, require_sender_authentication=True)
         original = _without_dkim(_email())
         cover = _email(SPOUSE, "Forwarding")
         cover.add_attachment(original)
         pending = self._process(cover, settings=strict)
         self.assertEqual((pending.trust_path, pending.invoice.invoice_number, pending.forwarded_manually),
-                         ("spouse_forward", "RE/2026/00042", False))
+                         ("spouse_forward", "RE/2026/00042", True))
+        self.assertEqual((pending.sender_domain, pending.rfc_message_id_hmac), ("respectenergy.pl", None))
         rejected = self._process(_without_dkim(cover), settings=strict)
         self.assertEqual(rejected.outcome, "skipped_untrusted_sender")
         self.assertEqual(self.run.message.call_count, 1)

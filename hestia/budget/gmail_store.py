@@ -15,7 +15,9 @@ from sqlalchemy.orm import aliased
 from ..db import AppMeta, BudgetAnalyticsAudit, BudgetGmailMessage, BudgetGmailState, BudgetReceipt, BudgetReceiptLine
 from . import gmail_card_import
 from .gmail_client import GmailError
+from .gmail_document import ImportedDocument
 from .gmail_payment import ImportedPayment, _payee_key
+from .gmail_trust import FORWARD_TRUST_PATHS
 from .receipt_parser import fold_text
 from .receipt_fx import (merge_receipt_conversion, read_receipt_conversion, receipt_conversion_key,
                          write_receipt_conversion)
@@ -128,7 +130,7 @@ def _already_processed(source, retry_skipped_before):
 def _forward_stub(session, source):
     """Find an untouched placeholder during an explicitly requested retry window."""
     if (source is None or source.outcome != "imported" or source.receipt_id is None
-            or source.trust_path not in ("owner_forward", "spouse_forward")):
+            or source.trust_path not in FORWARD_TRUST_PATHS):
         return None
     meta = session.get(AppMeta, _retry_window_key(source.owner))
     if meta is None:
@@ -162,7 +164,7 @@ def digest(secret, domain, value):
 class PendingPayment:
     fields: ImportedPayment
     receipt_date: date
-    sender_hmac: str
+    sender_hmac: str | None
     order_reference_hmac: str | None = None
     gateway: bool = False
     payee_hmac: str | None = None
@@ -198,6 +200,10 @@ class PendingMessage:
     diagnostic_reason: str | None = None
     card_required: bool = False
     fx_fields: dict | None = None
+
+    @property
+    def review_only(self):
+        return self.forwarded_manually or self.trust_path in FORWARD_TRUST_PATHS
 
 
 def _linked_manual_forward():
@@ -891,7 +897,8 @@ class GmailStore(BudgetStore):
     def _invoice(session, owner, item, now, *, receipt=None):
         invoice = item.invoice
         invoice_number = invoice.invoice_number
-        if (item.document_provenance is not None and invoice.document_kind == "receipt" and invoice.receipt_number
+        is_document = item.document_provenance is not None or (item.review_only and isinstance(invoice, ImportedDocument))
+        if (is_document and invoice.document_kind == "receipt" and invoice.receipt_number
                 and invoice_number.casefold() == invoice.receipt_number.casefold()):
             invoice_number = None
         fields = dict(raw_shop_name=invoice.issuer, raw_nip=invoice.nip, invoice_number=invoice_number,
@@ -908,12 +915,12 @@ class GmailStore(BudgetStore):
                 setattr(receipt, name, value)
         session.flush()
         write_receipt_conversion(session, owner, receipt.id, item.fx_fields or getattr(invoice, "fx_fields", None))
-        if item.document_provenance is not None and not item.forwarded_manually:
+        if item.document_provenance is not None and not item.review_only:
             session.add(AppMeta(key=_document_number_key(receipt.id),
                                 value=json.dumps(item.document_provenance, sort_keys=True)))
         if lines := getattr(invoice, "items", ()):
             session.add_all(BudgetReceiptLine(receipt_id=receipt.id, owner=owner, **line) for line in lines)
-        elif item.document_provenance is not None:
+        elif is_document:
             session.add(BudgetReceiptLine(receipt_id=receipt.id, owner=owner, line_no=1, line_kind="other",
                                          raw_name="Dokument", raw_name_key="dokument", quantity="1",
                                          gross_line_total=invoice.amount, net_line_total=invoice.amount))
@@ -1029,7 +1036,9 @@ class GmailStore(BudgetStore):
                     continue
                 if _already_processed(source, retry_skipped_before):
                     continue
-                if item.card_required:
+                # Only the outer provenance can authorize matching, deduplication, or gateway effects.
+                review_only = item.review_only
+                if item.card_required and not review_only:
                     if session.get(AppMeta, gmail_card_import.waiting_key(owner, item.gmail_id_hmac)) is None:
                         gmail_card_import.stage(session, owner, item, now + IMPORT_TTL)
                         if source is not None:
@@ -1040,8 +1049,8 @@ class GmailStore(BudgetStore):
                 outcome = item.outcome
                 reason = item.parse_failed_reason
                 # Review placeholders are keyed by their outer Gmail ID.
-                rfc_hmac = None if item.forwarded_manually else item.rfc_message_id_hmac
-                if not item.forwarded_manually:
+                rfc_hmac = None if review_only else item.rfc_message_id_hmac
+                if not review_only:
                     if self._duplicate(session, owner, rfc_hmac):
                         outcome = "skipped_duplicate"
                     elif item.failed_gateway is not None:
@@ -1062,14 +1071,14 @@ class GmailStore(BudgetStore):
                     if enforce_pending_cap and self._pending_count(session, owner) >= MAX_PENDING_IMPORTS:
                         drained = False
                         break
-                    if item.forwarded_manually:
+                    if review_only:
                         receipt_id = self._manual(session, owner, item, now)
                     elif item.payment is not None:
                         receipt_id = self._payment(session, owner, item.payment, now)
                     else:
                         receipt_id = self._invoice(session, owner, item, now)
                     imported += 1
-                    if not item.forwarded_manually:
+                    if not review_only:
                         receipt_row = session.get(BudgetReceipt, receipt_id)
                         if item.payment is not None and item.payment.gateway_name is not None:
                             self._attach_evidence(session, owner, receipt_row)

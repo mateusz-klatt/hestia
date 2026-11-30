@@ -36,6 +36,7 @@ _MAX_FORWARD_BYTES = 1024 * 1024
 _MAX_FORWARD_HEADER_LINES = 32
 _MAX_FORWARD_HEADER_CHARS = 4096
 _RFC822_TRANSFER_ENCODINGS = frozenset({"7bit", "8bit", "binary"})
+FORWARD_TRUST_PATHS = ("owner_forward", "spouse_forward")
 _FORWARD_MARKERS = frozenset({
     "forwarded message",
     "begin forwarded message",

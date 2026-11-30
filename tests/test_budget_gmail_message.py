@@ -125,7 +125,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
         )
         return _email("orders@billing.shop.example.test", text, **body_options)
 
-    def test_cancellation_notice_skips_new_purchase_for_direct_and_forwarded_original(self):
+    def test_cancellation_skips_direct_purchase_but_forwarded_pdf_can_wait_for_review(self):
         notice = "Potwierdzenie anulowania zamówienia we Example"
         inner = self._payment_email("Wartość zamówienia: 21,90 PLN")
         self.settings.document_senders = self.settings.payment_senders
@@ -136,12 +136,22 @@ class GmailMessageProcessorTests(unittest.TestCase):
         encoded = notice.replace("ó", "&amp;oacute;")
         inline = _email(SPOUSE, "Notatka.\n---------- Forwarded message ---------\n"
                         f"From: {inner['From']}\nSubject: {encoded}\n\nWartość zamówienia: 21,90 PLN")
-        for message in (inner, attached, inline):
-            with self.subTest(sender=message["From"]):
-                pending = self._process(_metadata(message), _raw(message))
-                self.assertEqual((pending.outcome, pending.invoice, pending.payment, pending.forwarded_manually),
-                                 ("skipped_non_receipt", None, None, False))
+        pending = self._process(_metadata(inner), _raw(inner))
+        self.assertEqual((pending.outcome, pending.invoice, pending.payment, pending.forwarded_manually),
+                         ("skipped_non_receipt", None, None, False))
         self.worker.parse.assert_not_called()
+
+        direct_pdf = "Invoice number: SYN-42\nDate: 2026-11-23\nTotal amount: 21.90 PLN\n"
+        self.worker.parse.side_effect = lambda kind, data: direct_pdf if kind == "pdf" else data.decode("utf-8")
+        pending = self._process(_metadata(attached), _raw(attached))
+        self.assertEqual((pending.outcome, pending.invoice.invoice_number, pending.invoice.amount,
+                          pending.trust_path, pending.forwarded_manually, pending.sender_domain),
+                         ("imported", "SYN-42", "21.9", "owner_forward", True, "billing.shop.example.test"))
+        self.assertIsNone(pending.document_provenance)
+
+        pending = self._process(_metadata(inline), _raw(inline))
+        self.assertEqual((pending.outcome, pending.invoice, pending.payment, pending.failed_gateway),
+                         ("skipped_non_receipt", None, None, None))
 
         purchase = self._payment_email("Wartość zamówienia: 21,90 PLN")
         purchase["Subject"] = "Zamówienie opłacone"
@@ -150,7 +160,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
         cover.add_attachment(purchase)
         self.assertEqual(self._process(_metadata(cover), _raw(cover)).payment.fields.total_amount, "21.9")
 
-    def test_order_cancellation_preserves_gateway_terminal_failure(self):
+    def test_only_direct_order_cancellation_preserves_gateway_terminal_failure(self):
         self.settings.payment_senders = (PaymentSender("@gateway.example.test", "PayNow", gateway=True,
                                                       provider="paynow"),)
         body = ("Twoja transakcja AB12-CDE-FGH-IJK straciła ważność.\n"
@@ -159,10 +169,12 @@ class GmailMessageProcessorTests(unittest.TestCase):
         inner["Subject"] = "Potwierdzenie anulowania zamówienia"
         outer = _email(OWNER, "Proszę sprawdzić.")
         outer.add_attachment(inner)
-        for message in (inner, outer):
-            pending = self._process(_metadata(message), _raw(message))
-            self.assertEqual((pending.outcome, pending.payment, pending.failed_gateway[0]),
-                             ("skipped_non_receipt", None, "PayNow"))
+        pending = self._process(_metadata(inner), _raw(inner))
+        self.assertEqual((pending.outcome, pending.payment, pending.failed_gateway[0]),
+                         ("skipped_non_receipt", None, "PayNow"))
+        pending = self._process(_metadata(outer), _raw(outer))
+        self.assertEqual((pending.trust_path, pending.outcome, pending.payment, pending.failed_gateway),
+                         ("owner_forward", "skipped_non_receipt", None, None))
 
     def test_direct_order_confirmation_prefers_amount_due_over_order_subtotal_via_worker(self):
         self.worker.parse.side_effect = lambda kind, source: _validate_output(_render(
@@ -404,11 +416,12 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 pending = self._process(_metadata(message), _raw(message))
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
                                   pending.source_kind, pending.invoice),
-                                 (expected_trust, "imported", False, "email", None))
+                                 (expected_trust, "imported", True, "attachment", None))
                 self.assertEqual((pending.payment.fields.merchant, pending.payment.fields.total_amount),
                                  ("Example Shop", "123"))
-                self.assertEqual(pending.rfc_message_id_hmac,
-                                 digest(SECRET, RFC_MESSAGE_DOMAIN, "inner-shop-42@shop.example.test"))
+                self.assertEqual(pending.sender_domain, "billing.shop.example.test")
+                self.assertIsNone(pending.rfc_message_id_hmac)
+                self.assertIsNone(pending.payment.order_reference_hmac)
 
         for body, outcome in (("No amount in this message", "parse_failed"),
                               ("Payment failed\nAmount paid: 123 PLN", "skipped_non_receipt")):
@@ -458,9 +471,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
         pending = self._process(_metadata(message), _raw(message))
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
                           pending.payment.fields.merchant, pending.payment.fields.total_amount),
-                         ("owner_forward", "imported", False, "Example Shop", "42.5"))
-        self.assertEqual(pending.rfc_message_id_hmac,
-                         digest(SECRET, RFC_MESSAGE_DOMAIN, "inline-shop-42@shop.example.test"))
+                         ("owner_forward", "imported", True, "Example Shop", "42.5"))
+        self.assertEqual(pending.sender_domain, "shop.example.test")
+        self.assertIsNone(pending.rfc_message_id_hmac)
 
         # An outer HTML alternative without a marker can't supply the missing total.
         no_marker_html_msg = _email(OWNER, plain, rfc_id="<outer-inline-nomarker@gmail.com>")
@@ -478,7 +491,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
         quoted_marker_msg.add_alternative(quoted_marker_html, subtype="html")
         pending = self._process(_metadata(quoted_marker_msg), _raw(quoted_marker_msg))
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment.fields.total_amount),
-                         ("imported", False, "42.5"))
+                         ("imported", True, "42.5"))
 
         # Explicit plain rejection does NOT fall back to outer HTML; neither does plain-only missing total or HTML-only.
         rejected_plain = plain.replace("Order confirmed without table.", "Payment failed")
@@ -644,7 +657,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
             self.assertIs(raised.exception, quota)
         self.worker.parse.assert_not_called()
 
-    def test_mime_and_inline_spouse_forwards_keep_the_original_rfc_id(self):
+    def test_mime_and_inline_spouse_forwards_stay_in_review_without_rfc_id(self):
         original = _email()
         outer = _email(SPOUSE, "Forwarding an invoice", rfc_id="<unrelated@gmail.com>")
         outer.add_attachment(original)
@@ -652,9 +665,10 @@ class GmailMessageProcessorTests(unittest.TestCase):
         for message in (outer, inline):
             with self.subTest(content_type=message.get_content_type()):
                 pending = self._process(_metadata(message), _raw(message))
-                self.assertEqual((pending.trust_path, pending.outcome), ("spouse_forward", "imported"))
-                self.assertEqual(pending.rfc_message_id_hmac,
-                                 digest(SECRET, RFC_MESSAGE_DOMAIN, "Invoice-42@respect.example"))
+                self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
+                                  pending.sender_domain, pending.invoice.invoice_number),
+                                 ("spouse_forward", "imported", True, "respectenergy.pl", "RE/2026/00042"))
+                self.assertIsNone(pending.rfc_message_id_hmac)
 
     def test_html_inline_forward_goes_through_worker_before_unwrap(self):
         html = "<html>Forwarded message fixture</html>\n"
@@ -801,9 +815,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
             with self.subTest(content_type=message.get_content_type()):
                 pending = self._process(_metadata(message), _raw(message))
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually),
-                                 ("owner_forward", "imported", False))
+                                 ("owner_forward", "imported", True))
                 self.assertEqual(pending.invoice.invoice_number, "RE/2026/00042")
-                self.assertIsNone(pending.sender_domain)
+                self.assertEqual(pending.sender_domain, "respectenergy.pl")
 
     def test_spouse_forward_without_structured_fields_records_failure(self):
         shop = "billing@corner-shop.example"

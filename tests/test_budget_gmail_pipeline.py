@@ -413,7 +413,7 @@ class GmailPipelineTests(TestCase):
                     | db.AppMeta.key.startswith(_payment_payee_key("")),
                 )).all(), [])
 
-    def test_scoped_forward_and_direct_invoice_dedupe_without_body_storage(self):
+    def test_scoped_forwards_stay_in_review_and_direct_invoice_imports_without_body_storage(self):
         merchant_sender = "synthetic-billing@pl.orange.com"
         with TemporaryDirectory() as directory:
             path = Path(directory) / "gmail-test.db"
@@ -459,17 +459,19 @@ class GmailPipelineTests(TestCase):
                     self.assertTrue(worker.ready())
                     service.transition(OWNER, 1, "active")
                     outcome = service.sync(OWNER)
-                    self.assertEqual((outcome["imported_count"], outcome["skipped_count"]), (2, 3))
+                    self.assertEqual((outcome["imported_count"], outcome["skipped_count"]), (3, 2))
                 finally:
                     sidecar.terminate()
 
             with sessions() as session:
                 invoice, = list(session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.status == "imported")))
-                review, = list(session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.status == "needs_review")))
-                self.assertEqual((review.forwarded_manually, review.forwarded_sender_domain, review.invoice_number),
-                                 (1, "pl.orange.com", "26110200000001"))
-                self.assertEqual((review.total_amount, review.receipt_date, review.raw_ocr_text, review.image_relpath),
-                                 ("88.1", "2026-11-14", None, None))
+                reviews = list(session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.status == "needs_review")))
+                self.assertEqual(len(reviews), 2)
+                for review in reviews:
+                    self.assertEqual((review.forwarded_manually, review.forwarded_sender_domain, review.invoice_number),
+                                     (1, "pl.orange.com", "26110200000001"))
+                    self.assertEqual((review.total_amount, review.receipt_date, review.raw_ocr_text, review.image_relpath),
+                                     ("88.1", "2026-11-14", None, None))
                 self.assertEqual((invoice.raw_shop_name, invoice.raw_nip, invoice.invoice_number, invoice.total_amount,
                                   invoice.currency, invoice.receipt_date, invoice.due_date),
                                  ("Orange", "5260250995", "26110200000001", "88.1", "PLN", "2026-11-14", "2026-11-30"))
@@ -477,11 +479,14 @@ class GmailPipelineTests(TestCase):
                 self.assertIsNone(invoice.raw_ocr_text)
                 self.assertIsNone(invoice.image_relpath)
                 rows = {row.gmail_id_hmac: row for row in session.scalars(select(db.BudgetGmailMessage))}
-                imported = rows[digest(settings.hmac_secret, GMAIL_MESSAGE_DOMAIN, "mock-forward")]
-                self.assertEqual((imported.trust_path, imported.outcome, imported.receipt_id),
-                                 ("spouse_forward", "imported", invoice.id))
-                self.assertEqual({row.outcome for row in rows.values()},
-                                 {"imported", "skipped_duplicate", "skipped_untrusted_sender"})
+                forward_source = rows[digest(settings.hmac_secret, GMAIL_MESSAGE_DOMAIN, "mock-forward")]
+                self.assertEqual((forward_source.trust_path, forward_source.outcome, forward_source.rfc_message_id_hmac),
+                                 ("spouse_forward", "imported", None))
+                self.assertIn(forward_source.receipt_id, {review.id for review in reviews})
+                direct_source = rows[digest(settings.hmac_secret, GMAIL_MESSAGE_DOMAIN, "mock-direct")]
+                self.assertEqual((direct_source.trust_path, direct_source.outcome, direct_source.receipt_id),
+                                 ("direct_allowlist", "imported", invoice.id))
+                self.assertEqual({row.outcome for row in rows.values()}, {"imported", "skipped_untrusted_sender"})
             for denied in ("mock-spoof", "mock-untrusted-forward"):
                 self.assertEqual([item["format"] for item in transport.requests("/messages/" + denied)], [["metadata"]])
             receipts = BudgetReceiptStore(sessions, clock=clock.wall, cursor_secret=b"synthetic-session")
