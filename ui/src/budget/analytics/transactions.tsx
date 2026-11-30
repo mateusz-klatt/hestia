@@ -21,7 +21,6 @@ import { KIND_FILTER_EXCLUDE_SKIPPED, isSkipInBudgetKind, readKindFilterPreferen
 import type { AnalyticsCategory, AnalyticsTransaction, AnalyticsTransactionReceipt, AnalyticsTransactionsByKeysRequest, CategoryChoice, KindChoice,
   RuleCandidate, TransactionFilter } from "./model";
 import { useTransactionDocuments } from "./transaction_documents";
-import { UncategorisedPanel } from "./uncategorised";
 
 /** Background pagination stops once this many rows are in memory; remaining pages load on demand. */
 export const TRANSACTION_ROW_CAP = 5000;
@@ -91,8 +90,7 @@ interface PairPage { rows: AnalyticsTransaction[]; loading: boolean; failed: boo
 const PAIR_LOADING: PairPage = { rows: [], loading: true, failed: false, limited: false };
 
 export interface TransactionsProps {
-  api: Pick<BudgetApi, "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "decideTransfer">
-    & Partial<Pick<BudgetApi, "uncategorised" | "previewRules" | "saveRules">>;
+  api: Pick<BudgetApi, "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "decideTransfer">;
   receiptsList?: ReceiptsApi["receiptsList"] | undefined;
   period: string;
   currencies: readonly string[];
@@ -116,7 +114,7 @@ export interface TransactionsProps {
   /** Scroll this section into view when mounted (e.g. opened from the provisional banner link). */
   focusOnMount?: boolean | undefined;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
-  canCreateRules?: boolean | undefined;
+  onOrganiseUncategorised?: (() => void) | undefined;
 }
 
 const rowKey = transactionRowKey;
@@ -164,7 +162,7 @@ function orderRows(
 
 export function TransactionsPanel({ api, receiptsList, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
   onChanged, rowCap = TRANSACTION_ROW_CAP, initialCurrency, initialProvisionalKeys, initialProvisionalTotal,
-  initialProvisionalTruncated, focusOnMount = false, onCreateRule, canCreateRules = true }: TransactionsProps) {
+  initialProvisionalTruncated, focusOnMount = false, onCreateRule, onOrganiseUncategorised }: TransactionsProps) {
   const [filter, setFilter] = useState<TransactionFilter>(() => ({
     ...NO_FILTER,
     currency: initialCurrency ?? "",
@@ -177,6 +175,9 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
     () => ({ currency: filter.currency, category: filter.category, kind: serverKind, query: filter.query }),
     [filter.currency, filter.category, serverKind, filter.query],
   );
+  const canCountUncategorised = onOrganiseUncategorised !== undefined && serverFilter.currency === ""
+    && (serverFilter.category === "" || serverFilter.category === UNCATEGORISED)
+    && serverFilter.kind === "" && serverFilter.query === "";
   const [provisionalFilter, setProvisionalFilter] = useState<{
     period: string;
     keys: readonly string[] | undefined;
@@ -196,7 +197,7 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
-  const [expandedSingles, setExpandedSingles] = useState(false);
+  const [uncategorised, setUncategorised] = useState<{ period: string; revision: number; count: number } | null>(null);
   const [sort, setSort] = useState<TransactionSort | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const entryTrigger = useRef<HTMLButtonElement | null>(null);
@@ -260,11 +261,16 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
       const nextCursor = exhausted ? null : next;
       const stopHere = exhausted || stopAfterOne || rows.length >= rowCap;
       setPage({ rows, cursor: nextCursor, total, loading: !stopHere, failed: false, staleError: false });
+      // A complete walk gives a month-wide count that stays valid when the user changes filters.
+      if (canCountUncategorised && rowKeys === undefined && next === null && rows.length === total) {
+        const count = rows.filter(({ effective }) => effective.category_id === null && !isSkipInBudgetKind(effective.kind)).length;
+        setUncategorised({ period, revision, count });
+      }
       if (stopHere) return;
       cursor = next;
       first = false;
     }
-  }, [api, period, serverFilter, onAccessLoss, rowCap]);
+  }, [api, period, serverFilter, onAccessLoss, rowCap, canCountUncategorised, revision]);
 
   useEffect(() => {
     staleReloads.current = 0;
@@ -545,8 +551,8 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const selectedRule = selectedRow === undefined ? null : counterpartyRuleCandidate(selectedRow);
   const selectedEditing = selectedRow !== undefined && editing === rowKey(selectedRow);
   const selectedPairing = selectedRow !== undefined && pairing === rowKey(selectedRow);
-  const ruleApi = canCreateRules && api.previewRules !== undefined && api.saveRules !== undefined
-    ? { previewRules: api.previewRules, saveRules: api.saveRules } : undefined;
+  const uncategorisedCount = uncategorised?.period === period && uncategorised.revision === revision
+    ? uncategorised.count : null;
 
   return (
     <>
@@ -598,11 +604,17 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
         )}
         <button type="submit">{t("budget.transactions.apply")}</button>
       </form>
-      {api.uncategorised === undefined ? null : (
-        <UncategorisedPanel key={`${String(revision)}:${String(canCreateRules)}`} readGroups={api.uncategorised}
-          ruleApi={ruleApi} locale={locale} categories={categories} accountName={accountName}
-          openSingles={expandedSingles} onSinglesToggle={setExpandedSingles}
-          onAccessLoss={onAccessLoss} onChanged={onChanged} />
+      {onOrganiseUncategorised === undefined || uncategorisedCount === 0 || (uncategorisedCount === null && page.loading) ? null : (
+        <div className="budget-entries-action budget-muted">
+          <button type="button" className="budget-link" onClick={onOrganiseUncategorised}>
+            {uncategorisedCount === null ? t("budget.uncategorised.organiseAll") : (
+              <>
+                {tPlural("budget.uncategorised.summary", uncategorisedCount)}
+                {" "}<span aria-hidden="true">→</span>{" "}{t("budget.uncategorised.summaryLink")}
+              </>
+            )}
+          </button>
+        </div>
       )}
       {notice === null || selectedRow !== undefined ? null : <p className="budget-notice" role="alert">{notice}</p>}
       {activeProvisionalKeys !== undefined && initialProvisionalTruncated === true ? (

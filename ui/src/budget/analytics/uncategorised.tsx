@@ -274,10 +274,7 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
   const singles = rollups.filter(({ group }) => group.amounts.length === 1);
   return (
     <section className="budget-uncategorised" aria-label={title}>
-      <div className="budget-entry-facts">
-        <h5>{title}</h5>
-        <span>{t("budget.uncategorised.scope")}</span>
-      </div>
+      <div className="budget-entry-facts">{t("budget.uncategorised.scope")}</div>
       {groups === "loading" ? <p role="status" className="budget-muted">{t("budget.rules.loading")}</p> : null}
       {groups === "error" ? (
         <div className="budget-notice budget-entries-action" role="alert">

@@ -145,7 +145,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     total: number;
     truncated: boolean;
   } | undefined>(undefined);
-  const [focusRule, setFocusRule] = useState<RuleCandidate | undefined>(undefined);
+  const [rulesFocus, setRulesFocus] = useState<RuleCandidate | "uncategorised" | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const retryKeys = useRef(new Map<string, string>());
@@ -196,7 +196,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       setAuthorization(null); setAuthorizationLocked(true);
       setReceiptAccess(true); setReceiptUnavailable(false);
       setLimits(null); setShowLimits(false); setShowConsentHealth(false); setConsents([]); setPending([]);
-      setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setFocusRule(undefined);
+      setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setRulesFocus(undefined);
       setView("accounts");
       setPendingView(null);
       setMoreOpen(false);
@@ -238,7 +238,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     setAuthorization(null); setDeviceAccess(true); setDeviceUnavailable(false);
     setReceiptAccess(true); setReceiptUnavailable(false);
     setLimits(null); setShowLimits(false); setShowConsentHealth(false); setConsents([]); setPending([]);
-    setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setFocusRule(undefined); setView("accounts");
+    setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setRulesFocus(undefined); setView("accounts");
     setPendingView(null);
     setMoreOpen(false);
     setDevicesFocus(0);
@@ -634,7 +634,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         setFocusCurrency(undefined);
         setFocusProvisional(undefined);
       }
-      if (item === "rules") setFocusRule(undefined);
+      if (item === "rules") setRulesFocus(undefined);
     });
   }, [openAuthorizedView]);
 
@@ -786,9 +786,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           initialProvisionalKeys={focusProvisional?.keys}
           initialProvisionalTotal={focusProvisional?.total}
           initialProvisionalTruncated={focusProvisional?.truncated}
-          canCreateRules={authorization?.own_budget?.permissions.includes("budget.edit") === true}
           {...(focusToday === undefined ? {} : { today: focusToday })}
-          onCreateRule={(candidate) => { openAuthorizedView("rules", () => { setFocusRule(candidate); }); }} />
+          onOrganiseUncategorised={() => { openAuthorizedView("rules", () => { setRulesFocus("uncategorised"); }); }}
+          onCreateRule={(candidate) => { openAuthorizedView("rules", () => { setRulesFocus(candidate); }); }} />
       ) : shownView === "year" ? (
         <YearView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision} onAccessLoss={barrier}
           onOpenMonth={(month) => {
@@ -798,7 +798,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           }} />
       ) : shownView === "limits" ? (
         <SpendingLimitsView api={api} accounts={accounts} locale={locale} revision={revision}
-          onAccessLoss={barrier} onOpenRules={() => { openAuthorizedView("rules"); }} />
+          onAccessLoss={barrier} onOpenRules={() => { selectNavView("rules"); }} />
       ) : shownView === "recurring" ? (
         <RecurringView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
           onAccessLoss={barrier} />
@@ -814,7 +814,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onAccessLoss={barrier} />
       ) : shownView === "rules" ? (
         <CategoriesView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
-          onAccessLoss={barrier} initialRule={focusRule ?? null} />
+          onAccessLoss={barrier} initialRule={rulesFocus === "uncategorised" ? null : rulesFocus}
+          initialUncategorisedOpen={rulesFocus === "uncategorised"}
+          canCreateRules={authorization?.own_budget?.permissions.includes("budget.edit") === true} />
       ) : shownView === "receipts" ? (
         <ReceiptsView key={`${principal ?? ""}:${String(sessionEpoch)}:${String(receiptEpoch)}`} receiptsApi={guardedReceiptsApi}
           pendingStore={pendingReceiptActions} actorKey={principal ?? ""} accounts={accounts}

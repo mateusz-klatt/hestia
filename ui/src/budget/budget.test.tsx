@@ -1449,6 +1449,35 @@ describe("analytics views", () => {
     }));
   });
 
+  it("opens the uncategorised section from the Month chip and resets it on ordinary navigation", async () => {
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
+    api.analyticsTransactions.mockImplementation((period) => ok(entriesOf(period, [entry("uncategorised")])));
+    api.uncategorised.mockImplementation(() => ok({ groups: [{
+      counterparty_key: "synthetic merchant", counterparty_name: "Synthetic Merchant",
+      amounts: [{ amount: "2", currency: "PLN" }, { amount: "3", currency: "PLN" }], suggestion: null,
+    }] }));
+    const disclosure = () => [...host.querySelectorAll("summary")]
+      .find((item) => item.textContent === "Uncategorised")?.closest("details");
+
+    await render(api);
+    await click(button("Month"));
+    expect(api.uncategorised).not.toHaveBeenCalled();
+
+    const chip = button("1 uncategorised transaction");
+    expect(chip.textContent).toContain("Organise");
+    await click(chip);
+    expect(button("Categories and rules").getAttribute("aria-pressed")).toBe("true");
+    expect(disclosure()?.open).toBe(true);
+    expect(disclosure()?.textContent).toContain("Synthetic Merchant");
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+
+    await click(button("Month"));
+    await openSecondaryView("Categories and rules");
+    expect(disclosure()?.open).toBe(false);
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+  });
+
   it("switches between accounts and the month view", async () => {
     const api = fakeApi();
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));

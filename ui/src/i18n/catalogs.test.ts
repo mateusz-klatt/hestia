@@ -179,6 +179,14 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.receipts.merchantWithNip": { value: "{merchant} (NIP {nip})", locales: "all" },
 
   // Temporary English placeholders. Remove each locale as its translations land.
+  "budget.uncategorised.summary.zero": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.summary.one": { value: "{n} uncategorised transaction", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.summary.two": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.summary.few": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.summary.many": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.summary.other": { value: "{n} uncategorised transactions", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.summaryLink": { value: "Organise", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.organiseAll": { value: "Organise uncategorised transactions", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.others": { value: "Other ({count})", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.createRule": { value: "Create rule", locales: uncategorisedPlaceholderLocales },
   "budget.uncategorised.suggestion": { value: "Suggested category", locales: uncategorisedPlaceholderLocales },

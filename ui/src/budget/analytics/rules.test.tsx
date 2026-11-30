@@ -7,7 +7,7 @@ import { createBudgetApi } from "../api";
 import type { BudgetApi, BudgetResult } from "../api";
 import { buildCategoryColors, contrastRatio, parseHexColor } from "./category_colors";
 import { categoryList } from "./fixtures";
-import type { AnalyticsCategory, AnalyticsRule, RuleCandidate, RulePreview, RuleSaved } from "./model";
+import type { AnalyticsCategory, AnalyticsRule, RuleCandidate, RulePreview, RuleSaved, UncategorisedGroup } from "./model";
 import { loadLocale, t } from "../../i18n";
 import { account } from "../fixtures";
 import { CategoriesView } from "./rules";
@@ -33,7 +33,28 @@ function fakeApi() {
     rules: vi.fn<BudgetApi["rules"]>(() => ok({ rules: [rule] })),
     previewRule: vi.fn<BudgetApi["previewRule"]>(() => ok({ preview })),
     saveRule: vi.fn<BudgetApi["saveRule"]>(() => ok({ rule: saved })),
-  } satisfies Pick<BudgetApi, "categories" | "createCategory" | "updateCategory" | "spreadCategoryColors" | "rules" | "previewRule" | "saveRule">;
+    uncategorised: vi.fn<BudgetApi["uncategorised"]>(() => ok({ groups: [] })),
+    previewRules: vi.fn<BudgetApi["previewRules"]>(() => ok({
+      ok: true, preview: { preview_id: "preview-1", affected_count: 8, expires_at: 100, rule_count: 1,
+        examples: [{ account_id: "acc-1", entry_reference: "entry-1" }] },
+    })),
+    saveRules: vi.fn<BudgetApi["saveRules"]>(() => ok({ ok: true, batch: { changed: true, rules: [] } })),
+  } satisfies Pick<BudgetApi, "categories" | "createCategory" | "updateCategory" | "spreadCategoryColors" | "rules" | "previewRule" | "saveRule"
+    | "uncategorised" | "previewRules" | "saveRules">;
+}
+
+function merchant(name: string, amounts: string[], source?: NonNullable<UncategorisedGroup["suggestion"]>["source"]): UncategorisedGroup {
+  return {
+    counterparty_key: name.toLowerCase(), counterparty_name: name,
+    amounts: amounts.map((amount) => ({ amount, currency: "PLN" })),
+    suggestion: source === undefined ? null : { category_id: "cat-food", source },
+  };
+}
+
+function withUncategorised(groups: UncategorisedGroup[]) {
+  const api = fakeApi();
+  api.uncategorised.mockImplementation(() => ok({ groups }));
+  return api;
 }
 
 let host: HTMLElement;
@@ -54,13 +75,14 @@ async function settle(): Promise<void> {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
 async function show(api: ReturnType<typeof fakeApi>, options: { revision?: number; lost?: boolean;
-  locale?: string; initialRule?: RuleCandidate | null } = {}) {
+  locale?: string; initialRule?: RuleCandidate | null; canCreateRules?: boolean } = {}) {
   const onAccessLoss = vi.fn((result: { ok: boolean }) => options.lost === true && !result.ok);
   const locale = options.locale ?? "en";
   await loadLocale(locale.startsWith("pl") ? "pl" : "en");
   await act(async () => {
     root.render(<CategoriesView api={api} accounts={accounts} locale={locale}
-      revision={options.revision ?? 0} onAccessLoss={onAccessLoss} initialRule={options.initialRule} />);
+      revision={options.revision ?? 0} onAccessLoss={onAccessLoss} initialRule={options.initialRule}
+      canCreateRules={options.canCreateRules ?? true} />);
     await Promise.resolve();
   });
   await settle();
@@ -104,6 +126,22 @@ async function choose(select: HTMLSelectElement | null | undefined, value: strin
 }
 function field(scope: ParentNode, label: string): HTMLInputElement | HTMLSelectElement | null {
   return [...scope.querySelectorAll("label")].find((item) => item.textContent.startsWith(label))?.querySelector("input, select") ?? null;
+}
+
+function uncategorisedSummary(): HTMLElement {
+  const summary = [...host.querySelectorAll("summary")].find((item) => item.textContent === "Uncategorised");
+  if (summary === undefined) throw new Error("Uncategorised disclosure missing");
+  return summary;
+}
+
+async function editNeedle(panel: HTMLElement, value: string): Promise<void> {
+  const input = panel.querySelector<HTMLTextAreaElement>('textarea[name="value"]');
+  if (input === null) throw new Error("rule text missing");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+  });
 }
 
 describe("categories", () => {
@@ -748,5 +786,182 @@ describe("rules", () => {
     const calls = fetchMock.mock.calls.length;
     expect(await api.rules()).toEqual({ ok: false, status: 409, error: "budget_actor_changed" });
     expect(fetchMock).toHaveBeenCalledTimes(calls);
+  });
+});
+
+describe("uncategorised transactions in categories and rules", () => {
+  it("keeps the disclosure collapsed and fetches the groups only after expanding it", async () => {
+    const api = withUncategorised([merchant("Synthetic Shop", ["2", "3"])]);
+    await show(api);
+
+    const summary = uncategorisedSummary();
+    const disclosure = summary.closest("details");
+    expect(disclosure?.open).toBe(false);
+    expect(host.querySelector('section[aria-label="Uncategorised"]')).toBeNull();
+    expect(api.uncategorised).not.toHaveBeenCalled();
+
+    await click(summary);
+    expect(disclosure?.open).toBe(true);
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+    expect(section("Uncategorised").textContent).toContain("Synthetic Shop");
+
+    await click(summary);
+    expect(disclosure?.open).toBe(false);
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+
+    await show(api, { revision: 1 });
+    expect(disclosure?.open).toBe(false);
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+    await click(summary);
+    expect(disclosure?.open).toBe(true);
+    expect(api.uncategorised).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows uncategorised groups by count then total with suggestion sources and folded-away singles", async () => {
+    const frequent = merchant("Synthetic Frequent", ["1", "2", "3"], "receipt");
+    frequent.amounts.push({ amount: "0.25", currency: "EUR" });
+    const smaller = merchant("Synthetic Smaller", ["0.1", "0.2"], "rule");
+    const larger = merchant("Synthetic Larger", ["30.1", "20.1"], "history");
+    const api = withUncategorised([smaller, merchant("Synthetic Single", ["100"]), larger, frequent]);
+
+    await show(api);
+    await click(uncategorisedSummary());
+
+    expect(api.uncategorised).toHaveBeenCalledExactlyOnceWith();
+    const panel = section("Uncategorised");
+    expect(panel.textContent).toContain("Last 12 months");
+    const repeated = [...panel.querySelectorAll(":scope > ul > li")];
+    expect(repeated.map((row) => row.querySelector(".budget-entry-text > strong")?.textContent)).toEqual([
+      "Synthetic Frequent", "Synthetic Larger", "Synthetic Smaller",
+    ]);
+    expect(repeated[0]?.textContent).toContain("Entries: 4");
+    expect(repeated[0]?.textContent).toContain("6.00 PLN");
+    expect(repeated[0]?.textContent).toContain("0.25 EUR");
+    expect(repeated[0]?.textContent).toContain("Suggested category Synthetic Food");
+    expect(repeated[0]?.querySelector("small")?.textContent).toBe("Linked receipt");
+    expect(repeated[1]?.querySelector("small")?.textContent).toBe("Transaction history");
+    expect(repeated[2]?.querySelector("small")?.textContent).toBe("Similar rule");
+    expect(repeated[2]?.textContent).toContain("0.30 PLN");
+    const others = panel.querySelector("details");
+    expect(others?.open).toBe(false);
+    expect(others?.querySelector("summary")?.textContent).toBe("Other (1)");
+    expect(api.previewRules).not.toHaveBeenCalled();
+    expect(api.saveRules).not.toHaveBeenCalled();
+  });
+
+  it("prefills a suggested rule and applies it only after preview and explicit save", async () => {
+    const api = withUncategorised([merchant("Synthetic Shop", ["2", "3"], "receipt")]);
+    await show(api);
+    await click(uncategorisedSummary());
+    const panel = section("Uncategorised");
+
+    await click(button("Create rule", panel));
+
+    expect(panel.querySelector<HTMLSelectElement>('select[name="field"]')?.value).toBe("counterparty_name");
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[name="value"]')?.value).toBe("synthetic shop");
+    expect(panel.querySelector<HTMLSelectElement>('select[name="category_id"]')?.value).toBe("cat-food");
+    expect(api.previewRules).not.toHaveBeenCalled();
+    await click(button("Preview", panel));
+
+    expect(api.previewRules).toHaveBeenCalledExactlyOnceWith([{
+      rule_id: null, expected_version: 0, field: "counterparty_name", operator: "equals", value: "synthetic shop",
+      category_id: "cat-food", kind: "auto", priority: 10000, enabled: true,
+    }]);
+    const preview = panel.querySelector('[role="region"][aria-label="Preview"]');
+    expect(preview?.textContent).toContain("This rule would apply to 8 entries");
+    expect(api.saveRules).not.toHaveBeenCalled();
+
+    await click(button("Change the rule", panel));
+    await click(button("Cancel", panel));
+    expect(panel.querySelector('[role="region"][aria-label="Preview"]')).toBeNull();
+    expect(api.saveRules).not.toHaveBeenCalled();
+
+    await click(button("Create rule", panel));
+    await click(button("Preview", panel));
+    await click(button("Save rule", panel));
+
+    expect(api.saveRules).toHaveBeenCalledExactlyOnceWith("preview-1");
+    expect(api.uncategorised).toHaveBeenCalledTimes(2);
+    expect(api.rules).toHaveBeenCalledTimes(2);
+    expect(api.categories).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens description groups with the folded text and invalidates a preview when the draft changes", async () => {
+    const description = "synthetic description\nsynthetic second line";
+    const group = { ...merchant("", ["2", "3"], "history"), counterparty_key: description };
+    const api = withUncategorised([group]);
+    api.categories.mockImplementation(() => ok({ categories: [
+      ...categoryList,
+      { id: "cat-transport", name: "Synthetic Transport", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
+    ] }));
+    await show(api);
+    await click(uncategorisedSummary());
+    const panel = section("Uncategorised");
+    expect(panel.querySelector(".budget-entry-text > strong")?.textContent).toBe(description);
+
+    await click(button("Create rule", panel));
+
+    expect(panel.querySelector<HTMLSelectElement>('select[name="field"]')?.value).toBe("description");
+    expect(panel.querySelector<HTMLTextAreaElement>('textarea[name="value"]')?.value).toBe(description);
+    expect(button("Preview", panel).disabled).toBe(true);
+    expect(panel.textContent).toContain("without line breaks or control characters");
+    expect(api.previewRules).not.toHaveBeenCalled();
+
+    await editNeedle(panel, "synthetic description");
+    await choose(panel.querySelector<HTMLSelectElement>('select[name="operator"]'), "contains");
+    await click(button("Preview", panel));
+    expect(api.previewRules).toHaveBeenNthCalledWith(1, [expect.objectContaining({
+      field: "description", operator: "contains", value: "synthetic description", category_id: "cat-food",
+    })]);
+
+    await choose(panel.querySelector<HTMLSelectElement>('select[name="field"]'), "mcc");
+    expect(panel.querySelector('[role="region"][aria-label="Preview"]')).toBeNull();
+    await editNeedle(panel, "5411");
+    await choose(panel.querySelector<HTMLSelectElement>('select[name="category_id"]'), "cat-transport");
+    expect(api.saveRules).not.toHaveBeenCalled();
+
+    await click(button("Preview", panel));
+    expect(api.previewRules).toHaveBeenNthCalledWith(2, [expect.objectContaining({
+      field: "mcc", operator: "contains", value: "5411", category_id: "cat-transport",
+    })]);
+    expect(panel.querySelector('[role="region"][aria-label="Preview"]')?.textContent).toContain("This rule would apply to 8 entries");
+    expect(api.saveRules).not.toHaveBeenCalled();
+    await click(button("Save rule", panel));
+    expect(api.saveRules).toHaveBeenCalledExactlyOnceWith("preview-1");
+  });
+
+  it("lets an owner choose a category for a single without evidence and keeps the other singles open after save", async () => {
+    const api = withUncategorised([merchant("Synthetic Single", ["1"]), merchant("Synthetic Another", ["2"], "history")]);
+    await show(api);
+    await click(uncategorisedSummary());
+    const panel = section("Uncategorised");
+    const others = panel.querySelector("details");
+    if (others === null) throw new Error("Other groups missing");
+    await act(async () => {
+      others.open = true;
+      others.dispatchEvent(new Event("toggle"));
+      await Promise.resolve();
+    });
+    const single = panel.querySelector<HTMLButtonElement>('button[aria-label="Create rule · Synthetic Single"]');
+    await click(single);
+    expect(panel.textContent).toContain("No category suggested");
+    expect(api.previewRules).not.toHaveBeenCalled();
+
+    await choose(panel.querySelector<HTMLSelectElement>('select[name="category_id"]'), "cat-food");
+    await click(button("Preview", panel));
+    expect(api.previewRules).toHaveBeenCalledTimes(1);
+    expect(api.saveRules).not.toHaveBeenCalled();
+    await click(button("Save rule", panel));
+    expect(section("Uncategorised").querySelector("details")?.open).toBe(true);
+  });
+
+  it("shows suggestions without rule controls when the owner has view access only", async () => {
+    const api = withUncategorised([merchant("Synthetic Shop", ["2", "3"], "receipt")]);
+    await show(api, { canCreateRules: false });
+    await click(uncategorisedSummary());
+    expect(section("Uncategorised").textContent).toContain("Linked receipt");
+    expect(section("Uncategorised").querySelector("button")).toBeNull();
+    expect(api.previewRules).not.toHaveBeenCalled();
+    expect(api.saveRules).not.toHaveBeenCalled();
   });
 });
