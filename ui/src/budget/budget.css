@@ -952,6 +952,19 @@
 .budget-receipt-row-check { align-self: center; }
 .budget-receipt-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .4rem; }
 .budget-receipt-bulk-dialog { display: grid; gap: .45rem; margin-block: .5rem; }
+.modal-card.budget-receipt-matches {
+  max-width: min(100%, 52rem);
+  max-height: 90vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: .75rem;
+}
+.budget-receipt-matches-scroll { overflow: auto; }
+.budget-receipt-matches table { width: 100%; border-collapse: collapse; }
+.budget-receipt-matches :is(th, td) { padding: .45rem; text-align: start; vertical-align: top; }
+.budget-receipt-matches tbody tr { border-top: 1px solid var(--border); }
+.budget-receipt-matches td span { display: block; }
+.budget-receipt-match-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .budget-receipt-merchant { overflow-wrap: break-word; font-weight: 600; }
 .budget-receipt-total { white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 1rem; }
 .budget-receipt-source { display: inline-flex; align-items: center; gap: .3rem; }

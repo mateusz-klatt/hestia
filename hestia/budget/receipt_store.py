@@ -1465,7 +1465,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return invoice_number_pattern(getattr(row, "invoice_number", None))
         return None
 
-    def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None):
+    def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None,
+                    uncapped=False):
         if (row.total_amount is None or row.currency is None or not _valid_date(row.receipt_date)
                 or row.payment_method in ("cash", "mixed")
                 or getattr(row, "evidence_for_receipt_id", None) is not None):
@@ -1617,6 +1618,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if exact_in_round_up_window:
             # Exact precedence covers the whole round-up window, including a booking at d+3.
             nearby_exact_count = max(1, nearby_exact_count)
+        limit = None if uncapped else MAX_CANDIDATES
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
         # Break equal-reference ties by account to match the default composite probe order.
         ranked.sort(key=lambda item: item[:-1])
@@ -1624,9 +1626,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if not ranked and self._extended_matching and nearby_exact_count == 0:
             candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts)
         else:
-            candidates = [item[-1] for item in ranked[:MAX_CANDIDATES]]
+            candidates = [item[-1] for item in ranked[:limit]]
         fx_ranked.sort(key=lambda item: item[:-1])
-        remaining = MAX_CANDIDATES - len(candidates)
+        remaining = len(fx_ranked) if limit is None else limit - len(candidates)
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
         return candidates + [item[-1] for item in fx_ranked[:remaining]]
 

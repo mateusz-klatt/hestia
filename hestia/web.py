@@ -205,6 +205,7 @@ _PATH_RECEIPT_GROUP_DETAIL = "/api/budget/receipts/group/detail"
 _PATH_RECEIPT_GROUP_LINK = "/api/budget/receipts/group/link"
 _PATH_RECEIPT_GROUP_UNLINK = "/api/budget/receipts/group/unlink"
 _PATH_RECEIPT_ATTACH_EVIDENCE = device_token.ATTACH_EVIDENCE_PATH
+_PATH_RECEIPT_BULK_PREVIEW = "/api/budget/receipts/bulk-preview"
 _PATH_USER_GRANTS = "/api/users/grants"
 _PATH_WHOLE_HOME = "/api/whole-home"
 _AUTH_API_PREFIX = "/api/auth/"
@@ -271,6 +272,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/budget/analytics/quarantine-dismiss-batch"): _ADMIN,
     ("POST", "/api/budget/receipts/parse-text"): _ADMIN,
     ("POST", "/api/budget/receipts/confirm"): _ADMIN,
+    ("POST", _PATH_RECEIPT_BULK_PREVIEW): _ADMIN,
     ("POST", "/api/budget/receipts/list"): _ADMIN,
     ("POST", "/api/budget/receipts/search"): _ADMIN,
     ("POST", "/api/budget/receipts/transaction-search"): _ADMIN,
@@ -358,6 +360,7 @@ _ACCOUNT_READS = frozenset({
 _RECEIPT_DATA_ROUTES = frozenset({
     ("POST", device_token.PARSE_PATH),
     ("POST", device_token.CONFIRM_PATH),
+    ("POST", _PATH_RECEIPT_BULK_PREVIEW),
     ("POST", device_token.LIST_RECEIPTS_PATH),
     ("POST", device_token.SEARCH_PATH),
     ("GET", device_token.DETAIL_PATH),

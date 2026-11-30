@@ -7,6 +7,7 @@ import { loadLocale } from "../i18n";
 import type { BudgetApi, BudgetResult } from "./api";
 import { Budget } from "./budget";
 import type { ReceiptsApi } from "./receipts_api";
+import type { ReceiptBulkPreviewRow } from "./receipts_model";
 import { account, componentLimit, connection, sharedLimit } from "./fixtures";
 import type { BudgetAccount, BudgetBalances, BudgetJob, BudgetTransaction, BudgetTransactions } from "./model";
 import { entriesOf, entry, forecastCurrencyTotal, forecastItem, forecastOf, inboxConsentItem, inboxMarkSaved,
@@ -1855,6 +1856,30 @@ describe("receipts tab & capability gate", () => {
     expect(host.textContent).toContain("Tab Integration Market");
   });
 
+  it.each([true, false])("gates the owner bulk-preview action on the match grant (%s)", async (match) => {
+    const preview = vi.fn<Required<BudgetApi>["receiptsBulkPreview"]>(() => ok({ rows: [], truncated: false }));
+    const api = { ...fakeApi(), receiptsBulkPreview: preview };
+    api.capabilities.mockImplementation(() => ok({
+      ...authorization,
+      own_budget: {
+        ...authorization.own_budget,
+        permissions: ["budget.receipts.view", "budget.receipts.add", ...(match ? ["budget.receipts.match"] : [])],
+      },
+    }));
+
+    await render(api, true, "owner");
+    await click(button("Receipts and documents"));
+    expect(preview).not.toHaveBeenCalled();
+    if (match) {
+      await click(button("Confirm certain matches"));
+      expect(preview).toHaveBeenCalledOnce();
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain("No certain matches to confirm.");
+    } else {
+      expect(host.textContent).not.toContain("Confirm certain matches");
+    }
+    expect(api.confirmReceipt).not.toHaveBeenCalled();
+  });
+
   it("loads a receipt group and submits its unlink request through the Budget receipt adapter", async () => {
     const api = { ...fakeApi(), unlinkReceiptGroup: vi.fn<Required<BudgetApi>["unlinkReceiptGroup"]>() };
     const receiptId = "11111111-1111-4111-8111-111111111111";
@@ -2517,10 +2542,21 @@ describe("receipts tab & capability gate", () => {
     expect(host.querySelector(".budget-receipts")?.textContent).not.toContain("Deleting…");
   });
 
-  it("aborts in-flight bulk confirm on principal switch, authorization lock, or actor change", async () => {
+  it("aborts later rows in the certain matches dialog on principal switch, authorization lock, or actor change", async () => {
     const api = fakeApi();
-    const rApi = fakeReceiptsApi();
-    api.capabilities.mockImplementation(() => ok({ ...authorization, user: "alice" }));
+    const rApi = {
+      ...fakeReceiptsApi(),
+      receiptsBulkPreview: vi.fn<Required<ReceiptsApi>["receiptsBulkPreview"]>(),
+    };
+    const ownerAuthorization = (user: string) => ok({
+      ...authorization,
+      user,
+      own_budget: {
+        ...authorization.own_budget,
+        permissions: ["budget.view", "budget.receipts.view", "budget.receipts.add", "budget.receipts.match"],
+      },
+    });
+    api.capabilities.mockImplementation(() => ownerAuthorization("alice"));
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: withAnalytics }));
 
     const item1 = {
@@ -2561,69 +2597,58 @@ describe("receipts tab & capability gate", () => {
       created_at: 1_700_000_000,
       updated_at: 1_700_000_000,
     };
-    const item2 = { ...item1, receipt_id: "bbbbbbbb-2222-4222-8222-222222222222", version: 2 };
+    const item2 = { ...item1, receipt_id: "bbbbbbbb-2222-4222-8222-222222222222", total_amount: "20.50", version: 2 };
     vi.mocked(rApi.receiptsList).mockImplementation(() => ok({ receipts: [item1, item2], next_cursor: null }));
-    vi.mocked(rApi.receiptDetail).mockImplementation((id) => ok({
-      receipt: {
-        ...(id === item1.receipt_id ? item1 : item2),
-        payment_evidence: [],
-        lines: [{
-          line_no: 1,
-          line_kind: "other",
-          raw_name: "Payment",
-          raw_name_key: "payment",
-          ptu_code: null,
-          quantity: "1",
-          raw_unit: null,
-          unit_price_raw: null,
-          gross_line_total: "19.50",
-          discount_amount: "0",
-          net_line_total: "19.50",
-        }],
+    const rows: ReceiptBulkPreviewRow[] = [item1, item2].map((receipt, index) => ({
+      receipt,
+      candidate: {
+        account_id: "local-a", entry_reference: String(index + 1).repeat(64),
+        amount: receipt.total_amount, currency: "PLN", credit_debit_indicator: "DBIT",
+        transaction_date: "2026-11-14", booking_date: "2026-11-14", value_date: null, date_distance: 0,
+        merchant_token_hit: true, match_strength: "distinctive", candidate_token: `token-${String(index)}`,
       },
-      candidates: [],
+      counterparty: "Synthetic Bulk Merchant",
+      amount_delta: "0",
     }));
+    rApi.receiptsBulkPreview.mockImplementation(() => ok({ rows, truncated: false }));
+    const startBatch = async () => {
+      await vi.waitFor(() => { expect(button("Confirm certain matches").disabled).toBe(false); });
+      await click(button("Confirm certain matches"));
+      await vi.waitFor(() => { expect(button("Confirm selected matches").disabled).toBe(false); });
+      await click(button("Confirm selected matches"));
+      await vi.waitFor(() => {
+        expect(rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          receipt_id: item1.receipt_id,
+          link: { account_id: "local-a", entry_reference: "1".repeat(64), candidate_token: "token-0" },
+        }));
+      });
+    };
+    const confirmedFirst = { ...item1, status: "confirmed" as const, version: 2, payment_evidence: [], lines: [] };
     const pendingFirstConfirm = deferred<Loaded<ReceiptsApi["confirmReceipt"]>>();
     vi.mocked(rApi.confirmReceipt).mockImplementationOnce(() => pendingFirstConfirm.promise);
 
     await renderWithReceipts(api, rApi, "alice");
     await click(button("Receipts and documents"));
-    await click(button("Confirm all from: Bulk Merchant"));
-    await act(async () => {
-      button("Start bulk confirm").click();
-      await Promise.resolve();
-    });
-    await settle();
-    expect(rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    await startBatch();
 
-    // Switching principal unmounts alice's ReceiptsView, aborts item2, and settles cleanly under bob.
-    api.capabilities.mockImplementation(() => ok({ ...authorization, user: "bob" }));
+    // Switching principal lets the in-flight request settle but aborts the second row.
+    api.capabilities.mockImplementation(() => ownerAuthorization("bob"));
     await renderWithReceipts(api, rApi, "bob");
     await act(async () => {
-      pendingFirstConfirm.settle({
-        ok: true,
-        data: { ok: true, receipt: { ...item1, status: "confirmed", version: 2, payment_evidence: [], lines: [] } },
-      });
+      pendingFirstConfirm.settle({ ok: true, data: { ok: true, receipt: confirmedFirst } });
       await Promise.resolve();
     });
     await settle();
     expect(rApi.confirmReceipt).toHaveBeenCalledTimes(1);
-    expect(host.textContent).not.toContain("Confirming");
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
 
-    // Locking authorization via focus capability failure before item 2 stops bulk confirm before item 2 detail/confirm.
+    // A failed capability refresh locks writes before the second row.
     vi.mocked(rApi.receiptDetail).mockClear();
     vi.mocked(rApi.confirmReceipt).mockClear();
     const lockFirstConfirm = deferred<Loaded<ReceiptsApi["confirmReceipt"]>>();
     vi.mocked(rApi.confirmReceipt).mockImplementationOnce(() => lockFirstConfirm.promise);
     await click(button("Receipts and documents"));
-    await click(button("Confirm all from: Bulk Merchant"));
-    await act(async () => {
-      button("Start bulk confirm").click();
-      await Promise.resolve();
-    });
-    await settle();
-    expect(rApi.receiptDetail).toHaveBeenCalledTimes(1);
-    expect(rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    await startBatch();
 
     api.capabilities.mockImplementationOnce(() => fail(503, "budget_unavailable"));
     await act(async () => {
@@ -2633,28 +2658,27 @@ describe("receipts tab & capability gate", () => {
     await settle();
     expect(api.isAuthorizationLocked()).toBe(true);
     await act(async () => {
-      lockFirstConfirm.settle({
-        ok: true,
-        data: { ok: true, receipt: { ...item1, status: "confirmed", version: 2, payment_evidence: [], lines: [] } },
-      });
+      lockFirstConfirm.settle({ ok: true, data: { ok: true, receipt: confirmedFirst } });
       await Promise.resolve();
     });
     await settle();
-    expect(rApi.receiptDetail).toHaveBeenCalledTimes(1);
+    expect(rApi.receiptDetail).not.toHaveBeenCalled();
     expect(rApi.confirmReceipt).toHaveBeenCalledTimes(1);
-    expect(host.textContent).toContain("Bulk confirm cancelled after 1 confirmed (1 remaining, 0 failed).");
+    const outcomes = [...host.querySelectorAll('[role="dialog"] tbody tr')].map((row) => row.lastElementChild?.textContent);
+    expect(outcomes[0]).toBe("Confirmed");
+    expect(outcomes[1]).toContain("Skipped");
 
-    // Actor-changed error on bulk confirm clears Budget immediately and never sends item 2.
-    api.capabilities.mockImplementation(() => ok({ ...authorization, user: "bob" }));
+    // The actor-change error clears the Budget view without sending the second row.
+    await click(button("Close"));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    api.capabilities.mockImplementation(() => ownerAuthorization("bob"));
     await click(button("Reload"));
     await click(button("Receipts and documents"));
     vi.mocked(rApi.receiptDetail).mockClear();
     vi.mocked(rApi.confirmReceipt).mockClear();
     vi.mocked(rApi.confirmReceipt).mockImplementationOnce(() => fail(409, "budget_actor_changed"));
-    await click(button("Confirm all from: Bulk Merchant"));
-    await click(button("Start bulk confirm"));
-    expect(rApi.receiptDetail).toHaveBeenCalledTimes(1);
-    expect(rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    await startBatch();
+    expect(rApi.receiptDetail).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Only the budget's owner");
     expect(host.querySelector(".budget-views")).toBeNull();
   });

@@ -1504,6 +1504,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/receipts/bulk-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview up to 100 certain receipt matches from the owner's ledger.
+         * @description Read-only. Requires a same-origin owner browser session and the receipt grants needed to confirm each match. Checks up to 250 recent pending receipts dated from 400 days before the current UTC date through tomorrow. A sole strong debit is eligible only when no other pending receipt can claim it, including receipts outside the preview limits. Submit selected candidates individually to the existing confirm operation with their preview version and token.
+         */
+        post: operations["previewBudgetReceiptBulkMatches"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/receipts/confirm": {
         parameters: {
             query?: never;
@@ -1615,7 +1635,7 @@ export interface paths {
         put?: never;
         /**
          * Issue one 5-minute pairing code for the signed-in admin owner.
-         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted only on receipts parse-text, confirm, list, search, delete, detail and image, plus device-token/revoke for itself. Household access is browser-only.
+         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on /api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories under /api/budget/analytics/. Household access is browser-only. From 0.75.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants.
          */
         post: operations["pairBudgetReceiptDevice"];
         delete?: never;
@@ -6339,6 +6359,33 @@ export interface components {
             target_expected_version: number;
             /** Target Receipt Id */
             target_receipt_id: string;
+        };
+        /**
+         * BudgetReceiptBulkPreviewRequest
+         * @description Empty JSON object. The authenticated owner determines the receipt set.
+         */
+        BudgetReceiptBulkPreviewRequest: Record<string, never>;
+        /** BudgetReceiptBulkPreviewResult */
+        BudgetReceiptBulkPreviewResult: {
+            /** Rows */
+            rows: components["schemas"]["BudgetReceiptBulkPreviewRow"][];
+            /**
+             * Truncated
+             * @description The preview omitted receipts or matches because a limit was exceeded.
+             */
+            truncated: boolean;
+        };
+        /** BudgetReceiptBulkPreviewRow */
+        BudgetReceiptBulkPreviewRow: {
+            /**
+             * Amount Delta
+             * @description Booked debit minus receipt total in the receipt currency.
+             */
+            amount_delta: string;
+            candidate: components["schemas"]["BudgetReceiptCandidate"];
+            /** Counterparty */
+            counterparty: string | null;
+            receipt: components["schemas"]["BudgetReceiptSummary"];
         };
         /** BudgetReceiptCandidate */
         BudgetReceiptCandidate: {
@@ -15976,6 +16023,123 @@ export interface operations {
             429: {
                 headers: {
                     "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    previewBudgetReceiptBulkMatches: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Available from 0.73.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetReceiptBulkPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetReceiptBulkPreviewResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Receipts disabled or contract version below 0.73.0. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description SQLite users backend is required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 1024 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {

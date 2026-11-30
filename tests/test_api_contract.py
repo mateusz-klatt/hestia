@@ -55,7 +55,7 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_72_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_73_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
@@ -87,6 +87,34 @@ class OpenApiArtifactTests(unittest.TestCase):
             limit = operation["responses"]["429"]
             limit["description"] = limit["description"].removesuffix(" Evidence attachment shares this limit from 0.75.0.")
 
+        pairing = paths["/api/budget/receipts/device-token/pair-code"]["post"]
+        pairing["description"] = pairing["description"].removesuffix(
+            " From 0.75.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants."
+        )
+        document["info"]["version"] = "0.73.0"
+        canonical_0_73 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_73).hexdigest(),
+                         "61a7b007438e51d8cd673542afb70f96637915b498d71a43998429bcd8dce855")
+
+        preview = paths.pop("/api/budget/receipts/bulk-preview")["post"]
+        confirm = paths["/api/budget/receipts/confirm"]["post"]
+        self.assertEqual(preview["x-required-permission"], confirm["x-required-permission"])
+        header, = preview["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        for schema in ("BudgetReceiptBulkPreviewRequest", "BudgetReceiptBulkPreviewRow", "BudgetReceiptBulkPreviewResult"):
+            schemas.pop(schema)
+        self.assertIn("group/candidates and device-token/transaction-search", pairing["description"])
+        self.assertIn("device-token/revoke for itself", pairing["description"])
+        self.assertIn("budget.view grant can also use GET", pairing["description"])
+        self.assertIn("/api/budget/status", pairing["description"])
+        self.assertIn("monthly-budget, monthly-budget/charts, transactions, overview and categories",
+                      pairing["description"])
+        pairing["description"] = pairing["description"].partition("A receipts-scoped ")[0] + (
+            "A receipts-scoped device token obtained through browser pairing or password login is accepted only on "
+            "receipts parse-text, confirm, list, search, delete, detail and image, plus device-token/revoke for itself. "
+            "Household access is browser-only."
+        )
         document["info"]["version"] = "0.72.0"
         canonical_0_72 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_72).hexdigest(),
@@ -120,6 +148,7 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(canonical_0_70).hexdigest(),
                          "6a33e167a421b85ff0318ed59b3c81c2288ddb6ea903e5e996da99d4ea04bc0e")
 
+        # Unwind the cross-currency matching surface.
         schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
         candidate = schemas["BudgetReceiptCandidate"]["properties"]
         candidate.pop("fx")
@@ -1200,7 +1229,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsInboxKeyRequest",
         "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsTransactionsByKeysRequest",
         "BudgetAnalyticsQuarantineBatchRequest",
-        "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest",
+        "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest", "BudgetReceiptBulkPreviewRequest",
         "BudgetReceiptLineInput", "BudgetReceiptLinkRequest", "BudgetReceiptListRequest",
         "BudgetReceiptSearchRequest", "BudgetReceiptDeleteRequest",
         "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",
