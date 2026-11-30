@@ -140,8 +140,11 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.71.0: receipt device transaction search and manual linking.
 # 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
 # 0.73.0: bounded owner-private preview for explicit bulk receipt matching and corrected device-token docs.
-CONTRACT_VERSION = "0.73.0"
+# 0.74.0: owner-scoped receipt device evidence suggestions and attachment.
+# 0.75.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
+CONTRACT_VERSION = "0.75.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
+RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -860,6 +863,10 @@ class AuthFeatures(BaseModel):
     receipt_device_transaction_search: Annotated[bool, Field(
         default=False, json_schema_extra=_OMIT,
         description="Whether the installation has enabled receipt device transaction search. Available from 0.71.0.",
+    )] = False
+    receipt_device_evidence: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether the installation has enabled receipt device evidence attachment. Available from 0.74.0.",
     )] = False
 
 
@@ -3550,11 +3557,16 @@ class BudgetReceiptCandidate(BaseModel):
     match_strength: Literal["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak", "ambiguous"]
     date_distance: int
     candidate_token: Annotated[str, Field(min_length=1, max_length=4096)]
-    match_rule: Annotated[Literal["rounded_up"] | None, Field(
-        default=None, json_schema_extra=_OMIT, description="Card round-up candidate, from 0.68.0.",
+    match_rule: Annotated[Literal["rounded_up", "similar_amount"] | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Card round-up from 0.68.0 or weak similar-amount candidate from 0.75.0.",
     )] = None
     rounding_delta: Annotated[str | None, Field(
         default=None, json_schema_extra=_OMIT, description="Bank amount minus receipt total, from 0.68.0.",
+    )] = None
+    amount_delta: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Signed bank debit amount minus receipt total in PLN for similar-amount candidates, from 0.75.0.",
     )] = None
     fx: Annotated[BudgetReceiptFx | None, Field(
         default=None, json_schema_extra=_OMIT,
@@ -3732,7 +3744,9 @@ class BudgetReceiptDetailResult(BaseModel):
     evidence_target: Annotated[
         BudgetReceiptEvidenceTarget | None, Field(
             default=None, json_schema_extra=_OMIT,
-            description="Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible.",
+            description="Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible. "
+                        "Receipt-review device tokens require contract 0.74.0 and the owner's "
+                        "budget.receipts.match and budget.receipts.edit grants for evidence suggestions.",
         ),
     ] = None
 
@@ -4745,7 +4759,8 @@ def build_openapi() -> dict:
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "description": "Request the receipt_device_transaction_search capability from 0.71.0. "
-                                       "An omitted, invalid, or unsupported version omits the field.",
+                                       "An omitted, invalid, or unsupported version omits the field. "
+                                       "Request receipt_device_evidence from 0.74.0 with the same negotiation.",
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -5209,6 +5224,7 @@ _BUDGET_BROWSER_AUTH = (
     "device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on "
     "/api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories "
     "under /api/budget/analytics/. Household access is browser-only."
+    " From 0.74.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants."
 )
 
 
@@ -5219,6 +5235,11 @@ def _receipt_paths():
         "description": "Request native Gmail receipt values starting at 0.40.0. Earlier versions or an omitted header "
                        "receive legacy receipt statuses and source kinds.",
         "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
+    }
+    device_read_limited = {
+        **_receipt_error("Device limit of 30 requests per minute shared by receipt detail and transaction search "
+                         "from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.74.0."),
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
     }
     # 409 is per route. 411 and 415 are the shared JSON framing checks. 413 is the body cap,
     # and parse-text also uses 413 when the owner already has 20 active drafts.
@@ -5279,7 +5300,8 @@ def _receipt_paths():
         ("attach-evidence", "attachBudgetReceiptEvidence", "BudgetReceiptAttachEvidenceRequest",
          "BudgetReceiptConfirmResult", "Attach an imported receipt as evidence for a confirmed bank-linked receipt.",
          "Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. "
-         "Requires contract version 0.69.0 or later.",
+         "Requires contract version 0.69.0 or later. From 0.74.0, a receipt-review device bearer can attach "
+         "evidence on its own ledger with the same owner-scoped grants.",
          "Stale receipt version (budget_receipt_conflict), changed or ambiguous target (budget_receipt_stale_source), "
          "or missing SQLite users backend (budget_requires_sqlite_users).",
          "JSON body exceeds 16384 bytes."),
@@ -5295,7 +5317,12 @@ def _receipt_paths():
         if name.startswith("group/"):
             responses["404"] = _receipt_error("Unknown, disabled or foreign resource, or contract version below 0.59.0.")
         elif name == "attach-evidence":
-            responses["404"] = _receipt_error("Receipts disabled or contract version below 0.69.0.")
+            responses["403"] = _receipt_error("Owner-scoped budget.receipts.edit and budget.receipts.match, "
+                                              "and a same-origin browser session or device bearer with contract "
+                                              "0.74.0 or later required.")
+            responses["404"] = _receipt_error("Receipts disabled or contract version below 0.69.0. "
+                                              "Unknown or foreign evidence source for a device bearer.")
+            responses["429"] = device_read_limited
         paths[prefix + name] = {"post": {
             "operationId": operation, "summary": summary,
             "description": (
@@ -5317,9 +5344,11 @@ def _receipt_paths():
                 {**contract_version, "required": True, "description": "Receipt groups are available from 0.59.0."}
             ]
         elif name == "attach-evidence":
-            paths[prefix + name]["post"]["parameters"] = [
-                {**contract_version, "required": True, "description": "Evidence attachment is available from 0.69.0."}
-            ]
+            paths[prefix + name]["post"]["parameters"] = [{
+                **contract_version, "required": True,
+                "description": "Evidence attachment is available from 0.69.0. Receipt-review device bearers "
+                               "require 0.74.0 or later.",
+            }]
         elif name == "confirm":
             paths[prefix + name]["post"]["parameters"] = [{
                 **contract_version,
@@ -5372,11 +5401,6 @@ def _receipt_paths():
         "requestBody": search_request,
         "responses": responses,
     }}
-    device_read_limited = {
-        **_receipt_error("Device limit of 30 requests per minute shared by receipt detail and transaction search "
-                         "from 0.71.0 (device_token_rate_limited)."),
-        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
-    }
     paths[_P_RECEIPT_DEVICE_TX_SEARCH] = {"post": {
         "operationId": "searchBudgetReceiptDeviceTransactions",
         "summary": "Find booked outflows for manual receipt linking with a receipt-review device token.",
@@ -5408,8 +5432,11 @@ def _receipt_paths():
     ):
         responses = _budget_responses(response) if response else _budget_responses("BudgetError")
         responses["401"] = _receipt_error(_DEVICE_UNAUTHENTICATED)
+        description = ("Default-off owner-private read using a browser cookie or receipts device token. "
+                       "Unknown and foreign receipt IDs both return 404. " + _RECEIPT_AMBIGUITY)
         if name == "detail":
             responses["429"] = device_read_limited
+            description += " Receipt-review device tokens require the owner's budget.receipts.match grant from 0.74.0."
         if response is None:
             responses["200"] = {"description": "Owner-private WebP bytes (available from v1b).",
                                 "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}}}
@@ -5417,8 +5444,7 @@ def _receipt_paths():
             "SQLite users backend is required (budget_requires_sqlite_users). This read does not accept a JSON body.")
         paths[prefix + name] = {"get": {
             "operationId": operation, "summary": summary,
-            "description": ("Default-off owner-private read using a browser cookie or receipts device token. "
-                            "Unknown and foreign receipt IDs both return 404. " + _RECEIPT_AMBIGUITY),
+            "description": description,
             "parameters": [*receipt_query, contract_version] if name == "detail" else receipt_query,
             "responses": responses,
         }}

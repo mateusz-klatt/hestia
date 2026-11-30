@@ -55,20 +55,70 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_72_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_74_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.73.0")
-        preview = document["paths"].pop("/api/budget/receipts/bulk-preview")["post"]
-        confirm = document["paths"]["/api/budget/receipts/confirm"]["post"]
+        paths = document["paths"]
+        self.assertEqual(document["info"]["version"], "0.75.0")
+        candidate_properties = schemas["BudgetReceiptCandidate"]["properties"]
+        amount_delta = candidate_properties.pop("amount_delta")
+        self.assertNotIn("default", amount_delta)
+        self.assertIn("0.75.0", amount_delta["description"])
+        match_rule = candidate_properties["match_rule"]
+        self.assertIn("0.75.0", match_rule["description"])
+        self.assertEqual(match_rule["anyOf"][0].pop("enum"), ["rounded_up", "similar_amount"])
+        match_rule["anyOf"][0]["const"] = "rounded_up"
+        match_rule["description"] = "Card round-up candidate, from 0.68.0."
+        document["info"]["version"] = "0.74.0"
+        canonical_0_74 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_74).hexdigest(),
+                         "a29e0de0b106bfdcbb84292330ac7091cdf877d66852185c4571626cf8e38ab6")
+
+        schemas["AuthFeatures"]["properties"].pop("receipt_device_evidence")
+        feature_header, = paths["/api/auth/features"]["get"]["parameters"]
+        feature_header["description"] = feature_header["description"].removesuffix(
+            " Request receipt_device_evidence from 0.74.0 with the same negotiation."
+        )
+        target = schemas["BudgetReceiptDetailResult"]["properties"]["evidence_target"]
+        target["description"] = "Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible."
+        detail = paths["/api/budget/receipts/detail"]["get"]
+        detail["description"] = detail["description"].removesuffix(
+            " Receipt-review device tokens require the owner's budget.receipts.match grant from 0.74.0."
+        )
+        attach = paths["/api/budget/receipts/attach-evidence"]["post"]
+        attach["description"] = attach["description"].replace(
+            " From 0.74.0, a receipt-review device bearer can attach evidence on its own ledger "
+            "with the same owner-scoped grants.", "",
+        )
+        attach["parameters"][0]["description"] = "Evidence attachment is available from 0.69.0."
+        attach["responses"]["403"]["description"] = (
+            "admin owner or browser-origin requirement failed; middleware may return an empty body"
+        )
+        attach["responses"]["404"]["description"] = "Receipts disabled or contract version below 0.69.0."
+        attach["responses"].pop("429")
+        search = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
+        for operation in (detail, search):
+            limit = operation["responses"]["429"]
+            limit["description"] = limit["description"].removesuffix(" Evidence attachment shares this limit from 0.74.0.")
+
+        pairing = paths["/api/budget/receipts/device-token/pair-code"]["post"]
+        pairing["description"] = pairing["description"].removesuffix(
+            " From 0.74.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants."
+        )
+        document["info"]["version"] = "0.73.0"
+        canonical_0_73 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_73).hexdigest(),
+                         "61a7b007438e51d8cd673542afb70f96637915b498d71a43998429bcd8dce855")
+
+        preview = paths.pop("/api/budget/receipts/bulk-preview")["post"]
+        confirm = paths["/api/budget/receipts/confirm"]["post"]
         self.assertEqual(preview["x-required-permission"], confirm["x-required-permission"])
         header, = preview["parameters"]
         self.assertEqual((header["name"], header["in"], header["required"]),
                          ("X-Hestia-Contract-Version", "header", True))
         for schema in ("BudgetReceiptBulkPreviewRequest", "BudgetReceiptBulkPreviewRow", "BudgetReceiptBulkPreviewResult"):
             schemas.pop(schema)
-        pairing = document["paths"]["/api/budget/receipts/device-token/pair-code"]["post"]
         self.assertIn("group/candidates and device-token/transaction-search", pairing["description"])
         self.assertIn("device-token/revoke for itself", pairing["description"])
         self.assertIn("budget.view grant can also use GET", pairing["description"])
@@ -728,6 +778,27 @@ class OpenApiArtifactTests(unittest.TestCase):
         ts_text = ts_path.read_text(encoding="utf-8")
         self.assertIn('"/api/budget/receipts/device-token/transaction-search":', ts_text)
         self.assertIn("receipt_device_transaction_search?: boolean;", ts_text)
+
+    def test_device_evidence_openapi_declares_negotiation_and_shared_limit(self):
+        document = api_contract.build_openapi()
+        paths = document["paths"]
+        attach = paths["/api/budget/receipts/attach-evidence"]["post"]
+        detail = paths["/api/budget/receipts/detail"]["get"]
+        header, = attach["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        self.assertIn("0.69.0", header["description"])
+        self.assertIn("0.74.0", header["description"])
+        self.assertIn("budget.receipts.match", attach["responses"]["403"]["description"])
+        self.assertIn("budget.receipts.match", detail["description"])
+        self.assertEqual(attach["responses"]["429"], detail["responses"]["429"])
+        feature_header, = paths["/api/auth/features"]["get"]["parameters"]
+        self.assertIn("receipt_device_evidence from 0.74.0", feature_header["description"])
+        capabilities = document["components"]["schemas"]["AuthFeatures"]
+        self.assertEqual(capabilities["properties"]["receipt_device_evidence"]["type"], "boolean")
+        self.assertNotIn("receipt_device_evidence", capabilities["required"])
+        ts_path = Path(__file__).resolve().parent.parent / "ui" / "src" / "api" / "openapi.ts"
+        self.assertIn("receipt_device_evidence?: boolean;", ts_path.read_text(encoding="utf-8"))
 
     def test_control_op_paths_and_responses_match_the_handler(self):
         post = api_contract.build_openapi()["paths"]["/api/control"]["post"]

@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-from hestia import api_contract, authz, db, store_sql
+from hestia import api_contract, authz, db, store_sql, web
 from hestia.budget import device_token, receipt_api, receipt_store
 from hestia.budget.analytics_core import financial_fingerprint
 from hestia.budget.gmail_store import (
@@ -16,13 +16,32 @@ from tests import test_budget_receipt_group_api as group_fixture
 
 class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
     _HMAC_SECRET = group_fixture.ReceiptGroupAPITests._HMAC_SECRET
-    asyncSetUp = group_fixture.ReceiptGroupAPITests.asyncSetUp
     rows = api_fixture.BudgetAPITests.rows
     token = api_fixture.BudgetAPITests.token
     headers = api_fixture.BudgetAPITests.headers
     _add_receipt = group_fixture.ReceiptGroupAPITests._add_receipt
     _receipt_headers = group_fixture.ReceiptGroupAPITests._receipt_headers
     _post_receipt = group_fixture.ReceiptGroupAPITests._post_receipt
+
+    async def asyncSetUp(self):
+        self.addCleanup(device_token.reset_limits)
+        await group_fixture.ReceiptGroupAPITests.asyncSetUp(self)
+
+    def device_store(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+        return device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=api_fixture.SECRET)
+
+    async def pair_device(self, name):
+        pair = await self.client.post(device_token.PAIR_PATH, json={}, headers=self.headers(origin=True))
+        self.assertEqual(pair.status, 200, await pair.text())
+        redeem = await self.client.post(
+            device_token.REDEEM_PATH, json={"code": (await pair.json())["code"], "device_name": name},
+        )
+        self.assertEqual(redeem.status, 200, await redeem.text())
+        return await redeem.json()
 
     def source(self, *, shop_name="Fikcjusz Bistro", **overrides):
         receipt_id = str(uuid4())
@@ -66,11 +85,14 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
             for name, value in updates.items():
                 setattr(row, name, value)
 
-    async def detail(self, receipt_id, *, user="alice", version="0.69.0", device_token_secret=None):
-        response = await self.client.get(
+    async def detail_response(self, receipt_id, *, user="alice", version="0.69.0", device_token_secret=None):
+        return await self.client.get(
             receipt_api.PREFIX + "/detail", params={"receipt_id": receipt_id},
             headers=self._receipt_headers(user, version=version, device_token_secret=device_token_secret),
         )
+
+    async def detail(self, receipt_id, **credentials):
+        response = await self.detail_response(receipt_id, **credentials)
         self.assertEqual(response.status, 200, await response.text())
         return await response.json()
 
@@ -114,6 +136,14 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Fikcjusz", audit.after_json)
         for version in (1, 2):
             self.assertEqual((await self.attach(source, target, source_version=version)).status, 409)
+
+    async def test_similar_amount_yields_to_evidence_target(self):
+        source = self.source()
+        target = self.target("synthetic-evidence-target")
+        self.bank("nearly-matching-charge", "alice", amount="37.90", remittance_information=["Fikcjusz"])
+        detail = await self.detail(source, version="0.75.0")
+        self.assertEqual(detail["candidates"], [])
+        self.assertEqual(detail["evidence_target"]["receipt_id"], target)
 
     async def test_fx_candidate_does_not_suppress_legacy_evidence_target(self):
         source = self.source()
@@ -291,14 +321,6 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         store_sql.activate_catalog_compat(path=self.path)
         with self.sessions.begin() as session:
             session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
-        paired = await self.client.post(device_token.PAIR_PATH, json={}, headers=self.headers("alice", origin=True))
-        redeem = await self.client.post(
-            device_token.REDEEM_PATH, json={"code": (await paired.json())["code"], "device_name": "Test device"},
-        )
-        token = (await redeem.json())["token"]
-        self.assertNotIn("evidence_target", await self.detail(source, device_token_secret=token))
-        self.assertEqual((await self.attach(source, local, device_token_secret=token)).status, 403)
-        with self.sessions.begin() as session:
             session.add_all(db.PermissionGrant(username="operator", permission_id=permission, target_owner="alice")
                             for permission in (
                                 "budget.receipts.add", "budget.receipts.view",
@@ -312,6 +334,153 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 db.PermissionGrant.username == "alice", db.PermissionGrant.permission_id == "budget.receipts.match",
             ).delete()
         self.assertEqual((await self.attach(source, local)).status, 403)
+
+    async def test_device_evidence_requires_issued_and_live_owner_match_grant(self):
+        source = self.source()
+        target = self.target("device-grant")
+        tokens = self.device_store()
+        match = "budget.receipts.match"
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(
+                username="alice", target_owner="alice", permission_id=match,
+            ).delete()
+        without_match = tokens.exchange("alice", "Device without match", generation=0)
+        self.assertIn("budget.receipts.view", without_match["issued_permissions"])
+        self.assertNotIn(match, without_match["issued_permissions"])
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="alice", target_owner="alice", permission_id=match))
+        allowed = tokens.exchange("alice", "Device with match", generation=0)
+        self.assertIn(match, allowed["issued_permissions"])
+        version = api_contract.CONTRACT_VERSION
+        preview = await self.detail(source, version=version, device_token_secret=allowed["token"])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+
+        async def assert_denied(device):
+            credentials = {"version": version, "device_token_secret": device["token"]}
+            responses = (await self.detail_response(source, **credentials), await self.attach(source, target, **credentials))
+            for response in responses:
+                self.assertEqual(response.status, 403, await response.text())
+                self.assertEqual(await response.json(), {"ok": False, "error": "budget_forbidden"})
+
+        await assert_denied(without_match)
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(
+                username="alice", target_owner="alice", permission_id=match,
+            ).delete()
+            session.add(db.PermissionGrant(username="alice", target_owner="bob", permission_id=match))
+        await assert_denied(allowed)
+
+    async def test_device_evidence_write_also_requires_receipt_edit_grant(self):
+        source = self.source()
+        target = self.target("device-no-edit")
+        tokens = self.device_store()
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(
+                username="alice", target_owner="alice", permission_id="budget.receipts.edit",
+            ).delete()
+        device = tokens.exchange("alice", "Device without edit", generation=0)
+        self.assertIn("budget.receipts.match", device["issued_permissions"])
+        self.assertNotIn("budget.receipts.edit", device["issued_permissions"])
+        credentials = {"version": api_contract.CONTRACT_VERSION, "device_token_secret": device["token"]}
+        self.assertNotIn("evidence_target", await self.detail(source, **credentials))
+        response = await self.attach(source, target, **credentials)
+        self.assertEqual(response.status, 403, await response.text())
+        self.assertEqual(await response.json(), {"ok": False, "error": "budget_forbidden"})
+
+    async def test_device_evidence_reuses_write_revalidation_and_audits_device(self):
+        source = self.source()
+        target = self.target("device-attach")
+        device = self.device_store().exchange("alice", "Receipt evidence device", generation=0)
+        secret = device["token"]
+
+        for version in (None, "0.69.0", "0.71.0", "0.73.0"):
+            with self.subTest(version=version):
+                preview = await self.detail(source, version=version, device_token_secret=secret)
+                self.assertNotIn("evidence_target", preview)
+                response = await self.attach(source, target, version=version, device_token_secret=secret)
+                self.assertEqual(response.status, 403, await response.text())
+
+        credentials = {"version": api_contract.CONTRACT_VERSION, "device_token_secret": secret}
+        suggestion = (await self.detail(source, **credentials))["evidence_target"]
+        self.assertEqual(suggestion, {
+            "receipt_id": target, "version": 1, "raw_shop_name": "Fikcjusz", "receipt_date": "2026-04-15",
+        })
+        self.change(target, version=2)
+        response = await self.attach(source, target, **credentials)
+        self.assertEqual(response.status, 409, await response.text())
+        response = await self.attach(source, target, target_version=2, **credentials)
+        self.assertEqual(response.status, 200, await response.text())
+        receipt = api_contract.BudgetReceiptConfirmResult.model_validate(await response.json()).receipt
+        self.assertEqual((receipt.evidence_for_receipt_id, receipt.status, receipt.version), (target, "confirmed", 2))
+
+        audits = self.rows(db.BudgetAnalyticsAudit)
+        audit, = (row for row in audits if row.action == "attach_evidence")
+        device_audit, = (row for row in audits if row.action == "receipt_attach_evidence")
+        actor = "device:" + device["token_id"]
+        self.assertEqual((audit.owner, audit.subject_type, audit.subject_id), ("alice", "receipt", source))
+        self.assertEqual(json.loads(audit.after_json)["actor"], actor)
+        self.assertEqual((device_audit.owner, device_audit.subject_type, device_audit.subject_id),
+                         ("alice", "receipt_device_token", device["token_id"]))
+        self.assertEqual(json.loads(device_audit.after_json), {"actor": actor})
+
+    async def test_evidence_target_redacts_merchant_names_with_long_digit_runs(self):
+        source = self.source()
+        target = self.target("device-redaction", shop_name="Fikcjusz 012345678901")
+        device = await self.pair_device("Evidence redaction test")
+
+        for secret in (device["token"], None):
+            preview = await self.detail(source, version=api_contract.CONTRACT_VERSION, device_token_secret=secret)
+            self.assertEqual(preview["evidence_target"], {
+                "receipt_id": target, "version": 1, "raw_shop_name": "[usunięto]", "receipt_date": "2026-04-15",
+            })
+
+    async def test_device_evidence_cannot_read_or_attach_foreign_receipts(self):
+        source = self.source()
+        foreign_source = self.source(owner="bob", submitted_by="bob", shop_name="Private Synthetic Receipt")
+        foreign_target = self.target("foreign-device-target", owner="bob")
+        device = self.device_store().exchange("alice", "Owner scoped device", generation=0)
+        credentials = {"version": api_contract.CONTRACT_VERSION, "device_token_secret": device["token"]}
+
+        self.assertNotIn("evidence_target", await self.detail(source, **credentials))
+        for receipt_id in (foreign_source, foreign_target, str(uuid4())):
+            response = await self.detail_response(receipt_id, **credentials)
+            self.assertEqual(response.status, 404, await response.text())
+            self.assertEqual(await response.json(), {"ok": False, "error": "budget_receipt_not_found"})
+
+        local_target = self.target("local-device-target")
+        response = await self.attach(foreign_source, local_target, **credentials)
+        self.assertEqual(response.status, 404, await response.text())
+        self.assertEqual(await response.json(), {"ok": False, "error": "budget_receipt_not_found"})
+        for receipt_id in (foreign_target, str(uuid4())):
+            response = await self.attach(source, receipt_id, **credentials)
+            self.assertEqual(response.status, 409, await response.text())
+            self.assertEqual(await response.json(), {"ok": False, "error": "budget_receipt_stale_source"})
+        self.assertEqual((await self.detail(source, **credentials))["evidence_target"]["receipt_id"], local_target)
+        self.assertTrue(all(row.evidence_for_receipt_id is None for row in self.rows(db.BudgetReceipt)))
+
+    async def test_paired_device_evidence_shares_per_device_detail_and_search_quota(self):
+        source = self.source()
+        target = self.target("device-quota")
+        first = await self.pair_device("Synthetic first device")
+        second = await self.pair_device("Synthetic second device")
+        credentials = {"version": api_contract.CONTRACT_VERSION, "device_token_secret": first["token"]}
+
+        with mock.patch.object(device_token, "DETAIL_LIMIT", 2):
+            self.assertEqual((await self.detail(source, **credentials))["evidence_target"]["receipt_id"], target)
+            attached = await self.attach(source, target, **credentials)
+            self.assertEqual(attached.status, 200, await attached.text())
+            search = await self.client.post(
+                device_token.TRANSACTION_SEARCH_PATH, json={"receipt_id": source, "wide": True, "amount_min": "0"},
+                headers=self._receipt_headers(**credentials),
+            )
+            for response in (search, await self.detail_response(source, **credentials),
+                             await self.attach(source, target, **credentials)):
+                self.assertEqual(response.status, 429, await response.text())
+                self.assertEqual(await response.json(), {"ok": False, "error": "device_token_rate_limited"})
+                self.assertGreater(int(response.headers["Retry-After"]), 0)
+
+            receipt = (await self.detail(source, version=credentials["version"], device_token_secret=second["token"]))["receipt"]
+            self.assertEqual(receipt["evidence_for_receipt_id"], target)
 
     async def test_stale_attach_after_source_is_bank_linked(self):
         source = self.source()
@@ -333,6 +502,20 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         preview = await self.detail(source)
         self.assertEqual(len(preview["candidates"]), 1)
         self.assertNotIn("evidence_target", preview)
+
+    async def test_late_unreferenced_invoice_match_yields_to_evidence_suggestion(self):
+        source = self.source(document_kind="invoice", due_date="2026-04-29", invoice_number="SYN-4821")
+        self.bank("late-unreferenced-invoice", "alice", booking_date="2026-05-03",
+                  transaction_date=None, value_date=None)
+        preview = await self.detail(source)
+        candidate, = preview["candidates"]
+        self.assertEqual((candidate["match_strength"], candidate["date_distance"]), ("none", 18))
+
+        target = self.target("linked-invoice-evidence")
+        preview = await self.detail(source)
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+        self.assertFalse(preview["receipt"]["linked"])
 
     async def test_weak_round_up_yields_to_evidence_suggestion(self):
         source = self.source()
