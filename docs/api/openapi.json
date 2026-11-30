@@ -12242,6 +12242,17 @@
             ],
             "title": "Receipt Time"
           },
+          "review_reason": {
+            "description": "Attachment issue on a Gmail forward in review, from 0.79.0.",
+            "enum": [
+              "encrypted_pdf",
+              "pdf_too_large",
+              "invalid_pdf_mime",
+              "pdf_parse_timeout"
+            ],
+            "title": "Review Reason",
+            "type": "string"
+          },
           "rounding_delta": {
             "anyOf": [
               {
@@ -19375,7 +19386,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.78.0"
+    "version": "0.79.0"
   },
   "openapi": "3.1.0",
   "paths": {

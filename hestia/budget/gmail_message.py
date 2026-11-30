@@ -21,7 +21,7 @@ from .gmail_invoice import _FORWARDED_INVOICE_NUMBERS, _normalized_invoice_lines
 from .gmail_payment import _payee_key, confirms_order_cancellation, inspect_payment, purchase_payment_scope
 from .gmail_respect import settlement_items
 from .gmail_shop_items import inspect_shop_items
-from .gmail_store import (DOCUMENT_NUMBER_DOMAIN, DOCUMENT_RECEIPT_DOMAIN, GATEWAY_REF_DOMAIN, ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN, PAYMENT_SENDER_DOMAIN,
+from .gmail_store import (DOCUMENT_NUMBER_DOMAIN, DOCUMENT_RECEIPT_DOMAIN, ENCRYPTED_PDF, GATEWAY_REF_DOMAIN, ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN, PAYMENT_SENDER_DOMAIN,
                           RFC_MESSAGE_DOMAIN, PendingMessage, PendingPayment, digest, normalize_parse_failed_reason)
 from .gmail_trust import (FORWARD_TRUST_PATHS, PaymentSender, _INVALID_FORWARD, _MAX_FORWARD_DEPTH, _forward_sender, _forwarded_original, _inline_forward,
                           _is_forward_marker, classify_sender, domain_matches, forward_sender_domain, inline_forward_body,
@@ -111,6 +111,9 @@ def _parse_failed(pending, reason, subcode=None):
 
 def _worker_failure(pending, error):
     subcode = None if isinstance(error, _Rejected) else error.subcode
+    if pending.review_only and subcode == "encrypted":
+        return replace(pending, outcome="imported", source_kind="attachment", parse_failed_reason=None,
+                       parse_failed_subcode=None, review_reason=ENCRYPTED_PDF, diagnostic_reason="worker_rejected")
     return _parse_failed(pending, _worker_reason(error), subcode)
 
 
@@ -380,6 +383,8 @@ class GmailMessageProcessor:
                 continue
             except WorkerRejected as error:
                 pending = _worker_failure(pending, error)
+                if pending.review_reason == ENCRYPTED_PDF:
+                    return pending
                 continue
             invoice = extract_invoice(text)
             if invoice is not None and any(
@@ -414,6 +419,8 @@ class GmailMessageProcessor:
                 continue
             except WorkerRejected as error:
                 failure = _worker_failure(pending, error)
+                if failure.review_reason == ENCRYPTED_PDF:
+                    return failure
                 continue
             if not text.strip():
                 failure = _parse_failed(pending, "pdf_no_text")

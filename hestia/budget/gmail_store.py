@@ -69,6 +69,13 @@ _PAYMENT_STRONG_ORDER_PREFIX = "budget_gmail_payment_strong_order:"
 _PAYMENT_PAYEE_PREFIX = "budget_gmail_payment_payee:"
 _GATEWAY_FAILED_PREFIX = "budget_gmail_gateway_failed:"
 _GATEWAY_REF_PREFIX = "budget_gmail_gateway_ref:"
+ENCRYPTED_PDF = "encrypted_pdf"
+_FORWARD_FAILURE_REASONS = {
+    ("discovery_pdf_too_large", "size"): "pdf_too_large",
+    ("worker_rejected", "mime"): "invalid_pdf_mime",
+    ("worker_rejected", "timeout"): "pdf_parse_timeout",
+    ("worker_crash", "timeout"): "pdf_parse_timeout",
+}
 PARSE_FAILED_REASONS = (
     "charset_error",
     "message_defects",
@@ -147,6 +154,7 @@ def _forward_stub(session, source):
         BudgetReceipt.id == source.receipt_id, BudgetReceipt.owner == source.owner,
         BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
         BudgetReceipt.version == 1,
+        or_(BudgetReceipt.gmail_review_reason.is_(None), BudgetReceipt.gmail_review_reason != ENCRYPTED_PDF),
         BudgetReceipt.total_amount.is_(None), BudgetReceipt.receipt_date.is_(None),
         BudgetReceipt.document_kind == "invoice", BudgetReceipt.source_kind.in_(("email", "attachment")),
         BudgetReceipt.currency.is_(None), BudgetReceipt.invoice_number.is_(None), BudgetReceipt.due_date.is_(None),
@@ -206,6 +214,7 @@ class PendingMessage:
     card_required: bool = False
     fx_fields: dict | None = None
     parse_failed_subcode: str | None = None
+    review_reason: str | None = None
 
     @property
     def review_only(self):
@@ -1013,6 +1022,7 @@ class GmailStore(BudgetStore):
                 receipt.import_expires_at = receipt.created_at + IMPORT_TTL
         receipt.forwarded_sender_domain = item.sender_domain
         receipt.source_kind = item.source_kind
+        receipt.gmail_review_reason = item.review_reason
         if item.invoice is not None:
             return GmailStore._invoice(session, owner, item, now, receipt=receipt)
         if item.payment is not None:
@@ -1026,7 +1036,7 @@ class GmailStore(BudgetStore):
             return False
         outcome, reason = item.outcome, item.parse_failed_reason
         subcode = {"skipped_non_receipt": "not_receipt", "skipped_oversized": "size"}.get(outcome)
-        if outcome == "imported" and item.invoice is None and item.payment is None:
+        if outcome == "imported" and item.invoice is None and item.payment is None and item.review_reason is None:
             subcode = "no_fields"
         if subcode is not None:
             outcome = "parse_failed"
@@ -1034,6 +1044,7 @@ class GmailStore(BudgetStore):
             log.warning("gmail parse_failed reason=%s subcode=%s", reason, item.parse_failed_subcode or subcode)
         if outcome == "parse_failed":
             source.created_at = now
+            receipt.gmail_review_reason = _FORWARD_FAILURE_REASONS.get((reason, item.parse_failed_subcode or subcode))
         _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
         source.outcome = outcome
         if outcome == "imported":

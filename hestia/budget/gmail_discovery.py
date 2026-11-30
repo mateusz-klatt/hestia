@@ -123,11 +123,13 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
                 continue
             text = processor.worker.parse(kind, payload)
         except WorkerRejected as error:
+            failure = _worker_failure(pending, error)
+            if failure.review_reason is not None:
+                return failure
             if review_merchant is None:
                 return None
             if isinstance(error, _PartOversized):
                 return replace(pending, outcome="skipped_oversized")
-            failure = _worker_failure(pending, error)
             # Every PDF candidate must be readable before importing a manual document.
             if kind == "pdf":
                 return failure

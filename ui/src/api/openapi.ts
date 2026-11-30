@@ -6657,6 +6657,12 @@ export interface components {
             /** Receipt Time */
             receipt_time: string | null;
             /**
+             * Review Reason
+             * @description Attachment issue on a Gmail forward in review, from 0.79.0.
+             * @enum {string}
+             */
+            review_reason?: "encrypted_pdf" | "pdf_too_large" | "invalid_pdf_mime" | "pdf_parse_timeout";
+            /**
              * Rounding Delta
              * @description Confirmed card round-up in receipt currency, from 0.68.0.
              */
