@@ -1,0 +1,22 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: Fwd: Example forward invoice
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test;
+ dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <invoice-html-only@example.test>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+<p>Example cover note.</p>
+<div>---------- Forwarded message ---------</div>
+<div>From: Fixture Supplies &lt;accounts@vendor.example.test&gt;</div>
+<div>Date: Fri, 20 Nov 2026 15:27:00 +0100</div>
+<div>Subject: Example forward invoice</div>
+<br>
+<div>Invoice number: SYN-HTML-2026-17</div>
+<div>Seller: Fixture Supplies</div>
+<div>Date of issue: 2026-11-20</div>
+<div>Date due: 2026-12-04</div>
+<div>Total amount: 19.27 PLN</div>
