@@ -55,7 +55,7 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_71_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_72_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
@@ -69,7 +69,32 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(match_rule["anyOf"][0].pop("enum"), ["rounded_up", "similar_amount"])
         match_rule["anyOf"][0]["const"] = "rounded_up"
         match_rule["description"] = "Card round-up candidate, from 0.68.0."
+
+        preview = document["paths"].pop("/api/budget/receipts/bulk-preview")["post"]
+        confirm = document["paths"]["/api/budget/receipts/confirm"]["post"]
+        self.assertEqual(preview["x-required-permission"], confirm["x-required-permission"])
+        header, = preview["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        for schema in ("BudgetReceiptBulkPreviewRequest", "BudgetReceiptBulkPreviewRow", "BudgetReceiptBulkPreviewResult"):
+            schemas.pop(schema)
+        pairing = document["paths"]["/api/budget/receipts/device-token/pair-code"]["post"]
+        self.assertIn("group/candidates and device-token/transaction-search", pairing["description"])
+        self.assertIn("device-token/revoke for itself", pairing["description"])
+        self.assertIn("budget.view grant can also use GET", pairing["description"])
+        self.assertIn("/api/budget/status", pairing["description"])
+        self.assertIn("monthly-budget, monthly-budget/charts, transactions, overview and categories",
+                      pairing["description"])
+        pairing["description"] = pairing["description"].partition("A receipts-scoped ")[0] + (
+            "A receipts-scoped device token obtained through browser pairing or password login is accepted only on "
+            "receipts parse-text, confirm, list, search, delete, detail and image, plus device-token/revoke for itself. "
+            "Household access is browser-only."
+        )
         document["info"]["version"] = "0.72.0"
+        canonical_0_72 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_72).hexdigest(),
+                         "06769c8033303f59193ece7317e6e054cf4ac1add19755779c2099955942ed27")
+
         uncategorised = document["paths"].pop("/api/budget/analytics/uncategorised")["get"]
         self.assertEqual(uncategorised["x-required-permission"], "budget.view")
         period, header = uncategorised["parameters"]
@@ -98,6 +123,7 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(canonical_0_70).hexdigest(),
                          "6a33e167a421b85ff0318ed59b3c81c2288ddb6ea903e5e996da99d4ea04bc0e")
 
+        # Unwind the cross-currency matching surface.
         schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
         candidate = schemas["BudgetReceiptCandidate"]["properties"]
         candidate.pop("fx")
@@ -1157,7 +1183,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsInboxKeyRequest",
         "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsTransactionsByKeysRequest",
         "BudgetAnalyticsQuarantineBatchRequest",
-        "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest",
+        "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest", "BudgetReceiptBulkPreviewRequest",
         "BudgetReceiptLineInput", "BudgetReceiptLinkRequest", "BudgetReceiptListRequest",
         "BudgetReceiptSearchRequest", "BudgetReceiptDeleteRequest",
         "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",

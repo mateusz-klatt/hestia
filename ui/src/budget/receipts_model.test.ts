@@ -7,9 +7,7 @@ import {
   REDACTED_VALUE,
   addDecimals,
   availableLinkOptions,
-  buildBulkConfirmRequest,
   buildBulkGroupPlan,
-  buildBulkSelectionPlan,
   buildConfirmRequest,
   buildGroupLinkRequest,
   buildGroupPreConfirmRequest,
@@ -26,15 +24,12 @@ import {
   findAdjacentReceiptId,
   findCurrentLinkedCandidate,
   findNextUnconfirmedReceiptId,
-  formatBulkErrorBucket,
   hasActiveReceiptFilter,
   hasClientSideFilter,
   hasMatchingFieldsChanged,
   hasReceiptFieldOrLineEdits,
   haveConfirmLinesChanged,
-  isBulkConfirmable,
-  isExcludedDraftForBulk,
-  isGmailImportSource,
+  isBulkPreviewSelectable,
   isGroupDateSpanValid,
   isGroupMemberEligible,
   isReceiptDraftDirty,
@@ -64,7 +59,6 @@ import {
   selectKeepDraft,
   subtractDecimals,
   suggestedCandidateDates,
-  uniqueIdCandidate,
   validPolishNip,
   validReceiptDateRange,
 } from "./receipts_model";
@@ -837,7 +831,7 @@ describe("receipts_model", () => {
     expect(editedOther.net_line_total).toBe("15.00");
   });
 
-  it("keeps grouped Gmail receipts out of legacy link and bulk-confirm flows", () => {
+  it("keeps grouped Gmail receipts out of one-to-one link and bulk-confirm flows", () => {
     const receipt = detailOf({ status: "imported", source_kind: "email" });
     const grouped = {
       ...receipt,
@@ -847,24 +841,17 @@ describe("receipts_model", () => {
     const candidate = candidateOf({ match_strength: "id" });
     expect(isReceiptGrouped(receipt)).toBe(false);
     expect(isReceiptGrouped({ link_group: null })).toBe(false);
-    expect(isBulkConfirmable(receipt)).toBe(true);
-    expect(isBulkConfirmable(grouped)).toBe(false);
+    expect(isBulkPreviewSelectable(receipt)).toBe(true);
+    expect(isBulkPreviewSelectable(grouped)).toBe(false);
     expect(preselectedCandidate(grouped, [candidate], "card")).toBeNull();
-    expect(uniqueIdCandidate(grouped, [candidate])).toBeNull();
     expect(availableLinkOptions({ ...grouped, linked: true }, [candidate], "card")).toMatchObject({
       canKeep: false, canPickCandidates: false, mustUnlinkToConfirm: false,
     });
     expect(buildConfirmRequest(grouped, draftFromDetail(receipt, [candidate]), [candidate]).ok).toBe(false);
-    expect(buildBulkConfirmRequest(grouped, [candidate], "Document", { linkById: true }).ok).toBe(false);
+    expect(buildPlainBulkConfirmRequest({ receipt: grouped, candidates: [] }, "Document").ok).toBe(false);
   });
 
-  it("restricts bulk confirm to Gmail imports, groups by NIP or normalized name, and omits lines on confirm", () => {
-    expect(isGmailImportSource("email")).toBe(true);
-    expect(isGmailImportSource("attachment")).toBe(true);
-    expect(isGmailImportSource("local_ocr")).toBe(false);
-    expect(isGmailImportSource("paste")).toBe(false);
-    expect(isGmailImportSource("live_text")).toBe(false);
-
+  it("selects actionable receipts by NIP or normalized merchant", () => {
     const rows = [
       summary({ receipt_id: "r-imp-inv", status: "imported", source_kind: "attachment", document_kind: "invoice", raw_shop_name: "Alpha Ltd", raw_nip: "7791011327", linked: false }),
       summary({ receipt_id: "r-imp-pay", status: "imported", source_kind: "email", document_kind: "payment_confirmation", raw_shop_name: "Alpha Ltd", raw_nip: "7791011327", linked: false }),
@@ -878,8 +865,8 @@ describe("receipts_model", () => {
       summary({ receipt_id: "r-conf", status: "confirmed", source_kind: "email", raw_shop_name: "Alpha Ltd", raw_nip: "7791011327", linked: true }),
     ];
 
-    expect(rows.map((r) => isBulkConfirmable(r))).toEqual([true, true, true, true, true, false, false, false, false, false]);
-    expect(rows.map((r) => isExcludedDraftForBulk(r))).toEqual([false, false, false, false, false, false, true, true, true, false]);
+    expect(rows.map(isBulkPreviewSelectable)).toEqual([true, true, true, true, true, true, true, true, true, false]);
+    expect(isBulkPreviewSelectable(summary({ evidence_for_receipt_id: "parent" }))).toBe(false);
     expect(receiptMerchantGroupKey(summary({ raw_shop_name: REDACTED_VALUE, raw_nip: null, forwarded_sender_domain: "billing.example" }))).toBe("billing.example");
     expect(receiptMerchantGroupKey(summary({ raw_shop_name: REDACTED_VALUE, raw_nip: null, forwarded_sender_domain: null }))).toBeNull();
     expect(receiptMerchantGroupIdentity(summary({ raw_shop_name: REDACTED_VALUE, raw_nip: "7791011327", forwarded_sender_domain: null }))).toEqual({
@@ -889,18 +876,16 @@ describe("receipts_model", () => {
 
     // Two sellers with the same name but different NIPs never merge; same normalized name without NIP merges.
     expect(merchantBulkGroups(rows)).toEqual([
-      { key: "nip:7791011327", merchant: "Alpha Ltd (NIP 7791011327)", confirmableIds: ["r-imp-inv", "r-imp-pay"], excludedNeedsReview: 1, excludedDrafts: 0 },
-      { key: "nip:5261040828", merchant: "Alpha Ltd (NIP 5261040828)", confirmableIds: ["r-imp-other-nip"], excludedNeedsReview: 0, excludedDrafts: 0 },
-      { key: "name:cafe noir", merchant: "Cafe   Noir".replace("   ", "   "), confirmableIds: ["r-imp-nonip-1", "r-imp-nonip-2"], excludedNeedsReview: 0, excludedDrafts: 0 },
+      { key: "nip:7791011327", merchant: "Alpha Ltd (NIP 7791011327)", receiptIds: ["r-imp-inv", "r-imp-pay", "r-rev"] },
+      { key: "nip:5261040828", merchant: "Alpha Ltd (NIP 5261040828)", receiptIds: ["r-imp-other-nip"] },
+      { key: "name:cafe noir", merchant: "Cafe   Noir", receiptIds: ["r-imp-nonip-1", "r-imp-nonip-2"] },
+      { key: "name:ocr draft", merchant: "OCR Draft", receiptIds: ["r-draft-ocr"] },
+      { key: "name:paste draft", merchant: "Paste Draft", receiptIds: ["r-draft-paste"] },
+      { key: "name:live draft", merchant: "Live Draft", receiptIds: ["r-draft-live"] },
     ]);
+  });
 
-    const plan = buildBulkSelectionPlan(rows, new Set(["r-imp-inv", "r-imp-other-nip", "r-rev", "r-draft-ocr", "r-draft-paste", "r-draft-live", "r-conf"]), "Unknown");
-    expect(plan.confirmable.map((r) => r.receipt_id)).toEqual(["r-imp-inv", "r-imp-other-nip"]);
-    expect(plan.excludedNeedsReview).toBe(1);
-    expect(plan.excludedDrafts).toBe(3);
-    expect(plan.merchants).toEqual(["Alpha Ltd (NIP 7791011327)", "Alpha Ltd (NIP 5261040828)"]);
-    expect(formatBulkErrorBucket(409, "budget_receipt_conflict")).toBe("409 budget_receipt_conflict");
-
+  it("builds explicit unlinked confirmations without overwriting retained lines or redacted fields", () => {
     // Gmail invoice with 0 lines gets 1 summary line and link: null.
     const invoiceDetail = detailOf({
       receipt_id: "r-imp-inv",
@@ -914,7 +899,7 @@ describe("receipts_model", () => {
       linked: false,
       version: 4,
     });
-    const builtInv = buildPlainBulkConfirmRequest(invoiceDetail, "Summary");
+    const builtInv = buildPlainBulkConfirmRequest({ receipt: invoiceDetail, candidates: [] }, "Summary");
     expect(builtInv).toEqual({
       ok: true,
       request: expect.objectContaining({
@@ -957,7 +942,7 @@ describe("receipts_model", () => {
       linked: false,
       version: 2,
     });
-    const builtPay = buildPlainBulkConfirmRequest(paymentDetail, "Summary");
+    const builtPay = buildPlainBulkConfirmRequest({ receipt: paymentDetail, candidates: [] }, "Summary");
     expect(builtPay.ok).toBe(true);
     if (builtPay.ok) {
       expect("lines" in builtPay.request).toBe(false);
@@ -989,7 +974,7 @@ describe("receipts_model", () => {
         net_line_total: "30.00",
       }],
     });
-    const builtRedactedBulk = buildPlainBulkConfirmRequest(redactedShopDetail, "Summary");
+    const builtRedactedBulk = buildPlainBulkConfirmRequest({ receipt: redactedShopDetail, candidates: [] }, "Summary");
     expect(builtRedactedBulk.ok).toBe(true);
     if (builtRedactedBulk.ok) {
       expect("raw_shop_name" in builtRedactedBulk.request).toBe(false);
@@ -1016,27 +1001,51 @@ describe("receipts_model", () => {
       expect("raw_nip" in shopCleared.request).toBe(false);
     }
 
-    // Bulk confirmation still rejects OCR drafts, needs_review and payment confirmations without lines.
-    expect(buildPlainBulkConfirmRequest(detailOf({ status: "draft", source_kind: "local_ocr", document_kind: "receipt", lines: [] }), "Summary")).toEqual({
-      ok: false,
-      errorCode: "budget_receipt_invalid_request",
-    });
-    expect(buildPlainBulkConfirmRequest(detailOf({ status: "imported", source_kind: "email", document_kind: "payment_confirmation", lines: [] }), "Summary")).toEqual({
+    const emptyPayment = detailOf({ status: "imported", source_kind: "email", document_kind: "payment_confirmation", lines: [] });
+    expect(buildPlainBulkConfirmRequest({ receipt: emptyPayment, candidates: [] }, "Summary")).toEqual({
       ok: false,
       errorCode: "budget_receipt_total_mismatch",
     });
-    expect(buildPlainBulkConfirmRequest(detailOf({ status: "needs_review", source_kind: "email" }), "Summary")).toEqual({
-      ok: false,
-      errorCode: "budget_receipt_conflict",
-    });
+  });
 
-    expect(builtPay.ok).toBe(true);
-    if (builtPay.ok) {
-      expect(builtPay.request.link).toBeNull();
+  it("requires an explicit empty candidate list and no other evidence before building an unlinked confirmation", () => {
+    const receipt = detailOf({ status: "draft" });
+    const weak = candidateOf({ match_strength: "weak", match_rule: "rounded_up" });
+    const strong = candidateOf({ match_strength: "id" });
+    const evidence = { receipt_id: "related", version: 1, raw_shop_name: "Synthetic Market", receipt_date: "2026-11-14" };
+    const group = {
+      ...strong,
+      match_strength: "id" as const,
+      evidence_fingerprint: "a".repeat(64),
+      fee_amount: null,
+      evidence_receipt_id: null,
+      members_sum: strong.amount,
+      member_receipt_ids: [receipt.receipt_id, "other"],
+      member_receipts: [receipt, summary({ receipt_id: "other" })],
+    };
+    expect(buildPlainBulkConfirmRequest({ receipt, candidates: [] }, "Summary")).toMatchObject({
+      ok: true, request: { link: null, expected_version: receipt.version },
+    });
+    for (const result of [
+      { receipt },
+      { receipt, candidates: null },
+      { receipt, candidates: [strong] },
+      { receipt, candidates: [weak] },
+      { receipt, candidates: [strong, weak] },
+      { receipt, candidates: [], evidence_target: evidence },
+      { receipt, candidates: [], group_candidates: [group] },
+      { receipt: { ...receipt, linked: true }, candidates: [] },
+      { receipt: { ...receipt, linked_account_id: "acc-1" }, candidates: [] },
+      { receipt: { ...receipt, linked_entry_ref: "a".repeat(64) }, candidates: [] },
+      { receipt: { ...receipt, status: "confirmed" as const }, candidates: [] },
+    ]) {
+      expect(buildPlainBulkConfirmRequest(result, "Summary")).toEqual({
+        ok: false, errorCode: "budget_receipt_invalid_request",
+      });
     }
   });
 
-  it("preselects candidate:0 only for a single strong unlinked match and never in bulk or non-qualifying cases", () => {
+  it("preselects candidate:0 in the drawer only for a single strong unlinked match", () => {
     const nipCand = candidateOf({ match_strength: "nip", candidate_token: "tok-nip" });
     const distCand = candidateOf({ match_strength: "distinctive", candidate_token: "tok-dist" });
     const genericCand = candidateOf({ match_strength: "generic", candidate_token: "tok-gen" });
@@ -1088,13 +1097,6 @@ describe("receipts_model", () => {
     expect(draftFromDetail(detailOf({ status: "imported", payment_method: "cash", linked: false }), [nipCand]).linkChoice).toBe("unlink");
     expect(draftFromDetail(detailOf({ status: "imported", payment_method: "mixed", linked: false }), [nipCand]).linkChoice).toBe("unlink");
 
-    // Bulk confirm never preselects even when single strong candidate exists.
-    const bulkTarget = detailOf({ status: "imported", source_kind: "email", document_kind: "invoice", lines: [], linked: false });
-    const bulkDraft = draftFromDetail(bulkTarget, []);
-    expect(bulkDraft.linkChoice).toBe("unlink");
-    const builtBulk = buildPlainBulkConfirmRequest(bulkTarget, "Summary");
-    expect(builtBulk.ok).toBe(true);
-    if (builtBulk.ok) expect(builtBulk.request.link).toBeNull();
   });
 
   it("confirms zero-line Gmail invoices with or without a link while rejecting zero-line non-invoices", () => {
@@ -1294,7 +1296,7 @@ describe("receipts_model", () => {
     expect(afterBump.nextSessionEntry.touched).toBe(true);
   });
 
-  it("treats id as strong for preselection and limits bulk ID linking strictly to single-id matches", () => {
+  it("treats ID as strong for gateway receipt preselection only when the candidate is alone", () => {
     expect(isStrongMatchStrength("id")).toBe(true);
     const idCand: ReceiptCandidate = {
       account_id: "acc-1",
@@ -1334,46 +1336,12 @@ describe("receipts_model", () => {
       has_document: false,
     });
     expect(preselectedCandidate(gatewayImported, [idCand], "card")).toEqual(idCand);
+    expect(preselectedCandidate(gatewayImported, [idCand, nipCand], "card")).toBeNull();
     expect(preselectedCandidate(gatewayImported, [idCand, weakCand], "card")).toBeNull();
 
     for (const match_strength of ["generic", "none"] as const) {
       const suggestion = { ...weakCand, match_strength };
       expect(preselectedCandidate(gatewayImported, [suggestion], "unknown")).toBeNull();
-      expect(uniqueIdCandidate(gatewayImported, [suggestion])).toBeNull();
-    }
-
-    // Unique "id" links even when an extra "none" coincidence candidate exists, while "nip" / "distinctive" / empty / 2-"id" confirm unlinked.
-    expect(uniqueIdCandidate(gatewayImported, [idCand, weakCand])?.candidate).toEqual(idCand);
-    expect(uniqueIdCandidate(gatewayImported, [nipCand])).toBeNull();
-    expect(uniqueIdCandidate(gatewayImported, [idCand, { ...idCand, candidate_token: "tok-id-2", entry_reference: "4".repeat(64) }])).toBeNull();
-    expect(uniqueIdCandidate(gatewayImported, [{ ...idCand, candidate_token: "   " }])).toBeNull();
-    expect(uniqueIdCandidate({ ...gatewayImported, evidence_for_receipt_id: "ev-1" }, [idCand])).toBeNull();
-    expect(uniqueIdCandidate({ ...gatewayImported, linked: true, linked_account_id: "acc-1", linked_entry_ref: "1".repeat(64) }, [idCand])).toBeNull();
-    expect(uniqueIdCandidate({ ...gatewayImported, payment_method: "cash" }, [idCand])).toBeNull();
-
-    const plain = buildBulkConfirmRequest(gatewayImported, [idCand], "Summary", { linkById: false });
-    expect(plain.ok).toBe(true);
-    if (plain.ok) {
-      expect(plain.linkedById).toBe(false);
-      expect(plain.request.link).toBeNull();
-    }
-
-    const withId = buildBulkConfirmRequest(gatewayImported, [weakCand, idCand], "Summary", { linkById: true });
-    expect(withId.ok).toBe(true);
-    if (withId.ok) {
-      expect(withId.linkedById).toBe(true);
-      expect(withId.request.link).toEqual({
-        account_id: idCand.account_id,
-        entry_reference: idCand.entry_reference,
-        candidate_token: "tok-id-1",
-      });
-    }
-
-    const withNipOnly = buildBulkConfirmRequest(gatewayImported, [nipCand], "Summary", { linkById: true });
-    expect(withNipOnly.ok).toBe(true);
-    if (withNipOnly.ok) {
-      expect(withNipOnly.linkedById).toBe(false);
-      expect(withNipOnly.request.link).toBeNull();
     }
   });
 

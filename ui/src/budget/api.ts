@@ -16,6 +16,7 @@ import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInb
   TransferList, TransferQueue, UncategorisedGroups } from "./analytics/model";
 import type {
   ReceiptAttachEvidenceRequest,
+  ReceiptBulkPreviewResult,
   ReceiptConfirmRequest,
   ReceiptConfirmResult,
   ReceiptDeleteRequest,
@@ -47,6 +48,7 @@ const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]:
 const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
 const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" } as const;
 const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
+const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.74.0" } as const;
 
 export interface ReceiptDevice {
@@ -423,6 +425,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
       undefined, RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS),
+  /** Previews owner-private, conflict-free matches without changing any receipts. */
+  receiptsBulkPreview: () =>
+    post<ReceiptBulkPreviewResult>("receipts/bulk-preview", {}, RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS, false),
   attachReceiptEvidence: (body: ReceiptAttachEvidenceRequest) =>
     post<ReceiptConfirmResult>("receipts/attach-evidence", body, RECEIPT_EVIDENCE_CONTRACT_HEADERS, true),
   searchReceiptTransactions: (body: ReceiptTransactionSearchRequest) =>
@@ -503,5 +508,5 @@ export interface ReceiptGroupWriteApi {
 export const budgetApi = createBudgetApi();
 export type BudgetGroupCapableApi = ReturnType<typeof createBudgetApi>;
 type OptionalReceiptsApi = ReceiptGroupWriteApi
-  & Pick<BudgetGroupCapableApi, "searchReceiptTransactions" | "attachReceiptEvidence">;
+  & Pick<BudgetGroupCapableApi, "searchReceiptTransactions" | "attachReceiptEvidence" | "receiptsBulkPreview">;
 export type BudgetApi = Omit<BudgetGroupCapableApi, keyof OptionalReceiptsApi> & Partial<OptionalReceiptsApi>;

@@ -15,6 +15,7 @@ from ..db import init_db
 from . import api, consent_context, device_token, gmail_config
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
+from .receipt_bulk import ReceiptBulkPreview
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
 from .receipt_store import BudgetReceiptStore
@@ -26,6 +27,7 @@ FLAG = "HESTIA_BUDGET_RECEIPTS_ENABLED"
 READS = ("detail", "image", "group/detail")
 _TX_SEARCH = "transaction-search"
 _ATTACH_EVIDENCE = "attach-evidence"
+_BULK_PREVIEW = "bulk-preview"
 WRITES = {
     "parse-text": (api_contract.BudgetReceiptParseTextRequest, 49152),
     "confirm": (api_contract.BudgetReceiptConfirmRequest, 131072),
@@ -34,6 +36,7 @@ WRITES = {
     _TX_SEARCH: (api_contract.BudgetReceiptTransactionSearchRequest, 16384),
     "delete": (api_contract.BudgetReceiptDeleteRequest, 16384),
     _ATTACH_EVIDENCE: (api_contract.BudgetReceiptAttachEvidenceRequest, 16384),
+    _BULK_PREVIEW: (api_contract.BudgetReceiptBulkPreviewRequest, 1024),
     "group/candidates": (api_contract.BudgetReceiptGroupCandidatesRequest, 16384),
     "group/link": (api_contract.BudgetReceiptGroupLinkRequest, 16384),
     "group/unlink": (api_contract.BudgetReceiptGroupUnlinkRequest, 16384),
@@ -53,6 +56,7 @@ _EVIDENCE_TARGET_VERSION = (0, 69, 0)
 _FX_VERSION = (0, 70, 0)
 _SIMILAR_AMOUNT_VERSION = (0, 74, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
+_BULK_PREVIEW_VERSION = (0, 73, 0)
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}
@@ -122,6 +126,9 @@ def _run(owner, operation, values, secret, device_id, actor=None, *,
          similar_amount_matching=False):
     if operation == _TX_SEARCH:
         return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).search_transactions(owner, values)
+    if operation == _BULK_PREVIEW:
+        store = _store(secret, device_id, actor, extended_matching=True, store_type=ReceiptBulkPreview)
+        return store.bulk_preview(owner)
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
         return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).confirm_manual(owner, values)
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
@@ -154,7 +161,8 @@ _DEVICE_BROWSER_REQUESTS = {
 
 
 def _receipt_contract(request, operation):
-    if (operation not in _RECEIPT_RESULT_KEY and operation not in ("gmail-status", _TX_SEARCH, _ATTACH_EVIDENCE)
+    if (operation not in _RECEIPT_RESULT_KEY
+            and operation not in ("gmail-status", _TX_SEARCH, _ATTACH_EVIDENCE, _BULK_PREVIEW)
             and operation not in _GROUP_OPERATIONS):
         return (0, 0, 0)
     values = request.headers.getall(_CONTRACT_HEADER, [])
@@ -278,6 +286,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                     or (operation == _ATTACH_EVIDENCE and version < _EVIDENCE_TARGET_VERSION)):
                 raise ReceiptError("budget_receipt_not_found", 404)
             if operation == _TX_SEARCH and version < MANUAL_LINK_VERSION:
+                raise ReceiptError("budget_receipt_not_found", 404)
+            if operation == _BULK_PREVIEW and version < _BULK_PREVIEW_VERSION:
                 raise ReceiptError("budget_receipt_not_found", 404)
             body, error = await read_json_body(request, WRITES[operation][1], reject_duplicates=True)
             if error:

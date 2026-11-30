@@ -139,6 +139,7 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
 # 0.71.0: receipt device transaction search and manual linking.
 # 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
+# 0.73.0: bounded owner-private preview for explicit bulk receipt matching and corrected device-token docs.
 # 0.74.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
 CONTRACT_VERSION = "0.74.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -157,6 +158,7 @@ _P_CALENDAR_INSTANCES = _P_CALENDARS + "/instances"
 _P_CALENDAR_EVENTS = _P_CALENDARS + "/events"
 _P_CALENDAR_DELETE = _P_CALENDAR_EVENTS + "/delete"
 _P_BUDGET = "/api/budget/"
+_P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
 _P_BUDGET_ACCOUNTS = _P_BUDGET + "accounts"
 _P_BUDGET_STATUS = _P_BUDGET + "status"
@@ -3566,6 +3568,26 @@ class BudgetReceiptCandidate(BaseModel):
     )] = None
 
 
+class BudgetReceiptBulkPreviewRequest(BaseModel):
+    """Empty JSON object. The authenticated owner determines the receipt set."""
+
+    model_config = _STRICT
+
+
+class BudgetReceiptBulkPreviewRow(BaseModel):
+    model_config = _READ
+    receipt: BudgetReceiptSummary
+    candidate: BudgetReceiptCandidate
+    counterparty: str | None
+    amount_delta: str = Field(description="Booked debit minus receipt total in the receipt currency.")
+
+
+class BudgetReceiptBulkPreviewResult(BaseModel):
+    model_config = _READ
+    rows: Annotated[list[BudgetReceiptBulkPreviewRow], Field(max_length=100)]
+    truncated: bool = Field(description="The preview omitted receipts or matches because a limit was exceeded.")
+
+
 class BudgetReceiptParseResult(BaseModel):
     model_config = _READ
     receipt_id: BudgetReceiptId
@@ -3871,6 +3893,7 @@ _RECEIPT_MODELS = (
     BudgetReceiptGroupCandidatesResult, BudgetReceiptDetailResult, BudgetReceiptGroupDetailResult,
     BudgetReceiptGroupLinkResult, BudgetReceiptGroupUnlinkResult, BudgetReceiptConfirmResult,
     BudgetReceiptAttachEvidenceRequest, BudgetReceiptEvidenceTarget,
+    BudgetReceiptBulkPreviewRequest, BudgetReceiptBulkPreviewResult,
     BudgetReceiptListResult, BudgetReceiptDeleteResult,
     BudgetReceiptManualLinkRequest, BudgetReceiptTransactionSearchRequest,
     BudgetReceiptTransactionSearchItem, BudgetReceiptTransactionSearchResult,
@@ -4331,6 +4354,7 @@ _PATH_ROLES = {
     ("POST", "/api/budget/analytics/quarantine-dismiss-batch"): "admin",
     ("POST", "/api/budget/receipts/parse-text"): "admin",
     ("POST", "/api/budget/receipts/confirm"): "admin",
+    ("POST", _P_RECEIPT_BULK_PREVIEW): "admin",
     ("POST", "/api/budget/receipts/list"): "admin",
     ("POST", "/api/budget/receipts/search"): "admin",
     ("POST", "/api/budget/receipts/transaction-search"): "admin",
@@ -5186,8 +5210,11 @@ _BUDGET_BROWSER_AUTH = (
     "Browser budget routes require the hestia_session cookie and configured same-origin Origin. "
     "A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every "
     "browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped "
-    "device token obtained through browser pairing or password login is accepted only on receipts parse-text, confirm, "
-    "list, search, delete, detail and image, plus device-token/revoke for itself. Household access is browser-only."
+    "device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, "
+    "list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus "
+    "device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on "
+    "/api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories "
+    "under /api/budget/analytics/. Household access is browser-only."
 )
 
 
@@ -5307,6 +5334,27 @@ def _receipt_paths():
             }]
         elif name != "delete":
             paths[prefix + name]["post"]["parameters"] = [contract_version]
+    responses = _budget_responses("BudgetReceiptBulkPreviewResult")
+    responses.update({
+        "404": _receipt_error("Receipts disabled or contract version below 0.73.0."),
+        "409": _receipt_error("SQLite users backend is required (budget_requires_sqlite_users)."),
+        "411": _receipt_error("Content-Length is required."),
+        "413": _receipt_error("JSON body exceeds 1024 bytes."),
+        "415": _receipt_error("Content-Type must be application/json."),
+    })
+    paths[_P_RECEIPT_BULK_PREVIEW] = {"post": {
+        "operationId": "previewBudgetReceiptBulkMatches",
+        "summary": "Preview up to 100 certain receipt matches from the owner's ledger.",
+        "description": "Read-only. Requires a same-origin owner browser session and the receipt grants "
+                       "needed to confirm each match. Checks up to 250 recent pending receipts dated from "
+                       "400 days before the current UTC date through tomorrow. A sole strong debit is eligible "
+                       "only when no other pending receipt can claim it, including receipts outside the preview limits. "
+                       "Submit selected candidates individually "
+                       "to the existing confirm operation with their preview version and token.",
+        "parameters": [{**contract_version, "required": True, "description": "Available from 0.73.0."}],
+        "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetReceiptBulkPreviewRequest")}}},
+        "responses": responses,
+    }}
     responses = _budget_responses("BudgetReceiptTransactionSearchResult")
     responses.update({
         "400": _receipt_error("Invalid filters or cursor. The effective date span must be between 0 and 400 days."),
