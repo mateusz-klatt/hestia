@@ -1,0 +1,83 @@
+"""Owner-wide preview of unambiguous one-to-one receipt matches."""
+from collections import Counter
+
+from sqlalchemy import and_, or_, select
+
+from ..db import BudgetReceipt as Receipt
+from .analytics_core import canonical_money, negate_money, sum_money
+from .device_token import DeviceTokenError
+from .receipt_parser import DRAFT_TTL_SECONDS, normalize_shop_name
+from .receipt_reconcile import entry_reference_digest
+from .receipt_store import BudgetReceiptStore
+from .receipt_transaction_search import _private_text
+
+MAX_PREVIEW_ROWS = 100
+_PREVIEW_PERMISSIONS = {"budget.receipts.view", "budget.receipts.add", "budget.receipts.match"}
+
+
+def _strong_debit(receipt, candidate):
+    if candidate.get("fx") is not None or candidate["credit_debit_indicator"] != "DBIT":
+        return False
+    strength = candidate["match_strength"]
+    return strength in {"id", "strong"} or (
+        strength in {"nip", "distinctive"} and candidate["merchant_token_hit"]
+        and candidate["amount"] == canonical_money(receipt.total_amount)
+    )
+
+
+def _debit_key(candidate):
+    return candidate["account_id"], candidate["entry_reference"]
+
+
+class ReceiptBulkPreview(BudgetReceiptStore):
+    def bulk_preview(self, owner):
+        with self._read(owner, permission=None) as session:
+            if (self._device_id is not None or self._session_actor != owner
+                    or not _PREVIEW_PERMISSIONS <= self._permissions):
+                raise DeviceTokenError(403, "budget_forbidden")
+
+            now = self._now()
+            receipts = session.scalars(select(Receipt).where(
+                Receipt.owner == owner,
+                Receipt.status.in_(("draft", "imported", "needs_review")),
+                or_(Receipt.status != "draft", and_(
+                    Receipt.created_at > now - DRAFT_TTL_SECONDS,
+                    or_(Receipt.raw_text_expires_at.is_(None), Receipt.raw_text_expires_at > now),
+                )),
+            ).order_by(Receipt.receipt_date.desc(), Receipt.id))
+
+            contender_counts = Counter()
+            choices = []
+            can_edit = "budget.receipts.edit" in self._permissions
+            for receipt in receipts:
+                # The detail display cap can hide a strong contender on a peer.
+                candidates = self._candidates(
+                    session, owner, receipt, {}, include_fx=True, uncapped=True,
+                    include_receipt_id=receipt.id if receipt.linked_account_id is not None else None,
+                )
+                strong = [candidate for candidate in candidates if _strong_debit(receipt, candidate)]
+                contender_counts.update({_debit_key(candidate) for candidate in strong})
+                own_draft = receipt.status == "draft" and receipt.submitted_by in (None, owner)
+                if len(candidates) == len(strong) == 1 and (own_draft or can_edit):
+                    current_link = receipt.linked_account_id, entry_reference_digest(receipt.linked_entry_ref)
+                    if current_link == (None, None) or current_link == _debit_key(strong[0]):
+                        choices.append((receipt, strong[0]))
+
+            preview = []
+            for receipt, candidate in choices:
+                if contender_counts[_debit_key(candidate)] != 1:
+                    continue
+                # Read the fingerprint-checked counterparty for the issued candidate in the same snapshot.
+                _account, _reference, _transaction, _payload, _fingerprint, creditor, *_ = self._resolve_bank_token_tx(
+                    session, owner, candidate, expect_group=False,
+                    shop_name=normalize_shop_name(receipt.raw_shop_name), raw_nip=receipt.raw_nip,
+                )
+                preview.append({
+                    "receipt": self._summary(session, receipt),
+                    "candidate": candidate,
+                    "counterparty": _private_text(creditor),
+                    "amount_delta": sum_money((candidate["amount"], negate_money(receipt.total_amount))),
+                })
+                if len(preview) == MAX_PREVIEW_ROWS:
+                    break
+            return {"rows": preview}

@@ -1390,7 +1390,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 return True
         return False
 
-    def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None):
+    def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None,
+                    uncapped=False):
         if (row.total_amount is None or row.currency is None or not _valid_date(row.receipt_date)
                 or row.payment_method in ("cash", "mixed")
                 or getattr(row, "evidence_for_receipt_id", None) is not None):
@@ -1542,15 +1543,15 @@ class BudgetReceiptStore(BudgetHTTPStore):
             tx_key, item, payload = weak_candidate
             if not self._sole_debit_for_another_receipt(session, owner, row, total, tx_key, payload, include_receipt_id):
                 ranked.append(item)
-        # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
-        ranked.sort(key=lambda item: item[:7])
+        limit = None if uncapped else MAX_CANDIDATES
+        ranked.sort(key=lambda item: item[:7])  # Rank before slicing to retain the strongest matches and current link.
         # Ambiguous exact debits still take priority even when no suggestion is shown.
         if not ranked and self._extended_matching and nearby_exact_count == 0:
             candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts)
         else:
-            candidates = [item[-1] for item in ranked[:MAX_CANDIDATES]]
+            candidates = [item[-1] for item in ranked[:limit]]
         fx_ranked.sort(key=lambda item: item[:-1])
-        remaining = MAX_CANDIDATES - len(candidates)
+        remaining = len(fx_ranked) if limit is None else limit - len(candidates)
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
         return candidates + [item[-1] for item in fx_ranked[:remaining]]
 

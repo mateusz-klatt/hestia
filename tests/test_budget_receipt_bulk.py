@@ -1,0 +1,258 @@
+"""Synthetic one-to-one receipt preview and existing confirmation integration."""
+import json
+import os
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+from uuid import uuid4
+
+from sqlalchemy import delete
+
+from hestia import authz, db, store_sql
+from hestia.budget import receipt_api
+from hestia.budget.device_token import DeviceTokenError
+from hestia.budget.receipt_bulk import MAX_PREVIEW_ROWS, ReceiptBulkPreview, _strong_debit
+from hestia.budget.receipt_parser import ReceiptError
+from hestia.budget.receipt_store import MAX_CANDIDATES, BudgetReceiptStore
+from tests import test_budget_api as http_fixture
+from tests import test_budget_receipt_fx as fx_fixture
+from tests import test_budget_receipts as fixture
+
+_DAY = "2026-11-19"
+_MERCHANT = "Synthetica Transit"
+_VERSION_HEADER = "X-Hestia-Contract-Version"
+
+
+class ReceiptBulkTests(fixture.AnalyticsCase):
+    def setUp(self):
+        super().setUp()
+        self.single_store = BudgetReceiptStore(self.sessions, clock=lambda: self.now, cursor_secret=b"bulk-test")
+
+    def receipt(self, **fields):
+        with self.sessions.begin() as session:
+            return fx_fixture._receipt(session, **({"currency": "PLN", "amount": "42.91", "day": _DAY,
+                                                   "merchant": _MERCHANT} | fields))
+
+    def bank(self, reference="match", *, account="a", amount="42.91", day=_DAY, **fields):
+        return self.add_transaction(account, reference, **({
+            "amount": amount, "booking_date": day, "value_date": day,
+            "remittance_information": [f"Płatność kartą {_MERCHANT}"], "creditor_name": _MERCHANT,
+        } | fields))
+
+    def preview(self, owner="owner"):
+        store = ReceiptBulkPreview(self.sessions, clock=lambda: self.now, cursor_secret=b"bulk-test", actor=owner)
+        return {row["receipt"]["receipt_id"]: row for row in store.bulk_preview(owner)["rows"]}
+
+    def candidates(self, receipt_id):
+        return self.single_store.detail("owner", receipt_id, include_fx=True)["candidates"]
+
+    def test_preview_is_read_only_and_requires_a_single_candidate(self):
+        receipt_id = self.receipt()
+        self.assertEqual(self.preview(), {})
+        self.bank()
+        row = self.preview()[receipt_id]
+        self.assertEqual((row["receipt"]["status"], row["counterparty"], row["amount_delta"]),
+                         ("imported", _MERCHANT, "0"))
+        self.assertEqual(row["candidate"]["match_strength"], "distinctive")
+        self.assertFalse(row["receipt"]["linked"])
+        self.assertEqual(self.rows(db.BudgetAnalyticsAudit), [])
+
+        self.bank("also-strong", account="d")
+        self.assertEqual([row["match_strength"] for row in self.candidates(receipt_id)],
+                         ["distinctive", "distinctive"])
+        self.assertEqual(self.preview(), {})
+
+        self.change_transaction("d", "also-strong", creditor_name="Synthetica", remittance_information=[])
+        self.assertEqual(len(self.candidates(receipt_id)), 2)
+        self.assertNotEqual(self.candidates(receipt_id)[1]["match_strength"], "distinctive")
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_excludes_shared_candidates_even_if_the_peer_has_other_choices(self):
+        first = self.receipt(day="2026-11-16")
+        self.bank()
+        self.assertEqual(set(self.preview()), {first})
+        second = self.receipt(day="2026-11-22")
+        self.assertEqual(self.preview(), {})
+        self.bank("peer-alternative", day="2026-11-25")
+        self.assertEqual(len(self.candidates(first)), 1)
+        self.assertEqual(len(self.candidates(second)), 2)
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_checks_strong_peer_candidates_beyond_the_detail_limit(self):
+        first = self.receipt(day="2026-11-16")
+        second = self.receipt(day="2026-11-22")
+        self.bank("shared")
+        for offset in range(MAX_CANDIDATES):
+            self.bank(f"alternative-{offset}", day="2026-11-24")
+        self.assertEqual(len(self.candidates(first)), 1)
+        peer_references = {candidate["entry_reference"] for candidate in self.candidates(second)}
+        self.assertEqual(len(peer_references), MAX_CANDIDATES)
+        self.assertNotIn(fixture.reference_digest("shared"), peer_references)
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_excludes_debits_already_linked_to_another_receipt(self):
+        first = self.receipt()
+        self.bank()
+        row = self.preview()[first]
+        self.single_store.confirm("owner", fx_fixture._values(row, row["candidate"]))
+        self.receipt()
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_can_reconfirm_existing_link_and_counts_linked_peer_without_replacement(self):
+        first = self.receipt()
+        self.bank()
+        row = self.preview()[first]
+        self.single_store.confirm("owner", fx_fixture._values(row, row["candidate"]))
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, first).status = "needs_review"
+        row = self.preview()[first]
+        self.assertEqual(row["receipt"]["linked_entry_ref"], row["candidate"]["entry_reference"])
+
+        self.change_transaction("a", "match", amount="44")
+        self.bank("replacement")
+        self.assertEqual(len(self.candidates(first)), 1)
+        self.assertEqual(self.preview(), {})
+        self.receipt()
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_accepts_late_invoice_id_matches_and_strong_round_ups(self):
+        invoice = self.receipt(amount="82.28", day="2026-08-04", merchant="Synthetic Publisher")
+        with self.sessions.begin() as session:
+            document = session.get(db.BudgetReceipt, invoice)
+            document.document_kind = "invoice"
+            document.invoice_number = "Sy/482-A"
+        self.bank("late-id", amount="82.28", day="2026-09-20", remittance_information=["SY 482.A"])
+
+        rounded = self.receipt()
+        self.bank(amount="43", day="2026-11-20")
+        self.assertEqual(self.candidates(rounded)[0]["match_strength"], "medium")
+        self.assertEqual(set(self.preview()), {invoice})
+        self.change_transaction("a", "match", transaction_date=_DAY)
+        rows = self.preview()
+        self.assertEqual(rows[invoice]["candidate"]["match_strength"], "id")
+        self.assertEqual(rows[rounded]["candidate"]["match_strength"], "strong")
+        self.assertEqual(rows[rounded]["amount_delta"], "0.09")
+
+        self.change_transaction("a", "match", creditor_name="Synthetic Other",
+                                remittance_information=["Płatność kartą Synthetic Other"])
+        self.assertEqual(self.candidates(rounded)[0]["match_strength"], "weak")
+        self.assertEqual(set(self.preview()), {invoice})
+
+    def test_preview_excludes_fx_refund_and_weak_or_manual_candidates(self):
+        fx_fixture.FXReceiptTests.bank(self, original=("EUR", "70"), rate="4.08", unit="EUR", amount="285.60")
+        fx = self.receipt(currency="EUR", amount="70", day=fx_fixture._DAY, merchant=fx_fixture._MERCHANT)
+        self.assertEqual(self.candidates(fx)[0]["match_strength"], "id")
+        self.assertIn("fx", self.candidates(fx)[0])
+
+        weak = self.receipt()
+        self.bank(creditor_name="Synthetic Other", remittance_information=[])
+        self.assertEqual(self.candidates(weak)[0]["match_strength"], "none")
+
+        self.bank("credit", amount="71", credit_debit_indicator="CRDT", debtor_name=_MERCHANT)
+        refund = self.receipt(amount="71", kind="refund")
+        self.assertEqual(self.candidates(refund)[0]["match_strength"], "distinctive")
+        self.assertEqual(self.preview(), {})
+
+    def test_strength_requires_an_exact_merchant_hit_except_for_top_tier_candidates(self):
+        receipt = SimpleNamespace(total_amount="42.9100")
+        exact_merchant = {"credit_debit_indicator": "DBIT", "amount": "42.91", "merchant_token_hit": True}
+        for match_strength in ("generic", "none", "weak", "medium", "ambiguous"):
+            with self.subTest(match_strength=match_strength):
+                self.assertFalse(_strong_debit(receipt, {**exact_merchant, "match_strength": match_strength}))
+        for match_strength in ("nip", "distinctive"):
+            with self.subTest(match_strength=match_strength):
+                candidate = {**exact_merchant, "match_strength": match_strength}
+                self.assertTrue(_strong_debit(receipt, candidate))
+                self.assertFalse(_strong_debit(receipt, {**candidate, "merchant_token_hit": False}))
+                self.assertFalse(_strong_debit(receipt, {**candidate, "amount": "43"}))
+
+    def test_preview_excludes_other_owner_and_uses_single_confirm_permissions(self):
+        owner_receipt = self.receipt()
+        other_receipt = self.receipt(owner="other")
+        self.bank()
+        self.bank(account="foreign")
+        row = self.preview()[owner_receipt]
+        self.assertEqual(set(self.preview("other")), {other_receipt})
+        self.assertEqual(row["candidate"]["account_id"], self.accounts["a"])
+
+        store_sql.activate_catalog_compat(path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add(db.User(username="delegate", password_hash="unused", role="viewer"))
+            session.flush()
+            session.add_all(db.PermissionGrant(username="delegate", target_owner="owner", permission_id=permission)
+                            for permission in ("budget.receipts.add", "budget.receipts.edit"))
+        with self.assertRaisesRegex(DeviceTokenError, "budget_forbidden"):
+            self.preview("delegate")
+
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(db.PermissionGrant.username == "owner",
+                            db.PermissionGrant.permission_id == "budget.receipts.match"))
+        with self.assertRaisesRegex(DeviceTokenError, "budget_forbidden"):
+            self.preview()
+        with self.assertRaisesRegex(DeviceTokenError, "budget_forbidden"):
+            self.single_store.confirm("owner", fx_fixture._values(row, row["candidate"]))
+
+    def test_stale_confirmation_skips_only_that_row_and_never_changes_the_target(self):
+        first = self.receipt()
+        second = self.receipt(amount="73.58")
+        self.bank()
+        self.bank("independent", amount="73.58")
+        rows = self.preview()
+        old_request = fx_fixture._values(rows[first], rows[first]["candidate"])
+        second_request = fx_fixture._values(rows[second], rows[second]["candidate"])
+        self.change_transaction("a", "match", amount="42.92")
+        self.bank("replacement")
+        self.assertEqual(self.preview()[first]["candidate"]["entry_reference"], fixture.reference_digest("replacement"))
+        with self.assertRaisesRegex(ReceiptError, "budget_receipt_stale_source"):
+            self.single_store.confirm("owner", old_request)
+        confirmed = self.single_store.confirm("owner", second_request)["receipt"]
+        self.assertEqual(confirmed["linked_entry_ref"], fixture.reference_digest("independent"))
+        with self.assertRaisesRegex(ReceiptError, "budget_receipt_conflict"):
+            self.single_store.confirm("owner", second_request)
+        self.assertEqual(self.single_store.detail("owner", first)["receipt"]["status"], "imported")
+        self.assertEqual([(audit.subject_id, audit.action) for audit in self.rows(db.BudgetAnalyticsAudit)],
+                         [(second, "confirm")])
+
+    def test_preview_caps_display_rows_after_checking_the_owner_set(self):
+        for offset in range(MAX_PREVIEW_ROWS + 1):
+            amount = str(200 + offset)
+            self.receipt(amount=amount)
+            self.bank(f"preview-{offset}", amount=amount)
+        self.assertEqual(len(self.preview()), MAX_PREVIEW_ROWS)
+
+
+class ReceiptBulkHTTPTests(unittest.IsolatedAsyncioTestCase):
+    rows = http_fixture.BudgetAPITests.rows
+    headers = http_fixture.BudgetAPITests.headers
+    token = http_fixture.BudgetAPITests.token
+    assert_private_headers = http_fixture.BudgetAPITests.assert_private_headers
+    post = fixture.ReceiptHTTPTests.post
+
+    async def asyncSetUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {receipt_api.FLAG: "1", "HESTIA_BUDGET_JOBS_ENABLED": "0",
+                                                       "HESTIA_BUDGET_POLLER_ENABLED": "0"}))
+        self.enterContext(mock.patch.object(receipt_api, "_CURRENT_VERSION", (0, 73, 0)))
+        await http_fixture.BudgetAPITests.asyncSetUp(self)
+
+    async def test_preview_requires_supported_contract_private_browser_and_strict_body(self):
+        for version in (None, "0.70.0", "0.72.0"):
+            headers = self.headers("alice", origin=True)
+            if version is not None:
+                headers[_VERSION_HEADER] = version
+            old = await self.post("bulk-preview", {}, headers=headers)
+            self.assertEqual(old.status, 404, await old.text())
+
+        headers = {**self.headers("alice", origin=True), _VERSION_HEADER: "0.73.0"}
+        result = await self.post("bulk-preview", {}, headers=headers)
+        self.assertEqual(result.status, 200, await result.text())
+        self.assertEqual(await result.json(), {"rows": []})
+        self.assert_private_headers(result)
+        for body in ({"owner": "bob"}, {"unknown": "a" * 1100}):
+            invalid = await self.post("bulk-preview", body, headers=headers)
+            self.assertIn(invalid.status, (400, 413))
+
+        for user in ("viewer", "operator"):
+            denied = await self.post("bulk-preview", {}, headers={**self.headers(user, origin=True),
+                                                                  _VERSION_HEADER: "0.73.0"})
+            self.assertEqual(denied.status, 403, await denied.text())
