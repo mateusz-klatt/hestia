@@ -136,7 +136,7 @@ function OverviewBody({ data, current, name, locale, links, onOpenMonthBudget, o
       {onOpenMonthBudget !== undefined || showUncategorised ? (
         <div className="budget-overview-actions budget-muted">
           {showUncategorised ? (
-            <button type="button" className="budget-link" onClick={onOrganiseUncategorised}>
+            <button type="button" className="budget-link" onClick={() => { onOrganiseUncategorised(); }}>
               {uncategorisedCount === null ? t("budget.uncategorised.organiseAll") : (
                 <>
                   {tPlural("budget.uncategorised.summary", uncategorisedCount)}
