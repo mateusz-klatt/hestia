@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import and_, or_, select
 
-from ..db import BudgetReceipt as Receipt, BudgetTransaction as Transaction
+from ..db import BudgetReceipt as Receipt
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .receipt_parser import chain_for, fold_text, merchant_score_groups, normalize_shop_name
 from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
@@ -210,7 +210,8 @@ def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
     if row.receipt_kind != "purchase" or "." not in total or not _valid_date(row.receipt_date):
         return []
     target = date.fromisoformat(row.receipt_date)
-    # Separate arms so each date field uses its own expression index.
+    # Scope each date index arm by account. An outer account predicate can make
+    # SQLite walk the entire account instead of fetching the matched rowids.
     probe = _indexed_date_probe(scope_accounts, per_key={
         "transaction_date": ((_shift_clamped(target, -1), _shift_clamped(target, 1)),),
         "booking_date": ((target, _shift_clamped(target, 3)),),
@@ -218,7 +219,7 @@ def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
     sole = None
     for transaction, account_kind, occupied, row_id, metadata in store._candidate_rows(
         session, owner, include_receipt_id=getattr(row, "id", None),
-        card_filters=(Transaction.account_id.in_(list(scope_accounts)),),
+        include_occupied=True,
         date_probe=probe, with_metadata=True, with_row_id=True,
     ):
         try:
