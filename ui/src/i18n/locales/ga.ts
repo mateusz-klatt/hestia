@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Deimhnigh meaitseálacha cinnte",
   "budget.receipts.certainMatchesAction": "Deimhnigh na meaitseálacha roghnaithe",
   "budget.receipts.certainMatchesEmpty": "Níl aon mheaitseáil chinnte le deimhniú.",
+  "budget.receipts.certainMatchesTruncated": "Réamhamharc teoranta ({count} le feiceáil). Seans go mbeidh tuilleadh meaitseálacha ann.",
   "budget.receipts.certainMatchesLoadError": "Níorbh fhéidir na meaitseálacha cinnte a lódáil.",
   "budget.receipts.certainMatchesSkipped": "Fágtha ar lár · {reason}",
   "budget.receipts.certainMatchesChanged": "Athraíodh an admháil nó an t-idirbheart bainc tar éis an réamhamhairc.",

@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "确认可靠的匹配项",
   "budget.receipts.certainMatchesAction": "确认所选匹配项",
   "budget.receipts.certainMatchesEmpty": "没有可确认的可靠匹配项。",
+  "budget.receipts.certainMatchesTruncated": "有限预览（显示 {count} 条）。可能还有其他匹配项。",
   "budget.receipts.certainMatchesLoadError": "无法加载可靠的匹配项。",
   "budget.receipts.certainMatchesSkipped": "已跳过 · {reason}",
   "budget.receipts.certainMatchesChanged": "预览后，收据或银行交易发生了变化。",

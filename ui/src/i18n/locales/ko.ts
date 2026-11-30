@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "확실한 일치 항목 확정",
   "budget.receipts.certainMatchesAction": "선택한 항목 확정",
   "budget.receipts.certainMatchesEmpty": "확정할 수 있는 확실한 일치 항목이 없습니다.",
+  "budget.receipts.certainMatchesTruncated": "제한된 미리보기({count}개 표시). 다른 일치 항목이 있을 수 있습니다.",
   "budget.receipts.certainMatchesLoadError": "확실한 일치 항목을 불러오지 못했습니다.",
   "budget.receipts.certainMatchesSkipped": "건너뜀 · {reason}",
   "budget.receipts.certainMatchesChanged": "미리 보기 이후 영수증 또는 은행 거래가 변경되었습니다.",

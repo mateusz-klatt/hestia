@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "אישור התאמות ודאיות",
   "budget.receipts.certainMatchesAction": "אישור ההתאמות שנבחרו",
   "budget.receipts.certainMatchesEmpty": "אין התאמות ודאיות לאישור.",
+  "budget.receipts.certainMatchesTruncated": "תצוגה מקדימה מוגבלת ({count} מוצגות). ייתכן שיש התאמות נוספות.",
   "budget.receipts.certainMatchesLoadError": "לא ניתן לטעון את ההתאמות הוודאיות.",
   "budget.receipts.certainMatchesSkipped": "דולג · {reason}",
   "budget.receipts.certainMatchesChanged": "הקבלה או העסקה הבנקאית השתנתה מאז התצוגה המקדימה.",

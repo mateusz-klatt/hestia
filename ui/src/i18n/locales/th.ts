@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "ยืนยันรายการที่จับคู่ได้แน่นอน",
   "budget.receipts.certainMatchesAction": "ยืนยันรายการที่เลือก",
   "budget.receipts.certainMatchesEmpty": "ไม่มีรายการที่จับคู่ได้แน่นอนให้ยืนยัน",
+  "budget.receipts.certainMatchesTruncated": "แสดงตัวอย่างแบบจำกัด (แสดง {count} รายการ) อาจมีรายการที่ตรงกันอีก",
   "budget.receipts.certainMatchesLoadError": "โหลดรายการที่จับคู่ได้แน่นอนไม่สำเร็จ",
   "budget.receipts.certainMatchesSkipped": "ข้ามแล้ว · {reason}",
   "budget.receipts.certainMatchesChanged": "ใบเสร็จหรือธุรกรรมธนาคารเปลี่ยนแปลงหลังจากดูตัวอย่าง",

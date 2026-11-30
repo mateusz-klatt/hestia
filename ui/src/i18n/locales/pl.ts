@@ -570,6 +570,7 @@ const pl: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Zatwierdź pewne dopasowania",
   "budget.receipts.certainMatchesAction": "Zatwierdź zaznaczone",
   "budget.receipts.certainMatchesEmpty": "Brak pewnych dopasowań do zatwierdzenia.",
+  "budget.receipts.certainMatchesTruncated": "Niepełny podgląd (pokazano {count}). Mogą być dostępne dalsze dopasowania.",
   "budget.receipts.certainMatchesLoadError": "Nie udało się wczytać pewnych dopasowań.",
   "budget.receipts.certainMatchesSkipped": "Pominięto · {reason}",
   "budget.receipts.certainMatchesChanged": "Dane paragonu lub transakcji zmieniły się od wyświetlenia podglądu.",

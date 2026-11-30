@@ -1797,7 +1797,7 @@ describe("receipts tab & capability gate", () => {
   });
 
   it.each([true, false])("gates the owner bulk-preview action on the match grant (%s)", async (match) => {
-    const preview = vi.fn<Required<BudgetApi>["receiptsBulkPreview"]>(() => ok({ rows: [] }));
+    const preview = vi.fn<Required<BudgetApi>["receiptsBulkPreview"]>(() => ok({ rows: [], truncated: false }));
     const api = { ...fakeApi(), receiptsBulkPreview: preview };
     api.capabilities.mockImplementation(() => ok({
       ...authorization,

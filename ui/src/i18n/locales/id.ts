@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Konfirmasi kecocokan yang pasti",
   "budget.receipts.certainMatchesAction": "Konfirmasi pilihan",
   "budget.receipts.certainMatchesEmpty": "Tidak ada kecocokan pasti untuk dikonfirmasi.",
+  "budget.receipts.certainMatchesTruncated": "Pratinjau terbatas ({count} ditampilkan). Mungkin ada kecocokan lain.",
   "budget.receipts.certainMatchesLoadError": "Kecocokan yang pasti tidak dapat dimuat.",
   "budget.receipts.certainMatchesSkipped": "Dilewati · {reason}",
   "budget.receipts.certainMatchesChanged": "Struk atau transaksi bank berubah setelah pratinjau ditampilkan.",

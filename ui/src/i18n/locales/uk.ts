@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Підтвердити надійні збіги",
   "budget.receipts.certainMatchesAction": "Підтвердити вибрані",
   "budget.receipts.certainMatchesEmpty": "Немає надійних збігів для підтвердження.",
+  "budget.receipts.certainMatchesTruncated": "Обмежений попередній перегляд (показано {count}). Можливі інші збіги.",
   "budget.receipts.certainMatchesLoadError": "Не вдалося завантажити надійні збіги.",
   "budget.receipts.certainMatchesSkipped": "Пропущено · {reason}",
   "budget.receipts.certainMatchesChanged": "Чек або банківська операція змінилися після попереднього перегляду.",

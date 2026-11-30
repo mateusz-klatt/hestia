@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Kumpirmahin ang mga tiyak na tugma",
   "budget.receipts.certainMatchesAction": "Kumpirmahin ang mga napili",
   "budget.receipts.certainMatchesEmpty": "Walang tiyak na tugma na makukumpirma.",
+  "budget.receipts.certainMatchesTruncated": "Limitadong preview ({count} ang ipinapakita). Maaaring may iba pang tugma.",
   "budget.receipts.certainMatchesLoadError": "Hindi ma-load ang mga tiyak na tugma.",
   "budget.receipts.certainMatchesSkipped": "Nilaktawan · {reason}",
   "budget.receipts.certainMatchesChanged": "Nagbago ang resibo o transaksyon sa bangko pagkatapos ng paunang pagtingin.",

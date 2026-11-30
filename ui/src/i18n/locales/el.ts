@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Επιβεβαίωση σίγουρων αντιστοιχίσεων",
   "budget.receipts.certainMatchesAction": "Επιβεβαίωση επιλεγμένων",
   "budget.receipts.certainMatchesEmpty": "Δεν υπάρχουν σίγουρες αντιστοιχίσεις για επιβεβαίωση.",
+  "budget.receipts.certainMatchesTruncated": "Περιορισμένη προεπισκόπηση (εμφανίζονται {count}). Ενδέχεται να υπάρχουν κι άλλες αντιστοιχίσεις.",
   "budget.receipts.certainMatchesLoadError": "Δεν ήταν δυνατή η φόρτωση των σίγουρων αντιστοιχίσεων.",
   "budget.receipts.certainMatchesSkipped": "Παραλείφθηκε · {reason}",
   "budget.receipts.certainMatchesChanged": "Η απόδειξη ή η τραπεζική συναλλαγή άλλαξε μετά την προεπισκόπηση.",

@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Potvrdi sigurna podudaranja",
   "budget.receipts.certainMatchesAction": "Potvrdi odabrano",
   "budget.receipts.certainMatchesEmpty": "Nema sigurnih podudaranja za potvrdu.",
+  "budget.receipts.certainMatchesTruncated": "Ograničen pregled (prikazano {count}). Možda ima još podudaranja.",
   "budget.receipts.certainMatchesLoadError": "Učitavanje sigurnih podudaranja nije uspjelo.",
   "budget.receipts.certainMatchesSkipped": "Preskočeno · {reason}",
   "budget.receipts.certainMatchesChanged": "Račun ili bankovna transakcija promijenjeni su nakon pregleda.",

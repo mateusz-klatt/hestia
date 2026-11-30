@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "確実な照合結果を確定",
   "budget.receipts.certainMatchesAction": "選択した照合結果を確定",
   "budget.receipts.certainMatchesEmpty": "確定できる確実な照合結果がありません。",
+  "budget.receipts.certainMatchesTruncated": "一部の一致のみ表示しています（{count} 件）。ほかにも一致がある可能性があります。",
   "budget.receipts.certainMatchesLoadError": "確実な照合結果を読み込めませんでした。",
   "budget.receipts.certainMatchesSkipped": "スキップ · {reason}",
   "budget.receipts.certainMatchesChanged": "プレビュー後に領収書または銀行取引が変更されました。",

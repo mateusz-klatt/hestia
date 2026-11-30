@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "पक्के मिलानों की पुष्टि करें",
   "budget.receipts.certainMatchesAction": "चुने हुए मिलानों की पुष्टि करें",
   "budget.receipts.certainMatchesEmpty": "पुष्टि करने के लिए कोई पक्का मिलान नहीं है।",
+  "budget.receipts.certainMatchesTruncated": "सीमित पूर्वावलोकन ({count} दिखाए गए)। और मिलान उपलब्ध हो सकते हैं।",
   "budget.receipts.certainMatchesLoadError": "पक्के मिलान लोड नहीं हो सके।",
   "budget.receipts.certainMatchesSkipped": "छोड़ा गया · {reason}",
   "budget.receipts.certainMatchesChanged": "पूर्वावलोकन के बाद रसीद या बैंक लेन-देन बदल गया है।",

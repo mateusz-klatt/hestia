@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "تأكيد المطابقات المؤكدة",
   "budget.receipts.certainMatchesAction": "تأكيد المطابقات المحددة",
   "budget.receipts.certainMatchesEmpty": "لا توجد مطابقات مؤكدة للتأكيد.",
+  "budget.receipts.certainMatchesTruncated": "معاينة محدودة (المعروض {count}). قد تتوفر مطابقات أخرى.",
   "budget.receipts.certainMatchesLoadError": "تعذّر تحميل المطابقات المؤكدة.",
   "budget.receipts.certainMatchesSkipped": "تم التخطي · {reason}",
   "budget.receipts.certainMatchesChanged": "تغيّر الإيصال أو المعاملة المصرفية منذ المعاينة.",

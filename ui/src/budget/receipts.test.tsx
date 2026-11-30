@@ -326,9 +326,13 @@ describe("certain receipt matches", () => {
     amount_delta: "0",
   };
 
-  function createClients(rows: ReceiptBulkPreviewRow[] = [first, second]) {
+  function previewResult(rows: ReceiptBulkPreviewRow[], truncated = false) {
+    return ok<ReceiptBulkPreviewResult>({ rows, truncated });
+  }
+
+  function createClients(rows: ReceiptBulkPreviewRow[] = [first, second], truncated = false) {
     const clients = fakeClients(rows.map((row) => row.receipt));
-    const preview = vi.fn<NonNullable<ReceiptsApi["receiptsBulkPreview"]>>(() => ok({ rows }));
+    const preview = vi.fn<NonNullable<ReceiptsApi["receiptsBulkPreview"]>>(() => previewResult(rows, truncated));
     clients.rApi.receiptsBulkPreview = preview;
     return { ...clients, preview };
   }
@@ -339,10 +343,10 @@ describe("certain receipt matches", () => {
 
   it("previews receipt, transaction and delta, checks all rows and only confirms explicit selections with the shown token", async () => {
     const clients = createClients();
-    clients.preview.mockImplementationOnce(() => ok({ rows: [first, second] }))
-      .mockImplementationOnce(() => ok({ rows: [
+    clients.preview.mockImplementationOnce(() => previewResult([first, second]))
+      .mockImplementationOnce(() => previewResult([
         { ...first, candidate: { ...first.candidate, candidate_token: "fresh-token" } }, second,
-      ] }));
+      ]));
     await renderReceipts(clients, allowed);
     const opener = button(title);
     expect(clients.preview).not.toHaveBeenCalled();
@@ -382,8 +386,8 @@ describe("certain receipt matches", () => {
   it("skips changed or vanished candidates after revalidation without choosing a replacement", async () => {
     const clients = createClients();
     const replacement = { ...first, candidate: { ...first.candidate, entry_reference: "c".repeat(64) } };
-    clients.preview.mockImplementationOnce(() => ok({ rows: [first, second] }))
-      .mockImplementationOnce(() => ok({ rows: [replacement] }));
+    clients.preview.mockImplementationOnce(() => previewResult([first, second]))
+      .mockImplementationOnce(() => previewResult([replacement]));
     vi.mocked(clients.rApi.receiptDetail).mockImplementation((id) =>
       ok({ receipt: receiptDetail({ receipt_id: id }), candidates: [] }));
     await renderReceipts(clients, allowed);
@@ -438,8 +442,8 @@ describe("certain receipt matches", () => {
 
   it("recognizes a previously confirmed same link when retrying from an older preview", async () => {
     const clients = createClients([first]);
-    clients.preview.mockImplementationOnce(() => ok({ rows: [first] }))
-      .mockImplementationOnce(() => ok({ rows: [] }));
+    clients.preview.mockImplementationOnce(() => previewResult([first]))
+      .mockImplementationOnce(() => previewResult([]));
     vi.mocked(clients.rApi.receiptDetail).mockImplementationOnce(() => ok({
       receipt: receiptDetail({
         ...first.receipt, status: "confirmed", version: 5, linked: true,
@@ -457,7 +461,7 @@ describe("certain receipt matches", () => {
 
   it("fails closed when eligibility cannot be rechecked and reports the reason on every selected row", async () => {
     const clients = createClients();
-    clients.preview.mockImplementationOnce(() => ok({ rows: [first, second] }))
+    clients.preview.mockImplementationOnce(() => previewResult([first, second]))
       .mockImplementationOnce(() => fail(500, "unavailable"));
     await renderReceipts(clients, allowed);
     await click(button(title));
@@ -490,6 +494,36 @@ describe("certain receipt matches", () => {
     expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
   });
 
+  it("reports a limited preview with its shown count before and after confirming", async () => {
+    const clients = createClients([first], true);
+    clients.preview.mockImplementationOnce(() => previewResult([first], true))
+      .mockImplementationOnce(() => previewResult([first, second], true));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    const notice = "Limited preview (1 shown). More matches may be available.";
+    expect(modal.querySelector('[role="status"]')?.textContent).toBe(notice);
+    await click(button(action, modal));
+    expect(outcome(modal, 0)).toBe("Confirmed");
+    expect(modal.querySelector('[role="status"]')?.textContent).toBe(notice);
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      receipt_id: first.receipt.receipt_id,
+    }));
+  });
+
+  it("does not treat an empty limited preview as a complete search", async () => {
+    const clients = createClients([], true);
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    expect(modal.querySelector('[role="status"]')?.textContent).toBe(
+      "Limited preview (0 shown). More matches may be available.",
+    );
+    expect(modal.textContent).not.toContain("No certain matches to confirm.");
+    expect([...modal.querySelectorAll("button")].map((item) => item.textContent)).toEqual(["Close"]);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
   it("keeps receipts available when an older server does not have the preview route", async () => {
     const clients = createClients();
     clients.preview.mockImplementationOnce(() => fail(404, "budget_http_404"));
@@ -508,13 +542,13 @@ describe("certain receipt matches", () => {
     expect(clients.preview).not.toHaveBeenCalled();
     await renderReceipts(clients, { ...allowed, actorKey: "first-owner" });
     const recheck = deferred<ReceiptBulkPreviewResult>();
-    clients.preview.mockImplementationOnce(() => ok({ rows: [first] }))
+    clients.preview.mockImplementationOnce(() => previewResult([first]))
       .mockImplementationOnce(() => recheck.promise);
     await click(button(title));
     await click(button(action, dialog()));
     await renderReceipts(clients, { ...allowed, actorKey: "another-owner" });
     await act(async () => {
-      recheck.resolve({ ok: true, data: { rows: [first] } });
+      recheck.resolve({ ok: true, data: { rows: [first], truncated: false } });
       await Promise.resolve();
     });
     expect(host.querySelector('[role="dialog"]')).toBeNull();

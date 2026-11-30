@@ -565,6 +565,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Confirmer les rapprochements fiables",
   "budget.receipts.certainMatchesAction": "Confirmer la sélection",
   "budget.receipts.certainMatchesEmpty": "Aucun rapprochement fiable à confirmer.",
+  "budget.receipts.certainMatchesTruncated": "Aperçu limité ({count} affichés). D’autres correspondances peuvent être disponibles.",
   "budget.receipts.certainMatchesLoadError": "Impossible de charger les rapprochements fiables.",
   "budget.receipts.certainMatchesSkipped": "Ignoré · {reason}",
   "budget.receipts.certainMatchesChanged": "Le reçu ou l’opération bancaire a changé depuis l’aperçu.",

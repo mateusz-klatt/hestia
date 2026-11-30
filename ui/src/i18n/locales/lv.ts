@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Apstiprināt drošās atbilstības",
   "budget.receipts.certainMatchesAction": "Apstiprināt atlasītās",
   "budget.receipts.certainMatchesEmpty": "Nav drošu atbilstību, ko apstiprināt.",
+  "budget.receipts.certainMatchesTruncated": "Ierobežots priekšskatījums (parādīts {count}). Iespējamas vēl citas atbilstības.",
   "budget.receipts.certainMatchesLoadError": "Neizdevās ielādēt drošās atbilstības.",
   "budget.receipts.certainMatchesSkipped": "Izlaists · {reason}",
   "budget.receipts.certainMatchesChanged": "Čeks vai bankas darījums ir mainījies pēc priekšskatījuma atvēršanas.",

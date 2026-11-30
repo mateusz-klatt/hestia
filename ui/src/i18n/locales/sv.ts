@@ -565,6 +565,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Bekräfta säkra matchningar",
   "budget.receipts.certainMatchesAction": "Bekräfta valda matchningar",
   "budget.receipts.certainMatchesEmpty": "Det finns inga säkra matchningar att bekräfta.",
+  "budget.receipts.certainMatchesTruncated": "Begränsad förhandsvisning ({count} visas). Det kan finnas fler matchningar.",
   "budget.receipts.certainMatchesLoadError": "Det gick inte att ladda säkra matchningar.",
   "budget.receipts.certainMatchesSkipped": "Överhoppad · {reason}",
   "budget.receipts.certainMatchesChanged": "Kvittot eller banktransaktionen har ändrats sedan förhandsvisningen.",

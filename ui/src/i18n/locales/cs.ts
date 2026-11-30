@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Potvrdit jisté shody",
   "budget.receipts.certainMatchesAction": "Potvrdit vybrané shody",
   "budget.receipts.certainMatchesEmpty": "Žádné jisté shody k potvrzení.",
+  "budget.receipts.certainMatchesTruncated": "Omezený náhled (zobrazeno {count}). Mohou být dostupné další shody.",
   "budget.receipts.certainMatchesLoadError": "Jisté shody se nepodařilo načíst.",
   "budget.receipts.certainMatchesSkipped": "Přeskočeno · {reason}",
   "budget.receipts.certainMatchesChanged": "Účtenka nebo bankovní transakce se od zobrazení náhledu změnila.",

@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "تأیید تطبیق‌های قطعی",
   "budget.receipts.certainMatchesAction": "تأیید موارد انتخاب‌شده",
   "budget.receipts.certainMatchesEmpty": "هیچ تطبیق قطعی برای تأیید وجود ندارد.",
+  "budget.receipts.certainMatchesTruncated": "پیش‌نمایش محدود ({count} مورد نمایش داده شد). شاید موارد منطبق بیشتری وجود داشته باشد.",
   "budget.receipts.certainMatchesLoadError": "بارگیری تطبیق‌های قطعی ممکن نبود.",
   "budget.receipts.certainMatchesSkipped": "رد شد · {reason}",
   "budget.receipts.certainMatchesChanged": "رسید یا تراکنش بانکی پس از پیش‌نمایش تغییر کرده است.",

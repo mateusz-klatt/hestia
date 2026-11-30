@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "သေချာသော တိုက်ဆိုင်မှုများကို အတည်ပြုရန်",
   "budget.receipts.certainMatchesAction": "ရွေးချယ်ထားသည်များကို အတည်ပြုရန်",
   "budget.receipts.certainMatchesEmpty": "အတည်ပြုရန် သေချာသော တိုက်ဆိုင်မှု မရှိပါ။",
+  "budget.receipts.certainMatchesTruncated": "ကန့်သတ်ထားသော အစမ်းမြင်ကွင်း ({count} ခု ပြထားသည်)။ ကိုက်ညီမှုများ ထပ်ရှိနိုင်ပါသည်။",
   "budget.receipts.certainMatchesLoadError": "သေချာသော တိုက်ဆိုင်မှုများကို မဖွင့်နိုင်ပါ။",
   "budget.receipts.certainMatchesSkipped": "ကျော်ထားသည် · {reason}",
   "budget.receipts.certainMatchesChanged": "အစမ်းကြည့်ပြီးနောက် ပြေစာ သို့မဟုတ် ဘဏ်ငွေလွှဲ မှတ်တမ်း ပြောင်းလဲသွားပါသည်။",

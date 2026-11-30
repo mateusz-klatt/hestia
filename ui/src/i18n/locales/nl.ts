@@ -565,6 +565,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Zekere koppelingen bevestigen",
   "budget.receipts.certainMatchesAction": "Selectie bevestigen",
   "budget.receipts.certainMatchesEmpty": "Er zijn geen zekere koppelingen om te bevestigen.",
+  "budget.receipts.certainMatchesTruncated": "Beperkt voorbeeld ({count} weergegeven). Er kunnen meer overeenkomsten zijn.",
   "budget.receipts.certainMatchesLoadError": "De zekere koppelingen konden niet worden geladen.",
   "budget.receipts.certainMatchesSkipped": "Overgeslagen · {reason}",
   "budget.receipts.certainMatchesChanged": "De bon of banktransactie is sinds het voorbeeld gewijzigd.",

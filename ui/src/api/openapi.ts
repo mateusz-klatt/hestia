@@ -1495,7 +1495,7 @@ export interface paths {
         put?: never;
         /**
          * Preview up to 100 certain receipt matches from the owner's ledger.
-         * @description Read-only. Requires a same-origin owner browser session and the receipt grants needed to confirm each match. Each receipt has a sole strong, unreserved debit candidate with no competing receipt. Submit selected candidates individually to the existing confirm operation with their preview version and token.
+         * @description Read-only. Requires a same-origin owner browser session and the receipt grants needed to confirm each match. Checks up to 250 recent pending receipts dated from 400 days before the current UTC date through tomorrow. A sole strong debit is eligible only if no other considered receipt lists it as a candidate at any strength. Submit selected candidates individually to the existing confirm operation with their preview version and token.
          */
         post: operations["previewBudgetReceiptBulkMatches"];
         delete?: never;
@@ -6281,6 +6281,11 @@ export interface components {
         BudgetReceiptBulkPreviewResult: {
             /** Rows */
             rows: components["schemas"]["BudgetReceiptBulkPreviewRow"][];
+            /**
+             * Truncated
+             * @description The preview omitted receipts or matches because a limit was exceeded.
+             */
+            truncated: boolean;
         };
         /** BudgetReceiptBulkPreviewRow */
         BudgetReceiptBulkPreviewRow: {

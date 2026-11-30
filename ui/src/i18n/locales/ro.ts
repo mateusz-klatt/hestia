@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Confirmă potrivirile sigure",
   "budget.receipts.certainMatchesAction": "Confirmă selecția",
   "budget.receipts.certainMatchesEmpty": "Nu există potriviri sigure de confirmat.",
+  "budget.receipts.certainMatchesTruncated": "Previzualizare limitată ({count} afișate). Este posibil să existe și alte potriviri.",
   "budget.receipts.certainMatchesLoadError": "Potrivirile sigure nu au putut fi încărcate.",
   "budget.receipts.certainMatchesSkipped": "Omis · {reason}",
   "budget.receipts.certainMatchesChanged": "Bonul sau tranzacția bancară s-a modificat după previzualizare.",

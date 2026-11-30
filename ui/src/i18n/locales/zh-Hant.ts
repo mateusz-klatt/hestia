@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "確認可靠的配對項目",
   "budget.receipts.certainMatchesAction": "確認選取的項目",
   "budget.receipts.certainMatchesEmpty": "沒有可確認的可靠配對項目。",
+  "budget.receipts.certainMatchesTruncated": "有限預覽（顯示 {count} 筆）。可能還有其他配對。",
   "budget.receipts.certainMatchesLoadError": "無法載入可靠的配對項目。",
   "budget.receipts.certainMatchesSkipped": "已略過 · {reason}",
   "budget.receipts.certainMatchesChanged": "預覽後，收據或銀行交易已變更。",

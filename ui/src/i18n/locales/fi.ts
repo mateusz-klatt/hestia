@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Vahvista varmat täsmäytykset",
   "budget.receipts.certainMatchesAction": "Vahvista valitut täsmäytykset",
   "budget.receipts.certainMatchesEmpty": "Ei varmoja täsmäytyksiä vahvistettavaksi.",
+  "budget.receipts.certainMatchesTruncated": "Rajattu esikatselu (näytetään {count}). Vastaavuuksia voi olla enemmän.",
   "budget.receipts.certainMatchesLoadError": "Varmaa täsmäytystä ei voitu ladata.",
   "budget.receipts.certainMatchesSkipped": "Ohitettu · {reason}",
   "budget.receipts.certainMatchesChanged": "Kuitti tai pankkitapahtuma on muuttunut esikatselun jälkeen.",

@@ -6,12 +6,12 @@ import unittest
 from unittest import mock
 from uuid import uuid4
 
-from sqlalchemy import delete
+from sqlalchemy import delete, event
 
 from hestia import api_contract, authz, db, store_sql
-from hestia.budget import receipt_api
+from hestia.budget import receipt_api, receipt_bulk
 from hestia.budget.device_token import DeviceTokenError
-from hestia.budget.receipt_bulk import MAX_PREVIEW_ROWS, ReceiptBulkPreview, _strong_debit
+from hestia.budget.receipt_bulk import MAX_PREVIEW_RECEIPTS, MAX_PREVIEW_ROWS, ReceiptBulkPreview, _strong_debit
 from hestia.budget.receipt_parser import ReceiptError
 from hestia.budget.receipt_store import MAX_CANDIDATES, BudgetReceiptStore
 from tests import test_budget_api as http_fixture
@@ -26,6 +26,7 @@ _VERSION_HEADER = "X-Hestia-Contract-Version"
 class ReceiptBulkTests(fixture.AnalyticsCase):
     def setUp(self):
         super().setUp()
+        self.now = fx_fixture._NOW
         self.single_store = BudgetReceiptStore(self.sessions, clock=lambda: self.now, cursor_secret=b"bulk-test")
 
     def receipt(self, **fields):
@@ -39,11 +40,23 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
             "remittance_information": [f"Płatność kartą {_MERCHANT}"], "creditor_name": _MERCHANT,
         } | fields))
 
-    def preview(self, owner="owner"):
+    def preview_payload(self, owner="owner"):
         store = ReceiptBulkPreview(self.sessions, clock=lambda: self.now, cursor_secret=b"bulk-test", actor=owner)
         payload = store.bulk_preview(owner)
         api_contract.BudgetReceiptBulkPreviewResult.model_validate(payload)
-        return {row["receipt"]["receipt_id"]: row for row in payload["rows"]}
+        return payload
+
+    def preview(self, owner="owner"):
+        return {row["receipt"]["receipt_id"]: row for row in self.preview_payload(owner)["rows"]}
+
+    def add_pending_rows(self, count=1, **fields):
+        defaults = dict(owner="owner", raw_shop_name=_MERCHANT, currency="PLN", total_amount="42",
+                        receipt_date=_DAY, status="imported", source_kind="email", version=1,
+                        created_at=self.now, updated_at=self.now)
+        identifiers = [str(uuid4()) for _ in range(count)]
+        with self.sessions.begin() as session:
+            session.add_all(db.BudgetReceipt(id=receipt_id, **(defaults | fields)) for receipt_id in identifiers)
+        return identifiers
 
     def candidates(self, receipt_id):
         return self.single_store.detail("owner", receipt_id, include_fx=True)["candidates"]
@@ -259,12 +272,71 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual([(audit.subject_id, audit.action) for audit in self.rows(db.BudgetAnalyticsAudit)],
                          [(second, "confirm")])
 
-    def test_preview_caps_display_rows_after_checking_the_owner_set(self):
-        for offset in range(MAX_PREVIEW_ROWS + 1):
+    def test_preview_caps_display_rows_after_checking_the_considered_set(self):
+        anchor = self.receipt(day="2026-11-20")
+        self.bank()
+        for offset in range(MAX_PREVIEW_ROWS):
             amount = str(200 + offset)
             self.receipt(amount=amount)
             self.bank(f"preview-{offset}", amount=amount)
-        self.assertEqual(len(self.preview()), MAX_PREVIEW_ROWS)
+        payload = self.preview_payload()
+        self.assertTrue(payload["truncated"])
+        self.assertEqual(len(payload["rows"]), MAX_PREVIEW_ROWS)
+        self.assertEqual(payload["rows"][0]["receipt"]["receipt_id"], anchor)
+
+        # The older peer sorts after all 101 other receipts, yet still reserves the anchor's sole debit.
+        self.receipt(day="2026-11-16")
+        payload = self.preview_payload()
+        self.assertFalse(payload["truncated"])
+        self.assertEqual(len(payload["rows"]), MAX_PREVIEW_ROWS)
+        self.assertNotIn(anchor, {row["receipt"]["receipt_id"] for row in payload["rows"]})
+
+    def test_preview_prefilters_before_matching_and_reports_an_exact_input_limit_as_complete(self):
+        lower, = self.add_pending_rows(receipt_date="2025-10-19")
+        upper, = self.add_pending_rows(receipt_date="2026-11-24")
+        for fields in (
+            {"receipt_date": None}, {"receipt_date": "2025-10-18"}, {"receipt_date": "2026-11-25"},
+            {"total_amount": None}, {"total_amount": "0.00"}, {"total_amount": "-1"}, {"currency": None},
+            {"payment_method": "cash"}, {"payment_method": "mixed"},
+            {"status": "confirmed", "payment_method": "card"},
+            {"status": "draft", "created_at": self.now - 3 * 86400},
+            {"status": "draft", "raw_text_expires_at": self.now - 1},
+            {"owner": "other"}, {"evidence_for_receipt_id": upper},
+        ):
+            self.add_pending_rows(**fields)
+
+        with (mock.patch.object(receipt_bulk, "MAX_PREVIEW_RECEIPTS", 2),
+              mock.patch.object(ReceiptBulkPreview, "_candidates", autospec=True,
+                                side_effect=BudgetReceiptStore._candidates) as match):
+            self.assertEqual(self.preview_payload(), {"rows": [], "truncated": False})
+        self.assertEqual([call.args[3].id for call in match.call_args_list], [upper, lower])
+
+    def test_preview_match_work_and_sql_statement_count_plateau_above_the_input_limit(self):
+        def measure():
+            statements = []
+
+            def record(_connection, _cursor, statement, parameters, _context, _executemany):
+                statements.append((statement, parameters))
+
+            event.listen(self.engine, "before_cursor_execute", record)
+            try:
+                with mock.patch.object(ReceiptBulkPreview, "_candidates", autospec=True,
+                                       side_effect=BudgetReceiptStore._candidates) as match:
+                    payload = self.preview_payload()
+            finally:
+                event.remove(self.engine, "before_cursor_execute", record)
+            self.assertEqual(payload, {"rows": [], "truncated": True})
+            self.assertEqual(match.call_count, MAX_PREVIEW_RECEIPTS)
+            selection, = [(statement, parameters) for statement, parameters in statements
+                          if "ORDER BY budget_receipts.receipt_date DESC" in statement]
+            self.assertIn("LIMIT ? OFFSET ?", selection[0])
+            self.assertEqual(selection[1][-2:], (MAX_PREVIEW_RECEIPTS + 1, 0))
+            return len(statements)
+
+        self.add_pending_rows(300)
+        initial_statements = measure()
+        self.add_pending_rows(300)
+        self.assertEqual(measure(), initial_statements)
 
 
 class ReceiptBulkHTTPTests(unittest.IsolatedAsyncioTestCase):
@@ -290,7 +362,7 @@ class ReceiptBulkHTTPTests(unittest.IsolatedAsyncioTestCase):
         headers = {**self.headers("alice", origin=True), _VERSION_HEADER: "0.73.0"}
         result = await self.post("bulk-preview", {}, headers=headers)
         self.assertEqual(result.status, 200, await result.text())
-        self.assertEqual(await result.json(), {"rows": []})
+        self.assertEqual(await result.json(), {"rows": [], "truncated": False})
         self.assert_private_headers(result)
         for body in ({"owner": "bob"}, {"unknown": "a" * 1100}):
             invalid = await self.post("bulk-preview", body, headers=headers)

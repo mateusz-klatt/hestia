@@ -588,6 +588,7 @@ const en = {
   "budget.receipts.certainMatchesTitle": "Confirm certain matches",
   "budget.receipts.certainMatchesAction": "Confirm selected matches",
   "budget.receipts.certainMatchesEmpty": "No certain matches to confirm.",
+  "budget.receipts.certainMatchesTruncated": "Limited preview ({count} shown). More matches may be available.",
   "budget.receipts.certainMatchesLoadError": "Could not load certain matches.",
   "budget.receipts.certainMatchesSkipped": "Skipped · {reason}",
   "budget.receipts.certainMatchesChanged": "The receipt or bank transaction changed after the preview.",

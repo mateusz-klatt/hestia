@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "নিশ্চিত মিলগুলো অনুমোদন করুন",
   "budget.receipts.certainMatchesAction": "নির্বাচিত মিলগুলো অনুমোদন করুন",
   "budget.receipts.certainMatchesEmpty": "অনুমোদনের জন্য কোনো নিশ্চিত মিল নেই।",
+  "budget.receipts.certainMatchesTruncated": "সীমিত প্রিভিউ (দেখানো হয়েছে {count})। আরও মিল থাকতে পারে।",
   "budget.receipts.certainMatchesLoadError": "নিশ্চিত মিলগুলো লোড করা যায়নি।",
   "budget.receipts.certainMatchesSkipped": "বাদ দেওয়া হয়েছে · {reason}",
   "budget.receipts.certainMatchesChanged": "পূর্বরূপ দেখার পর রসিদ বা ব্যাংক লেনদেন বদলেছে।",

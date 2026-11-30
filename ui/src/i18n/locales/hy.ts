@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Հաստատել վստահելի համընկնումները",
   "budget.receipts.certainMatchesAction": "Հաստատել ընտրվածները",
   "budget.receipts.certainMatchesEmpty": "Հաստատման ենթակա վստահելի համընկնումներ չկան։",
+  "budget.receipts.certainMatchesTruncated": "Սահմանափակ նախադիտում (ցուցադրված է {count})։ Հնարավոր է՝ կան այլ համընկնումներ։",
   "budget.receipts.certainMatchesLoadError": "Չհաջողվեց բեռնել վստահելի համընկնումները։",
   "budget.receipts.certainMatchesSkipped": "Բաց է թողնվել · {reason}",
   "budget.receipts.certainMatchesChanged": "Կտրոնը կամ բանկային գործարքը փոխվել է նախադիտումից հետո։",

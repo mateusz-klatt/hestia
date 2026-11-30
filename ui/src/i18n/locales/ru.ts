@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Подтвердить надёжные совпадения",
   "budget.receipts.certainMatchesAction": "Подтвердить выбранное",
   "budget.receipts.certainMatchesEmpty": "Нет надёжных совпадений для подтверждения.",
+  "budget.receipts.certainMatchesTruncated": "Ограниченный предпросмотр (показано {count}). Возможны другие совпадения.",
   "budget.receipts.certainMatchesLoadError": "Не удалось загрузить надёжные совпадения.",
   "budget.receipts.certainMatchesSkipped": "Пропущено · {reason}",
   "budget.receipts.certainMatchesChanged": "Чек или банковская операция изменились после предварительного просмотра.",

@@ -3546,6 +3546,7 @@ class BudgetReceiptBulkPreviewRow(BaseModel):
 class BudgetReceiptBulkPreviewResult(BaseModel):
     model_config = _READ
     rows: Annotated[list[BudgetReceiptBulkPreviewRow], Field(max_length=100)]
+    truncated: bool = Field(description="The preview omitted receipts or matches because a limit was exceeded.")
 
 
 class BudgetReceiptParseResult(BaseModel):
@@ -5287,8 +5288,10 @@ def _receipt_paths():
         "operationId": "previewBudgetReceiptBulkMatches",
         "summary": "Preview up to 100 certain receipt matches from the owner's ledger.",
         "description": "Read-only. Requires a same-origin owner browser session and the receipt grants "
-                       "needed to confirm each match. Each receipt has a sole strong, unreserved debit "
-                       "candidate with no competing receipt. Submit selected candidates individually "
+                       "needed to confirm each match. Checks up to 250 recent pending receipts dated from "
+                       "400 days before the current UTC date through tomorrow. A sole strong debit is eligible "
+                       "only if no other considered receipt lists it as a candidate at any strength. "
+                       "Submit selected candidates individually "
                        "to the existing confirm operation with their preview version and token.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.73.0."}],
         "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetReceiptBulkPreviewRequest")}}},

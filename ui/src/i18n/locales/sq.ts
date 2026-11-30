@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Konfirmo përputhjet e sigurta",
   "budget.receipts.certainMatchesAction": "Konfirmo përzgjedhjen",
   "budget.receipts.certainMatchesEmpty": "Nuk ka përputhje të sigurta për t’u konfirmuar.",
+  "budget.receipts.certainMatchesTruncated": "Parapamje e kufizuar (shfaqen {count}). Mund të ketë përputhje të tjera.",
   "budget.receipts.certainMatchesLoadError": "Përputhjet e sigurta nuk mund të ngarkoheshin.",
   "budget.receipts.certainMatchesSkipped": "U anashkalua · {reason}",
   "budget.receipts.certainMatchesChanged": "Fatura ose transaksioni bankar ka ndryshuar pas pamjes paraprake.",

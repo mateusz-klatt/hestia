@@ -565,6 +565,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Eindeutige Zuordnungen bestätigen",
   "budget.receipts.certainMatchesAction": "Auswahl bestätigen",
   "budget.receipts.certainMatchesEmpty": "Keine eindeutigen Zuordnungen zum Bestätigen vorhanden.",
+  "budget.receipts.certainMatchesTruncated": "Eingeschränkte Vorschau ({count} angezeigt). Weitere Treffer sind möglich.",
   "budget.receipts.certainMatchesLoadError": "Eindeutige Zuordnungen konnten nicht geladen werden.",
   "budget.receipts.certainMatchesSkipped": "Übersprungen · {reason}",
   "budget.receipts.certainMatchesChanged": "Der Beleg oder die Banktransaktion wurde seit der Vorschau geändert.",

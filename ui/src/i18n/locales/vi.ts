@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Xác nhận các mục khớp chắc chắn",
   "budget.receipts.certainMatchesAction": "Xác nhận các mục đã chọn",
   "budget.receipts.certainMatchesEmpty": "Không có mục khớp chắc chắn nào để xác nhận.",
+  "budget.receipts.certainMatchesTruncated": "Bản xem trước có giới hạn (đã hiển thị {count}). Có thể còn kết quả khớp khác.",
   "budget.receipts.certainMatchesLoadError": "Không thể tải các mục khớp chắc chắn.",
   "budget.receipts.certainMatchesSkipped": "Đã bỏ qua · {reason}",
   "budget.receipts.certainMatchesChanged": "Biên lai hoặc giao dịch ngân hàng đã thay đổi sau khi xem trước.",

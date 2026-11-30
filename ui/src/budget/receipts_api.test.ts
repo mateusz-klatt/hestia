@@ -43,12 +43,12 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("receipts api", () => {
   it("reads the bulk preview through the verified owner gate at contract 0.73 without a downgrade", async () => {
-    const fetchMock = respond(200, { rows: [] });
+    const fetchMock = respond(200, { rows: [], truncated: true });
     const gate = createBudgetApi("owner");
     await gate.capabilities();
     const client = createReceiptsApi(gate);
 
-    expect(await client.receiptsBulkPreview?.()).toEqual({ ok: true, data: { rows: [] } });
+    expect(await client.receiptsBulkPreview?.()).toEqual({ ok: true, data: { rows: [], truncated: true } });
     const { url, init } = sent(fetchMock, 1);
     expect(url.pathname).toBe("/api/budget/receipts/bulk-preview");
     expect(url.search).toBe("");

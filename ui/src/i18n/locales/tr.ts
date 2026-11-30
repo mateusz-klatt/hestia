@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Kesin eşleşmeleri onayla",
   "budget.receipts.certainMatchesAction": "Seçilenleri onayla",
   "budget.receipts.certainMatchesEmpty": "Onaylanacak kesin eşleşme yok.",
+  "budget.receipts.certainMatchesTruncated": "Sınırlı önizleme ({count} eşleşme gösteriliyor). Başka eşleşmeler de olabilir.",
   "budget.receipts.certainMatchesLoadError": "Kesin eşleşmeler yüklenemedi.",
   "budget.receipts.certainMatchesSkipped": "Atlandı · {reason}",
   "budget.receipts.certainMatchesChanged": "Önizlemeden sonra fiş veya banka işlemi değişti.",

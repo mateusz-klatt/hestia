@@ -567,6 +567,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Sahkan padanan yang pasti",
   "budget.receipts.certainMatchesAction": "Sahkan padanan terpilih",
   "budget.receipts.certainMatchesEmpty": "Tiada padanan pasti untuk disahkan.",
+  "budget.receipts.certainMatchesTruncated": "Pratonton terhad ({count} dipaparkan). Mungkin ada padanan lain.",
   "budget.receipts.certainMatchesLoadError": "Padanan yang pasti tidak dapat dimuatkan.",
   "budget.receipts.certainMatchesSkipped": "Dilangkau · {reason}",
   "budget.receipts.certainMatchesChanged": "Resit atau transaksi bank telah berubah selepas pratonton.",

@@ -565,6 +565,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Confirmar coincidencias seguras",
   "budget.receipts.certainMatchesAction": "Confirmar la selección",
   "budget.receipts.certainMatchesEmpty": "No hay coincidencias seguras que confirmar.",
+  "budget.receipts.certainMatchesTruncated": "Vista previa limitada (se muestran {count}). Puede haber más coincidencias.",
   "budget.receipts.certainMatchesLoadError": "No se pudieron cargar las coincidencias seguras.",
   "budget.receipts.certainMatchesSkipped": "Omitido · {reason}",
   "budget.receipts.certainMatchesChanged": "El recibo o el movimiento bancario cambió después de la vista previa.",

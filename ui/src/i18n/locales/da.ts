@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Bekræft sikre match",
   "budget.receipts.certainMatchesAction": "Bekræft valgte match",
   "budget.receipts.certainMatchesEmpty": "Der er ingen sikre match at bekræfte.",
+  "budget.receipts.certainMatchesTruncated": "Begrænset forhåndsvisning ({count} vist). Der kan være flere match.",
   "budget.receipts.certainMatchesLoadError": "Kunne ikke indlæse sikre match.",
   "budget.receipts.certainMatchesSkipped": "Sprunget over · {reason}",
   "budget.receipts.certainMatchesChanged": "Kvitteringen eller banktransaktionen er ændret siden forhåndsvisningen.",

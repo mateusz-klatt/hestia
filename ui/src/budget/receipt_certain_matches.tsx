@@ -24,6 +24,7 @@ const SKIP_REASON: Record<Exclude<Outcome, "confirmed">, MessageKey> = {
 
 interface Plan {
   rows: ReceiptBulkPreviewRow[];
+  truncated: boolean;
   selected: ReadonlySet<string>;
 }
 
@@ -155,9 +156,12 @@ export function ReceiptCertainMatches({ api, disabled, locale, store, onAccessLo
       setState(null);
       return;
     }
-    setState(result.ok
-      ? { kind: "ready", rows: result.data.rows, selected: new Set(result.data.rows.map((row) => row.receipt.receipt_id)) }
-      : { kind: "error" });
+    if (!result.ok) {
+      setState({ kind: "error" });
+      return;
+    }
+    const { rows, truncated } = result.data;
+    setState({ kind: "ready", rows, truncated, selected: new Set(rows.map((row) => row.receipt.receipt_id)) });
   };
 
   const confirm = async (plan: Plan) => {
@@ -253,6 +257,10 @@ export function ReceiptCertainMatches({ api, disabled, locale, store, onAccessLo
     }
   };
 
+  const limitedPreviewNotice = state !== null && "rows" in state && state.truncated
+    ? t("budget.receipts.certainMatchesTruncated", { count: state.rows.length })
+    : null;
+
   return (
     <>
       <button ref={opener} type="button" className="budget-primary"
@@ -277,10 +285,11 @@ export function ReceiptCertainMatches({ api, disabled, locale, store, onAccessLo
                 <button type="button" onClick={() => { void loadPreview(); }}>{t("budget.receipts.retry")}</button>
               </div>
             ) : "rows" in state && (state.rows.length === 0 ? (
-              <p className="budget-muted" role="status">{t("budget.receipts.certainMatchesEmpty")}</p>
+              <p className="budget-muted" role="status">{limitedPreviewNotice ?? t("budget.receipts.certainMatchesEmpty")}</p>
             ) : (
               <>
                 <div className="budget-receipt-matches-scroll">
+                  {limitedPreviewNotice === null ? null : <p className="budget-muted" role="status">{limitedPreviewNotice}</p>}
                   <table>
                     <thead>
                       <tr>

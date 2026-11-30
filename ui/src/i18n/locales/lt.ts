@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Patvirtinti patikimus atitikmenis",
   "budget.receipts.certainMatchesAction": "Patvirtinti pasirinktus",
   "budget.receipts.certainMatchesEmpty": "Nėra patikimų atitikmenų, kuriuos būtų galima patvirtinti.",
+  "budget.receipts.certainMatchesTruncated": "Ribota peržiūra (rodoma {count}). Gali būti ir daugiau atitikmenų.",
   "budget.receipts.certainMatchesLoadError": "Nepavyko įkelti patikimų atitikmenų.",
   "budget.receipts.certainMatchesSkipped": "Praleista · {reason}",
   "budget.receipts.certainMatchesChanged": "Kvitas arba banko operacija pasikeitė po peržiūros.",

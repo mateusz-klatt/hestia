@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Staðfesta öruggar samsvaranir",
   "budget.receipts.certainMatchesAction": "Staðfesta valdar samsvaranir",
   "budget.receipts.certainMatchesEmpty": "Engar öruggar samsvaranir til að staðfesta.",
+  "budget.receipts.certainMatchesTruncated": "Takmörkuð forskoðun ({count} sýnd). Fleiri samsvaranir gætu verið tiltækar.",
   "budget.receipts.certainMatchesLoadError": "Ekki tókst að hlaða öruggum samsvörunum.",
   "budget.receipts.certainMatchesSkipped": "Sleppt · {reason}",
   "budget.receipts.certainMatchesChanged": "Kvittunin eða bankafærslan hefur breyst síðan forskoðunin var birt.",

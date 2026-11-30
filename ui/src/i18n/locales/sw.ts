@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Thibitisha ulinganifu wa uhakika",
   "budget.receipts.certainMatchesAction": "Thibitisha zilizochaguliwa",
   "budget.receipts.certainMatchesEmpty": "Hakuna ulinganifu wa uhakika wa kuthibitisha.",
+  "budget.receipts.certainMatchesTruncated": "Onyesho la awali lenye kikomo (zilizoonyeshwa ni {count}). Huenda kuna ulinganifu mwingine.",
   "budget.receipts.certainMatchesLoadError": "Imeshindikana kupakia ulinganifu wa uhakika.",
   "budget.receipts.certainMatchesSkipped": "Imerukwa · {reason}",
   "budget.receipts.certainMatchesChanged": "Risiti au muamala wa benki umebadilika tangu onyesho la awali.",

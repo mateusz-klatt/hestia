@@ -566,6 +566,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.certainMatchesTitle": "Biztos egyezések jóváhagyása",
   "budget.receipts.certainMatchesAction": "Kijelöltek jóváhagyása",
   "budget.receipts.certainMatchesEmpty": "Nincsenek jóváhagyható biztos egyezések.",
+  "budget.receipts.certainMatchesTruncated": "Korlátozott előnézet ({count} jelenik meg). További egyezések is lehetnek.",
   "budget.receipts.certainMatchesLoadError": "A biztos egyezéseket nem sikerült betölteni.",
   "budget.receipts.certainMatchesSkipped": "Kihagyva · {reason}",
   "budget.receipts.certainMatchesChanged": "A nyugta vagy a banki tranzakció megváltozott az előnézet óta.",
