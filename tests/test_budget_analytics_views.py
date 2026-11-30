@@ -252,6 +252,19 @@ class UncategorisedTests(ProjectionCase):
     def test_empty_window(self):
         self.assertEqual(self.groups(), {})
 
+    def test_receipt_link_changes_refresh_suggestions_on_a_projection_cache_hit(self):
+        category = self.store.create_category("owner", "Synthetic receipts")["id"]
+        self.merchant_transaction("target", "Synthetic Target")
+        self.merchant_transaction("history", "Synthetic History")
+        self.annotation(reference="history", category_id=category)
+        self.receipt("history", receipt_id="history-receipt", raw_name="Synthetic Receipt Merchant")
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}):
+            self.assertIsNone(self.groups()["synthetic target"]["suggestion"])
+            self.receipt("target", receipt_id="target-receipt", raw_name="Synthetic Receipt Merchant")
+            with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+                self.assertEqual(self.groups()["synthetic target"]["suggestion"],
+                                 {"category_id": category, "source": "receipt"})
+
 
 class ReportTests(ProjectionCase):
     def test_empty_reports_and_wire_models(self):
@@ -435,6 +448,39 @@ class ClassificationTests(ProjectionCase):
                                   None, annotation, categories, rules)
         self.assertEqual(refund, {"kind": "refund", "category_id": category["id"], "source": "rule", "rule_id": "r1"})
 
+    def test_projection_reuses_repeated_rule_inputs_with_a_bounded_memo(self):
+        rule_id = self.rule()
+        inputs = (
+            ("debit-first", "DBIT", "Synthetic SHOP"),
+            ("debit-repeat", "DBIT", "Synthetic shop"),
+            ("refund-first", "CRDT", "Synthetic SHOP"),
+            ("refund-repeat", "CRDT", "Synthetic shop"),
+            ("miss-first", "DBIT", "Synthetic Merchant"),
+            ("miss-repeat", "DBIT", "Synthetic merchant"),
+            ("manual", "DBIT", "Synthetic SHOP"),
+        )
+        for reference, direction, description in inputs:
+            self.add_transaction("a", reference, credit_debit_indicator=direction,
+                                 remittance_information=[description])
+        self.annotation(reference="manual", kind="excluded")
+
+        for limit, expected_calls in ((3, 3), (1, 5)):
+            with (self.subTest(limit=limit), self.store._read("owner") as session,
+                  mock.patch.object(views, "_RULE_MATCH_MEMO_ENTRIES", limit),
+                  mock.patch.object(views.core, "match_rule", wraps=views.core.match_rule) as matcher):
+                rows = self.store._account_projection(session, "owner")["transactions"]
+                self.assertEqual(matcher.call_count, expected_calls)
+                effective = {row["entry_reference"]: row["effective"] for row in rows}
+                self.assertEqual(effective["debit-first"], effective["debit-repeat"])
+                self.assertEqual(effective["refund-first"], effective["refund-repeat"])
+                self.assertEqual(effective["miss-first"], effective["miss-repeat"])
+                self.assertEqual((effective["debit-first"]["kind"], effective["debit-first"]["rule_id"]),
+                                 ("expense", rule_id))
+                self.assertEqual((effective["refund-first"]["kind"], effective["refund-first"]["rule_id"]),
+                                 ("refund", rule_id))
+                self.assertEqual(effective["miss-first"]["source"], "default")
+                self.assertEqual(effective["manual"]["kind"], "excluded")
+
     def test_moonshot_refund_inherits_expense_rule_nets_monthly_budget_and_preserves_recurring_forecast(self):
         self.now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc).timestamp()
         salary = self.store.create_category("owner", "Wynagrodzenie")
@@ -543,6 +589,22 @@ class ClassificationTests(ProjectionCase):
 
 
 class TransferProjectionTests(ProjectionCase):
+    def test_suggestions_keep_exact_amounts_and_structured_evidence(self):
+        self.add_transaction("a", "padded", amount="00042.5000", booking_date=None, value_date="2026-11-30")
+        self.add_transaction("b", "credit", amount="42.50", credit_debit_indicator="CRDT")
+        self.add_transaction("a", "signed-zero", amount="-0.00")
+        self.add_transaction("b", "zero", amount="0.0", credit_debit_indicator="CRDT")
+        counterparty = identity("SYNTHETIC-BBAN")
+        self.identities("b", [counterparty])
+        self.metadata("a", "padded", {"creditor_accounts": [counterparty, counterparty]})
+
+        suggested = self.store.transfers("owner", "2026")["transfers"]
+        self.assertEqual(len(suggested), 1)
+        pair = suggested[0]
+        self.assertEqual((pair["source"], pair["date_distance"]), ("account_identity", 0))
+        self.assertEqual((pair["debit"]["entry_reference"], pair["debit"]["amount"]), ("padded", "00042.5000"))
+        self.assertEqual((pair["credit"]["entry_reference"], pair["credit"]["amount"]), ("credit", "42.50"))
+
     def test_manual_and_rule_exclusions_remove_suggestions_and_ambiguity_edges(self):
         self.pair()
         self.add_transaction("c", "rule-noise", amount="100", credit_debit_indicator="CRDT",
@@ -794,6 +856,35 @@ class PaginationTests(ProjectionCase):
 
 
 class ValidationTests(ProjectionCase):
+    def test_projection_decodes_each_payload_and_computes_each_fingerprint_once(self):
+        self.add_transaction("a", "fresh", amount="12")
+        self.add_transaction("a", "stale", amount="13")
+        fresh_metadata = json.dumps({"creditor_name": "Synthetic Fresh",
+                                     "exchange_rate": {"unit_currency": "PLN", "exchange_rate": "1.2"}})
+        stale_metadata = json.dumps({"creditor_name": "Synthetic Stale"})
+        fresh_fingerprint = self.fingerprint("a", "fresh")
+        account = self.accounts["a"]
+        with self.sessions.begin() as session:
+            for reference, raw, fingerprint in (("fresh", fresh_metadata, fresh_fingerprint),
+                                                ("stale", stale_metadata, "0" * 64)):
+                session.add(db.BudgetTransactionMetadata(
+                    account_id=account, entry_reference=reference, owner="owner", ledger_fingerprint=fingerprint,
+                    payload_json=raw, source="api", observed_at=self.now, version=1,
+                ))
+            payloads = [session.get(db.BudgetTransaction, (account, reference)).payload_json
+                        for reference in ("fresh", "stale")]
+
+        with mock.patch.object(views, "_json", wraps=views._json) as decode, \
+                mock.patch.object(views.core, "financial_fingerprint", wraps=views.core.financial_fingerprint) as financial, \
+                mock.patch.object(views.core, "pair_fingerprint", wraps=views.core.pair_fingerprint) as pair:
+            with self.sessions() as session:
+                snapshot = projection_snapshot(session, "owner")
+        self.assertCountEqual([call.args[0] for call in decode.call_args_list], [*payloads, fresh_metadata, stale_metadata])
+        self.assertEqual((financial.call_count, pair.call_count), (2, 2))
+        rows = {row["entry_reference"]: row for row in snapshot["transactions"]}
+        self.assertEqual(rows["fresh"]["metadata"], {"creditor_name": "Synthetic Fresh"})
+        self.assertIsNone(rows["stale"]["metadata"])
+
     def test_pair_defence_cannot_accept_missing_ineligible_zero_or_incompatible_legs(self):
         self.pair()
         with self.sessions() as session:
