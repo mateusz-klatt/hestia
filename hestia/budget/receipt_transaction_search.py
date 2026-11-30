@@ -268,7 +268,7 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
         link = {"account_id": "manual", "entry_reference": "manual", "candidate_token": values["link"]["transaction_id"]}
         return self.confirm(owner, {**values, "link": link})
 
-    def _confirmed_link(self, session, owner, cleaned, link, row):
+    def _confirmed_link(self, session, owner, cleaned, link, row, *, include_fx=False):
         transaction_id = link["candidate_token"]
         row_id = int(transaction_id.split(".", 1)[0])
         if row_id > 2**63 - 1:

@@ -115,6 +115,30 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         for version in (1, 2):
             self.assertEqual((await self.attach(source, target, source_version=version)).status, 409)
 
+    async def test_fx_candidate_does_not_suppress_legacy_evidence_target(self):
+        source = self.source()
+        target = self.target("same-currency-evidence")
+        fx_account, _ = self.bank("cross-currency", "alice", currency="EUR", amount="9.35",
+                                  remittance_information=["Fikcjusz", "Original amount: 37.42 PLN"])
+
+        before_evidence = await self.detail(source, version="0.68.0")
+        self.assertEqual(before_evidence["candidates"], [])
+        self.assertNotIn("evidence_target", before_evidence)
+        legacy = await self.detail(source, version="0.69.0")
+        self.assertEqual(legacy["candidates"], [])
+        self.assertEqual(legacy["evidence_target"]["receipt_id"], target)
+        current = await self.detail(source, version="0.70.0")
+        candidate, = current["candidates"]
+        self.assertEqual(candidate["fx"]["source"], "bank_remittance")
+        self.assertNotIn("evidence_target", current)
+
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransaction, (fx_account, "cross-currency")).uncertain = True
+        current = await self.detail(source, version="0.70.0")
+        self.assertEqual(current, legacy)
+        attached = await self.attach(source, target, version="0.69.0")
+        self.assertEqual(attached.status, 200, await attached.text())
+
     async def test_gateway_and_platform_relations_from_payment_evidence(self):
         with (
             mock.patch.object(receipt_store, "GATEWAY_TOKENS", {"fauxgateway", "othergateway"}),

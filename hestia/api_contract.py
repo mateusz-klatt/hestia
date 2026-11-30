@@ -136,7 +136,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.67.0: owner-private receipt transaction search and a manual selection on receipt confirmation.
 # 0.68.0: late invoice-ID matches and unambiguous card round-up matches on receipts.
 # 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
-CONTRACT_VERSION = "0.69.0"
+# 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
+CONTRACT_VERSION = "0.70.0"
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -3448,11 +3449,55 @@ class BudgetReceiptPaymentEvidence(BaseModel):
     receipt_date: str | None
 
 
+_ReceiptFxSource = Literal["bank_original", "bank_remittance", "receipt_charged"]
+
+
+class BudgetReceiptFxQuote(BaseModel):
+    model_config = _READ
+    rate: str = Field(description="NBP table A mid in PLN per one unit of unit_currency.")
+    unit_currency: str
+    publication_date: str
+    table_number: str
+    estimated_amount: str = Field(description="Receipt amount converted to the booked currency.")
+    difference: str = Field(description="Booked magnitude minus estimate in the booked currency.")
+
+
+class BudgetReceiptFxStatedRate(BaseModel):
+    model_config = _READ
+    source: _ReceiptFxSource
+    rate: str = Field(description="Stated counter currency per one unit of unit currency, retaining source precision.")
+    unit_currency: str
+    counter_currency: str
+
+
+class BudgetReceiptFxFee(BaseModel):
+    model_config = _READ
+    amount: str
+    currency: str
+
+
+class BudgetReceiptFx(BaseModel):
+    model_config = _READ
+    source: Literal["bank_original", "bank_remittance", "receipt_charged", "nbp"]
+    receipt_amount: str
+    receipt_currency: str
+    booked_amount: str
+    booked_currency: str
+    implied_rate: str = Field(description="Booked currency per one unit of receipt currency.")
+    quote: BudgetReceiptFxQuote | None
+    stated_rate: BudgetReceiptFxStatedRate | None
+    explicit_fee: BudgetReceiptFxFee | None = Field(description="Separately stated fee, when available.")
+    conflicting: bool = Field(description="Source conflict requires resolution before the candidate can be linked.")
+
+
 class BudgetReceiptDetail(BudgetReceiptSummary):
     lines: list[BudgetReceiptLine]
     payment_evidence: list[BudgetReceiptPaymentEvidence] = []
     rounding_delta: Annotated[str | None, Field(
         default=None, json_schema_extra=_OMIT, description="Confirmed card round-up in receipt currency, from 0.68.0.",
+    )] = None
+    fx_link: Annotated[BudgetReceiptFx | None, Field(
+        default=None, json_schema_extra=_OMIT, description="Explicitly accepted FX link evidence from 0.70.0.",
     )] = None
 
 
@@ -3467,7 +3512,7 @@ class BudgetReceiptCandidate(BaseModel):
     booking_date: str | None
     value_date: str | None
     merchant_token_hit: bool
-    match_strength: Literal["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak"]
+    match_strength: Literal["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak", "ambiguous"]
     date_distance: int
     candidate_token: Annotated[str, Field(min_length=1, max_length=4096)]
     match_rule: Annotated[Literal["rounded_up"] | None, Field(
@@ -3475,6 +3520,10 @@ class BudgetReceiptCandidate(BaseModel):
     )] = None
     rounding_delta: Annotated[str | None, Field(
         default=None, json_schema_extra=_OMIT, description="Bank amount minus receipt total, from 0.68.0.",
+    )] = None
+    fx: Annotated[BudgetReceiptFx | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="FX candidate evidence from 0.70.0. Market estimates require explicit review.",
     )] = None
 
 

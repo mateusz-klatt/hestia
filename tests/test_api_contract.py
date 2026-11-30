@@ -59,7 +59,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.69.0")
+        self.assertEqual(document["info"]["version"], "0.70.0")
+        schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
+        candidate = schemas["BudgetReceiptCandidate"]["properties"]
+        candidate.pop("fx")
+        candidate["match_strength"]["enum"].remove("ambiguous")
+        for schema in ("BudgetReceiptFx", "BudgetReceiptFxFee", "BudgetReceiptFxQuote", "BudgetReceiptFxStatedRate"):
+            schemas.pop(schema)
+        document["info"]["version"] = "0.69.0"
+        canonical_0_69 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_69).hexdigest(), "9045c6c0f62525d1ef9514906458aa08942244aaae721811daa1036c0f422e1c")
+
         # Unwind the evidence attachment surface to the previous contract.
         attach = document["paths"].pop("/api/budget/receipts/attach-evidence")["post"]
         self.assertEqual(attach["x-required-permission"], "legacy_receipts")
