@@ -122,10 +122,6 @@ share a limit of 30 requests per minute per token. Probe
 `GET /api/auth/features` with the same contract header for the
 `receipt_device_transaction_search` flag, which reports installation support.
 
-**TODO(owner)** Refresh the generated operation descriptions in
-`hestia/api_contract.py` where they still show the earlier receipt token
-allowlist or describe access solely in terms of the legacy role floors.
-
 ## Refresh jobs and opt-in background polling (2B.jobs)
 
 Two independent default-off flags control unattended work. Neither is implied by

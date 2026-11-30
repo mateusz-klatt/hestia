@@ -11,7 +11,10 @@ import { ReceiptsView } from "./receipts";
 import type { ReceiptsApi } from "./receipts_api";
 import { REDACTED_VALUE, createPendingReceiptStore } from "./receipts_model";
 import type {
+  ReceiptBulkPreviewResult,
+  ReceiptBulkPreviewRow,
   ReceiptCandidate,
+  ReceiptConfirmResult,
   ReceiptDetail,
   ReceiptDetailResult,
   ReceiptGroupCandidate,
@@ -250,6 +253,7 @@ async function settle(): Promise<void> {
 }
 
 interface RenderOpts {
+  certainMatchesSupported?: boolean;
   locale?: string;
   revision?: number;
   actorKey?: string;
@@ -270,6 +274,7 @@ async function renderReceipts(
     root.render(
       <ReceiptsView
         receiptsApi={clients.rApi}
+        certainMatchesSupported={options.certainMatchesSupported}
         transactionSearchSupported={options.transactionSearchSupported}
         actorKey={options.actorKey ?? "owner"}
         accounts={accounts}
@@ -296,6 +301,444 @@ function dialog(scope: ParentNode = host): HTMLElement {
   if (found === null) throw new Error("dialog missing");
   return found;
 }
+
+describe("certain receipt matches", () => {
+  const title = "Confirm certain matches";
+  const action = "Confirm selected matches";
+  const allowed = { certainMatchesSupported: true };
+  const first: ReceiptBulkPreviewRow = {
+    receipt: receiptSummary({ raw_shop_name: "Synthetic Market", version: 4 }),
+    candidate: receiptCandidate({
+      match_strength: "strong", amount: "43.00", transaction_date: "2026-11-15", candidate_token: "shown-token",
+    }),
+    counterparty: "Synthetic Market Card",
+    amount_delta: "0.50",
+  };
+  const second: ReceiptBulkPreviewRow = {
+    receipt: receiptSummary({
+      receipt_id: "22222222-2222-4222-8222-222222222222",
+      raw_shop_name: "Synthetic Station", receipt_date: "2026-11-16", total_amount: "24.00",
+    }),
+    candidate: receiptCandidate({
+      match_strength: "id", entry_reference: "b".repeat(64), amount: "24.00", candidate_token: "second-token",
+    }),
+    counterparty: "Synthetic Station Card",
+    amount_delta: "0",
+  };
+
+  function previewResult(rows: ReceiptBulkPreviewRow[], truncated = false) {
+    return ok<ReceiptBulkPreviewResult>({ rows, truncated });
+  }
+
+  function createClients(rows: ReceiptBulkPreviewRow[] = [first, second], truncated = false) {
+    const clients = fakeClients(rows.map((row) => row.receipt));
+    const preview = vi.fn<NonNullable<ReceiptsApi["receiptsBulkPreview"]>>(() => previewResult(rows, truncated));
+    clients.rApi.receiptsBulkPreview = preview;
+    return { ...clients, preview };
+  }
+
+  function outcome(scope: HTMLElement, row: number): string | undefined {
+    return scope.querySelectorAll("tbody tr")[row]?.lastElementChild?.textContent;
+  }
+
+  function importedRow(id: string, merchant: string, fields: Partial<ReceiptSummary> = {}) {
+    return receiptSummary({
+      receipt_id: id, status: "imported", source_kind: "email", raw_shop_name: merchant, raw_nip: null, ...fields,
+    });
+  }
+
+  function dialogRow(scope: HTMLElement, merchant: string): HTMLTableRowElement {
+    const row = [...scope.querySelectorAll("tbody tr")].find((item) => item.textContent.includes(merchant));
+    if (!(row instanceof HTMLTableRowElement)) throw new Error("Preview row missing");
+    return row;
+  }
+
+  function rowChoice(row: HTMLTableRowElement): HTMLInputElement {
+    const choice = row.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (choice === null) throw new Error("Confirmation choice missing");
+    return choice;
+  }
+
+  it("links the selected strong match by default and leaves the explicit no-link choice unchecked", async () => {
+    const linked = { ...first, receipt: importedRow(first.receipt.receipt_id, "Synthetic Market", { version: 4 }) };
+    const empty = importedRow("empty-receipt", "Synthetic Bakery");
+    const clients = fakeClients([linked.receipt, empty]);
+    clients.rApi.receiptsBulkPreview = vi.fn(() => previewResult([linked]));
+    vi.mocked(clients.rApi.receiptDetail).mockImplementation(() =>
+      ok({ receipt: receiptDetail(empty), candidates: [] }));
+
+    await renderReceipts(clients, allowed);
+    await click(inputByName("select_all_loaded"));
+    await click(button("Confirm selected (2)"));
+    const modal = dialog();
+    expect(rowChoice(dialogRow(modal, "Synthetic Market")).checked).toBe(true);
+    const emptyRow = dialogRow(modal, "Synthetic Bakery");
+    expect(emptyRow.textContent).toContain("Confirm without linking");
+    expect(rowChoice(emptyRow).checked).toBe(false);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+
+    await click(button(action, modal));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      receipt_id: linked.receipt.receipt_id,
+      expected_version: 4,
+      link: { account_id: "local-a", entry_reference: "a".repeat(64), candidate_token: "shown-token" },
+    }));
+  });
+
+  it.each(["neither", "detail", "preview"])("rechecks an explicit no-link choice (new candidate in %s)", async (source) => {
+    const empty = importedRow("empty-receipt", "Synthetic Bakery", { version: 7 });
+    const clients = fakeClients([empty]);
+    clients.rApi.receiptsBulkPreview = vi.fn(() => previewResult(source === "preview" ? [{ ...first, receipt: empty }] : []))
+      .mockImplementationOnce(() => previewResult([]));
+    vi.mocked(clients.rApi.receiptDetail)
+      .mockImplementationOnce(() => ok({ receipt: receiptDetail(empty), candidates: [] }))
+      .mockImplementation(() => ok({ receipt: receiptDetail(empty), candidates: source === "detail" ? [first.candidate] : [] }));
+
+    await renderReceipts(clients, { ...allowed, locale: "pl" });
+    await click(inputByName("select_all_loaded"));
+    await click(button("Zatwierdź zaznaczone (1)"));
+    const modal = dialog();
+    const row = dialogRow(modal, "Synthetic Bakery");
+    const choice = rowChoice(row);
+    expect(row.textContent).toContain("Zatwierdź bez powiązania");
+    expect(choice.checked).toBe(false);
+    const submit = button("Zatwierdź zaznaczone", modal);
+    expect(submit.disabled).toBe(true);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+
+    await click(choice);
+    await click(submit);
+    expect(clients.rApi.receiptDetail).toHaveBeenCalledTimes(source === "preview" ? 1 : 2);
+    if (source !== "neither") {
+      expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+      expect(outcome(modal, 0)).toContain("Pominięto");
+    } else {
+      expect(clients.rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        receipt_id: empty.receipt_id, expected_version: 7, link: null,
+      }));
+      expect(outcome(modal, 0)).toBe("Potwierdzony");
+    }
+  });
+
+  it("opens details for weak, multiple, reserved strong, or unverified candidates", async () => {
+    const weak = importedRow("weak-receipt", "Synthetic Weak");
+    const several = importedRow("multiple-receipt", "Synthetic Several");
+    const reserved = importedRow("reserved-receipt", "Synthetic Reserved");
+    const unknown = importedRow("unknown-receipt", "Synthetic Unknown");
+    const rows = [weak, several, reserved, unknown];
+    const details: Record<string, ReceiptDetailResult> = {
+      [weak.receipt_id]: { receipt: receiptDetail(weak), candidates: [receiptCandidate({ match_strength: "weak" })] },
+      [several.receipt_id]: { receipt: receiptDetail(several), candidates: [first.candidate, second.candidate] },
+      [reserved.receipt_id]: { receipt: receiptDetail(reserved), candidates: [first.candidate] },
+      [unknown.receipt_id]: { receipt: receiptDetail(unknown) },
+    };
+    const clients = fakeClients(rows);
+    clients.rApi.receiptsBulkPreview = vi.fn(() => previewResult([], true));
+    vi.mocked(clients.rApi.receiptDetail).mockImplementation((id) => {
+      const detail = details[id];
+      if (detail === undefined) throw new Error("Unexpected receipt lookup");
+      return ok(detail);
+    });
+
+    await renderReceipts(clients, allowed);
+    await click(inputByName("select_all_loaded"));
+    await click(button("Confirm selected (4)"));
+    const modal = dialog();
+    expect(modal.querySelectorAll('tbody input[type="checkbox"]')).toHaveLength(0);
+    expect(modal.textContent).not.toContain("Limited preview");
+    expect(modal.textContent).not.toContain("Confirm without linking");
+    for (const receipt of rows) {
+      expect(button("Open details", dialogRow(modal, receipt.raw_shop_name ?? ""))).toBeDefined();
+    }
+    await click(button("Open details", dialogRow(modal, "Synthetic Weak")));
+    expect(dialog().textContent).toContain("Synthetic Weak");
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("selects only the merchant's loaded receipts and opens the shared dialog on the selected action", async () => {
+    const merchantA = importedRow("a-receipt", "Acme Power", { raw_nip: "1111111111" });
+    const merchantB = importedRow("b-receipt", "Acme Power", { raw_nip: "2222222222" });
+    const preview = [{ ...first, receipt: merchantA }, { ...second, receipt: merchantB }];
+    const clients = fakeClients([merchantA, merchantB]);
+    clients.rApi.receiptsBulkPreview = vi.fn(() => previewResult(preview));
+
+    await renderReceipts(clients, allowed);
+    await click(inputByName("select_all_loaded"));
+    await click(button("Select receipts from Acme Power (NIP 1111111111)"));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(clients.rApi.receiptsBulkPreview).not.toHaveBeenCalled();
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    await click(button("Confirm selected (1)"));
+
+    expect(dialog().querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(dialog().textContent).toContain(first.counterparty);
+    expect(dialog().textContent).not.toContain(second.counterparty);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("previews receipt, transaction and delta, checks all rows and only confirms explicit selections with the shown token", async () => {
+    const clients = createClients();
+    clients.preview.mockImplementationOnce(() => previewResult([first, second]))
+      .mockImplementationOnce(() => previewResult([
+        { ...first, candidate: { ...first.candidate, candidate_token: "fresh-token" } }, second,
+      ]));
+    await renderReceipts(clients, allowed);
+    const opener = button(title);
+    expect(clients.preview).not.toHaveBeenCalled();
+    await click(opener);
+    const modal = dialog();
+    expect(clients.preview).toHaveBeenCalledTimes(1);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(button("Close", modal));
+    const cells = [...modal.querySelectorAll("tbody tr:first-child td")].map((cell) => cell.textContent);
+    expect(cells).toEqual([
+      "", "Synthetic Market2026-11-1442.50 PLN", "Synthetic Market Card2026-11-15−43.00 PLN", "0.50 PLN",
+    ]);
+    const boxes = [...modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(boxes.map((box) => box.checked)).toEqual([true, true]);
+    const [firstBox, secondBox] = boxes;
+    if (firstBox === undefined || secondBox === undefined) throw new Error("Missing preview selections");
+    await click(secondBox);
+    await click(firstBox);
+    expect(button(action, modal).disabled).toBe(true);
+    await click(firstBox);
+    await click(button(action, modal));
+    expect(clients.preview).toHaveBeenCalledTimes(2);
+    expect(clients.rApi.receiptDetail).not.toHaveBeenCalled();
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith({
+      receipt_id: first.receipt.receipt_id, expected_version: 4, receipt_kind: "purchase",
+      receipt_date: "2026-11-14", receipt_time: "12:15", total_amount: "42.50", currency: "PLN",
+      payment_method: "card", lines: null,
+      link: { account_id: "local-a", entry_reference: "a".repeat(64), candidate_token: "shown-token" },
+    });
+    expect(outcome(modal, 0)).toBe("Confirmed");
+    expect(outcome(modal, 1)).toContain("Not selected");
+    await click(button("Close", modal));
+    expect(document.activeElement).toBe(opener);
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("skips changed or vanished candidates after revalidation without choosing a replacement", async () => {
+    const clients = createClients();
+    const replacement = { ...first, candidate: { ...first.candidate, entry_reference: "c".repeat(64) } };
+    clients.preview.mockImplementationOnce(() => previewResult([first, second]))
+      .mockImplementationOnce(() => previewResult([replacement]));
+    vi.mocked(clients.rApi.receiptDetail).mockImplementation((id) =>
+      ok({ receipt: receiptDetail({ receipt_id: id }), candidates: [] }));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    await click(button(action, modal));
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    expect(clients.rApi.receiptDetail).toHaveBeenCalledExactlyOnceWith(second.receipt.receipt_id);
+    expect(outcome(modal, 0)).toContain("changed after the preview");
+    expect(outcome(modal, 1)).toContain("changed after the preview");
+  });
+
+  it("reports a stale token per row and continues confirming the other rows", async () => {
+    const clients = createClients();
+    vi.mocked(clients.rApi.confirmReceipt)
+      .mockImplementationOnce(() => fail(409, "budget_receipt_stale_source"));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    await click(button(action, modal));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(2);
+    expect(outcome(modal, 0)).toContain("changed after the preview");
+    expect(outcome(modal, 0)).toContain("budget_receipt_stale_source");
+    expect(outcome(modal, 1)).toBe("Confirmed");
+  });
+
+  it("submits once on a double click and recognizes the same link after a lost response", async () => {
+    const clients = createClients([first]);
+    const inFlight = deferred<ReceiptConfirmResult>();
+    vi.mocked(clients.rApi.confirmReceipt).mockImplementationOnce(() => inFlight.promise);
+    vi.mocked(clients.rApi.receiptDetail).mockImplementationOnce(() => ok({
+      receipt: receiptDetail({
+        ...first.receipt, status: "confirmed", version: 5, linked: true,
+        linked_account_id: first.candidate.account_id, linked_entry_ref: first.candidate.entry_reference,
+      }),
+      candidates: [],
+    }));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    const apply = button(action, modal);
+    await act(async () => { apply.click(); apply.click(); await Promise.resolve(); });
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    expect(button("Close", modal).disabled).toBe(true);
+    await act(async () => {
+      inFlight.resolve({ ok: false, status: 0, error: "budget_network" });
+      await Promise.resolve();
+    });
+    await settle();
+    expect(outcome(modal, 0)).toBe("Confirmed");
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels the remaining rows while a confirmation is in flight", async () => {
+    const clients = createClients();
+    const inFlight = deferred<ReceiptConfirmResult>();
+    vi.mocked(clients.rApi.confirmReceipt).mockImplementationOnce(() => inFlight.promise);
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    await click(button(action, modal));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    await click(button("Cancel", modal));
+    await act(async () => {
+      inFlight.resolve({ ok: true, data: {
+        ok: true,
+        receipt: receiptDetail({ ...first.receipt, status: "confirmed", linked: true, version: 5 }),
+      } });
+      await Promise.resolve();
+    });
+    await settle();
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    expect(outcome(modal, 0)).toBe("Confirmed");
+    expect(outcome(modal, 1)).toContain("Cancelled");
+  });
+
+  it("closes the dialog and abandons later rows when the match grant is revoked", async () => {
+    const clients = createClients();
+    const inFlight = deferred<ReceiptConfirmResult>();
+    vi.mocked(clients.rApi.confirmReceipt).mockImplementationOnce(() => inFlight.promise);
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    await click(button(action, dialog()));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+
+    await renderReceipts(clients, { certainMatchesSupported: false });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.textContent).not.toContain(title);
+    await act(async () => {
+      inFlight.resolve({ ok: true, data: {
+        ok: true,
+        receipt: receiptDetail({ ...first.receipt, status: "confirmed", linked: true, version: 5 }),
+      } });
+      await Promise.resolve();
+    });
+    await renderReceipts(clients, allowed);
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(button(title).disabled).toBe(false);
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+  });
+
+  it("recognizes a previously confirmed same link when retrying from an older preview", async () => {
+    const clients = createClients([first]);
+    clients.preview.mockImplementationOnce(() => previewResult([first]))
+      .mockImplementationOnce(() => previewResult([]));
+    vi.mocked(clients.rApi.receiptDetail).mockImplementationOnce(() => ok({
+      receipt: receiptDetail({
+        ...first.receipt, status: "confirmed", version: 5, linked: true,
+        linked_account_id: first.candidate.account_id, linked_entry_ref: first.candidate.entry_reference,
+      }),
+      candidates: [],
+    }));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    await click(button(action, modal));
+    expect(outcome(modal, 0)).toBe("Confirmed");
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when eligibility cannot be rechecked and reports the reason on every selected row", async () => {
+    const clients = createClients();
+    clients.preview.mockImplementationOnce(() => previewResult([first, second]))
+      .mockImplementationOnce(() => fail(500, "unavailable"));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    await click(button(action, modal));
+    expect(outcome(modal, 0)).toContain("Could not verify confirmation");
+    expect(outcome(modal, 1)).toContain("Could not verify confirmation");
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("stops subsequent rows when the verified receipt gate interrupts a confirmation", async () => {
+    const clients = createClients();
+    vi.mocked(clients.rApi.confirmReceipt).mockImplementationOnce(() => fail(0, "budget_stale_epoch"));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    await click(button(action, modal));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
+    expect(clients.rApi.receiptDetail).not.toHaveBeenCalled();
+    expect(outcome(modal, 0)).toContain("Could not verify confirmation");
+    expect(outcome(modal, 1)).toContain("Could not verify confirmation");
+  });
+
+  it("shows an empty preview with no confirmation action", async () => {
+    const clients = createClients([]);
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    expect(dialog().textContent).toContain("No certain matches to confirm.");
+    expect([...dialog().querySelectorAll("button")].map((item) => item.textContent)).toEqual(["Close"]);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("reports a limited preview with its shown count before and after confirming", async () => {
+    const clients = createClients([first], true);
+    clients.preview.mockImplementationOnce(() => previewResult([first], true))
+      .mockImplementationOnce(() => previewResult([first, second], true));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    const notice = "Limited preview (1 shown). More matches may be available.";
+    expect(modal.querySelector('[role="status"]')?.textContent).toBe(notice);
+    await click(button(action, modal));
+    expect(outcome(modal, 0)).toBe("Confirmed");
+    expect(modal.querySelector('[role="status"]')?.textContent).toBe(notice);
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      receipt_id: first.receipt.receipt_id,
+    }));
+  });
+
+  it("does not treat an empty limited preview as a complete search", async () => {
+    const clients = createClients([], true);
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    const modal = dialog();
+    expect(modal.querySelector('[role="status"]')?.textContent).toBe(
+      "Limited preview (0 shown). More matches may be available.",
+    );
+    expect(modal.textContent).not.toContain("No certain matches to confirm.");
+    expect([...modal.querySelectorAll("button")].map((item) => item.textContent)).toEqual(["Close"]);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("keeps receipts available when an older server does not have the preview route", async () => {
+    const clients = createClients();
+    clients.preview.mockImplementationOnce(() => fail(404, "budget_http_404"));
+    await renderReceipts(clients, allowed);
+    await click(button(title));
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toContain("Could not load certain matches.");
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    await click(button("Close", dialog()));
+    expect(openDetailButton(0)).toBeDefined();
+  });
+
+  it("requires owner permission and abandons a pending preview recheck when the actor changes", async () => {
+    const clients = createClients([first]);
+    await renderReceipts(clients);
+    expect(host.textContent).not.toContain(title);
+    expect(clients.preview).not.toHaveBeenCalled();
+    await renderReceipts(clients, { ...allowed, actorKey: "first-owner" });
+    const recheck = deferred<ReceiptBulkPreviewResult>();
+    clients.preview.mockImplementationOnce(() => previewResult([first]))
+      .mockImplementationOnce(() => recheck.promise);
+    await click(button(title));
+    await click(button(action, dialog()));
+    await renderReceipts(clients, { ...allowed, actorKey: "another-owner" });
+    await act(async () => {
+      recheck.resolve({ ok: true, data: { rows: [first], truncated: false } });
+      await Promise.resolve();
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+});
 
 describe("manual bank transaction picker", () => {
   function picker(): HTMLElement {
@@ -1527,7 +1970,8 @@ describe("ReceiptsView", () => {
       version: 4,
     });
     const clients = fakeClients([redactedImportRow]);
-    vi.mocked(clients.rApi.receiptDetail).mockImplementationOnce(() => ok({
+    clients.rApi.receiptsBulkPreview = vi.fn(() => ok({ rows: [], truncated: false }));
+    vi.mocked(clients.rApi.receiptDetail).mockImplementation(() => ok({
       receipt: receiptDetail({
         receipt_id: "imp-redacted-shop",
         status: "imported",
@@ -1554,250 +1998,19 @@ describe("ReceiptsView", () => {
       }),
       candidates: [],
     }));
-    await renderReceipts(clients);
-    await click(button("Confirm all from: NIP 7791011327"));
-    await click(button("Start bulk confirm", alertBox()));
+    await renderReceipts(clients, { certainMatchesSupported: true });
+    await click(button("Select receipts from NIP 7791011327"));
+    await click(button("Confirm selected (1)"));
+    const modal = dialog();
+    const choice = modal.querySelector<HTMLInputElement>('tbody input[type="checkbox"]');
+    if (choice === null) throw new Error("Missing explicit no-link choice");
+    await click(choice);
+    await click(button("Confirm selected matches", modal));
     const payload = vi.mocked(clients.rApi.confirmReceipt).mock.calls[0]?.[0];
     expect(payload).toMatchObject({ receipt_id: "imp-redacted-shop", expected_version: 4 });
     expect("raw_shop_name" in (payload ?? {})).toBe(false);
     expect("raw_nip" in (payload ?? {})).toBe(false);
     expect("lines" in (payload ?? {})).toBe(false);
-  });
-
-  it("restricts bulk confirm to Gmail imports, separates same-name sellers by NIP, omits unedited lines, handles failures/cancel/actor aborts", async () => {
-    const rows = [
-      receiptSummary({ receipt_id: "imp-1", status: "imported", source_kind: "attachment", document_kind: "invoice", raw_shop_name: "Acme Power", raw_nip: "7791011327", total_amount: "50.00", version: 2 }),
-      receiptSummary({ receipt_id: "imp-2", status: "imported", source_kind: "email", document_kind: "payment_confirmation", raw_shop_name: "Acme Power", raw_nip: "7791011327", total_amount: "30.00", version: 5 }),
-      receiptSummary({ receipt_id: "imp-other-nip", status: "imported", source_kind: "email", document_kind: "payment_confirmation", raw_shop_name: "Acme Power", raw_nip: "5261040828", total_amount: "45.00", version: 3 }),
-      receiptSummary({ receipt_id: "rev-1", status: "needs_review", source_kind: "email", document_kind: "receipt", raw_shop_name: "Acme Power", raw_nip: "7791011327", total_amount: "42.50", version: 4 }),
-      receiptSummary({ receipt_id: "drf-ocr", status: "draft", source_kind: "local_ocr", document_kind: "receipt", raw_shop_name: "OCR Scan", raw_nip: null, total_amount: "15.00", version: 8 }),
-      receiptSummary({ receipt_id: "drf-paste", status: "draft", source_kind: "paste", document_kind: "receipt", raw_shop_name: "Pasted Receipt", raw_nip: null, total_amount: "12.00", version: 1 }),
-      receiptSummary({ receipt_id: "drf-live", status: "draft", source_kind: "live_text", document_kind: "receipt", raw_shop_name: "Live Scan", raw_nip: null, total_amount: "18.00", version: 1 }),
-      receiptSummary({ receipt_id: "cnf-1", status: "confirmed", source_kind: "email", document_kind: "receipt", raw_shop_name: "Corner Cafe", raw_nip: null, total_amount: "20.00", version: 9 }),
-    ];
-    const clients = fakeClients(rows);
-
-    await renderReceipts(clients);
-
-    // needs_review, OCR/paste/live_text drafts, & confirmed checkboxes stay disabled; only 3 Gmail imports are selectable.
-    expect(inputByName("select_receipt_rev-1").disabled).toBe(true);
-    expect(inputByName("select_receipt_drf-ocr").disabled).toBe(true);
-    expect(inputByName("select_receipt_drf-paste").disabled).toBe(true);
-    expect(inputByName("select_receipt_drf-live").disabled).toBe(true);
-    expect(inputByName("select_receipt_cnf-1").disabled).toBe(true);
-    expect(inputByName("select_receipt_imp-1").disabled).toBe(false);
-
-    await click(inputByName("select_all_loaded"));
-    expect(inputByName("select_receipt_imp-1").checked).toBe(true);
-    expect(inputByName("select_receipt_imp-2").checked).toBe(true);
-    expect(inputByName("select_receipt_imp-other-nip").checked).toBe(true);
-    expect(inputByName("select_receipt_drf-ocr").checked).toBe(false);
-    expect(inputByName("select_receipt_drf-paste").checked).toBe(false);
-    expect(inputByName("select_receipt_drf-live").checked).toBe(false);
-    expect(inputByName("select_receipt_rev-1").checked).toBe(false);
-    expect(host.textContent).toContain("Excluded 1 needing review (open individually to pick a bank link).");
-    expect(host.textContent).toContain("Excluded 3 OCR, pasted or live-text drafts (open individually to confirm).");
-    expect(host.textContent).toContain("Confirm selected (3)");
-    // Two distinct groups for same merchant name with different NIPs!
-    expect(host.textContent).toContain("Confirm all from: Acme Power (NIP 7791011327)");
-    expect(host.textContent).toContain("Confirm all from: Acme Power (NIP 5261040828)");
-
-    // Polish localization labels check.
-    await renderReceipts(clients, { locale: "pl" });
-    expect(host.textContent).toContain("Zaznacz wszystkie załadowane");
-    expect(host.textContent).toContain("Zatwierdź wszystkie od: Acme Power (NIP 7791011327)");
-    expect(host.textContent).toContain("Pominięto 3 szkiców OCR, wklejonych lub z aparatu (otwórz pojedynczo, aby zatwierdzić).");
-    expect(host.textContent).toContain("Zatwierdź zaznaczone (3)");
-
-    // Switch back to EN and test sequential confirms with each receipt's CAS version, omitted lines for payment confirmations, & partial failures.
-    await renderReceipts(clients, { locale: "en" });
-    const callOrder: string[] = [];
-    const firstDeferred = deferred<{ ok: true; receipt: ReceiptDetail }>();
-
-    vi.mocked(clients.rApi.receiptDetail).mockImplementation((id) => {
-      callOrder.push(`detail:${id}`);
-      if (id === "imp-1") {
-        return ok({
-          receipt: receiptDetail({ receipt_id: "imp-1", status: "imported", source_kind: "attachment", document_kind: "invoice", invoice_number: "FV/1", raw_shop_name: "Acme Power", raw_nip: "7791011327", payment_method: null, total_amount: "50.00", lines: [], version: 2 }),
-          candidates: [receiptCandidate({ entry_reference: "9".repeat(64), candidate_token: "tok-bulk-ignored", merchant_token_hit: true, match_strength: "nip" })],
-        });
-      }
-      if (id === "imp-2") {
-        return ok({
-          receipt: receiptDetail({ receipt_id: "imp-2", status: "imported", source_kind: "email", document_kind: "payment_confirmation", raw_shop_name: "Acme Power", raw_nip: "7791011327", payment_method: null, total_amount: "30.00", lines: [{ line_no: 1, line_kind: "other", raw_name: REDACTED_VALUE, raw_name_key: "[usunieto]", ptu_code: null, quantity: "1", raw_unit: null, unit_price_raw: null, gross_line_total: "30.00", discount_amount: "0", net_line_total: "30.00" }], version: 5 }),
-          candidates: [],
-        });
-      }
-      return ok({
-        receipt: receiptDetail({ receipt_id: "imp-other-nip", status: "imported", source_kind: "email", document_kind: "payment_confirmation", raw_shop_name: "Acme Power", raw_nip: "5261040828", payment_method: null, total_amount: "45.00", lines: [{ line_no: 1, line_kind: "other", raw_name: "Hosting bill", raw_name_key: "hosting bill", ptu_code: null, quantity: "1", raw_unit: null, unit_price_raw: null, gross_line_total: "45.00", discount_amount: "0", net_line_total: "45.00" }], version: 3 }),
-        candidates: [],
-      });
-    });
-
-    vi.mocked(clients.rApi.confirmReceipt).mockImplementation((req) => {
-      callOrder.push(`confirm:${req.receipt_id}:v${String(req.expected_version)}`);
-      if (req.receipt_id === "imp-1") return firstDeferred.promise;
-      if (req.receipt_id === "imp-2") return fail(409, "budget_receipt_conflict");
-      return ok({ ok: true, receipt: receiptDetail({ receipt_id: req.receipt_id, status: "confirmed", version: req.expected_version + 1 }) });
-    });
-
-    await click(button("Confirm selected (3)"));
-    const confirmBox = alertBox();
-    expect(confirmBox.textContent).toContain("Confirm 3 documents without bank links?");
-    expect(confirmBox.querySelector('input[name="bulk_auto_link"]')).toBeNull();
-    expect(confirmBox.querySelector('input[name="bulk_confirm_unlinked"]')).toBeNull();
-    expect(confirmBox.textContent).toContain("Merchants: Acme Power (NIP 7791011327), Acme Power (NIP 5261040828)");
-    expect(confirmBox.textContent).toContain("Excluded 1 needing review");
-    expect(confirmBox.textContent).toContain("Excluded 3 OCR, pasted or live-text drafts");
-
-    await act(async () => {
-      button("Start bulk confirm", confirmBox).click();
-      await Promise.resolve();
-    });
-    await settle();
-    expect(callOrder).toEqual(["detail:imp-1", "confirm:imp-1:v2"]);
-    expect(host.textContent).toContain("Confirming 0 / 3…");
-    expect(openDetailButton(0).disabled).toBe(true);
-
-    await act(async () => {
-      firstDeferred.resolve({ ok: true, data: { ok: true, receipt: receiptDetail({ receipt_id: "imp-1", status: "confirmed", version: 3 }) } });
-      await Promise.resolve();
-    });
-    await settle();
-
-    expect(callOrder).toEqual([
-      "detail:imp-1",
-      "confirm:imp-1:v2",
-      "detail:imp-2",
-      "confirm:imp-2:v5",
-      "detail:imp-other-nip",
-      "confirm:imp-other-nip:v3",
-    ]);
-    // Invoices with 0 lines synthesize 1 summary line; payment confirmations (even with redacted line) OMIT `lines`.
-    expect(clients.rApi.confirmReceipt).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      receipt_id: "imp-1",
-      expected_version: 2,
-      link: null,
-      lines: [expect.objectContaining({ line_kind: "other", raw_name: "FV/1", net_line_total: "50" }) as unknown],
-    }));
-    const secondPayload = vi.mocked(clients.rApi.confirmReceipt).mock.calls[1]?.[0];
-    const thirdPayload = vi.mocked(clients.rApi.confirmReceipt).mock.calls[2]?.[0];
-    expect("lines" in (secondPayload ?? {})).toBe(false);
-    expect("raw_shop_name" in (secondPayload ?? {})).toBe(false);
-    expect("raw_nip" in (secondPayload ?? {})).toBe(false);
-    expect("lines" in (thirdPayload ?? {})).toBe(false);
-    expect(host.textContent).toContain("Bulk confirm finished: 2 confirmed, 1 failed.");
-    expect(host.textContent).toContain("Failure 409 budget_receipt_conflict: 1");
-    expect(clients.rApi.receiptsList).toHaveBeenCalledTimes(4);
-
-    // Clicking NIP 7791011327 group ONLY targets the 2 receipts with that NIP (not 5261040828) + cancel stops before item #2.
-    const cancelDeferred = deferred<{ ok: true; receipt: ReceiptDetail }>();
-    vi.mocked(clients.rApi.confirmReceipt).mockImplementationOnce(() => cancelDeferred.promise);
-    await click(button("Confirm all from: Acme Power (NIP 7791011327)"));
-    const acmeBox = alertBox();
-    expect(acmeBox.textContent).toContain("Confirm 2 documents without bank links?");
-    expect(acmeBox.textContent).toContain("Merchants: Acme Power (NIP 7791011327)");
-    expect(acmeBox.textContent).toContain("Excluded 1 needing review");
-    await act(async () => {
-      button("Start bulk confirm", acmeBox).click();
-      await Promise.resolve();
-    });
-    await settle();
-    await act(async () => {
-      button("Cancel").click();
-      cancelDeferred.resolve({ ok: true, data: { ok: true, receipt: receiptDetail({ receipt_id: "imp-1", status: "confirmed", version: 3 }) } });
-      await Promise.resolve();
-    });
-    await settle();
-    expect(host.textContent).toContain("Bulk confirm cancelled after 1 confirmed (1 remaining, 0 failed).");
-
-    // 403 error reports failure count cleanly & aborts rest, and actor switch aborts immediately.
-    const abortCalls: string[] = [];
-    const actorDeferred = deferred<{ ok: true; receipt: ReceiptDetail }>();
-    vi.mocked(clients.rApi.confirmReceipt).mockImplementation((req) => {
-      abortCalls.push(req.receipt_id);
-      if (req.receipt_id === "imp-1") return actorDeferred.promise;
-      return fail(403, "budget_forbidden");
-    });
-
-    await renderReceipts({ ...clients }, { actorKey: "alice", onAccessLoss: () => false });
-    await click(button("Confirm all from: Acme Power (NIP 7791011327)"));
-    await act(async () => {
-      button("Start bulk confirm", alertBox()).click();
-      await Promise.resolve();
-    });
-    await settle();
-    expect(abortCalls).toEqual(["imp-1"]);
-
-    await renderReceipts(clients, { actorKey: "bob", onAccessLoss: () => false });
-    await act(async () => {
-      actorDeferred.resolve({ ok: true, data: { ok: true, receipt: receiptDetail({ receipt_id: "imp-1", status: "confirmed", version: 3 }) } });
-      await Promise.resolve();
-    });
-    await settle();
-    expect(abortCalls).toEqual(["imp-1"]);
-
-    vi.mocked(clients.rApi.confirmReceipt).mockImplementation(() => fail(403, "budget_forbidden"));
-    await renderReceipts(clients, { actorKey: "alice", onAccessLoss: () => false });
-    await click(button("Confirm all from: Acme Power (NIP 7791011327)"));
-    await click(button("Start bulk confirm", alertBox()));
-    expect(host.textContent).toContain("Failure 403 budget_forbidden: 1");
-    expect(host.textContent).toContain("1 remaining, 1 failed");
-
-    // Gate lock flips true after item 1 -> aborts before item 2 detail/confirm even start.
-    const imp1Detail = receiptDetail({ receipt_id: "imp-1", status: "imported", source_kind: "attachment", document_kind: "invoice", invoice_number: "FV/1", raw_shop_name: "Acme Power", raw_nip: "7791011327", payment_method: null, total_amount: "50.00", lines: [], version: 2 });
-    const imp2Detail = receiptDetail({ receipt_id: "imp-2", status: "imported", source_kind: "email", document_kind: "payment_confirmation", raw_shop_name: "Acme Power", raw_nip: "7791011327", payment_method: null, total_amount: "30.00", lines: [], version: 5 });
-
-    let gateLocked = false;
-    const lockedClients = fakeClients(rows.slice(0, 2));
-    lockedClients.rApi.isAuthorizationLocked = () => gateLocked;
-    vi.mocked(lockedClients.rApi.receiptDetail).mockImplementation((id) =>
-      ok({ receipt: id === "imp-1" ? imp1Detail : imp2Detail, candidates: [] }));
-    vi.mocked(lockedClients.rApi.confirmReceipt).mockImplementation((req) => {
-      gateLocked = true;
-      return ok({ ok: true, receipt: receiptDetail({ receipt_id: req.receipt_id, status: "confirmed", version: 3 }) });
-    });
-    await renderReceipts(lockedClients, { actorKey: "owner", onAccessLoss: () => false });
-    await click(button("Confirm all from: Acme Power (NIP 7791011327)"));
-    await click(button("Start bulk confirm", alertBox()));
-    expect(lockedClients.rApi.receiptDetail).toHaveBeenCalledTimes(1);
-    expect(lockedClients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
-    expect(host.textContent).toContain("Bulk confirm cancelled after 1 confirmed (1 remaining, 0 failed).");
-
-    // Gate lock flips true while item 1 detail is pending -> aborts before item 1 confirmReceipt.
-    let midLocked = false;
-    const midDetailDeferred = deferred<ReceiptDetailResult>();
-    const midClients = fakeClients(rows.slice(0, 2));
-    midClients.rApi.isAuthorizationLocked = () => midLocked;
-    vi.mocked(midClients.rApi.receiptDetail).mockImplementationOnce(() => midDetailDeferred.promise);
-    await renderReceipts(midClients, { actorKey: "owner", onAccessLoss: () => false });
-    await click(button("Confirm all from: Acme Power (NIP 7791011327)"));
-    await act(async () => {
-      button("Start bulk confirm", alertBox()).click();
-      await Promise.resolve();
-    });
-    await settle();
-    midLocked = true;
-    await act(async () => {
-      midDetailDeferred.resolve({ ok: true, data: { receipt: imp1Detail, candidates: [] } });
-      await Promise.resolve();
-    });
-    await settle();
-    expect(midClients.rApi.confirmReceipt).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("Bulk confirm cancelled after 0 confirmed (2 remaining, 0 failed).");
-
-    // 409 budget_actor_changed aborts bulk confirm immediately without attempting remaining items.
-    const changedClients = fakeClients(rows.slice(0, 2));
-    vi.mocked(changedClients.rApi.receiptDetail).mockImplementation((id) =>
-      ok({ receipt: id === "imp-1" ? imp1Detail : imp2Detail, candidates: [] }));
-    vi.mocked(changedClients.rApi.confirmReceipt).mockImplementationOnce(() => fail(409, "budget_actor_changed"));
-    await renderReceipts(changedClients, { actorKey: "owner", onAccessLoss: () => false });
-    await click(button("Confirm all from: Acme Power (NIP 7791011327)"));
-    await click(button("Start bulk confirm", alertBox()));
-    expect(changedClients.rApi.receiptDetail).toHaveBeenCalledTimes(1);
-    expect(changedClients.rApi.confirmReceipt).toHaveBeenCalledTimes(1);
-    expect(host.textContent).toContain("Failure 409 budget_actor_changed: 1");
-    expect(host.textContent).toContain("1 remaining, 1 failed");
   });
 
   it("reloads the list after confirm or delete fails with a network or unknown error", async () => {
@@ -2646,7 +2859,7 @@ describe("ReceiptsView", () => {
     expect(button("Zatwierdź dokument", dialog()).disabled).toBe(true);
   });
 
-  it("shows ID preselection badge, no-bank-data period note, and opt-in bulk confirm linking only exact ID matches", async () => {
+  it("shows ID preselection and the no-bank-data period note in receipt details", async () => {
     const p24Id = "id-p24-1";
     const nipId = "id-nip-1";
     const gapId = "id-gap-1";
@@ -2735,31 +2948,6 @@ describe("ReceiptsView", () => {
     const d2 = dialog();
     expect(d2.textContent).toContain("Brak danych z banku za ten okres.");
     await click(button("Zamknij", d2));
-
-    // 3) Opt-in bulk confirm links ONLY p24Id (exact "id" candidate) and leaves nipId & gapId unlinked.
-    await click(inputByName("select_all_loaded"));
-    await click(button("Zatwierdź zaznaczone (3)"));
-    const bulkBox = alertBox();
-    const bulkOpt = bulkBox.querySelector<HTMLInputElement>('input[name="bulk_link_by_id"]');
-    if (bulkOpt === null) throw new Error("Expected bulk_link_by_id checkbox");
-    expect(bulkOpt.checked).toBe(false);
-    expect(bulkBox.textContent).toContain("Zatwierdź z powiązaniem (tylko pewne — po identyfikatorze)");
-    await click(bulkOpt);
-    await click(button("Rozpocznij zatwierdzanie", bulkBox));
-
-    expect(clients.rApi.confirmReceipt).toHaveBeenCalledTimes(3);
-    expect(clients.rApi.confirmReceipt).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      receipt_id: p24Id,
-      link: { account_id: idCand.account_id, entry_reference: idCand.entry_reference, candidate_token: "tok-p24-unique" },
-    }));
-    expect(clients.rApi.confirmReceipt).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      receipt_id: nipId,
-      link: null,
-    }));
-    expect(clients.rApi.confirmReceipt).toHaveBeenNthCalledWith(3, expect.objectContaining({
-      receipt_id: gapId,
-      link: null,
-    }));
   });
 
   it("supports M:1 grouping from drawer button, neutral proposal Review group, 1:1 precedence, and bulk bar", async () => {

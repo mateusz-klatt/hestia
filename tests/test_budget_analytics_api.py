@@ -219,7 +219,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             response = await self.get("uncategorised", headers={**self.headers(), **version})
             self.assertEqual(response.status, 404)
             self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_not_found"})
-        for version in ("0.073.0", "0.73.0"):
+        major, minor, _ = map(int, api_contract.CONTRACT_VERSION.split("."))
+        for version in ("0.073.0", f"{major}.{minor + 1}.0"):
             response = await self.get("uncategorised", headers={**self.headers(), header: version})
             self.assertEqual(response.status, 400)
             self.assertEqual(await response.json(), {"ok": False, "error": "budget_analytics_contract_version_invalid"})
@@ -231,6 +232,9 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         result = await response.json()
         self.assertEqual(set(result), {"groups"})
+        latest = await self.get("uncategorised", headers={**self.headers(), header: api_contract.CONTRACT_VERSION})
+        self.assertEqual(latest.status, 200)
+        self.assertEqual(await latest.json(), result)
         old_query = await self.get("uncategorised", params={"period": "2025-01"}, headers=headers)
         self.assertEqual(old_query.status, 200)
         self.assertEqual(await old_query.json(), result)

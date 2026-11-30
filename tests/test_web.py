@@ -2260,6 +2260,7 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/budget/analytics/transactions-by-keys"): 403,
     ("POST", "/api/budget/receipts/parse-text"): 403,
     ("POST", "/api/budget/receipts/confirm"): 403,
+    ("POST", "/api/budget/receipts/bulk-preview"): 403,
     ("POST", "/api/budget/receipts/list"): 403,
     ("POST", "/api/budget/receipts/search"): 403,
     ("POST", "/api/budget/receipts/transaction-search"): 403,
