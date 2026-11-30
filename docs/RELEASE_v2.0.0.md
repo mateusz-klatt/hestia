@@ -50,7 +50,7 @@ przeglądarkowych i urządzeń.
 - Reguła może dopasować transakcję po rachunku kontrahenta, z numerem maskowanym w interfejsie. #259
 - Regułę rachunku kontrahenta można rozpocząć z listy transakcji. #266
 - W **Transakcjach** panel **Bez kategorii** zbiera wpisy z zakresu **Ostatnie 12 miesięcy**, także po zmianie miesiąca. Pokazuje **Liczba transakcji** i sumę w każdej walucie, a pojedyncze grupy zwija pod **Pozostałe**. Pomija przelewy własne, spłaty kart rozpoznane jako przelew oraz pozycje wykluczone. #351
-- **Utwórz regułę** otwiera edytor wypełniony grupą i jedną sugestią. Najpierw liczy się **Historia transakcji**, potem **Powiązany paragon**, a na końcu **Podobna reguła**. **Podgląd** podaje, ile pozycji obejmie reguła. Zapis następuje po **Zapisz regułę**, a zmiana szkicu usuwa podgląd. #351
+- **Utwórz regułę** otwiera edytor. Edytor uzupełnia warunek na podstawie grupy i wybiera sugerowaną kategorię, jeśli jest dostępna. Najpierw liczy się **Historia transakcji**, potem **Powiązany paragon**, a na końcu **Podobna reguła**. **Podgląd** podaje, ile pozycji obejmie reguła. Zapis następuje po **Zapisz regułę**, a zmiana szkicu usuwa podgląd. #351
 - Kategorie i etykiety mogą mieć tłumaczenia wyświetlane według preferencji użytkownika. #265
 - Interfejs budżetu korzysta z 45 katalogów językowych. #270
 
@@ -69,14 +69,14 @@ przeglądarkowych i urządzeń.
 - Gdy metoda płatności jest nieznana, potwierdzenie płatności może otrzymać propozycje z wszystkich aktywnych rachunków właściciela. #340
 - Właściciel może ręcznie wyszukać zaksięgowane obciążenie według daty, rachunku, opisu lub zakresu kwot i wybrać je w szczegółach paragonu. #341
 - Numer faktury lub silna referencja pomaga odnaleźć późną spłatę. Jednoznaczne zaokrąglenie płatności kartą jest widoczne osobno od sumy dokumentu. #339
-- Zaokrąglona w górę płatność kartą może pasować, gdy jej data transakcji wypada dzień przed zakupem, w dniu zakupu albo dzień po nim. Gdy brakuje daty transakcji, liczy się data księgowania od dnia zakupu do trzech dni później. Sąsiedni paragon blokuje kandydata tylko wtedy, gdy sam spełnia tę samą regułę. Dokładna kwota ma pierwszeństwo, a powiązanie wymaga wyboru w **Zatwierdź i powiąż**. #348
+- Zaokrąglona w górę płatność kartą może pasować, gdy jej data transakcji wypada dzień przed zakupem, w dniu zakupu albo dzień po nim. Gdy brakuje daty transakcji, liczy się data księgowania od dnia zakupu do trzech dni później. Kandydata blokuje sąsiedni paragon spełniający tę samą regułę oraz inny paragon z dokładną kwotą albo identyfikatorem faktury. Dokładna kwota ma pierwszeństwo. Zapis powiązania zawsze wymaga potwierdzenia właściciela. Przy niezerowym odstępie dat wybór w **Zatwierdź i powiąż** musi być jawny. Interfejs wstępnie zaznacza tylko jedyne silne zaokrąglenie z tego samego dnia. #348
 - Dopasowanie walutowe wykorzystuje kwotę pierwotną banku lub inne jednoznaczne dane o przewalutowaniu. Przy ich braku kurs NBP może dać sugestię do ręcznego zatwierdzenia. #342
 - Powiązany dokument można dołączyć jako dowód płatności, gdy jest jeden kwalifikujący się, potwierdzony paragon z transakcją. #344
 - Niepełny odczyt pozycji można zatwierdzić według sumy dokumentu, z pozycją wyrównującą lub samą sumą. #321
 - OCR dokładniej odczytuje ilości, rabaty i podział płatności. #309
 - OCR zachowuje zweryfikowane pozycje bez nazw i odzyskuje rozdzielone rabaty. #314
 - OCR potrafi odtworzyć pozycje rozdzielone na kolumny i usuwa zbędne oznaczenia jednostek z nazw. #326
-- OCR odzyskuje nazwy i kwoty pozycji także wtedy, gdy suma częściowa już się zgadza, i zachowuje kolejność identycznych produktów. Rabat OPUST dopisuje do poprzedniej pozycji jako **Rabat**, a kaucja zostaje osobną pozycją. Numeryczna nazwa produktu nie ginie. Z nazw znikają końcówki sztuk i fragmenty obliczeń; wymiary takie jak `Kabel 2x1,5` pozostają. #350
+- OCR odzyskuje nazwy i kwoty pozycji także wtedy, gdy suma częściowa już się zgadza, i zachowuje kolejność identycznych produktów. Rabat OPUST dopisuje do poprzedniej pozycji jako **Rabat**, a kaucja zostaje osobną pozycją. Z nazw znikają końcówki sztuk i fragmenty obliczeń. Pozostają wymiary takie jak `Kabel 2x1,5` oraz nazwa taka jak `PALIWO 95`. #350
 - Rozpoznany NIP sprzedawcy pozwala wyświetlić jego ujednoliconą nazwę, a edytor zachowuje oryginalny odczyt. #331
 - NIP nabywcy w odczycie OCR nie jest używany jako identyfikator sprzedawcy. #333
 - Etykiety w edytorze pozycji są nad odpowiadającymi im polami. #325
