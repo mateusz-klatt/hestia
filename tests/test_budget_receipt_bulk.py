@@ -12,6 +12,7 @@ from hestia import api_contract, authz, db, store_sql
 from hestia.budget import receipt_api, receipt_bulk
 from hestia.budget.device_token import DeviceTokenError
 from hestia.budget.receipt_bulk import MAX_PREVIEW_RECEIPTS, MAX_PREVIEW_ROWS, ReceiptBulkPreview, _strong_debit
+from hestia.budget.receipt_fx import write_receipt_conversion
 from hestia.budget.receipt_parser import ReceiptError
 from hestia.budget.receipt_store import MAX_CANDIDATES, BudgetReceiptStore
 from tests import test_budget_api as http_fixture
@@ -371,6 +372,110 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         initial_statements = measure()
         self.add_pending_rows(300)
         self.assertEqual(measure(), initial_statements)
+
+    def test_preview_reverse_reserves_the_251st_peer_in_one_batch(self):
+        first = self.receipt(day="2026-11-20")
+        unrelated = self.receipt(amount="71.51", day="2026-11-20")
+        self.bank()
+        self.bank("unrelated", amount="71.51")
+        self.add_pending_rows(MAX_PREVIEW_RECEIPTS - 2, receipt_date="2026-11-21", total_amount="17")
+        self.assertEqual(set(self.preview()), {first, unrelated})
+
+        peer = self.receipt(day="2026-11-16", merchant="Synthetica Unrelated")
+        candidate, = self.candidates(peer)
+        self.assertEqual(candidate["match_strength"], "none")
+
+        reverse_queries = []
+
+        def record(_connection, _cursor, statement, _parameters, _context, _executemany):
+            if statement.startswith("WITH bulk_preview_debits"):
+                reverse_queries.append(statement)
+
+        event.listen(self.engine, "before_cursor_execute", record)
+        try:
+            payload = self.preview_payload()
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record)
+        self.assertTrue(payload["truncated"])
+        self.assertEqual([row["receipt"]["receipt_id"] for row in payload["rows"]], [unrelated])
+        self.assertEqual(len(reverse_queries), 1)
+
+    def test_preview_reverse_reserves_an_old_invoices_late_due_date_match(self):
+        first = self.receipt()
+        self.bank(remittance_information=[f"Płatność kartą {_MERCHANT}", "Sy 482.A"])
+        self.assertEqual(set(self.preview()), {first})
+
+        peer, = self.add_pending_rows(receipt_date="2025-09-16", total_amount="42.91", document_kind="invoice",
+                                      due_date="2026-09-15", invoice_number="Sy/482-A")
+        candidate, = self.candidates(peer)
+        self.assertEqual(candidate["match_strength"], "id")
+        self.assertEqual(self.preview_payload(), {"rows": [], "truncated": False})
+
+    def test_preview_reverse_reserves_a_future_peer(self):
+        first = self.receipt(day="2026-11-23")
+        self.bank(day="2026-11-22")
+        self.assertEqual(set(self.preview()), {first})
+
+        peer = self.receipt(day="2026-11-25")
+        candidate, = self.candidates(peer)
+        self.assertEqual(candidate["match_strength"], "distinctive")
+        self.assertEqual(self.preview_payload(), {"rows": [], "truncated": False})
+
+    def test_preview_reverse_checks_lagged_round_up_compatibility(self):
+        first = self.receipt(amount="43", day="2026-11-24")
+        self.bank(amount="43", day="2026-11-27", transaction_date=None)
+        self.assertEqual(set(self.preview()), {first})
+
+        self.receipt(day="2026-11-25", amount="42.01")
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_reverse_preserves_round_up_bounds_for_large_amounts(self):
+        booked = "9007199254740995"
+        self.bank(amount=booked, day="2026-11-27", transaction_date=None)
+        peer = self.receipt(day="2026-11-25", amount="9007199254740994.01")
+        candidate, = self.candidates(peer)
+        self.assertEqual((candidate["match_rule"], candidate["rounding_delta"]), ("rounded_up", "0.99"))
+
+        self.receipt(amount=booked, day="2026-11-24")
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_reverse_checks_fx_tolerance_for_a_future_peer(self):
+        first = self.receipt(amount="408", day="2026-11-23")
+        self.bank(amount="408", day="2026-11-22")
+        with self.sessions.begin() as session:
+            fx_fixture._cache(session, day="2026-11-25")
+        self.receipt(amount="10", currency="EUR", day="2026-11-25")
+        self.assertEqual(set(self.preview()), {first})
+
+        peer = self.receipt(amount="100", currency="EUR", day="2026-11-25")
+        candidate, = self.candidates(peer)
+        self.assertEqual(candidate["fx"]["source"], "nbp")
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_reverse_reserves_explicit_cross_currency_matches(self):
+        bank_offer = self.receipt(amount="285.60", day="2026-11-23", merchant=fx_fixture._MERCHANT)
+        fx_fixture.FXReceiptTests.bank(self, original=("EUR", "70"), amount="285.60", day="2026-11-22")
+        receipt_offer = self.receipt(amount="287", day="2026-11-23")
+        self.bank(amount="287", day="2026-11-22")
+        text_offer = self.receipt(amount="288", day="2026-11-23")
+        self.bank("remittance", amount="288", day="2026-11-22",
+                  remittance_information=[_MERCHANT, "Original amount: USD 190"])
+        self.receipt(amount="10", currency="JPY", day="2026-11-25")
+        self.assertEqual(set(self.preview()), {bank_offer, receipt_offer, text_offer})
+
+        bank_claim = self.receipt(amount="70", currency="EUR", day="2026-11-25")
+        self.assertEqual(self.candidates(bank_claim)[0]["fx"]["source"], "bank_original")
+        self.assertEqual(set(self.preview()), {receipt_offer, text_offer})
+
+        receipt_claim = self.receipt(amount="87", currency="GBP", day="2026-11-25")
+        with self.sessions.begin() as session:
+            write_receipt_conversion(session, "owner", receipt_claim, {"charged": [{"amount": "287", "currency": "PLN"}]})
+        self.assertEqual(self.candidates(receipt_claim)[0]["fx"]["source"], "receipt_charged")
+        self.assertEqual(set(self.preview()), {text_offer})
+
+        text_claim = self.receipt(amount="190", currency="USD", day="2026-11-25")
+        self.assertEqual(self.candidates(text_claim)[0]["fx"]["source"], "bank_remittance")
+        self.assertEqual(self.preview(), {})
 
 
 class ReceiptBulkHTTPTests(unittest.IsolatedAsyncioTestCase):

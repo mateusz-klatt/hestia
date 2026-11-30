@@ -5342,7 +5342,7 @@ def _receipt_paths():
         "description": "Read-only. Requires a same-origin owner browser session and the receipt grants "
                        "needed to confirm each match. Checks up to 250 recent pending receipts dated from "
                        "400 days before the current UTC date through tomorrow. A sole strong debit is eligible "
-                       "only if no other considered receipt lists it as a candidate at any strength. "
+                       "only when no other pending receipt can claim it, including receipts outside the preview limits. "
                        "Submit selected candidates individually "
                        "to the existing confirm operation with their preview version and token.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.73.0."}],
