@@ -1599,21 +1599,21 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
             gw_row = next(row for row in rows if row.gateway is not None)
             self.assertEqual(gw_row.evidence_for_receipt_id, shop_row.id)
 
-    def test_forwarded_unknown_sender_and_rejected_payment_fall_back_to_manual(self):
+    def test_forwarded_unknown_sender_parses_for_review_and_rejected_payments_create_no_receipt(self):
         unknown_body = (_V1F2_FIXTURES / "forwarded_unknown_sender.txt").read_text(encoding="utf-8")
         unknown_msg = self._email("spouse@gmail.com", unknown_body, rfc_id="<spouse-fwd-unknown@gmail.com>")
         pending = self._process(unknown_msg, gmail_id="fwd-unknown")
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
-                          pending.sender_domain, pending.payment, pending.rfc_message_id_hmac),
-                         ("spouse_forward", "imported", True, "unknown-shop.example", None, None))
+                          pending.sender_domain, pending.rfc_message_id_hmac),
+                         ("spouse_forward", "imported", True, "unknown-shop.example", None))
+        self.assertEqual(pending.payment.fields.total_amount, "33")
         store, sessions = self._new_store()
         self.assertEqual(store.commit("owner", 1, {}, (pending,)), (1, 0, True))
         with sessions() as session:
             (row,) = session.scalars(select(db.BudgetReceipt)).all()
-            self.assertEqual((row.status, row.forwarded_manually, row.forwarded_sender_domain, row.total_amount),
-                             ("needs_review", 1, "unknown-shop.example", None))
+            self.assertEqual((row.status, row.forwarded_manually, row.forwarded_sender_domain, row.total_amount,
+                              row.raw_shop_name), ("needs_review", 1, "unknown-shop.example", "33", "unknown-shop.example"))
 
-        # Matched gateway sender whose body rejects (card verification / failed / no total) also falls back to manual.
         for label, sender, subject, inner_body in (
             ("card_verification", "noreply@przelewy24.pl", "Rejestracja karty",
              "Rejestracja karty w aplikacji mobilnej.\nTransakacja zostanie anulowana.\nKwota transakcji: 0,01 PLN"),
@@ -1628,7 +1628,7 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
                 fallback = self._process(outer, gmail_id=f"fwd-{label}")
                 self.assertEqual((fallback.trust_path, fallback.outcome, fallback.forwarded_manually,
                                   fallback.payment, fallback.failed_gateway, fallback.rfc_message_id_hmac),
-                                 ("owner_forward", "imported", True, None, None, None))
+                                 ("owner_forward", "parse_failed", True, None, None, None))
 
     def test_forwarded_payment_uses_inner_date_across_warsaw_midnight(self):
         outer = datetime(2026, 11, 25, 23, 30, tzinfo=UTC)
@@ -1880,7 +1880,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         fallback = self._process(no_total_fwd, "v1f3-note-only")
         self.assertEqual((fallback.trust_path, fallback.outcome, fallback.forwarded_manually,
                           fallback.sender_domain, fallback.payment, fallback.rfc_message_id_hmac),
-                         ("spouse_forward", "imported", True, "shop.example.test", None, None))
+                         ("spouse_forward", "parse_failed", True, "shop.example.test", None, None))
 
         # When the forwarded table below the marker HAS a total, the note amount above the marker is still ignored.
         html_with_table = html.replace("<tr><td>Status</td><td>Opłacone</td></tr>",
@@ -1905,7 +1905,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         forwarded.add_alternative(html, subtype="html")
         pending = self._process(forwarded, "v1f3-inline-marker-cover-note")
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain, pending.payment),
-                         ("imported", True, "shop.example.test", None))
+                         ("parse_failed", True, "shop.example.test", None))
 
     def test_outer_html_fallback_requires_an_actual_inline_cut(self):
         plain = (_V1F3_FIXTURES / "forwarded_table_dropped_plain.txt").read_text(encoding="utf-8")
@@ -1917,7 +1917,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         with patch("hestia.budget.gmail_message.inline_forward_body", side_effect=lambda text: text):
             pending = self._process(forwarded, "v1f3-no-actual-cut")
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment),
-                         ("imported", True, None))
+                         ("parse_failed", True, None))
 
     def test_two_standalone_whole_line_markers_skip_outer_html_fallback(self):
         plain = (_V1F3_FIXTURES / "forwarded_table_dropped_plain.txt").read_text(encoding="utf-8")
@@ -1937,4 +1937,4 @@ class V1f3ForwardBodyTests(unittest.TestCase):
                    side_effect=lambda message, _render: inner if message.get("From") == "owner@gmail.com" else None):
             pending = self._process(forwarded, "v1f3-two-standalone-markers")
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment),
-                         ("imported", True, None))
+                         ("parse_failed", True, None))

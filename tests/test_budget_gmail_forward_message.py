@@ -4,6 +4,7 @@ from datetime import datetime
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+import re
 import unittest
 
 from hestia.budget.gmail_message import _parse_forward_date
@@ -14,6 +15,14 @@ _FIXTURES = Path(__file__).parent / "fixtures" / "gmail" / "manual_forward"
 
 
 class GmailForwardEnvelopeTests(unittest.TestCase):
+    def test_manual_forward_fixtures_use_example_test_mailboxes(self):
+        for fixture in sorted(_FIXTURES.glob("*.eml")):
+            with self.subTest(fixture=fixture.name):
+                domains = re.findall(rb"[\w.+-]+@([\w.-]+)", fixture.read_bytes())
+                self.assertTrue(domains)
+                self.assertTrue(all(domain == b"example.test" or domain.endswith(b".example.test")
+                                    for domain in domains))
+
     def test_inline_and_attached_forwards_extract_original_headers_and_body(self):
         cases = (
             ("inline_en", "Fri, Nov 20, 2026 at 3:27 PM", "Example purchase confirmation EN", "Amount paid: 17.25 PLN"),

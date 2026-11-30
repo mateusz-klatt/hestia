@@ -297,6 +297,7 @@ class GmailMessageProcessor:
 
     def _nested_inline_original(self, message):
         """Recognize two valid inline envelopes and select the innermost for review."""
+        original = None
         for kind, part in _body_parts(message):
             try:
                 payload = _document_payload(kind, part)
@@ -305,14 +306,20 @@ class GmailMessageProcessor:
                 continue
             lines = text.splitlines()
             markers = [i for i, line in enumerate(lines) if _is_forward_marker(line)]
-            if len(markers) != 2:
+            if not markers:
                 continue
+            if len(markers) != 2:
+                return None
             first = _inline_forward("\n".join(lines[:markers[1]]) + "\n\n")
             second = _inline_forward("\n".join(lines[markers[1]:]))
-            if (first is not None and first is not _INVALID_FORWARD and _forward_sender(first)
-                    and second is not None and second is not _INVALID_FORWARD and _forward_sender(second)):
-                return second
-        return None
+            if (first is None or first is _INVALID_FORWARD or not _forward_sender(first)
+                    or second is None or second is _INVALID_FORWARD or not _forward_sender(second)):
+                return None
+            if original is None:
+                original = second
+            elif any(original.get(name) != second.get(name) for name in ("From", "Message-ID")):
+                return None
+        return original
 
     def _respect_items(self, message, invoice, kind, text):
         if (invoice.issuer != "Respect Energy" or invoice.currency != "PLN"
