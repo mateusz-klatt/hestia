@@ -45,6 +45,8 @@ export interface MonthBudgetViewProps {
   revision: number;
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
   onOpenMonth: (month: string, serverCurrentMonth: string, options?: OpenMonthOptions) => void;
+  /** The month to open first, or the server's current month when absent. */
+  initialMonth?: string | undefined;
 }
 
 function incomeWindowLabel(incomeWindow: AnalyticsMonthlyBudgetIncomeWindow, locale: string): string {
@@ -301,8 +303,8 @@ function shownCategorySpend(
   return [...treeRows, ...oneOffs];
 }
 
-export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss, onOpenMonth }: MonthBudgetViewProps) {
-  const [period, setPeriod] = useState<string | undefined>(undefined);
+export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss, onOpenMonth, initialMonth }: MonthBudgetViewProps) {
+  const [period, setPeriod] = useState(initialMonth);
   const [currency, setCurrency] = useState("PLN");
   const [history, setHistory] = useState<6 | 12>(6);
   const [discoveredCurrencies, setDiscoveredCurrencies] = useState<string[]>([]);

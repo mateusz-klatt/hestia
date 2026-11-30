@@ -16,31 +16,30 @@ const SOURCE_KEYS = {
 
 interface GroupRollup {
   group: UncategorisedGroup;
-  totals: ReadonlyMap<string, string>;
+  currency: string;
+  total: string;
 }
 
 function rollupGroups(groups: readonly UncategorisedGroup[]): GroupRollup[] {
-  const currencies = [...new Set(groups.flatMap((group) => group.amounts.map(({ currency }) => currency)))].sort();
-  const rollups = groups.map((group) => {
-    const amounts = new Map<string, string[]>();
-    for (const { currency, amount } of group.amounts) {
+  const rollups = groups.flatMap((group) => {
+    // Older servers can still return several currencies in one group.
+    const amounts = new Map<string, UncategorisedGroup["amounts"]>();
+    for (const entry of group.amounts) {
+      const { currency } = entry;
       const items = amounts.get(currency) ?? [];
-      items.push(amount);
+      items.push(entry);
       amounts.set(currency, items);
     }
-    const totals = new Map([...amounts].map(([currency, items]) => [currency, sumMoney(items)]));
-    return { group, totals };
+    return [...amounts].map(([currency, items]) => ({
+      group: { ...group, amounts: items }, currency, total: sumMoney(items.map(({ amount }) => amount)),
+    }));
   });
-  return rollups.sort((a, b) => {
-    const count = b.group.amounts.length - a.group.amounts.length;
-    if (count !== 0) return count;
-    // Compare corresponding currency totals in a fixed order. Mixed currencies have no shared unit.
-    for (const currency of currencies) {
-      const total = compareCanonical(b.totals.get(currency) ?? "0", a.totals.get(currency) ?? "0");
-      if (total !== 0) return total;
-    }
-    return a.group.counterparty_key.localeCompare(b.group.counterparty_key);
-  });
+  return rollups.sort((a, b) => b.group.amounts.length - a.group.amounts.length || a.currency.localeCompare(b.currency)
+    || compareCanonical(b.total, a.total) || a.group.counterparty_key.localeCompare(b.group.counterparty_key));
+}
+
+function isOtherGroup(group: UncategorisedGroup): boolean {
+  return group.counterparty_key === "" && group.counterparty_name === "";
 }
 
 function validNeedle(value: string): boolean {
@@ -210,26 +209,26 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
     }
   }
 
-  const renderGroup = ({ group, totals }: GroupRollup) => {
+  const renderGroup = ({ group, currency, total }: GroupRollup) => {
+    const other = isOtherGroup(group);
+    const key = JSON.stringify([group.counterparty_key, currency]);
     const suggestion = group.suggestion === null ? undefined : categoryById.get(group.suggestion.category_id);
     const source = group.suggestion?.source;
-    const editing = draft?.key === group.counterparty_key ? draft : null;
-    const name = group.counterparty_name || group.counterparty_key || t("budget.uncategorised.unknownCounterparty");
+    const editing = draft?.key === key ? draft : null;
+    const name = other ? t("budget.uncategorised.otherGroup") : group.counterparty_name || group.counterparty_key;
     const createRule = t("budget.uncategorised.createRule");
     return (
-      <li key={group.counterparty_key} className="budget-entry budget-uncategorised-group">
+      <li key={key} className="budget-entry budget-uncategorised-group">
         <div className="budget-uncategorised-row">
           <div className="budget-entry-text">
             <strong>{name}</strong>
             <div className="budget-entry-facts">
               <span>{t("budget.uncategorised.count", { count: group.amounts.length })}</span>
-              {[...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, total]) => (
-                <strong key={currency} className="budget-uncategorised-amount">{formatAmount(total, currency, locale)}</strong>
-              ))}
+              <strong className="budget-uncategorised-amount">{formatAmount(total, currency, locale)}</strong>
             </div>
           </div>
           <div className="budget-entry-facts">
-            {suggestion === undefined || source === undefined ? (
+            {other || suggestion === undefined || source === undefined ? (
               <span>{t("budget.uncategorised.noSuggestion")}</span>
             ) : (
               <>
@@ -238,7 +237,7 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
               </>
             )}
           </div>
-          {ruleApi === undefined ? null : (
+          {ruleApi === undefined || other ? null : (
             <button type="button" aria-label={`${createRule} · ${name}`}
               disabled={editing !== null || draft?.busy === true || activeCategories.length === 0}
               onClick={(event) => {
@@ -248,7 +247,7 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
                   operator: "equals", value: group.counterparty_key, category_id: suggestion?.id ?? null,
                   priority: RULE_PRIORITY_MAX,
                 };
-                setDraft({ key: group.counterparty_key, candidate, preview: null, busy: false, error: null });
+                setDraft({ key, candidate, preview: null, busy: false, error: null });
               }}>
               {createRule}
             </button>
@@ -257,7 +256,7 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
         {editing === null || ruleApi === undefined ? null : (
           <RuleDraftEditor draft={editing} categories={activeCategories} accountName={accountName}
             onChange={(changes) => {
-              setDraft((current) => current?.key === group.counterparty_key && !current.busy
+              setDraft((current) => current?.key === key && !current.busy
                 ? { ...current, candidate: { ...current.candidate, ...changes }, preview: null, error: null }
                 : current);
             }}
@@ -270,14 +269,11 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
 
   if (groups === "unavailable") return null;
   const title = t("budget.transactions.uncategorised");
-  const repeated = rollups.filter(({ group }) => group.amounts.length > 1);
-  const singles = rollups.filter(({ group }) => group.amounts.length === 1);
+  const visible = rollups.filter(({ group }) => group.amounts.length > 1 || isOtherGroup(group));
+  const singles = rollups.filter(({ group }) => group.amounts.length === 1 && !isOtherGroup(group));
   return (
     <section className="budget-uncategorised" aria-label={title}>
-      <div className="budget-entry-facts">
-        <h5>{title}</h5>
-        <span>{t("budget.uncategorised.scope")}</span>
-      </div>
+      <div className="budget-entry-facts">{t("budget.uncategorised.scope")}</div>
       {groups === "loading" ? <p role="status" className="budget-muted">{t("budget.rules.loading")}</p> : null}
       {groups === "error" ? (
         <div className="budget-notice budget-entries-action" role="alert">
@@ -286,7 +282,7 @@ export function UncategorisedPanel({ readGroups, ruleApi, locale, categories, ac
         </div>
       ) : null}
       {Array.isArray(groups) && rollups.length === 0 ? <p className="budget-muted">{t("budget.uncategorised.empty")}</p> : null}
-      {repeated.length === 0 ? null : <ul className="budget-entry-list">{repeated.map(renderGroup)}</ul>}
+      {visible.length === 0 ? null : <ul className="budget-entry-list">{visible.map(renderGroup)}</ul>}
       {singles.length === 0 ? null : (
         <details open={openSingles} onToggle={(event) => { onSinglesToggle(event.currentTarget.open); }}>
           <summary>{t("budget.uncategorised.others", { count: singles.length })}</summary>

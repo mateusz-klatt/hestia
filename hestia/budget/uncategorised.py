@@ -9,10 +9,19 @@ from sqlalchemy import and_, select
 from .. import db
 from . import analytics_core as core
 from .receipt_group_solver import MAX_GROUP_SIZE
-from .receipt_parser import chain_for
+from .receipt_parser import chain_for, fold_text as fold_without_diacritics
 
 _WORD = re.compile(r"[^\W_]+")
 _SKIP_KINDS = frozenset({"excluded", "transfer"})
+_GENERIC_BANK_WORDS = frozenset({
+    "wplata", "wplaty", "wyplata", "wyplaty", "przelew", "przelewu", "przelewy", "oplata", "oplaty",
+    "prowizja", "prowizje", "platnosc", "platnosci", "zaplata", "zaplaty", "transakcja", "transakcje", "transakcji",
+    "bankowa", "bankowy", "bankowe", "krajowa", "krajowy", "krajowe", "internetowa", "internetowy", "internetowe",
+    "karta", "karte", "karty", "kartowa", "kartowy", "kartowe", "blik", "przychodzacy", "wychodzacy", "polecenie",
+    "gotowka", "gotowki", "gotowkowa", "gotowkowy", "bankomat", "bankomatu", "z", "za", "na", "do",
+    "deposit", "withdrawal", "transfer", "payment", "fee", "charge", "bank", "card", "debit", "credit", "online",
+    "domestic", "incoming", "outgoing", "transaction", "cash", "direct",
+})
 MAX_RECEIPT_LINKS = core.MAX_ROWS * (MAX_GROUP_SIZE + 1)
 
 
@@ -27,7 +36,12 @@ def _row_key(row):
 def _group_key(row):
     # The projection computes these via analytics_core.match_texts, just as it does for rules.
     texts = row["_match_texts"]
-    return texts["counterparty_name"] or texts["description"]
+    if texts["counterparty_name"]:
+        return texts["counterparty_name"]
+    description = texts["description"]
+    words = _WORD.findall(fold_without_diacritics(description))
+    # A description made only of banking labels and numbers supplies no usable rule needle.
+    return "" if all(word in _GENERIC_BANK_WORDS or word.isdecimal() for word in words) else description
 
 
 def _display_name(rows):
@@ -113,13 +127,16 @@ def _suggestion(key, history_votes, receipt_votes, patterns):
 
 
 def groups(session, snapshot, period_rows, *, include_receipts):
-    eligible = [row for row in period_rows if row["effective"]["kind"] not in _SKIP_KINDS]
+    eligible = [row for row in period_rows if row["payload"]["credit_debit_indicator"] == "DBIT"
+                and row["effective"]["kind"] not in _SKIP_KINDS]
     grouped = defaultdict(list)
     for row in eligible:
         if row["effective"]["category_id"] is None:
-            grouped[_group_key(row)].append(row)
+            grouped[_group_key(row), row["payload"]["currency"]].append(row)
     if not grouped:
         return []
+    # Keep merchant/category evidence across currencies while reporting amounts separately.
+    match_keys = {key for key, _currency in grouped if key}
     categories = {row["id"] for row in snapshot["categories"] if not row["archived"]}
     history_votes = defaultdict(Counter)
     categorised = {}
@@ -128,14 +145,14 @@ def groups(session, snapshot, period_rows, *, include_receipts):
         if category in categories:
             categorised[_row_key(row)] = category
             key = _group_key(row)
-            if key and key in grouped:
+            if key in match_keys:
                 history_votes[key][category] += 1
-    pending = {_row_key(row): key for key, rows in grouped.items() for row in rows}
+    pending = {_row_key(row): key for (key, _currency), rows in grouped.items() if key for row in rows}
     receipt_votes = (_receipt_categories(session, snapshot["owner"], pending, categorised)
-                     if include_receipts else defaultdict(Counter))
+                     if include_receipts and pending else defaultdict(Counter))
     patterns = _rule_patterns(snapshot["rules"], categories)
     return [{"counterparty_key": key,
              "counterparty_name": _display_name(rows),
-             "amounts": [{"amount": row["payload"]["amount"], "currency": row["payload"]["currency"]} for row in rows],
-             "suggestion": _suggestion(key, history_votes, receipt_votes, patterns)}
-            for key, rows in grouped.items()]
+             "amounts": [{"amount": row["payload"]["amount"], "currency": currency} for row in rows],
+             "suggestion": _suggestion(key, history_votes, receipt_votes, patterns) if key else None}
+            for (key, currency), rows in grouped.items()]

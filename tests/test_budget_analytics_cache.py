@@ -535,8 +535,9 @@ class ProductionShapeTests(ProjectionCase):
                              "c7a1beb0c20b1b2c82c19fcf45b438c98f965010b738969efa3766375e30f754")
             with mock.patch.object(views, "_source_digest", side_effect=AssertionError("scanned unchanged ledger")):
                 panel = store.uncategorised(synthetic.OWNER)
+            # The panel now groups eligible debits by merchant and currency.
             self.assertEqual(synthetic._digest(panel),
-                             "310e81650792168e5afe9b1717f63c1533e1ba1d45d1cb838e577252db56f258")
+                             "d14251d8ac4d067a5d06b6becdcda8c99a5eb1b9bd20b672ec3be346569e8156")
 
 
 if __name__ == "__main__":
