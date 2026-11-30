@@ -29,13 +29,15 @@ class GatewayConfirmationExactTests(AnalyticsCase):
             session.get(db.BudgetAccount, self.accounts["b"]).kind = "current"
 
     def add_receipt(self, *, amount=_AMOUNT, shop=_SHOP, gateway=None, day=_DAY,
-                    document_kind="payment_confirmation", owner="owner"):
+                    document_kind="payment_confirmation", owner="owner", payee_host=None,
+                    forwarded_sender_domain=None):
         identifier = str(uuid4())
         with self.sessions.begin() as session:
             session.add(db.BudgetReceipt(
                 id=identifier, owner=owner, status="imported", source_kind="email",
                 document_kind=document_kind, raw_shop_name=shop, receipt_date=day.isoformat(),
                 total_amount=amount, currency="PLN", payment_method=None, gateway=gateway,
+                payee_host=payee_host, forwarded_sender_domain=forwarded_sender_domain,
                 gateway_status="paid" if gateway else None, version=1, created_at=self.now, updated_at=self.now,
             ))
             session.add(db.BudgetReceiptLine(
@@ -171,6 +173,26 @@ class GatewayConfirmationExactTests(AnalyticsCase):
 
         self.assert_exact(confirmation, "opaque-debit")
         self.assertEqual(self.detail(merchant)["candidates"], [])
+
+    def test_platform_payee_host_prefers_a_gateway_when_the_order_is_unique(self):
+        confirmation = self.add_receipt(gateway="PayU", shop="Fikcyjne Płatności", payee_host="www.pyszne.pl")
+        merchant = self.add_receipt(shop="Bar Zefir", forwarded_sender_domain="bar-zefir.pyszne.pl")
+        self.add_debit("platform-debit")
+
+        self.assert_exact(confirmation, "platform-debit")
+        self.assertEqual(self.detail(merchant)["candidates"], [])
+
+        # This order is outside the ordinary exact window but competes under the platform evidence rule.
+        self.add_receipt(shop="Bistro Marta", forwarded_sender_domain="bistro-marta.pyszne.pl",
+                         day=_DAY + timedelta(days=3))
+        self.assertEqual(self.detail(confirmation)["candidates"], [])
+
+    def test_merchant_payee_host_can_identify_a_related_document(self):
+        confirmation = self.add_receipt(gateway="PayU", shop="Fikcyjne Płatności", payee_host="www.quenvale.pl")
+        self.add_receipt(shop="Quenvale", document_kind="receipt")
+        self.add_debit("merchant-debit")
+
+        self.assert_exact(confirmation, "merchant-debit")
 
     def test_linked_same_amount_does_not_block_free_exact_and_reservation_rechecks_on_confirm(self):
         occupied = self.add_receipt(shop="Bursztynowa Antykwarnia")
