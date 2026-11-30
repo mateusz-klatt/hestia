@@ -904,6 +904,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/analytics/uncategorised": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List uncategorised transactions for the last 12 months
+         * @description Owner-private read of uncategorised transactions in the trailing 12 months ending today in Europe/Warsaw. Transfers and excluded entries are omitted. Groups use the folded counterparty name or description from rule matching and return exact decimal amounts by row and currency. Suggestions prefer the majority category for the same key, then categorised transactions linked to confirmed receipts from the same shop or chain, then the closest existing rule value. Makes no bank requests or stored changes.
+         */
+        get: operations["getBudgetAnalyticsUncategorised"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/background-selection": {
         parameters: {
             query?: never;
@@ -4967,6 +4987,44 @@ export interface components {
             start: string;
             /** Transfers */
             transfers: components["schemas"]["BudgetAnalyticsTransfer"][];
+        };
+        /** BudgetAnalyticsUncategorisedAmount */
+        BudgetAnalyticsUncategorisedAmount: {
+            /** Amount */
+            amount: string;
+            /** Currency */
+            currency: string;
+        };
+        /** BudgetAnalyticsUncategorisedGroup */
+        BudgetAnalyticsUncategorisedGroup: {
+            /** Amounts */
+            amounts: components["schemas"]["BudgetAnalyticsUncategorisedAmount"][];
+            /**
+             * Counterparty Key
+             * @description Folded analytics counterparty name, or folded description when unnamed.
+             */
+            counterparty_key: string;
+            /**
+             * Counterparty Name
+             * @description Counterparty display name. Empty for description-only groups.
+             */
+            counterparty_name: string;
+            suggestion: components["schemas"]["BudgetAnalyticsUncategorisedSuggestion"] | null;
+        };
+        /** BudgetAnalyticsUncategorisedGroups */
+        BudgetAnalyticsUncategorisedGroups: {
+            /** Groups */
+            groups: components["schemas"]["BudgetAnalyticsUncategorisedGroup"][];
+        };
+        /** BudgetAnalyticsUncategorisedSuggestion */
+        BudgetAnalyticsUncategorisedSuggestion: {
+            /** Category Id */
+            category_id: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "receipt" | "history" | "rule";
         };
         /**
          * BudgetArchivedBalances
@@ -13103,6 +13161,107 @@ export interface operations {
                 };
             };
             /** @description Explicit analytics processing or owner configuration limit; no partial totals. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    getBudgetAnalyticsUncategorised: {
+        parameters: {
+            query?: {
+                /**
+                 * @deprecated
+                 * @description Optional YYYY-MM compatibility parameter. The result always covers the trailing 12 months.
+                 */
+                period?: string;
+            };
+            header: {
+                /** @description Requires contract 0.72.0 or later. Earlier versions and an omitted header receive 404. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAnalyticsUncategorisedGroups"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Analytics disabled, contract version older than 0.72.0 or missing contract header. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Version, financial source, reserved transfer leg, preview or cursor changed; reload and review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Analytics processing limit or 4 MiB UTF-8 JSON response cap exceeded. No partial groups. */
             413: {
                 headers: {
                     [name: string]: unknown;
