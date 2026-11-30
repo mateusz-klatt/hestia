@@ -1200,7 +1200,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self, session, owner, row, *, for_group=False, require_enabled_connection=False,
     ) -> tuple[set[str], bool]:
         # A suffix alone cannot restrict 1:1 matching when the payment method is missing.
-        rows = (row,) if for_group or row.payment_method is not None else ()
+        rows = (row,) if row is not None and (for_group or row.payment_method is not None) else ()
         return self._scope_accounts_for_rows(
             session, owner, rows, require_enabled_connection=for_group or require_enabled_connection,
         )

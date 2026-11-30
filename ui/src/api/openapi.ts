@@ -1664,6 +1664,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/receipts/device-token/transaction-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find booked outflows for manual receipt linking with a receipt-review device token.
+         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result.
+         */
+        post: operations["searchBudgetReceiptDeviceTransactions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/receipts/gmail-grant": {
         parameters: {
             query?: never;
@@ -2616,6 +2636,11 @@ export interface components {
             features: string[];
             /** Qr Origin */
             qr_origin: string | null;
+            /**
+             * Receipt Device Transaction Search
+             * @description Whether the installation has enabled receipt device transaction search. Available from 0.71.0.
+             */
+            receipt_device_transaction_search?: boolean;
         };
         /**
          * AutomationDeleted
@@ -9045,7 +9070,10 @@ export interface operations {
     authFeatures: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15804,7 +15832,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request native Gmail receipt values starting at 0.40.0. Earlier versions or an omitted header receive legacy receipt statuses and source kinds. */
+                /** @description Request native Gmail receipt values starting at 0.40.0. Earlier versions or an omitted header receive legacy receipt statuses and source kinds. Receipt-review device tokens may submit link.transaction_id from 0.71.0 with the owner's budget.receipts.match grant. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -16094,6 +16122,16 @@ export interface operations {
             /** @description SQLite users backend is required (budget_requires_sqlite_users). This read does not accept a JSON body. */
             409: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -16751,6 +16789,142 @@ export interface operations {
             /** @description Content-Type must be application/json. */
             415: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    searchBudgetReceiptDeviceTransactions: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Available from 0.71.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetReceiptTransactionSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetReceiptTransactionSearchResult"];
+                };
+            };
+            /** @description Invalid filters, cursor or contract version. The effective date span must be between 0 and 400 days. Cookie plus Authorization returns 400 budget_auth_ambiguous. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description A missing or invalid credential, device_token_expired, or device_token_revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Receipt-review device scope or owner-scoped budget.receipts.match grant required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Unknown, disabled or foreign receipt, or contract version below 0.71.0. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Request body read timed out. */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description SQLite users backend is required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

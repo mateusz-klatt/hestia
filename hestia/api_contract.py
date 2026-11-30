@@ -137,7 +137,9 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.68.0: late invoice-ID matches and unambiguous card round-up matches on receipts.
 # 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
 # 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
-CONTRACT_VERSION = "0.70.0"
+# 0.71.0: receipt device transaction search and manual linking.
+CONTRACT_VERSION = "0.71.0"
+RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -166,6 +168,7 @@ _P_BUDGET_CONNECTION_STATE = _P_BUDGET + "connection-state"
 _P_BUDGET_BACKGROUND = _P_BUDGET + "background-selection"
 _P_BUDGET_REFRESH = _P_BUDGET + "refresh"
 _P_BUDGET_JOBS = _P_BUDGET + "jobs"
+_P_RECEIPT_DEVICE_TX_SEARCH = _P_BUDGET + "receipts/device-token/transaction-search"
 _ADMIN_ROLE_DESC = "Requires the admin role."
 _NO_SUCH_USER = "no such user"
 _LOGIN_RETRY_HEADERS = {
@@ -851,6 +854,10 @@ class AuthFeatures(BaseModel):
     auth_contract: Annotated[int, Field(ge=2)]
     features: list[str]
     qr_origin: str | None
+    receipt_device_transaction_search: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether the installation has enabled receipt device transaction search. Available from 0.71.0.",
+    )] = False
 
 
 class AuthErrorDetail(BaseModel):
@@ -4292,6 +4299,7 @@ _PATH_ROLES = {
     ("POST", "/api/budget/receipts/list"): "admin",
     ("POST", "/api/budget/receipts/search"): "admin",
     ("POST", "/api/budget/receipts/transaction-search"): "admin",
+    ("POST", _P_RECEIPT_DEVICE_TX_SEARCH): "admin",
     ("GET", "/api/budget/receipts/detail"): "admin",
     ("GET", "/api/budget/receipts/group/detail"): "admin",
     ("POST", "/api/budget/receipts/group/candidates"): "admin",
@@ -4419,7 +4427,7 @@ def build_openapi() -> dict:
         "413": {"description": "request body exceeds the byte limit", **auth_err},
         "415": {"description": "Content-Type must be application/json", **auth_err},
     }
-    globals_contract_schema = {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"}
+    contract_version_schema = {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"}
     globals_contract_desc = (
         "Negotiate crib_humidity and opt-in crib_battery_ok (present only when HESTIA_RTL433_BATTERY_WARN "
         "is enabled) on Globals / GlobalsPatch starting at 0.62.0. Earlier versions or an omitted version "
@@ -4428,12 +4436,12 @@ def build_openapi() -> dict:
     globals_contract_header = {
         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
         "description": globals_contract_desc,
-        "schema": globals_contract_schema,
+        "schema": contract_version_schema,
     }
     globals_contract_query = {
         "name": "contract_version", "in": "query", "required": False,
         "description": globals_contract_desc,
-        "schema": globals_contract_schema,
+        "schema": contract_version_schema,
     }
     invalid_contract_err = {"description": "invalid contract version", **err}
     doc = {
@@ -4681,6 +4689,12 @@ def build_openapi() -> dict:
                     "operationId": "authFeatures",
                     "summary": "Public authentication contract and available features",
                     "description": "Public and Cache-Control: no-store. Only actually registered features are listed.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "description": "Request the receipt_device_transaction_search capability from 0.71.0. "
+                                       "An omitted, invalid, or unsupported version omits the field.",
+                        "schema": contract_version_schema,
+                    }],
                     "responses": {
                         "200": {
                             "description": "the authentication contract and feature strings",
@@ -5250,6 +5264,12 @@ def _receipt_paths():
             paths[prefix + name]["post"]["parameters"] = [
                 {**contract_version, "required": True, "description": "Evidence attachment is available from 0.69.0."}
             ]
+        elif name == "confirm":
+            paths[prefix + name]["post"]["parameters"] = [{
+                **contract_version,
+                "description": contract_version["description"] + " Receipt-review device tokens may submit "
+                               "link.transaction_id from 0.71.0 with the owner's budget.receipts.match grant.",
+            }]
         elif name != "delete":
             paths[prefix + name]["post"]["parameters"] = [contract_version]
     responses = _budget_responses("BudgetReceiptTransactionSearchResult")
@@ -5261,6 +5281,9 @@ def _receipt_paths():
         "413": _receipt_error("JSON body exceeds 16384 bytes."),
         "415": _receipt_error("Content-Type must be application/json."),
     })
+    search_request = {"required": True, "content": {_APP_JSON: {
+        "schema": _ref("BudgetReceiptTransactionSearchRequest"),
+    }}}
     paths[prefix + "transaction-search"] = {"post": {
         "operationId": "searchBudgetReceiptTransactions",
         "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
@@ -5269,8 +5292,32 @@ def _receipt_paths():
                        "Results sort by absolute amount difference, then by distance from the receipt date "
                        "(most recent first without a receipt date). Confirm with link.transaction_id to link a result.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
-        "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetReceiptTransactionSearchRequest")}}},
+        "requestBody": search_request,
         "responses": responses,
+    }}
+    device_read_limited = {
+        **_receipt_error("Device limit of 30 requests per minute shared by receipt detail and transaction search "
+                         "from 0.71.0 (device_token_rate_limited)."),
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+    }
+    paths[_P_RECEIPT_DEVICE_TX_SEARCH] = {"post": {
+        "operationId": "searchBudgetReceiptDeviceTransactions",
+        "summary": "Find booked outflows for manual receipt linking with a receipt-review device token.",
+        "description": "Send the receipt-review device token as an Authorization bearer. Requires the owner's "
+                       "budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. "
+                       "Confirm with link.transaction_id to link a result.",
+        "parameters": [{**contract_version, "required": True, "description": "Available from 0.71.0."}],
+        "requestBody": search_request,
+        "responses": {
+            **responses,
+            "400": _receipt_error("Invalid filters, cursor or contract version. The effective date span must be "
+                                  "between 0 and 400 days. " + _RECEIPT_AMBIGUITY),
+            "401": _receipt_error(_DEVICE_UNAUTHENTICATED),
+            "403": _receipt_error("Receipt-review device scope or owner-scoped budget.receipts.match grant required."),
+            "404": _receipt_error("Unknown, disabled or foreign receipt, or contract version below 0.71.0."),
+            "408": _receipt_error("Request body read timed out."),
+            "429": device_read_limited,
+        },
     }}
     receipt_query = [_budget_query("receipt_id", required=True,
                                    schema={"type": "string",
@@ -5284,6 +5331,8 @@ def _receipt_paths():
     ):
         responses = _budget_responses(response) if response else _budget_responses("BudgetError")
         responses["401"] = _receipt_error(_DEVICE_UNAUTHENTICATED)
+        if name == "detail":
+            responses["429"] = device_read_limited
         if response is None:
             responses["200"] = {"description": "Owner-private WebP bytes (available from v1b).",
                                 "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}}}
