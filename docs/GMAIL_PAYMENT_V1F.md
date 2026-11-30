@@ -176,19 +176,17 @@ New fixtures in `tests/fixtures/gmail/payment/v1f/`. At minimum:
 
 Coverage stays at 100% line+branch. No real data in fixtures.
 
-## Real-data validation (operator, holzera, not CI)
+## Validation on the operator host
 
-The operator re-runs the corpus harness against the implementation and reports aggregates only:
-- per gateway, the counts of paid, registered, rejected and failed emails;
-- merged ids;
-- attached vs standalone;
-- fee rows.
+Run the corpus harness against the implementation. Report aggregate counts only,
+covering these results.
 
-Expected on the current mailbox:
-- P24 ≈ 52 ids, of which 12 paid and 40 registered;
-- Tpay 17 ids, of which 8 paid;
-- PayU ≈ 87 registered;
-- Paynow: the expired transaction is no longer imported.
+- Paid, registered, rejected and failed emails per gateway.
+- Merged payment IDs, reported as a count.
+- Attached and standalone evidence rows.
+- Rows with fees.
+
+Verify that the expired Paynow payment is skipped.
 
 ## Revision 2 (2026-11-25, after the Codex review of PR #295 and the operator's real-mailbox validation)
 

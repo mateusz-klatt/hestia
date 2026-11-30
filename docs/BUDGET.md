@@ -724,9 +724,9 @@ history, pauses, quotas and deadlines are preserved. New sessions are adopted on
 after provider verification and an owner/browser/version check. A failed or
 interrupted code exchange is not replayed automatically.
 
-Keep the same Enable Banking application and key. Its registered redirect is:
-`https://hestia.klatt.ie/api/budget/enable-banking/callback`. Localhost has been
-removed from that production application's redirects by the operator.
+Keep the same Enable Banking application and key. Register the callback on
+your configured HTTPS origin, for example
+`https://hestia.example.test/api/budget/enable-banking/callback`.
 
 To enable the browser flow, pass these environment variables to the container
 (for example in its Compose override), in addition to the existing budget config:
@@ -737,7 +737,7 @@ services:
     environment:
       HESTIA_BUDGET_HTTP_ENABLED: "1"
       HESTIA_BUDGET_CONSENT_ENABLED: "1"
-      HESTIA_BUDGET_PUBLIC_ORIGIN: "https://hestia.klatt.ie"
+      HESTIA_BUDGET_PUBLIC_ORIGIN: "https://hestia.example.test"
       HESTIA_BUDGET_CONSENT_DIR: "/data/budget-consent"
       HESTIA_COOKIE_SECURE: "1"
       HESTIA_BUDGET_TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128"

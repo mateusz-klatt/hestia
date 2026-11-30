@@ -39,6 +39,13 @@ Run this for every migration, against a copy, before the deploy. Leave the produ
 
 7. Run `downgrade_db` to the previous revision using the explicit copy path. Repeat the integrity, foreign-key, and leftover-table checks from steps 4–5, and check surviving rows against the counts from step 2. Tables or columns intentionally removed by the downgrade lose their data.
 
+   Before downgrading across `0027` to `0026` or earlier, check the shadow copy
+   for manually forwarded receipts (`forwarded_manually != 0` or
+   `forwarded_sender_domain IS NOT NULL`) and Gmail provenance rows with
+   `trust_path = 'owner_forward'`. Migration `0027` refuses the downgrade if
+   either is present. Record removals on the shadow copy when preparing the
+   downgrade and account for them in the surviving row counts.
+
 8. Run `init_db` again. `downgrade_db` drops the cached engine for that path, so this call upgrades back to head in the same process. Repeat the checks from steps 4–6.
 
 9. Delete the copy.
@@ -73,7 +80,7 @@ Future migrations that batch-alter `budget_receipts`, which lines reference, nee
 
 ## Persistent Budget rule and receipt-device HMAC key
 
-Before deploying counterparty-account rules or pairing receipt devices, **holzera must configure the dedicated key on the host**, as the same user that runs Hestia. The existing `HESTIA_BUDGET_RULE_KEY_FILE` also roots the separate receipt device-token and pairing-code keys. Rotating `HESTIA_SESSION_SECRET` leaves stored rule matching, device tokens, and pending pairing codes valid.
+Before deploying counterparty-account rules or pairing receipt devices, configure the dedicated key on the operator host as the user that runs Hestia. The existing `HESTIA_BUDGET_RULE_KEY_FILE` also roots the separate receipt device-token and pairing-code keys. Rotating `HESTIA_SESSION_SECRET` leaves stored rule matching, device tokens, and pending pairing codes valid.
 
 The container runs as UID/GID `1000:1000` (`Dockerfile` `USER 1000:1000`) and `docker-compose.yml` already mounts the host `./data` directory at `/data` read-write, so the key lives inside that existing mount and needs no new volume. On the host, from the compose directory, as the deploy user (no sudo needed when that user is UID 1000; otherwise `chown 1000:1000` afterwards):
 
@@ -196,4 +203,5 @@ environment and recreate the container. The Gmail routes return 404 and polling
 stops. Then run `docker compose --profile receipt-parser stop receipt-parser`.
 Disabling the feature preserves the current schema. If rolling back the
 application also requires a database downgrade, use the target schema revision
-for that application version and follow the [shadow verification procedure](#standing-shadow-verify-procedure).
+for that application version. For a downgrade past `0027`, apply the manual-forward
+and provenance precondition in the [shadow verification procedure](#standing-shadow-verify-procedure).

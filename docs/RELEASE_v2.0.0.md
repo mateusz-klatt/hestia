@@ -19,7 +19,7 @@ i urządzeń.
 - **Miesiąc** domyślnie ukrywa przelewy własne, spłaty kart i pozycje wykluczone. Filtr **Wszystkie** je przywraca. #336
 - Zwykłe zaksięgowane zakupy wchodzą do budżetu bez ręcznego zatwierdzania rodzaju wydatku. #313
 - Zakupy na rozpoznanych kartach kredytowych przestały trafiać do listy możliwych spłat. #231
-- Rozpoznawanie spłat kart uwzględnia wybrane rachunki i jednoznaczne dane banku, ograniczając podwójne liczenie wydatków. #319
+- Rozpoznawanie spłat kart uwzględnia wybrane rachunki i jednoznaczne dane banku, ograniczając podwójne liczenie wydatków. Prognoza rozdziela opłaty cykliczne według rachunku i rytmu płatności. #319
 - Zwroty dziedziczą kategorię z pasującej reguły wydatku u sprzedawcy. #285
 - Pulpit **Budżet miesiąca** pokazuje wpływy, wydatki, dostępną pulę, tempo wydatków i limity kategorii. #230
 - Konfigurowalne okno dochodów pozwala przypisać wpływy z końca miesiąca do budżetu następnego miesiąca. #233
@@ -103,7 +103,6 @@ i urządzeń.
 - **Prognoza** pokazuje przyszłe raty i wykryte cykliczne opłaty według miesiąca i waluty. #228
 - Szacunki nieregularnych rachunków mogą korzystać z historii wydatków skonfigurowanej kategorii. #249
 - Opłata miesięczna może pozostać w tej samej serii po zmianie ceny. #311
-- Oddzielne rachunki i częstotliwości płatności są analizowane jako różne serie. #319
 - Jednoznaczna referencja polisy pomaga utrzymać jedną serię po zmianie składki. #330
 - Szacowane kwoty są wyświetlane z dokładnością do jednostki rozliczeniowej waluty. #289
 - Wykres i tabela stosują to samo zaokrąglenie, także gdy suma łączy kwoty zaplanowane i szacowane. #290

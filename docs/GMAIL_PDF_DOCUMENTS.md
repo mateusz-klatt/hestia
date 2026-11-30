@@ -132,7 +132,7 @@ Fixtures go in `tests/fixtures/gmail/documents/*.txt` as rendered PDF text. At m
 
 Coverage must be 100% line+branch.
 
-## Operator validation (holzera, not CI)
+## Validation on the operator host
 
 The operator re-runs the PDF survey against the branch and reports aggregates only: per sender family, how many imported, rejected and deduplicated, and how many gateway rows attached. The operator then adds `document_senders` to the prod config.
 
