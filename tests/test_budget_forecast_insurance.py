@@ -176,6 +176,17 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
                         self.assertNotIn("match_references", item)
                     self.assertTrue(all(token not in json.dumps(result) for token in tokens))
 
+    def test_generic_recurring_references_are_not_offered_for_schedule_links(self):
+        hint = _hint("Synthetic monthly debit REF 91000001", amount="100")
+        upcoming = _forecast(hints=[hint], months=1, include_schedule_links=True)
+        (item,) = upcoming["months"][0]["items"]
+        self.assertNotIn("match_references", item)
+
+        covered = _forecast(schedules=[_schedule("loan")], hints=[hint], months=1, include_schedule_links=True)
+        (audit,) = covered["deduplications"]
+        self.assertEqual(audit["reason"], "covered by schedule loan")
+        self.assertNotIn("match_references", audit)
+
     def test_link_metadata_appears_only_on_the_first_projected_occurrence(self):
         reference = "91000001"
         for last_date, projected_months in (("2026-10-15", 3), ("2026-11-15", 2)):

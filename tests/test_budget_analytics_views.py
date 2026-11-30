@@ -1205,6 +1205,8 @@ class ForecastProjectionTests(ProjectionCase):
                          {"kind": "expense", "category_id": category, "source": "rule", "rule_id": specific})
         self.assertEqual(self.output("insurance-1-19")["effective"]["kind"], "excluded")
         categorized = self.store.forecast("owner", months="2", include_schedule_links=True)
+        with mock.patch.object(views, "_recurring_hints", side_effect=AssertionError("forecast loan cache missed")):
+            self.assertEqual(self.store.forecast("owner", months="2", include_schedule_links=True), categorized)
         with self.sessions.begin() as session:
             for rule_id in (specific, broad, exclusion):
                 session.get(db.BudgetRule, rule_id).enabled = False
