@@ -53,7 +53,7 @@ _FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "gm
 _PDF_BENIGN_WARNINGS = frozenset({
     ("pypdf._reader", "Xref table not zero-indexed. ID numbers for objects will be corrected."),
     ("pypdf._cmap", "fontTools is required to fully parse the encoding of a CFF Type1 font in font "
-     "dictionary %(ft)s, but is not installed. Consider installing fontTools if you encounter encoding problems."),
+     "dictionary %(font_dictionary)s, but is not installed. Consider installing fontTools if you encounter encoding problems."),
 })
 
 
@@ -242,13 +242,17 @@ def _pdf_text(payload: bytes) -> bytes:
             # pypdf tries the owner credential first. If that matches, require
             # the empty user credential to independently unlock the same key.
             values = encryption.values
-            if encryption.V <= 4:
+            if encryption.version <= 4:
                 user_key = AlgV4.verify_user_password(
-                    b"", encryption.R, encryption.Length, values.O, values.U,
-                    encryption.P, encryption.id1_entry, encryption.EncryptMetadata,
+                    b"", encryption.revision, encryption.key_size, values.owner_password_value,
+                    values.user_password_value, encryption.permissions, encryption.id1_entry,
+                    encryption.encrypt_metadata,
                 )
             else:
-                user_key = AlgV5.verify_user_password(encryption.R, b"", values.U, values.UE)
+                user_key = AlgV5.verify_user_password(
+                    encryption.revision, b"", values.user_password_value,
+                    values.user_encryption_value,
+                )
             if user_key != encryption._key:
                 raise RejectPDF
 
