@@ -15,7 +15,9 @@ CLASSIFICATION_VERSION = 4
 KINDS = frozenset({"auto", "expense", "income", "refund", "excluded"})
 _FIELDS = frozenset({"description", "counterparty_name", "counterparty_account", "mcc"})
 _MONEY = re.compile(r"-?[0-9]+(?:\.[0-9]+)?\Z", re.ASCII)
+_CURRENCY = re.compile(r"[A-Z]{3}\Z", re.ASCII)
 _PERIOD = re.compile(r"([0-9]{4})(?:-([0-9]{2}))?\Z", re.ASCII)
+_DIGEST_ENCODER = json.JSONEncoder(sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 _CODES = frozenset({"budget_analytics_invalid_request", "budget_analytics_not_found", "budget_analytics_conflict",
                     "budget_analytics_source_changed", "budget_analytics_stale_preview", "budget_analytics_stale_cursor", "budget_analytics_preview_expired",
                     "budget_analytics_leg_reserved", "budget_analytics_limit", "budget_analytics_data_error",
@@ -33,7 +35,7 @@ class AnalyticsError(ValueError):
 
 def projection_digest(value):
     try:
-        raw = json.dumps(value, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+        raw = _DIGEST_ENCODER.encode(value)
     except (ValueError, TypeError, OverflowError, RecursionError):
         raise AnalyticsError() from None
     return hashlib.sha256(raw.encode("ascii")).hexdigest()
@@ -197,6 +199,9 @@ _ACCOUNT_KEY_DOMAIN = b"hestia/budget/counterparty-account/key/v2\0"
 _ACCOUNT_KEY_ID_DOMAIN = b"hestia/budget/counterparty-account/key-id/v1\0"
 _ACCOUNT_PAYLOAD_PREFIX = b"hestia/budget/counterparty-account/v2\n"
 _ACCOUNT_IDENTIFICATION = re.compile(r"[A-Z0-9]{6,128}\Z", re.ASCII)
+_ACCOUNT_IBAN = re.compile(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\Z", re.ASCII)
+_ACCOUNT_POLISH_BBAN = re.compile(r"[0-9]{26}\Z", re.ASCII)
+_ACCOUNT_SCHEME = re.compile(r"[A-Za-z0-9]{1,32}\Z", re.ASCII)
 _ACCOUNT_MASK_TEXT = r"(?:[A-Z0-9]{2}\*\* … [A-Z0-9]{4}|\*\* … [A-Z0-9]{2})"
 _ACCOUNT_MASK = re.compile(_ACCOUNT_MASK_TEXT + r"\Z", re.ASCII)
 COUNTERPARTY_RULE_PREFIX = "cpacct:v2:"
@@ -214,9 +219,9 @@ def normalize_counterparty_account(value):
 
 def canonical_counterparty_account(value, scheme=None):
     normalized = normalize_counterparty_account(value)
-    if re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}", normalized, re.ASCII):
+    if _ACCOUNT_IBAN.fullmatch(normalized):
         return "IBAN", normalized
-    if (re.fullmatch(r"[0-9]{26}", normalized, re.ASCII)
+    if (_ACCOUNT_POLISH_BBAN.fullmatch(normalized)
             and (scheme is None or (isinstance(scheme, str) and scheme.upper() == "BBAN"))):
         # A Polish NRB already includes the IBAN check digits, so the IBAN is PL plus those 26 digits.
         from .bank_metadata import _iban
@@ -225,13 +230,16 @@ def canonical_counterparty_account(value, scheme=None):
             return "IBAN", verified
     if scheme is None:
         return "OTHER", normalized
-    if not isinstance(scheme, str) or re.fullmatch(r"[A-Za-z0-9]{1,32}", scheme, re.ASCII) is None:
+    if not isinstance(scheme, str) or _ACCOUNT_SCHEME.fullmatch(scheme) is None:
         raise AnalyticsError()
     return scheme.upper(), normalized
 
 
 def mask_counterparty_account(value):
-    normalized = normalize_counterparty_account(value)
+    return _mask_normalized_account(normalize_counterparty_account(value))
+
+
+def _mask_normalized_account(normalized):
     if len(normalized) < 12:
         return f"** … {normalized[-2:]}"
     return f"{normalized[:2]}** … {normalized[-4:]}"
@@ -250,6 +258,10 @@ def _hmac_part(value):
 
 def counterparty_account_key(value, secret, scheme=None, *, owner):
     canonical_scheme, normalized = canonical_counterparty_account(value, scheme)
+    return _counterparty_account_digest(canonical_scheme, normalized, secret, owner)
+
+
+def _counterparty_account_digest(canonical_scheme, normalized, secret, owner):
     if not isinstance(owner, str) or not owner:
         raise AnalyticsError()
     if not isinstance(secret, bytes) or not secret:
@@ -281,16 +293,25 @@ def counterparty_rule_from_identification(value, secret, *, owner):
                                    mask_counterparty_account(normalized))
 
 
-def counterparty_account_evidence(payload, metadata, secret, *, owner):
+def counterparty_account_evidence(payload, metadata, secret, *, owner, account_cache=None):
+    """Key and mask counterparty identities. A caller's cache is local to one owner and rule key."""
     field = "creditor_accounts" if payload.get("credit_debit_indicator") == "DBIT" else "debtor_accounts"
     evidence = {}
     for account in (metadata or {}).get(field, []):
-        try:
-            canonical_scheme, normalized = canonical_counterparty_account(account["identification"], account["scheme"])
-        except AnalyticsError:
-            continue
-        key = counterparty_account_key(normalized, secret, canonical_scheme, owner=owner)
-        evidence[key] = mask_counterparty_account(normalized)
+        identification, scheme = account["identification"], account["scheme"]
+        identity = (identification, scheme)
+        pair = None if account_cache is None else account_cache.get(identity)
+        if pair is None:
+            try:
+                canonical_scheme, normalized = canonical_counterparty_account(identification, scheme)
+            except AnalyticsError:
+                continue
+            key = _counterparty_account_digest(canonical_scheme, normalized, secret, owner)
+            pair = key, _mask_normalized_account(normalized)
+            if account_cache is not None:
+                account_cache[identity] = pair
+        key, masked = pair
+        evidence[key] = masked
     return tuple(sorted(evidence.items()))
 
 
@@ -323,14 +344,16 @@ def parse_period(value):
 def financial_fingerprint(payload):
     if not isinstance(payload, dict):
         raise AnalyticsError()
-    amount, currency, direction, status = (payload.get(name) for name in
-                                          ("amount", "currency", "credit_debit_indicator", "status"))
-    if (not isinstance(amount, str) or len(amount) > 80 or compare_money(amount, "0") < 0
-            or not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency, re.ASCII)
+    amount, currency = payload.get("amount"), payload.get("currency")
+    direction, status = payload.get("credit_debit_indicator"), payload.get("status")
+    if not isinstance(amount, str) or len(amount) > 80:
+        raise AnalyticsError()
+    coefficient, scale = _parts(amount)
+    if (coefficient < 0 or not isinstance(currency, str) or not _CURRENCY.fullmatch(currency)
             or direction not in ("DBIT", "CRDT")
             or status not in ("BOOK", "PDNG", "HOLD", "CNCL", "RJCT", "SCHD", "OTHR")):
         raise AnalyticsError()
-    return projection_digest(["financial-v1", canonical_money(amount), currency, direction, status, effective_date(payload)])
+    return projection_digest(["financial-v1", _format(coefficient, scale), currency, direction, status, effective_date(payload)])
 
 
 def _identities(values):
@@ -366,7 +389,7 @@ def pair_fingerprint(account_id, ref, payload, metadata=None, own_ids=None, *, f
     observed = set(evidence["creditor_accounts"] + evidence["debtor_accounts"])
     owned = {}
     for account, identities in (owned_identities(own_ids) if owned_ids is None else owned_ids).items():
-        if account == account_id or observed.intersection(identities):
+        if account == account_id or not observed.isdisjoint(identities):
             owned[account] = identities
     financial = financial_fingerprint(payload) if financial is None else financial
     return projection_digest(["pair-v1", account_id, ref, financial, evidence, owned])
@@ -377,6 +400,7 @@ def _value(row, key):
 
 
 _POLISH_CARD_REPAYMENT_MAP = str.maketrans({"ł": "l", "Ł": "L"})
+_ASCII_CARD_REPAYMENT_BREAKS = re.compile(r"[^0-9A-Za-z]+")
 _BANK_REPAYMENT_NEGATIVE = re.compile(
     r"\b(?:"
     r"oplat\w*|prowizj\w*|odsetk\w*|ubezpieczeni\w*|skladk\w*|zakup\w*|"
@@ -407,6 +431,8 @@ _BANK_REPAYMENT_POSITIVE = re.compile(
 def _normalize_card_repayment_text(value):
     if not isinstance(value, str) or not value:
         return ""
+    if value.isascii():
+        return _ASCII_CARD_REPAYMENT_BREAKS.sub(" ", value).strip().casefold()
     ascii_folded = unicodedata.normalize("NFKC", value).translate(_POLISH_CARD_REPAYMENT_MAP)
     stripped = "".join(
         ch if ch.isalnum() else " "
@@ -498,10 +524,7 @@ def default_effective_kind(payload, metadata=None, *, allow_bank_transfer=False)
     return "expense"
 
 
-def _resolved_kind(kind, payload, *, for_rule=False, expense_fallback=False):
-    indicator = payload.get("credit_debit_indicator")
-    if expense_fallback:
-        return "refund" if kind == "expense" and indicator == "CRDT" else None
+def _resolved_kind(kind, indicator, *, for_rule=False):
     if kind == "auto":
         return "expense" if indicator == "DBIT" else "unclassified_credit"
     if kind == "excluded":
@@ -516,7 +539,7 @@ def _resolved_kind(kind, payload, *, for_rule=False, expense_fallback=False):
 
 
 def compatible_kind(kind, payload, *, for_rule=False):
-    return _resolved_kind(kind, payload, for_rule=for_rule) is not None
+    return _resolved_kind(kind, payload.get("credit_debit_indicator"), for_rule=for_rule) is not None
 
 
 def fold_text(text):
@@ -545,52 +568,80 @@ def match_texts(payload, metadata=None, *, account_secret=None, account_key_id=N
             "counterparty_account": accounts}
 
 
+def _compile_match(field, operator, rule):
+    if field not in _FIELDS or operator not in ("equals", "contains"):
+        return None, None
+    if field != "counterparty_account":
+        return operator, fold_text(_value(rule, "value"))
+    if operator == "equals":
+        try:
+            return "account", counterparty_rule_parts(_value(rule, "value"))[:2]
+        except AnalyticsError:
+            pass
+    return "account", None
+
+
 def compile_rules(rules):
-    """Fold each enabled needle once. ``safe`` is false when an enabled rule would raise in ``rule_matches``
-    on a compatible transaction, so callers can keep the raising scan."""
-    compiled, safe = [], True
+    """Prepare the ordered rule pass for each transaction direction. ``safe`` is false for
+    malformed enabled matchers, which still raise only if the scan reaches them."""
+    compiled = {"DBIT": [], "CRDT": [], None: []}
+    credit_fallback = []
+    safe = True
     for rule in rules:
         enabled = _value(rule, "enabled")
         kind, field, operator = _value(rule, "kind"), _value(rule, "field"), _value(rule, "operator")
-        needle = None
-        valid_operator = operator == "equals" if field == "counterparty_account" else operator in ("equals", "contains")
-        if enabled and field in _FIELDS and valid_operator:
-            if field == "counterparty_account":
-                try:
-                    needle = counterparty_rule_parts(_value(rule, "value"))[:2]
-                except AnalyticsError:
-                    safe = False
-            else:
-                needle = fold_text(_value(rule, "value"))
-        elif enabled:
-            safe = False
-        compiled.append((enabled, kind, field, operator, needle, rule))
-    return compiled, safe
-
-
-def _rule_value_matches(field, operator, needle, text):
-    if field == "counterparty_account":
-        if operator != "equals" or needle is None:
-            raise AnalyticsError()
-        # No usable key, or the stored key id is not the current one: do not match and do not
-        # abort the scan. The digest is compared only under the key id that produced it.
-        if text is None or text[0] != needle[0]:
-            return False
-        return needle[1] in text[1]
-    return needle == text if operator == "equals" else needle in text
-
-
-def _match_pass(compiled, payload, texts, *, expense_fallback=False):
-    for enabled, kind, field, operator, needle, rule in compiled:
         if not enabled:
             continue
-        effective_kind = _resolved_kind(kind, payload, expense_fallback=expense_fallback)
-        if effective_kind is None:
-            continue
-        if field not in _FIELDS or operator not in ("equals", "contains"):
+        operator, needle = _compile_match(field, operator, rule)
+        safe = safe and needle is not None
+        for direction, candidates in compiled.items():
+            effective_kind = _resolved_kind(kind, direction)
+            if effective_kind is not None:
+                candidates.append((field, operator, needle, rule, effective_kind))
+        if kind == "expense":
+            credit_fallback.append((field, operator, needle, rule, _resolved_kind(kind, "CRDT", for_rule=True)))
+    compiled["CRDT"].extend(credit_fallback)
+    return {direction: _index_exact(candidates) for direction, candidates in compiled.items()}, safe
+
+
+def _index_exact(candidates):
+    exact, ordered = {}, []
+    for position, candidate in enumerate(candidates):
+        field, operator, needle, _, _ = candidate
+        if operator == "equals" or (operator == "account" and needle is not None):
+            exact.setdefault(field, {}).setdefault(needle, position)
+        else:
+            ordered.append((position, candidate))
+    return candidates, exact, ordered
+
+
+def _first_exact(exact, texts, stop):
+    for field, index in exact.items():
+        text = texts[field]
+        if field != "counterparty_account":
+            stop = min(stop, index.get(text, stop))
+        elif text is not None:
+            # Compare the digest only under the key ID that produced it.
+            key_id, digests = text
+            for key in digests:
+                stop = min(stop, index.get((key_id, key), stop))
+    return stop
+
+
+def _match_pass(compiled, texts):
+    candidates, exact, ordered = compiled
+    match = _first_exact(exact, texts, len(candidates))
+    # Contains and malformed matchers still run in order before the first exact hit.
+    for position, (field, operator, needle, rule, effective_kind) in ordered:
+        if position >= match:
+            break
+        if operator != "contains":
             raise AnalyticsError()
-        if _rule_value_matches(field, operator, needle, texts[field]):
+        if needle in texts[field]:
             return rule, effective_kind
+    if match < len(candidates):
+        _, _, _, rule, effective_kind = candidates[match]
+        return rule, effective_kind
     return None, None
 
 
@@ -600,12 +651,13 @@ def match_rule(compiled, payload, texts, *, default_kind=None):
     For ``CRDT`` rows, primary rules (``income``, ``refund``, ``auto``, ``excluded``) run in list order
     first; if none match, enabled ``expense`` rules run in the same order as a fallback yielding ``refund``.
     """
-    rule, effective_kind = _match_pass(compiled, payload, texts)
-    if rule is None and payload.get("credit_debit_indicator") == "CRDT":
-        rule, effective_kind = _match_pass(compiled, payload, texts, expense_fallback=True)
-    if rule is None:
-        return None, default_effective_kind(payload) if default_kind is None else default_kind
-    return rule, effective_kind
+    if compiled:
+        indicator = payload.get("credit_debit_indicator")
+        direction = indicator if indicator in ("DBIT", "CRDT") else None
+        rule, effective_kind = _match_pass(compiled[direction], texts)
+        if rule is not None:
+            return rule, effective_kind
+    return None, default_effective_kind(payload) if default_kind is None else default_kind
 
 
 def first_matching_rule(compiled, payload, texts):

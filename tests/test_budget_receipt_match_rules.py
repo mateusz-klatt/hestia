@@ -133,20 +133,24 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
             document_kind="invoice", invoice_number=_INVOICE_NUMBER, receipt_date=_INVOICE_DATE, due_date=_DUE_DATE,
         )
         remittance = [_SHOP, _INVOICE_NUMBER, "Original amount: 42.91 PLN"]
-        for reference, day in (("fx-regular", _DUE_DATE), ("fx-late", _LATE_DATE)):
-            self.add_transaction(
-                "a", reference, amount="9.35", currency="EUR", booking_date=day, transaction_date=None, value_date=None,
-                remittance_information=remittance,
-            )
+        self.add_transaction(
+            "a", "fx-regular", amount="9.35", currency="EUR", booking_date=None,
+            transaction_date=None, value_date="2026-09-03", remittance_information=remittance,
+        )
+        self.add_transaction(
+            "a", "fx-late", amount="9.35", currency="EUR", booking_date=_LATE_DATE,
+            transaction_date=None, value_date=None, remittance_information=remittance,
+        )
+        self.assertEqual(self.candidates(identifier), [])
         candidate, = self.receipts.detail("owner", identifier, include_fx=True)["candidates"]
         self.assertEqual(candidate["entry_reference"], fixtures.reference_digest("fx-regular"))
-        self.assertEqual(candidate["fx"]["source"], "bank_remittance")
+        self.assertEqual((candidate["match_strength"], candidate["fx"]["source"]), ("id", "bank_remittance"))
 
     def test_late_invoice_id_requires_exact_amount(self):
         identifier = self.add_receipt(document_kind="invoice", payment_method="unknown", invoice_number=_INVOICE_NUMBER,
                                       receipt_date=_INVOICE_DATE, due_date=_DUE_DATE, total_amount="156.82")
-        self.add_transaction("a", "late-transfer", amount="156.82", booking_date=_LATE_DATE, value_date=_LATE_DATE,
-                             remittance_information=["sY 482.a"])
+        self.add_transaction("a", "late-transfer", amount="156.82", booking_date=None, value_date=None,
+                             transaction_date="2026-12-18", remittance_information=["sY 482.a"])
         candidate, = self.candidates(identifier)
         self.assertEqual(candidate["match_strength"], "id")
         self.assertEqual(candidate["entry_reference"], fixtures.reference_digest("late-transfer"))
@@ -521,8 +525,9 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
                 return "outside the receipt's account scope"
             rows = self.receipts._candidate_rows(
                 session, "owner", include_receipt_id=identifier,
-                card_filters=(db.BudgetTransaction.account_id == account_id,
-                              db.BudgetTransaction.entry_reference == reference),
+                filters=(db.BudgetTransaction.account_id == account_id,
+                         db.BudgetTransaction.entry_reference == reference),
+                include_occupied=True,
             )
             if not rows:
                 return "outside the eligible ledger rows"
@@ -550,6 +555,19 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         if any(item.get("match_rule") is None and item.get("fx") is None for item in candidates):
             return "an exact debit has priority"
         return "ambiguous ceil debits or a hidden exact debit for this receipt"
+
+    def test_imported_ride_without_payment_method_gets_strong_round_up(self):
+        self.use_card_account()
+        identifier = self.add_ride(day="2026-08-19", raw_shop_name=_RIDE_TEXT)
+        self.add_ride_debit("ride-ceil", "13.00", transaction_date="2026-08-19", booking_date="2026-08-20")
+
+        detail = self.receipts.detail("owner", identifier)
+        self.assertIsNone(detail["receipt"]["payment_method"])
+        candidate, = detail["candidates"]
+        self.assertEqual(candidate["entry_reference"], fixtures.reference_digest("ride-ceil"))
+        self.assertEqual((candidate["match_rule"], candidate["match_strength"], candidate["rounding_delta"]),
+                         ("rounded_up", "strong", "0.05"))
+        self.assertEqual(candidate["date_distance"], 0)
 
     def test_ride_round_up_follows_transaction_date_then_booking_date(self):
         self.use_card_account()

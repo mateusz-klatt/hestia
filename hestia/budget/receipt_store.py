@@ -1363,7 +1363,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @staticmethod
     def _candidate_rows(session, owner, *, include_receipt_id=None, require_enabled_connection=False,
-                        card_filters=(), with_metadata=False, with_row_id=False, date_probe=None):
+                        filters=(), include_occupied=False, with_metadata=False, with_row_id=False, date_probe=None):
         # Confirmed and needs_review rows reserve a transaction. Re-issuing for one
         # needs_review receipt must still see that receipt's own reservation.
         held = [
@@ -1382,7 +1382,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Leg.account_id == Transaction.account_id, Leg.entry_reference == Transaction.entry_reference,
         )
         occupied = active_link | _group_reservation(owner, Transaction.account_id, Transaction.entry_reference)
-        query = select(Transaction).where(Transaction.uncertain.is_(False), ~transfer_leg)
+        query = select(Transaction).where(Transaction.uncertain.is_(False), ~transfer_leg, *filters)
         if date_probe is None:
             account_kind = Account.kind
             query = query.join_from(Transaction, Account).join(Connection).where(
@@ -1394,8 +1394,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             query = query.where(_ROW_ID.in_(date_probe), account.exists())
         # Automatic card matching checks whether the only plausible transaction is free.
         # An already occupied debit must still count when two purchases look identical.
-        if card_filters:
-            query = query.add_columns(account_kind, occupied).where(*card_filters)
+        if include_occupied:
+            query = query.add_columns(account_kind, occupied)
             if with_row_id:
                 query = query.add_columns(_ROW_ID)
         else:
