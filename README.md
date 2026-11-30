@@ -99,10 +99,12 @@ sequence.
 ## Tests
 
 Use Python 3.14 (as in CI and the container) and install the runtime dependencies
-from `requirements.txt` before running the backend suite:
+from `requirements.txt` and the receipt-parser test dependency from
+`requirements-receipt-parser.txt` before running the backend suite:
 
 ```sh
 python3 -m pip install -r requirements.txt
+python3 -m pip install -r requirements-receipt-parser.txt
 python3 -m unittest discover -s tests
 ```
 
