@@ -83,27 +83,32 @@ class GmailSenderAuthPolicyTests(TestCase):
                 del message["Authentication-Results"]
                 pending = self._process(message)
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually),
-                                 (path, "imported", False))
+                                 (path, "imported", True))
                 self.assertEqual(pending.invoice.amount, "123.45")
+                self.assertEqual((pending.sender_domain, pending.rfc_message_id_hmac), ("respectenergy.pl", None))
 
-    def test_strict_mode_checks_the_forwarder_and_leaves_unknown_original_for_review(self):
+    def test_strict_mode_checks_the_forwarder_and_keeps_originals_in_review(self):
         strict = replace(self.settings, require_sender_authentication=True)
         original = _without_dkim(_email())
         cover = _email(SPOUSE, "Forwarding")
         cover.add_attachment(original)
         pending = self._process(cover, settings=strict)
         self.assertEqual((pending.trust_path, pending.invoice.invoice_number, pending.forwarded_manually),
-                         ("spouse_forward", "RE/2026/00042", False))
+                         ("spouse_forward", "RE/2026/00042", True))
+        self.assertEqual((pending.sender_domain, pending.rfc_message_id_hmac), ("respectenergy.pl", None))
         rejected = self._process(_without_dkim(cover), settings=strict)
         self.assertEqual(rejected.outcome, "skipped_untrusted_sender")
         self.assertEqual(self.run.message.call_count, 1)
 
-        unknown = _email(SPOUSE, f"Begin forwarded message:\nFrom: shop@unlisted.example\n\n{INVOICE}")
+        unknown = _email(SPOUSE, f"Begin forwarded message:\nFrom: shop@unlisted.example.test\n\n{INVOICE}")
         for settings in (self.settings, strict):
             with self.subTest(strict=settings.require_sender_authentication):
                 pending = self._process(unknown, settings=settings)
-                self.assertEqual((pending.trust_path, pending.forwarded_manually, pending.sender_domain,
-                                  pending.invoice), ("spouse_forward", True, "unlisted.example", None))
+                self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
+                                  pending.sender_domain, pending.card_required),
+                                 ("spouse_forward", "imported", True, "unlisted.example.test", False))
+                self.assertEqual((pending.invoice.issuer, pending.invoice.invoice_number),
+                                 ("Respect Energy", "RE/2026/00042"))
 
     def test_configured_senders_and_unambiguous_metadata_are_still_required(self):
         wrong_sender = _email()

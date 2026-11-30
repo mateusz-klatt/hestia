@@ -1,7 +1,7 @@
 """SQLite grant fences, receipt storage and keyed Gmail provenance."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 import hmac
@@ -15,7 +15,9 @@ from sqlalchemy.orm import aliased
 from ..db import AppMeta, BudgetAnalyticsAudit, BudgetGmailMessage, BudgetGmailState, BudgetReceipt, BudgetReceiptLine
 from . import gmail_card_import
 from .gmail_client import GmailError
+from .gmail_document import ImportedDocument
 from .gmail_payment import ImportedPayment, _payee_key
+from .gmail_trust import FORWARD_TRUST_PATHS
 from .receipt_parser import fold_text
 from .receipt_fx import (merge_receipt_conversion, read_receipt_conversion, receipt_conversion_key,
                          write_receipt_conversion)
@@ -90,6 +92,13 @@ def normalize_parse_failed_reason(reason):
     return reason if isinstance(reason, str) and reason in _PARSE_FAILED_REASON_SET else "other"
 
 
+def _add_failed_reasons(reasons, outcome, reason, diagnostic):
+    if outcome == "parse_failed":
+        reasons.append(normalize_parse_failed_reason(reason))
+    if diagnostic is not None and not (outcome == "parse_failed" and reason == diagnostic):
+        reasons.append(normalize_parse_failed_reason(diagnostic))
+
+
 def _normalize_reason_counts(raw):
     counts = {}
     for reason, count in raw.items():
@@ -118,6 +127,35 @@ def _already_processed(source, retry_skipped_before):
     )
 
 
+def _forward_stub(session, source):
+    """Find an untouched placeholder during an explicitly requested retry window."""
+    if (source is None or source.outcome != "imported" or source.receipt_id is None
+            or source.trust_path not in FORWARD_TRUST_PATHS):
+        return None
+    meta = session.get(AppMeta, _retry_window_key(source.owner))
+    if meta is None:
+        return None
+    marker = json.loads(meta.value)
+    cutoff = marker.get("forward_stubs_cutoff")
+    if marker["state"] != "running" or cutoff is None or source.internal_date < cutoff:
+        return None
+    return session.scalar(select(BudgetReceipt).where(
+        BudgetReceipt.id == source.receipt_id, BudgetReceipt.owner == source.owner,
+        BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
+        BudgetReceipt.version == 1,
+        BudgetReceipt.total_amount.is_(None), BudgetReceipt.receipt_date.is_(None),
+        BudgetReceipt.document_kind == "invoice", BudgetReceipt.source_kind.in_(("email", "attachment")),
+        BudgetReceipt.currency.is_(None), BudgetReceipt.invoice_number.is_(None), BudgetReceipt.due_date.is_(None),
+        BudgetReceipt.payee_host.is_(None), BudgetReceipt.raw_nip.is_(None), BudgetReceipt.shop_id.is_(None),
+        BudgetReceipt.image_relpath.is_(None), BudgetReceipt.payment_method.is_(None),
+        or_(BudgetReceipt.raw_ocr_text.is_(None), BudgetReceipt.raw_ocr_text == ""),
+        ~select(BudgetReceiptLine.receipt_id).where(
+            BudgetReceiptLine.receipt_id == BudgetReceipt.id,
+            BudgetReceiptLine.owner == BudgetReceipt.owner,
+        ).exists(),
+    ))
+
+
 def digest(secret, domain, value):
     return hmac.digest(secret, domain + value.encode("utf-8"), "sha256").hex()
 
@@ -126,7 +164,7 @@ def digest(secret, domain, value):
 class PendingPayment:
     fields: ImportedPayment
     receipt_date: date
-    sender_hmac: str
+    sender_hmac: str | None
     order_reference_hmac: str | None = None
     gateway: bool = False
     payee_hmac: str | None = None
@@ -162,6 +200,10 @@ class PendingMessage:
     diagnostic_reason: str | None = None
     card_required: bool = False
     fx_fields: dict | None = None
+
+    @property
+    def review_only(self):
+        return self.forwarded_manually or self.trust_path in FORWARD_TRUST_PATHS
 
 
 def _linked_manual_forward():
@@ -272,11 +314,14 @@ def tombstone_receipt(session, owner, receipt_id):
     _tombstone_messages(session, BudgetGmailMessage.owner == owner, BudgetGmailMessage.receipt_id == receipt_id)
 
 
-def _unconfirmed_import():
+def _unconfirmed_manual_forward():
     # Confirmation sets a payment method. Ledger drift can later return the receipt to review.
-    return or_(BudgetReceipt.status == "imported",
-               and_(BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
-                    BudgetReceipt.payment_method.is_(None)))
+    return and_(BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
+                or_(BudgetReceipt.payment_method.is_(None), BudgetReceipt.import_expires_at.is_not(None)))
+
+
+def _unconfirmed_import():
+    return or_(BudgetReceipt.status == "imported", _unconfirmed_manual_forward())
 
 
 def _delete_imports(session, owner, expires_at=None):
@@ -364,7 +409,7 @@ class GmailStore(BudgetStore):
             if not row.run_requested and row.last_attempt_at is not None and row.last_attempt_at + cooldown > now:
                 raise GmailError("budget_receipt_gmail_cooldown", 429)
             if retry_parse_failed:
-                cutoff = self._request_full_window(session, row, now, backfill_days)
+                cutoff = self._request_full_window(session, row, now, backfill_days, reprocess_forward_stubs=True)
                 session.execute(delete(BudgetGmailMessage).where(
                     BudgetGmailMessage.owner == owner,
                     BudgetGmailMessage.outcome == "parse_failed",
@@ -384,13 +429,16 @@ class GmailStore(BudgetStore):
             row.version += 1
 
     @staticmethod
-    def _request_full_window(session, row, now, backfill_days):
+    def _request_full_window(session, row, now, backfill_days, *, reprocess_forward_stubs=False):
         cutoff = max(0, int(now) - backfill_days * DAY)
         key = _retry_window_key(row.owner)
         meta = session.get(AppMeta, key)
-        if meta is not None:
-            cutoff = min(cutoff, json.loads(meta.value)["cutoff"])
-        session.merge(AppMeta(key=key, value=json.dumps({"state": "pending", "cutoff": cutoff})))
+        marker = json.loads(meta.value) if meta is not None else {}
+        if reprocess_forward_stubs:
+            marker["forward_stubs_cutoff"] = min(cutoff, marker.get("forward_stubs_cutoff", cutoff))
+        cutoff = min(cutoff, marker.get("cutoff", cutoff))
+        marker.update(state="pending", cutoff=cutoff)
+        session.merge(AppMeta(key=key, value=json.dumps(marker)))
         row.force_full_resync = 1
         return cutoff
 
@@ -539,9 +587,17 @@ class GmailStore(BudgetStore):
                 row.grant_generation += 1
 
     def known(self, owner, gmail_hmac, *, retry_skipped_before=None):
+        known, _ = self.sync_message_state(owner, gmail_hmac, retry_skipped_before=retry_skipped_before)
+        return known
+
+    def sync_message_state(self, owner, gmail_hmac, *, retry_skipped_before=None):
+        """Return whether sync should skip the message and whether it would reuse a receipt."""
         with self.sessions() as session:
-            return (_already_processed(session.get(BudgetGmailMessage, (owner, gmail_hmac)), retry_skipped_before)
-                    or session.get(AppMeta, gmail_card_import.waiting_key(owner, gmail_hmac)) is not None)
+            source = session.get(BudgetGmailMessage, (owner, gmail_hmac))
+            if _already_processed(source, retry_skipped_before):
+                reprocess = _forward_stub(session, source) is not None
+                return not reprocess, reprocess
+            return session.get(AppMeta, gmail_card_import.waiting_key(owner, gmail_hmac)) is not None, False
 
     @staticmethod
     def _duplicate(session, owner, rfc_hmac):
@@ -746,6 +802,7 @@ class GmailStore(BudgetStore):
         documents = session.scalars(select(BudgetReceipt).where(
             BudgetReceipt.owner == owner, BudgetReceipt.gateway.is_(None),
             BudgetReceipt.evidence_for_receipt_id.is_(None), BudgetReceipt.status != "draft",
+            ~_unconfirmed_manual_forward(),
             BudgetReceipt.document_kind.in_(("invoice", "receipt", "payment_confirmation")),
             BudgetReceipt.receipt_kind == gateway_row.receipt_kind,
             BudgetReceipt.currency == gateway_row.currency,
@@ -837,47 +894,57 @@ class GmailStore(BudgetStore):
         return None
 
     @staticmethod
-    def _invoice(session, owner, item, now):
+    def _invoice(session, owner, item, now, *, receipt=None):
         invoice = item.invoice
         invoice_number = invoice.invoice_number
-        if (item.document_provenance is not None and invoice.document_kind == "receipt" and invoice.receipt_number
+        is_document = item.document_provenance is not None or (item.review_only and isinstance(invoice, ImportedDocument))
+        if (is_document and invoice.document_kind == "receipt" and invoice.receipt_number
                 and invoice_number.casefold() == invoice.receipt_number.casefold()):
             invoice_number = None
-        receipt = BudgetReceipt(id=str(uuid.uuid4()), owner=owner, raw_shop_name=invoice.issuer, raw_nip=invoice.nip,
-                                invoice_number=invoice_number, receipt_date=invoice.issue_date,
-                                due_date=invoice.due_date, total_amount=invoice.amount, currency=invoice.currency,
-                                card_last4=getattr(invoice, "card_last4", None),
-                                payment_method=getattr(invoice, "payment_method", None),
-                                status="imported", document_kind=getattr(invoice, "document_kind", "invoice"), source_kind=item.source_kind,
-                                version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL)
-        session.add(receipt)
+        fields = dict(raw_shop_name=invoice.issuer, raw_nip=invoice.nip, invoice_number=invoice_number,
+                      receipt_date=invoice.issue_date, due_date=invoice.due_date, total_amount=invoice.amount,
+                      currency=invoice.currency, card_last4=getattr(invoice, "card_last4", None),
+                      payment_method=getattr(invoice, "payment_method", None),
+                      document_kind=getattr(invoice, "document_kind", "invoice"), source_kind=item.source_kind)
+        if receipt is None:
+            receipt = BudgetReceipt(id=str(uuid.uuid4()), owner=owner, status="imported", version=1,
+                                    created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL, **fields)
+            session.add(receipt)
+        else:
+            for name, value in fields.items():
+                setattr(receipt, name, value)
         session.flush()
         write_receipt_conversion(session, owner, receipt.id, item.fx_fields or getattr(invoice, "fx_fields", None))
-        if item.document_provenance is not None:
+        if item.document_provenance is not None and not item.review_only:
             session.add(AppMeta(key=_document_number_key(receipt.id),
                                 value=json.dumps(item.document_provenance, sort_keys=True)))
         if lines := getattr(invoice, "items", ()):
             session.add_all(BudgetReceiptLine(receipt_id=receipt.id, owner=owner, **line) for line in lines)
-        elif item.document_provenance is not None:
+        elif is_document:
             session.add(BudgetReceiptLine(receipt_id=receipt.id, owner=owner, line_no=1, line_kind="other",
                                          raw_name="Dokument", raw_name_key="dokument", quantity="1",
                                          gross_line_total=invoice.amount, net_line_total=invoice.amount))
         return receipt.id
 
     @staticmethod
-    def _payment(session, owner, payment, now):
+    def _payment(session, owner, payment, now, *, receipt=None):
         fields = payment.fields
-        receipt = BudgetReceipt(
-            id=str(uuid.uuid4()), owner=owner, raw_shop_name=fields.merchant,
-            receipt_date=payment.receipt_date.isoformat(), total_amount=fields.total_amount, currency=fields.currency,
-            status="imported", document_kind="payment_confirmation", source_kind="email",
-            gateway=payment.gateway_name, gateway_status=payment.status,
-            gateway_ref_hmac=payment.gateway_ref_hmac, blik_ref_hmac=payment.blik_ref_hmac,
-            card_last4=payment.card_last4, payment_method=payment.payment_method, fee_amount=fields.fee_amount,
-            payee_host=fields.payee_host,
-            version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL,
-        )
-        session.add(receipt)
+        values = dict(raw_shop_name=fields.merchant, receipt_date=payment.receipt_date.isoformat(),
+                      total_amount=fields.total_amount, currency=fields.currency, document_kind="payment_confirmation",
+                      card_last4=payment.card_last4, payment_method=payment.payment_method,
+                      fee_amount=fields.fee_amount, payee_host=fields.payee_host)
+        manual = receipt is not None
+        if manual:
+            for name, value in values.items():
+                setattr(receipt, name, value)
+        else:
+            receipt = BudgetReceipt(
+                id=str(uuid.uuid4()), owner=owner, status="imported", source_kind="email", version=1,
+                created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL,
+                gateway=payment.gateway_name, gateway_status=payment.status, gateway_ref_hmac=payment.gateway_ref_hmac,
+                blik_ref_hmac=payment.blik_ref_hmac, **values,
+            )
+            session.add(receipt)
         session.flush()
         write_receipt_conversion(session, owner, receipt.id, payment.fx_fields)
         if payment.items and not payment.gateway:
@@ -888,6 +955,8 @@ class GmailStore(BudgetStore):
                 raw_name_key=fold_text(fields.description)[:128], quantity="1",
                 gross_line_total=fields.total_amount, net_line_total=fields.total_amount,
             ))
+        if manual:
+            return receipt.id
         session.add(AppMeta(key=_payment_sender_key(receipt.id), value=payment.sender_hmac))
         refs = tuple(dict.fromkeys(ref for ref in (
             payment.gateway_ref_hmac, payment.gateway_ref_secondary_hmac,
@@ -905,16 +974,43 @@ class GmailStore(BudgetStore):
         return receipt.id
 
     @staticmethod
-    def _manual(session, owner, item, now):
-        """A manual forward waits for the owner. No body, full address, or transaction link is stored."""
-        receipt = BudgetReceipt(
-            id=str(uuid.uuid4()), owner=owner, raw_shop_name="przekazane ręcznie",
-            forwarded_sender_domain=item.sender_domain, forwarded_manually=1,
-            status="needs_review", document_kind="invoice", source_kind=item.source_kind,
-            version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL)
-        session.add(receipt)
+    def _manual(session, owner, item, now, *, receipt=None):
+        """Save structured fields of a forward for owner review."""
+        if receipt is None:
+            receipt = BudgetReceipt(
+                id=str(uuid.uuid4()), owner=owner, raw_shop_name="przekazane ręcznie",
+                forwarded_manually=1, status="needs_review", document_kind="invoice",
+                version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL)
+            session.add(receipt)
+        else:
+            receipt.version += 1
+            receipt.updated_at = now
+            if receipt.import_expires_at is None:
+                receipt.import_expires_at = receipt.created_at + IMPORT_TTL
+        receipt.forwarded_sender_domain = item.sender_domain
+        receipt.source_kind = item.source_kind
+        if item.invoice is not None:
+            return GmailStore._invoice(session, owner, item, now, receipt=receipt)
+        if item.payment is not None:
+            return GmailStore._payment(session, owner, item.payment, now, receipt=receipt)
         session.flush()
         return receipt.id
+
+    def _reprocess_forward_stub(self, session, source, receipt, item, now, new_reasons):
+        if item.outcome == "imported" and item.trust_path != source.trust_path:
+            source.outcome = "skipped_untrusted_sender"
+            return False
+        outcome, reason = item.outcome, item.parse_failed_reason
+        if outcome == "imported" and item.invoice is None and item.payment is None:
+            outcome = "parse_failed"
+        _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
+        source.outcome = outcome
+        if outcome == "imported":
+            forward = replace(item, forwarded_manually=True,
+                              sender_domain=item.sender_domain or receipt.forwarded_sender_domain)
+            self._manual(session, source.owner, forward, now, receipt=receipt)
+            return True
+        return False
 
     def commit(self, owner, generation, changes, pending=(), *, starting_recovery=False, starting_incremental=False,
                retry_skipped_before=None, settle_cards=False, enforce_pending_cap=True, parser_abort=None):
@@ -931,9 +1027,18 @@ class GmailStore(BudgetStore):
             staged = set()
             for item in pending:
                 source = session.get(BudgetGmailMessage, (owner, item.gmail_id_hmac))
+                stub = _forward_stub(session, source)
+                if stub is not None:
+                    if self._reprocess_forward_stub(session, source, stub, item, now, new_reasons):
+                        imported += 1
+                    else:
+                        skipped += 1
+                    continue
                 if _already_processed(source, retry_skipped_before):
                     continue
-                if item.card_required:
+                # Only the outer provenance can authorize matching, deduplication, or gateway effects.
+                review_only = item.review_only
+                if item.card_required and not review_only:
                     if session.get(AppMeta, gmail_card_import.waiting_key(owner, item.gmail_id_hmac)) is None:
                         gmail_card_import.stage(session, owner, item, now + IMPORT_TTL)
                         if source is not None:
@@ -944,45 +1049,44 @@ class GmailStore(BudgetStore):
                 outcome = item.outcome
                 reason = item.parse_failed_reason
                 # Review placeholders are keyed by their outer Gmail ID.
-                rfc_hmac = None if item.forwarded_manually else item.rfc_message_id_hmac
-                if self._duplicate(session, owner, rfc_hmac):
-                    outcome = "skipped_duplicate"
-                elif item.failed_gateway is not None:
-                    outcome = self._failed_gateway(session, owner, item.failed_gateway, now=now,
-                                                   expires_at=item.internal_date + PROVENANCE_TTL)
-                elif item.document_provenance is not None:
-                    duplicate = self._duplicate_document(session, owner, item, now)
-                    if duplicate == "multiple_documents":
-                        outcome, reason = "parse_failed", duplicate
-                    else:
-                        outcome = duplicate or outcome
-                elif item.payment is not None:
-                    if item.payment.gateway_ref_hmac is not None:
-                        outcome = self._merge_gateway(session, owner, item.payment, now) or outcome
-                    else:
-                        outcome = self._duplicate_payment(session, owner, item.payment) or outcome
+                rfc_hmac = None if review_only else item.rfc_message_id_hmac
+                if not review_only:
+                    if self._duplicate(session, owner, rfc_hmac):
+                        outcome = "skipped_duplicate"
+                    elif item.failed_gateway is not None:
+                        outcome = self._failed_gateway(session, owner, item.failed_gateway, now=now,
+                                                       expires_at=item.internal_date + PROVENANCE_TTL)
+                    elif item.document_provenance is not None:
+                        duplicate = self._duplicate_document(session, owner, item, now)
+                        if duplicate == "multiple_documents":
+                            outcome, reason = "parse_failed", duplicate
+                        else:
+                            outcome = duplicate or outcome
+                    elif item.payment is not None:
+                        if item.payment.gateway_ref_hmac is not None:
+                            outcome = self._merge_gateway(session, owner, item.payment, now) or outcome
+                        else:
+                            outcome = self._duplicate_payment(session, owner, item.payment) or outcome
                 if outcome == "imported":
                     if enforce_pending_cap and self._pending_count(session, owner) >= MAX_PENDING_IMPORTS:
                         drained = False
                         break
-                    if item.forwarded_manually:
+                    if review_only:
                         receipt_id = self._manual(session, owner, item, now)
                     elif item.payment is not None:
                         receipt_id = self._payment(session, owner, item.payment, now)
                     else:
                         receipt_id = self._invoice(session, owner, item, now)
                     imported += 1
-                    receipt_row = session.get(BudgetReceipt, receipt_id)
-                    if item.payment is not None and item.payment.gateway_name is not None:
-                        self._attach_evidence(session, owner, receipt_row)
-                    elif not item.forwarded_manually:
-                        self._attach_gateway_for_document(session, owner, receipt_row)
+                    if not review_only:
+                        receipt_row = session.get(BudgetReceipt, receipt_id)
+                        if item.payment is not None and item.payment.gateway_name is not None:
+                            self._attach_evidence(session, owner, receipt_row)
+                        else:
+                            self._attach_gateway_for_document(session, owner, receipt_row)
                 else:
                     skipped += 1
-                    if outcome == "parse_failed":
-                        new_reasons.append(normalize_parse_failed_reason(reason))
-                if item.diagnostic_reason is not None and not (outcome == "parse_failed" and reason == item.diagnostic_reason):
-                    new_reasons.append(normalize_parse_failed_reason(item.diagnostic_reason))
+                _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
                 if source is None:
                     source = BudgetGmailMessage(owner=owner, gmail_id_hmac=item.gmail_id_hmac)
                     session.add(source)
@@ -1015,7 +1119,8 @@ class GmailStore(BudgetStore):
                     }
                     if marker["state"] == "pending":
                         reset_reasons = True
-                        retry_meta.value = json.dumps({"state": "running", "cutoff": marker["cutoff"]})
+                        marker["state"] = "running"
+                        retry_meta.value = json.dumps(marker)
                 else:
                     reset_reasons = True
             if reset_reasons or new_reasons:

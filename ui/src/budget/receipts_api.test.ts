@@ -192,14 +192,14 @@ describe("receipts api", () => {
     const detail = sent(fetchMock, 1);
     expect(detail.url.pathname).toMatch(/\/api\/budget\/receipts\/detail$/);
     expect(Object.fromEntries(detail.url.searchParams)).toEqual({ receipt_id: "rec-42" });
-    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.74.0");
+    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.75.0");
     expect(new Headers(detail.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(detail.init.credentials).toBe("same-origin");
 
     const confirm = sent(fetchMock, 2);
     expect(confirm.url.pathname).toMatch(/\/api\/budget\/receipts\/confirm$/);
     expect(new Headers(confirm.init.headers).get("Content-Type")).toBe("application/json");
-    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.74.0");
+    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.75.0");
     expect(new Headers(confirm.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(JSON.parse(confirm.init.body as string)).toMatchObject({
       receipt_id: "rec-42",
@@ -250,7 +250,7 @@ describe("receipts api", () => {
     expect(retry.init.signal).toBe(first.init.signal);
     expect(retry.init.credentials).toBe("same-origin");
     expect(retry.init.cache).toBe("no-store");
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.74.0" : "0.61.0");
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.75.0" : "0.61.0");
     const headers = new Headers(first.init.headers);
     headers.set(CONTRACT_HEADER, path === "detail" ? "0.70.0" : "0.60.0");
     expect(Object.fromEntries(new Headers(retry.init.headers))).toEqual(Object.fromEntries(headers));
@@ -278,7 +278,7 @@ describe("receipts api", () => {
     const first = sent(fetchMock, 1);
     const fxRetry = sent(fetchMock, 2);
     const retry = sent(fetchMock, 3);
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe("0.74.0");
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe("0.75.0");
     expect(new Headers(fxRetry.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
     expect(new Headers(retry.init.headers).get(CONTRACT_HEADER)).toBe("0.57.0");
     expect(fxRetry.init.body).toBe(first.init.body);

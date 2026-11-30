@@ -1,0 +1,27 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: Fwd: Example image attachment
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test; dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <forward-image@example.test>
+Content-Type: multipart/mixed; boundary=synthetic-image-boundary
+MIME-Version: 1.0
+
+--synthetic-image-boundary
+Content-Type: text/plain; charset=utf-8
+
+Example cover note.
+
+---------- Forwarded message ---------
+From: Fixture Supplies <accounts@vendor.example.test>
+Date: Fri, 20 Nov 2026 15:27:00 +0100
+Subject: Example image attachment
+
+The example image is attached.
+--synthetic-image-boundary
+Content-Type: image/png
+Content-Disposition: attachment; filename="synthetic-image.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC
+--synthetic-image-boundary--

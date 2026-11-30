@@ -26,8 +26,9 @@ class SimilarAmountContractTests(unittest.IsolatedAsyncioTestCase):
         text = f"{shop}\nPARAGON FISKALNY\n{day}\nDanie 1 x 50,30 50,30 A\nSUMA PLN 50,30\nKARTA PŁATNICZA"
         header = "X-Hestia-Contract-Version"
         legacy = {header: "0.73.0"}
-        current = {header: "0.74.0"}
-        for headers in ({}, legacy):
+        previous = {header: "0.74.0"}
+        current = {header: "0.75.0"}
+        for headers in ({}, legacy, previous):
             older = await self.post("parse-text", {"text": text}, headers={**self.headers(origin=True), **headers})
             self.assertEqual(older.status, 200, await older.text())
             self.assertEqual((await older.json())["candidates"], [])
@@ -41,7 +42,7 @@ class SimilarAmountContractTests(unittest.IsolatedAsyncioTestCase):
                          ("similar_amount", "weak", "0.6"))
 
         identifier = draft["receipt_id"]
-        for contract, expected in (({}, []), (legacy, []), (current, ["0.6"])):
+        for contract, expected in (({}, []), (legacy, []), (previous, []), (current, ["0.6"])):
             response = await self.get("detail", identifier, headers={**self.headers(), **contract})
             self.assertEqual(response.status, 200, await response.text())
             detail = await response.json()
@@ -50,8 +51,9 @@ class SimilarAmountContractTests(unittest.IsolatedAsyncioTestCase):
 
         link = {key: candidate[key] for key in ("account_id", "entry_reference", "candidate_token")}
         values = fixtures.confirm_values(draft, link=link)
-        old_confirm = await self.post("confirm", values, headers={**self.headers(origin=True), **legacy})
-        self.assertEqual(old_confirm.status, 400, await old_confirm.text())
+        for contract in (legacy, previous):
+            old_confirm = await self.post("confirm", values, headers={**self.headers(origin=True), **contract})
+            self.assertEqual(old_confirm.status, 400, await old_confirm.text())
         with self.sessions.begin() as session:
             session.add(db.BudgetTransaction(
                 account_id=self.alice_id, entry_reference="synthetic-second-tip", observed_at=123, uncertain=False,

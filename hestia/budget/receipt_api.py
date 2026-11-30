@@ -54,7 +54,7 @@ _MULTI_STATUS_VERSION = (0, 65, 0)
 _RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
 _EVIDENCE_TARGET_VERSION = (0, 69, 0)
 _FX_VERSION = (0, 70, 0)
-_SIMILAR_AMOUNT_VERSION = (0, 74, 0)
+_SIMILAR_AMOUNT_VERSION = (0, 75, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _BULK_PREVIEW_VERSION = (0, 73, 0)
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
@@ -260,10 +260,17 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             version = _receipt_contract(request, operation)
             if device_search and version < _DEVICE_MANUAL_LINK_VERSION:
                 raise ReceiptError("budget_receipt_not_found", 404)
-            if device_search:
+            evidence_version = (_EVIDENCE_TARGET_VERSION if device_id is None
+                                else api_contract.RECEIPT_DEVICE_EVIDENCE_VERSION)
+            include_evidence = version >= evidence_version
+            device_detail = device_id is not None and operation == "detail"
+            device_attach = device_id is not None and operation == _ATTACH_EVIDENCE
+            if device_attach and not include_evidence:
+                raise api._Rejected(403, "budget_forbidden")
+            # Earlier device detail clients can still use their view grant alone.
+            if device_search or device_attach or (device_detail and include_evidence):
                 _require_device_match(request)
-            if (device_id is not None and version >= _DEVICE_MANUAL_LINK_VERSION
-                    and (operation == "detail" or device_search)):
+            if device_attach or device_search or (device_detail and version >= _DEVICE_MANUAL_LINK_VERSION):
                 retry = device_token.detail_limited(device_id, time.monotonic())
                 if retry is not None:
                     return _device_error(429, "device_token_rate_limited", retry)
@@ -276,7 +283,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         owner, operation, identifier, secret, device_id, actor,
                         include_display_shop_name=version >= _DISPLAY_SHOP_NAME_VERSION,
                         extended_matching=version >= _RECEIPT_MATCH_RULES_VERSION,
-                        include_evidence_target=version >= _EVIDENCE_TARGET_VERSION,
+                        include_evidence_target=include_evidence,
                         include_fx=version >= _FX_VERSION,
                         similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
                     ),

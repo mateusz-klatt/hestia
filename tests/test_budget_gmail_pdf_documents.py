@@ -1,7 +1,9 @@
 """Synthetic rendered PDF, trust and storage coverage for generic documents."""
 from dataclasses import replace
 from datetime import date
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
 from itertools import permutations
 import json
 from pathlib import Path
@@ -13,13 +15,18 @@ from unittest.mock import Mock, patch
 from sqlalchemy import select
 
 from hestia import db
+from hestia.budget import gmail_message
 from hestia.budget.gmail_document import extract_document
 from hestia.budget.gmail_message import GmailMessageProcessor
 from hestia.budget.gmail_payment import ImportedPayment
-from hestia.budget.gmail_store import GmailStore, PendingMessage, PendingPayment, _document_number_key, tombstone_receipt
+from hestia.budget.gmail_store import (
+    GmailStore, PendingMessage, PendingPayment, _document_number_key, _failed_gateway_key, _gateway_ref_key,
+    _payment_order_key, _payment_payee_key, _payment_sender_key, tombstone_receipt,
+)
 from hestia.budget.gmail_sync import _terms
 from hestia.budget.gmail_trust import PaymentSender, normalize_document_senders, normalize_sender_rules
-from tests.test_budget_gmail_message import _email, _metadata, _raw, MESSAGE_ID
+from hestia.budget.gmail_worker import _render, _validate_output
+from tests.test_budget_gmail_message import INVOICE, _email, _metadata, _raw, MESSAGE_ID
 from tests.test_budget_gmail_sync import FakeClock, OWNER, SETTINGS
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'gmail' / 'documents'
@@ -135,6 +142,107 @@ class DocumentPipeline(unittest.TestCase):
 
     def commit(self, item):
         return self.store.commit(OWNER, 1, {}, (item,))
+
+    def _assert_invoice_forward_is_review_only(self, forwarded, genuine, fields, *, has_document_provenance):
+        merchant, amount, issue_date, number = fields
+        self.settings.payment_senders = (PaymentSender('@gateway.example.test', 'Fixture Gateway',
+                                                       gateway=True, provider='p24'),)
+        gateway = _email('payments@gateway.example.test',
+                         f'Potwierdzenie realizacji płatności.\nOdbiorca wpłaty: {merchant}\n'
+                         f'Kwota transakcji: {amount} PLN\nDo zapłaty: {amount} PLN\n',
+                         rfc_id='<paid@gateway.example.test>')
+        gateway['Subject'] = 'Potwierdzenie (P24-INV-202-AAA)'
+        gateway_item = self.process(gateway)
+        self.assertEqual((gateway_item.trust_path, gateway_item.payment.status, gateway_item.payment.fields.total_amount),
+                         ('direct_allowlist', 'paid', amount))
+        self.assertIsNotNone(gateway_item.payment.gateway_ref_hmac)
+        self.assertEqual(self.commit(gateway_item), (1, 0, True))
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, gateway_item.gmail_id_hmac))
+            gateway_id = source.receipt_id
+
+        forward_item = self.process(forwarded)
+        self.assertEqual((forward_item.trust_path, forward_item.outcome, forward_item.forwarded_manually),
+                         ('owner_forward', 'imported', True))
+        self.assertEqual((forward_item.rfc_message_id_hmac, forward_item.document_provenance,
+                          forward_item.failed_gateway, forward_item.card_required), (None, None, None, False))
+        self.assertEqual(self.commit(forward_item), (1, 0, True))
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, forward_item.gmail_id_hmac))
+            review = session.get(db.BudgetReceipt, source.receipt_id)
+            review_id = review.id
+            self.assertEqual((source.outcome, review.status, review.forwarded_manually, review.forwarded_sender_domain),
+                             ('imported', 'needs_review', 1, 'vendor.example.test'))
+            self.assertEqual((review.raw_shop_name, review.total_amount, review.receipt_date, review.invoice_number),
+                             (merchant, amount, issue_date, number))
+            self.assertEqual((source.rfc_message_id_hmac, review.gateway, review.gateway_ref_hmac, review.blik_ref_hmac,
+                              review.gateway_status, review.evidence_for_receipt_id), (None,) * 6)
+            for key in (_document_number_key, _payment_sender_key, _payment_order_key, _payment_payee_key,
+                        _gateway_ref_key):
+                self.assertIsNone(session.get(db.AppMeta, key(review.id)))
+            gateway_source = session.get(db.BudgetGmailMessage, (OWNER, gateway_item.gmail_id_hmac))
+            self.assertEqual((gateway_source.outcome, gateway_source.receipt_id), ('imported', gateway_id))
+            gateway_row = session.get(db.BudgetReceipt, gateway_id)
+            self.assertEqual((gateway_row.status, gateway_row.gateway_status, gateway_row.gateway_ref_hmac,
+                              gateway_row.evidence_for_receipt_id),
+                             ('imported', 'paid', gateway_item.payment.gateway_ref_hmac, None))
+            self.assertIsNone(session.get(db.AppMeta, _failed_gateway_key(
+                OWNER, gateway_row.gateway, gateway_row.gateway_ref_hmac,
+            )))
+
+        genuine_item = self.process(genuine)
+        self.assertEqual((genuine_item.trust_path, genuine_item.outcome), ('direct_allowlist', 'imported'))
+        self.assertIsNotNone(genuine_item.rfc_message_id_hmac)
+        self.assertEqual(self.commit(genuine_item), (1, 0, True))
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, genuine_item.gmail_id_hmac))
+            direct = session.get(db.BudgetReceipt, source.receipt_id)
+            self.assertNotEqual(direct.id, review_id)
+            self.assertEqual((source.outcome, source.rfc_message_id_hmac, direct.status, direct.forwarded_manually),
+                             ('imported', genuine_item.rfc_message_id_hmac, 'imported', 0))
+            self.assertEqual((direct.raw_shop_name, direct.total_amount, direct.receipt_date, direct.invoice_number),
+                             (merchant, amount, issue_date, number))
+            provenance = session.get(db.AppMeta, _document_number_key(direct.id))
+            self.assertEqual(provenance is not None, has_document_provenance)
+            self.assertEqual(session.get(db.BudgetReceipt, gateway_id).evidence_for_receipt_id, direct.id)
+            review = session.get(db.BudgetReceipt, review_id)
+            self.assertEqual((review.status, review.evidence_for_receipt_id), ('needs_review', None))
+
+    def test_configured_pdf_forward_cannot_claim_document_provenance_or_gateway_evidence(self):
+        sender = 'accounts@vendor.example.test'
+        self.settings.document_senders = (PaymentSender(sender, 'Fixture Supplies'),)
+        path = FIXTURES.parent / 'manual_forward' / 'document_with_image.eml'
+        forwarded = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+        body = forwarded.get_body()
+        message_id = '<pdf-invoice@vendor.example.test>'
+        body.set_content(body.get_content().replace('Subject: Example PDF invoice\n',
+                                                     f'Subject: Example PDF invoice\nMessage-ID: {message_id}\n'))
+        genuine = _email(sender, 'Invoice attached', rfc_id=message_id)
+        genuine.make_mixed()
+        genuine.attach(next(forwarded.iter_attachments()))
+        self.worker.parse.side_effect = lambda kind, payload: (
+            _validate_output(_render(b'P' + payload)) if kind == 'pdf' else payload.decode()
+        )
+        self._assert_invoice_forward_is_review_only(
+            forwarded, genuine, ('Fixture Supplies', '19.27', '2026-11-20', 'SYN-PDF-2026-17'),
+            has_document_provenance=True,
+        )
+
+    def test_exact_supplier_forward_cannot_claim_invoice_or_gateway_evidence(self):
+        sender = 'accounts@vendor.example.test'
+        self.settings.sender_allowlist = (sender,)
+        self.settings.document_senders = ()
+        message_id = '<supplier-invoice@vendor.example.test>'
+        path = FIXTURES.parent / 'manual_forward' / 'invoice_inline.eml'
+        forwarded = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+        headers, _, _ = forwarded.get_content().partition('Subject: November invoice\n\n')
+        forwarded.set_content(f'{headers}Subject: November invoice\nMessage-ID: {message_id}\n\n{INVOICE}')
+        genuine = _email(sender, INVOICE, rfc_id=message_id)
+        with patch.dict(gmail_message._ISSUER_SENDER_DOMAINS, {'Respect Energy': ('vendor.example.test',)}):
+            self._assert_invoice_forward_is_review_only(
+                forwarded, genuine, ('Respect Energy', '123.45', '2026-11-21', 'RE/2026/00042'),
+                has_document_provenance=False,
+            )
 
     def test_respect_payment_summary_gains_only_its_matching_attachment_lines(self):
         sender = 'billing@respectenergy.pl'
@@ -445,8 +553,8 @@ class DocumentPipeline(unittest.TestCase):
         outer = _email('spouse@example.test', 'forwarded', rfc_id=None)
         outer.add_attachment(inner)
         result = self.process(outer)
-        self.assertEqual((result.trust_path, result.outcome, result.source_kind),
-                         ('spouse_forward', 'imported', 'attachment'))
+        self.assertEqual((result.trust_path, result.outcome, result.source_kind, result.forwarded_manually),
+                         ('spouse_forward', 'imported', 'attachment', True))
         before = self.worker.parse.call_count
         unknown = self.message([fixture('stripe_invoice')], sender='unknown@other.example.test')
         self.assertEqual(self.process(unknown).outcome, 'skipped_untrusted_sender')
@@ -566,7 +674,7 @@ class DocumentPipeline(unittest.TestCase):
                 text = fixture('stripe_invoice').replace('November 3, 2026', issue)
                 self.assertEqual(self.process(self.message([text])).outcome, outcome)
 
-    def test_r5_nested_forward_requires_manual_and_does_not_parse_pdf(self):
+    def test_r5_nested_forward_extracts_pdf_for_manual_review(self):
         original = self.message([fixture('stripe_invoice')])
         relay = _email('relay@untrusted.example.test', 'forward', rfc_id=None)
         relay.add_attachment(original)
@@ -574,34 +682,37 @@ class DocumentPipeline(unittest.TestCase):
         outer.add_attachment(relay)
         result = self.process(outer)
         self.assertEqual((result.outcome, result.forwarded_manually, result.sender_domain),
-                         ('imported', True, 'untrusted.example.test'))
-        self.assertIsNone(result.invoice)
-        self.assertFalse(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+                         ('imported', True, 'stripe.example.test'))
+        self.assertEqual(result.invoice.invoice_number, 'INV-42')
+        self.assertTrue(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+        self.assertEqual(self.commit(result), (1, 0, True))
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, result.gmail_id_hmac))
+            receipt = session.get(db.BudgetReceipt, source.receipt_id)
+            self.assertEqual((source.trust_path, receipt.status, receipt.linked_account_id),
+                             ('spouse_forward', 'needs_review', None))
 
-    def test_r5_forwarded_template_requires_exact_sender_and_provider_number(self):
-        from tests.test_budget_gmail_message import INVOICE
+    def test_r5_forwarded_supplier_pdf_templates_are_review_only(self):
         sender = 'billing@respectenergy.pl'
         self.settings.payment_senders = ()
         self.settings.document_senders = (PaymentSender('@respectenergy.pl', 'Vendor'),)
         self.settings.sender_allowlist = (sender,)
-        for actual_sender, text, expected in (
-            (sender, INVOICE, False),
-            ('other@respectenergy.pl', INVOICE, True),
-            (sender, INVOICE.replace('RE/2026/00042', 'FV/2026/11/42'), True),
+        for actual_sender, number in (
+            (sender, 'RE/2026/00042'),
+            ('other@respectenergy.pl', 'RE/2026/00042'),
+            (sender, 'FV/2026/11/42'),
         ):
-            with self.subTest(sender=actual_sender, text=text):
-                original = self.message([text], sender=actual_sender)
+            with self.subTest(sender=actual_sender, number=number):
+                original = self.message([INVOICE.replace('RE/2026/00042', number)], sender=actual_sender)
                 outer = _email('spouse@example.test', 'forward', rfc_id=None)
                 outer.add_attachment(original)
                 result = self.process(outer)
-                self.assertEqual((result.outcome, result.forwarded_manually), ('imported', expected))
-                if expected:
-                    self.assertIsNone(result.invoice)
-                else:
-                    self.assertEqual(result.invoice.issuer, 'Respect Energy')
+                self.assertEqual((result.outcome, result.forwarded_manually, result.sender_domain),
+                                 ('imported', True, 'respectenergy.pl'))
+                self.assertEqual((result.invoice.issuer, result.invoice.invoice_number), ('Respect Energy', number))
 
-    def test_r5_outer_inline_pdf_requires_trusted_original_sender(self):
-        for sender, expected in (('billing@stripe.example.test', False), ('unknown@other.example.test', True)):
+    def test_r5_outer_inline_pdf_is_review_only_with_and_without_configured_sender(self):
+        for sender in ('billing@stripe.example.test', 'unknown@other.example.test'):
             with self.subTest(sender=sender):
                 body = f'Forwarded message\nFrom: {sender}\nSubject: Receipt\n\nSee attached.'
                 outer = _email('spouse@example.test', body, rfc_id=None)
@@ -609,10 +720,9 @@ class DocumentPipeline(unittest.TestCase):
                                      filename='invoice.pdf')
                 self.worker.reset_mock()
                 result = self.process(outer)
-                self.assertEqual((result.outcome, result.forwarded_manually), ('imported', expected))
-                self.assertEqual(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list), not expected)
-                if not expected:
-                    self.assertEqual(result.invoice.invoice_number, 'INV-42')
+                self.assertEqual((result.outcome, result.forwarded_manually), ('imported', True))
+                self.assertTrue(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+                self.assertEqual(result.invoice.invoice_number, 'INV-42')
 
     def test_r6_same_number_pdf_consistency_and_invoice_fields(self):
         invoice = fixture('stripe_invoice').replace('Przykład Studio\n',
@@ -685,17 +795,22 @@ class DocumentPipeline(unittest.TestCase):
         outer = _email('spouse@example.test', 'No forwarded message', rfc_id=None)
         self.assertEqual(self.process(outer).outcome, 'skipped_non_receipt')
 
-    def test_n2_forwarded_payment_and_manual_fallback_keep_empty_pdf_diagnostic(self):
+    def test_n2_forwarded_payment_and_terminal_failure_keep_empty_pdf_diagnostic(self):
         self.worker.parse.side_effect = lambda kind, payload: '' if kind == 'pdf' else payload.decode()
-        for body, manual in (('Amount paid: 123 EUR', False), ('No payment amount', True)):
-            with self.subTest(manual=manual):
+        for body, has_payment in (('Amount paid: 123 EUR', True), ('No payment amount', False)):
+            with self.subTest(has_payment=has_payment):
                 inner = self.message(['synthetic empty PDF'], body=body)
                 outer = _email('spouse@example.test', 'forward', rfc_id=None)
                 outer.add_attachment(inner)
                 result = self.process(outer)
-                self.assertEqual((result.outcome, result.forwarded_manually, result.diagnostic_reason),
-                                 ('imported', manual, 'pdf_no_text'))
-                self.assertEqual(self.commit(result), (1, 0, True))
+                if has_payment:
+                    self.assertEqual((result.outcome, result.diagnostic_reason, result.forwarded_manually),
+                                     ('imported', 'pdf_no_text', True))
+                    self.assertEqual(self.commit(result), (1, 0, True))
+                else:
+                    self.assertEqual((result.outcome, result.parse_failed_reason, result.forwarded_manually),
+                                     ('parse_failed', 'pdf_no_text', True))
+                    self.assertEqual(self.commit(result), (0, 1, True))
         self.assertEqual(self.store.status(OWNER)['parse_failed_reasons'], {'pdf_no_text': 2})
 
     def test_n2_empty_diagnostic_recorded_once_without_payment_sender(self):
@@ -751,7 +866,7 @@ class DocumentPipeline(unittest.TestCase):
                 self.assertNotIn('123456789013', provenance)
                 self.assertTrue(json.loads(provenance)['receipt_number_hmac'])
 
-    def test_r5_nested_inline_forward_is_manual_without_reading_pdf(self):
+    def test_r5_nested_inline_forward_extracts_pdf_for_manual_review(self):
         single = _email('spouse@example.test', 'Forwarded message\nFrom: relay@untrusted.example.test\n\nBody',
                         rfc_id=None)
         self.assertIsNone(self.processor._nested_inline_original(single))
@@ -762,13 +877,14 @@ class DocumentPipeline(unittest.TestCase):
                              filename='invoice.pdf')
         result = self.process(outer)
         self.assertEqual((result.outcome, result.forwarded_manually, result.sender_domain),
-                         ('imported', True, 'untrusted.example.test'))
-        self.assertFalse(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+                         ('imported', True, 'stripe.example.test'))
+        self.assertEqual(result.invoice.invoice_number, 'INV-42')
+        self.assertTrue(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
         invalid = _email('spouse@example.test', body.replace('From: billing@stripe.example.test', 'From: invalid'),
                          rfc_id=None)
         self.assertEqual(self.process(invalid).outcome, 'skipped_non_receipt')
 
-    def test_r5_nested_html_is_manual_and_bad_render_is_ignored(self):
+    def test_r5_nested_html_without_a_document_records_a_manual_parse_failure(self):
         from hestia.budget.gmail_worker import WorkerRejected
         body = ('Forwarded message\nFrom: relay@untrusted.example.test\n\n'
                 'Forwarded message\nFrom: billing@stripe.example.test\n\nInvoice attached')
@@ -776,7 +892,8 @@ class DocumentPipeline(unittest.TestCase):
         self.worker.parse.return_value = body
         self.worker.parse.side_effect = None
         result = self.process(outer)
-        self.assertEqual((result.outcome, result.forwarded_manually), ('imported', True))
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.forwarded_manually, result.sender_domain),
+                         ('parse_failed', 'other', True, 'stripe.example.test'))
         self.worker.parse.side_effect = WorkerRejected()
         self.assertIsNone(self.processor._nested_inline_original(outer))
 

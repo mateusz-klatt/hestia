@@ -914,11 +914,8 @@ class GmailCardImportTests(AnalyticsCase):
         with self.sessions() as session:
             self.assertIsNotNone(session.get(db.AppMeta, waiting_key(OWNER, competitor.gmail_id_hmac)))
 
-    def test_numberless_forward_can_reopen_workspace_only_on_a_positive_match(self):
-        for amount, expected in (
-            ("19.00", ("confirmed", 2, "synthetic-card")),
-            ("7.50", ("needs_review", 3, None)),
-        ):
+    def test_numberless_forward_cannot_reopen_a_direct_card_confirmation(self):
+        for amount, expected in (("19.00", "19"), ("7.50", "7.5")):
             with self.subTest(amount=amount):
                 self._reset_state()
                 original_id = self._confirm_google_workspace()
@@ -929,18 +926,80 @@ class GmailCardImportTests(AnalyticsCase):
                 run = Mock()
                 run.message.side_effect = [_metadata(forward) | {"id": mail_id}, _raw(forward) | {"id": mail_id}]
                 pending = self.processor.process(run, mail_id, digest(SECRET, GMAIL_MESSAGE_DOMAIN, mail_id))
-                self.assertTrue(pending.card_required)
-                self.assertEqual(pending.trust_path, "spouse_forward")
                 self.assertEqual(
-                    (pending.rfc_message_id_hmac, pending.invoice.invoice_number,
-                     pending.document_provenance["number_hmac"]),
-                    (None, None, None),
+                    (pending.trust_path, pending.forwarded_manually, pending.card_required,
+                     pending.rfc_message_id_hmac, pending.invoice.invoice_number, pending.document_provenance),
+                    ("spouse_forward", True, False, None, None, None),
                 )
                 self.commit(pending)
                 self.gmail.retain(OWNER, 1, settle_cards=True)
 
-                row, = self.rows(db.BudgetReceipt)
-                self.assertEqual(row.id, original_id)
-                self.assertEqual((row.status, row.version, row.linked_entry_ref), expected)
+                rows = {row.id: row for row in self.rows(db.BudgetReceipt)}
+                direct = rows.pop(original_id)
+                review, = rows.values()
+                self.assertEqual((direct.status, direct.version, direct.linked_entry_ref),
+                                 ("confirmed", 2, "synthetic-card"))
+                self.assertEqual((review.status, review.total_amount, review.forwarded_manually, review.linked_entry_ref),
+                                 ("needs_review", expected, 1, None))
                 with self.sessions() as session:
-                    self.assertIsNotNone(session.get(db.AppMeta, waiting_key(OWNER, pending.gmail_id_hmac)))
+                    self.assertIsNone(session.get(db.AppMeta, waiting_key(OWNER, pending.gmail_id_hmac)))
+                    source = session.get(db.BudgetGmailMessage, (OWNER, pending.gmail_id_hmac))
+                    self.assertEqual((source.trust_path, source.receipt_id), ("spouse_forward", review.id))
+
+    def test_legacy_staged_forward_cannot_contest_direct_card_settlement(self):
+        rfc_id = "<legacy-copy@example.test>"
+        direct = self.message("direct-candidate", rfc_id=rfc_id)
+        legacy = self.message("legacy-forward", body=DOCUMENT.replace("TEST/42", "TEST/43"), rfc_id=rfc_id)
+        legacy = replace(legacy, trust_path="spouse_forward")
+        with self.sessions.begin() as session:
+            stage(session, OWNER, legacy, self.now + IMPORT_TTL)
+
+        self.add_card()
+        self.assertEqual(self.commit(direct), (1, 0, True))
+        direct_id = self.assert_linked_once("TEST/42")
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, direct.gmail_id_hmac))
+            self.assertEqual((source.outcome, source.receipt_id), ("imported", direct_id))
+            self.assertIsNone(session.get(db.BudgetGmailMessage, (OWNER, legacy.gmail_id_hmac)))
+
+    def test_legacy_staged_forward_cannot_extend_direct_candidate_expiry(self):
+        rfc_id = "<shared-expiry@example.test>"
+        expired = self.message("expired-direct", rfc_id=rfc_id)
+        legacy = replace(self.message("unexpired-forward", rfc_id=rfc_id), trust_path="owner_forward")
+        expired_key = waiting_key(OWNER, expired.gmail_id_hmac)
+        legacy_key = waiting_key(OWNER, legacy.gmail_id_hmac)
+        with self.sessions.begin() as session:
+            stage(session, OWNER, expired, self.now)
+            stage(session, OWNER, legacy, self.now + 1)
+
+        self.add_card()
+        self.gmail.retain(OWNER, 1, settle_cards=True)
+        self.assertEqual(self.rows(db.BudgetReceipt), [])
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, expired_key))
+            self.assertIsNotNone(session.get(db.AppMeta, legacy_key))
+
+        self.now += 1
+        self.gmail.retain(OWNER, 1, settle_cards=True)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, legacy_key))
+
+    def test_legacy_imported_forward_cannot_contest_direct_card_settlement(self):
+        direct = self.message("direct-candidate")
+        legacy = self.message("legacy-forward", body=DOCUMENT.replace("TEST/42", "TEST/43"))
+        self.assertEqual(self.gmail.commit(OWNER, 1, {}, (replace(legacy, card_required=False),)), (1, 0, True))
+        with self.sessions.begin() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, legacy.gmail_id_hmac))
+            source.trust_path = "owner_forward"
+            legacy_id = source.receipt_id
+
+        self.add_card()
+        self.assertEqual(self.commit(direct), (1, 0, True))
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, direct.gmail_id_hmac))
+            settled = session.get(db.BudgetReceipt, source.receipt_id)
+            legacy_receipt = session.get(db.BudgetReceipt, legacy_id)
+            self.assertEqual((settled.status, settled.invoice_number, settled.linked_entry_ref),
+                             ("confirmed", "TEST/42", "synthetic-card"))
+            self.assertEqual((legacy_receipt.status, legacy_receipt.version, legacy_receipt.linked_entry_ref),
+                             ("imported", 1, None))

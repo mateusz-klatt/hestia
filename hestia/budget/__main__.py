@@ -152,7 +152,7 @@ def main(argv=None):
     gmail_sync.add_argument("--force-full-resync", action="store_true",
                             help="Scan the recent resync window instead of incremental history")
     gmail_sync.add_argument("--retry-parse-failed", action="store_true",
-                            help="Delete parse_failed markers and scan the full backfill window")
+                            help="Retry failed imports and reprocess empty manual forwards in the full backfill window")
     gmail_reset = gmail_actions.add_parser("reset-unconfirmed-payments",
                                            help="Delete unconfirmed payment imports and queue a full backfill")
     gmail_reset.add_argument("--dry-run", action="store_true", help="Show counts and roll back the reset")
