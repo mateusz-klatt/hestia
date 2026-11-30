@@ -265,13 +265,17 @@ class GmailSync:
                 held = progress.held_worker_failure
                 if held is not None and held.failed_message.gmail_id_hmac == msg_hash:
                     continue
-                if self.store.known(owner, msg_hash, retry_skipped_before=progress.retry_skipped_before):
+                known, reprocess = self.store.sync_message_state(
+                    owner, msg_hash, retry_skipped_before=progress.retry_skipped_before,
+                )
+                if known:
                     continue
                 if progress.attempted >= MAX_SYNC_MESSAGES_PER_RUN:
                     raise RunLimit()
                 if seen is not None and seen + int(held is not None) >= self.settings.backfill_max_messages:
                     raise RunLimit()
-                if self.settings.require_sender_authentication and not pending and self.store.at_pending_cap(owner):
+                if (self.settings.require_sender_authentication and not pending and not reprocess
+                        and self.store.at_pending_cap(owner)):
                     raise RunLimit()
                 progress.run.require_message_budget()
                 if progress.attempted == 0:

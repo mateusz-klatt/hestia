@@ -1525,21 +1525,20 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
         store.transition("owner", 1, "active")
         return store, sessions
 
-    def test_forwarded_p24_registered_fixture_parses_and_merges_with_paid(self):
+    def test_forwarded_p24_registration_stays_in_review_when_direct_paid_arrives(self):
         body = (_V1F2_FIXTURES / "forwarded_p24_registered.txt").read_text(encoding="utf-8")
         forwarded = self._email("spouse@gmail.com", body, rfc_id="<spouse-fwd-p24@gmail.com>")
         pending = self._process(forwarded, gmail_id="fwd-p24")
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually, pending.source_kind),
-                         ("spouse_forward", "imported", False, "email"))
-        self.assertEqual(pending.rfc_message_id_hmac,
-                         digest(_SECRET, RFC_MESSAGE_DOMAIN, "p24-fwd-1@przelewy24.example.test"))
+                         ("spouse_forward", "imported", True, "email"))
+        self.assertIsNone(pending.rfc_message_id_hmac)
         self.assertEqual((pending.payment.gateway, pending.payment.gateway_name, pending.payment.status,
                           pending.payment.gateway_ref_hmac),
-                         (True, "Przelewy24", "registered", digest(_SECRET, GATEWAY_REF_DOMAIN, "P24-FWD-123-XYZ")))
+                         (True, None, None, None))
         self.assertEqual((pending.payment.fields.merchant, pending.payment.fields.total_amount,
                           pending.payment.fields.currency, pending.payment.fields.fee_amount),
                          ("SKLEP PRZYKŁADOWY SP. Z O.O.", "120", "PLN", "0"))
-        # A subsequent paid P24 email with the same gateway ref upgrades the forwarded registration in place.
+        # The authenticated payment can claim its reference independently of the review receipt.
         paid_msg = self._email(
             "noreply@przelewy24.pl",
             "Potwierdzeniu realizacji płatności\nOdbiorca wpłaty: SKLEP PRZYKŁADOWY SP. Z O.O. 4500000000\n"
@@ -1548,43 +1547,43 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
         )
         paid_pending = self._process(paid_msg, gmail_id="direct-p24-paid")
         store, sessions = self._new_store()
-        self.assertEqual(store.commit("owner", 1, {}, (pending, paid_pending)), (1, 1, True))
+        self.assertEqual(store.commit("owner", 1, {}, (pending, paid_pending)), (2, 0, True))
         with sessions() as session:
-            (row,) = session.scalars(select(db.BudgetReceipt)).all()
+            review, row = sorted(session.scalars(select(db.BudgetReceipt)), key=lambda receipt: receipt.forwarded_manually,
+                                 reverse=True)
             self.assertEqual((row.gateway, row.gateway_status, row.total_amount, row.fee_amount,
                               row.forwarded_manually),
                              ("Przelewy24", "paid", "121.5", "1.5", 0))
             prov = session.get(db.BudgetGmailMessage, ("owner", pending.gmail_id_hmac))
-            self.assertEqual((prov.trust_path, prov.outcome), ("spouse_forward", "imported"))
+            self.assertEqual((prov.trust_path, prov.outcome, prov.receipt_id),
+                             ("spouse_forward", "imported", review.id))
+            self.assertEqual((review.status, review.total_amount, review.gateway_ref_hmac), ("needs_review", "120", None))
 
     def test_forwarded_payu_fixture_parses_under_owner_forward(self):
         body = (_V1F2_FIXTURES / "forwarded_payu_registered.txt").read_text(encoding="utf-8")
         forwarded = self._email("owner@gmail.com", body, rfc_id="<owner-fwd-payu@gmail.com>")
         pending = self._process(forwarded, gmail_id="fwd-payu")
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually),
-                         ("owner_forward", "imported", False))
-        self.assertEqual(pending.rfc_message_id_hmac,
-                         digest(_SECRET, RFC_MESSAGE_DOMAIN, "payu-fwd-1@payu.example.test"))
+                         ("owner_forward", "imported", True))
+        self.assertIsNone(pending.rfc_message_id_hmac)
         self.assertEqual((pending.payment.gateway_name, pending.payment.status, pending.payment.gateway_ref_hmac),
-                         ("PayU", "registered", digest(_SECRET, GATEWAY_REF_DOMAIN, "987654321")))
+                         (None, None, None))
         self.assertEqual((pending.payment.fields.merchant, pending.payment.fields.total_amount,
                           pending.payment.fields.payee_host),
                          ("FUNDACJA EXAMPLE", "45", "example.test"))
 
-    def test_forwarded_shop_order_fixture_parses_and_attaches_gateway_evidence(self):
+    def test_forwarded_shop_order_fixture_parses_for_review_without_gateway_evidence(self):
         body = (_V1F2_FIXTURES / "forwarded_shop_order.txt").read_text(encoding="utf-8")
         forwarded = self._email("spouse@gmail.com", body, rfc_id="<spouse-fwd-shop@gmail.com>")
         shop_pending = self._process(forwarded, gmail_id="fwd-shop")
         self.assertEqual((shop_pending.trust_path, shop_pending.outcome, shop_pending.forwarded_manually),
-                         ("spouse_forward", "imported", False))
+                         ("spouse_forward", "imported", True))
         self.assertEqual((shop_pending.payment.gateway, shop_pending.payment.gateway_name, shop_pending.payment.status),
                          (False, None, None))
         self.assertEqual((shop_pending.payment.fields.merchant, shop_pending.payment.fields.total_amount,
                           shop_pending.payment.order_reference_hmac),
-                         ("Example Shop", "89.5", digest(_SECRET, ORDER_REFERENCE_DOMAIN, "880900100")))
-        self.assertEqual(shop_pending.rfc_message_id_hmac,
-                         digest(_SECRET, RFC_MESSAGE_DOMAIN, "shop-fwd-1@shop.example.test"))
-        # Matching gateway payment attaches to the forwarded shop receipt as evidence.
+                         ("Example Shop", "89.5", None))
+        self.assertIsNone(shop_pending.rfc_message_id_hmac)
         gw_msg = self._email(
             "noreply@przelewy24.pl",
             "Odbiorca wpłaty: Example Shop\nKwota transakcji: 89,50 PLN\nDodatkowe opłaty: 0,50 PLN\nDo zapłaty: 90,00 PLN",
@@ -1597,23 +1596,25 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
             rows = session.scalars(select(db.BudgetReceipt)).all()
             shop_row = next(row for row in rows if row.gateway is None)
             gw_row = next(row for row in rows if row.gateway is not None)
-            self.assertEqual(gw_row.evidence_for_receipt_id, shop_row.id)
+            self.assertEqual((shop_row.status, shop_row.total_amount, shop_row.raw_shop_name),
+                             ("needs_review", "89.5", "Example Shop"))
+            self.assertIsNone(gw_row.evidence_for_receipt_id)
 
-    def test_forwarded_unknown_sender_and_rejected_payment_fall_back_to_manual(self):
+    def test_forwarded_unknown_sender_parses_for_review_and_rejected_payments_create_no_receipt(self):
         unknown_body = (_V1F2_FIXTURES / "forwarded_unknown_sender.txt").read_text(encoding="utf-8")
         unknown_msg = self._email("spouse@gmail.com", unknown_body, rfc_id="<spouse-fwd-unknown@gmail.com>")
         pending = self._process(unknown_msg, gmail_id="fwd-unknown")
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
-                          pending.sender_domain, pending.payment, pending.rfc_message_id_hmac),
-                         ("spouse_forward", "imported", True, "unknown-shop.example", None, None))
+                          pending.sender_domain, pending.rfc_message_id_hmac),
+                         ("spouse_forward", "imported", True, "unknown-shop.example", None))
+        self.assertEqual(pending.payment.fields.total_amount, "33")
         store, sessions = self._new_store()
         self.assertEqual(store.commit("owner", 1, {}, (pending,)), (1, 0, True))
         with sessions() as session:
             (row,) = session.scalars(select(db.BudgetReceipt)).all()
-            self.assertEqual((row.status, row.forwarded_manually, row.forwarded_sender_domain, row.total_amount),
-                             ("needs_review", 1, "unknown-shop.example", None))
+            self.assertEqual((row.status, row.forwarded_manually, row.forwarded_sender_domain, row.total_amount,
+                              row.raw_shop_name), ("needs_review", 1, "unknown-shop.example", "33", "unknown-shop.example"))
 
-        # Matched gateway sender whose body rejects (card verification / failed / no total) also falls back to manual.
         for label, sender, subject, inner_body in (
             ("card_verification", "noreply@przelewy24.pl", "Rejestracja karty",
              "Rejestracja karty w aplikacji mobilnej.\nTransakacja zostanie anulowana.\nKwota transakcji: 0,01 PLN"),
@@ -1628,7 +1629,7 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
                 fallback = self._process(outer, gmail_id=f"fwd-{label}")
                 self.assertEqual((fallback.trust_path, fallback.outcome, fallback.forwarded_manually,
                                   fallback.payment, fallback.failed_gateway, fallback.rfc_message_id_hmac),
-                                 ("owner_forward", "imported", True, None, None, None))
+                                 ("owner_forward", "parse_failed", True, None, None, None))
 
     def test_forwarded_payment_uses_inner_date_across_warsaw_midnight(self):
         outer = datetime(2026, 11, 25, 23, 30, tzinfo=UTC)
@@ -1644,7 +1645,7 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
         )
         pending = self._process(inline, gmail_id="inner-date",
                                 internal_date=str(int(outer.timestamp() * 1000)))
-        self.assertEqual((pending.outcome, pending.forwarded_manually), ("imported", False))
+        self.assertEqual((pending.outcome, pending.forwarded_manually), ("imported", True))
         self.assertEqual(pending.payment.receipt_date, date(2026, 11, 25))
         self.assertEqual(pending.internal_date, outer.timestamp())
 
@@ -1665,7 +1666,7 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
                 forwarded.add_attachment(inner)
                 pending = self._process(forwarded, gmail_id=f"inner-date-{label}",
                                         internal_date=str(int(outer.timestamp() * 1000)))
-                self.assertEqual((pending.outcome, pending.forwarded_manually), ("imported", False))
+                self.assertEqual((pending.outcome, pending.forwarded_manually), ("imported", True))
                 self.assertEqual(pending.payment.receipt_date, date(2026, 11, 26))
                 self.assertEqual(pending.internal_date, outer.timestamp())
 
@@ -1735,7 +1736,7 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self._inner_receipt_date([invalid], outer), date(2026, 11, 26))
 
-    def test_forwarded_and_direct_copy_dedupe_in_both_orders_via_inner_rfc_message_id(self):
+    def test_forward_deduplicates_only_its_outer_gmail_id_in_both_arrival_orders(self):
         inner_rfc_id = "<orig-p24-dedupe@przelewy24.example.test>"
         direct_body = (
             "Potwierdzamy zarejestrowaniu nowej transakcji.\n"
@@ -1771,22 +1772,24 @@ class V1f2ForwardedPaymentTests(unittest.TestCase):
             direct_pending = self._process(direct_pair[1], gmail_id=direct_pair[0])
             fwd_pending = self._process(fwd_pair[1], gmail_id=fwd_pair[0])
             self.assertIsNotNone(direct_pending.rfc_message_id_hmac)
-            self.assertEqual(fwd_pending.rfc_message_id_hmac, direct_pending.rfc_message_id_hmac)
+            self.assertIsNone(fwd_pending.rfc_message_id_hmac)
             for order_name, pair in (("direct_then_forward", (direct_pending, fwd_pending)),
                                      ("forward_then_direct", (fwd_pending, direct_pending))):
                 with self.subTest(case=label, order=order_name):
                     store, sessions = self._new_store()
                     self.assertEqual(store.commit("owner", 1, {}, (pair[0],)), (1, 0, True))
-                    self.assertEqual(store.commit("owner", 1, {}, (pair[1],)), (0, 1, True))
+                    self.assertEqual(store.commit("owner", 1, {}, (pair[1],)), (1, 0, True))
+                    self.assertEqual(store.commit("owner", 1, {}, (fwd_pending,)), (0, 0, True))
                     with sessions() as session:
                         receipts = session.scalars(select(db.BudgetReceipt)).all()
-                        self.assertEqual(len(receipts), 1)
-                        self.assertEqual(receipts[0].forwarded_manually, 0)
-                        first_row = session.get(db.BudgetGmailMessage, ("owner", pair[0].gmail_id_hmac))
-                        second_row = session.get(db.BudgetGmailMessage, ("owner", pair[1].gmail_id_hmac))
-                        self.assertEqual((first_row.outcome, second_row.outcome), ("imported", "skipped_duplicate"))
-                        self.assertEqual(first_row.receipt_id, receipts[0].id)
-                        self.assertIsNone(second_row.receipt_id)
+                        self.assertEqual({(row.status, row.forwarded_manually) for row in receipts},
+                                         {("imported", 0), ("needs_review", 1)})
+                        self.assertEqual(len(receipts), 2)
+                        direct_source = session.get(db.BudgetGmailMessage, ("owner", direct_pending.gmail_id_hmac))
+                        forward_source = session.get(db.BudgetGmailMessage, ("owner", fwd_pending.gmail_id_hmac))
+                        self.assertEqual((direct_source.outcome, forward_source.outcome), ("imported", "imported"))
+                        self.assertNotEqual(direct_source.receipt_id, forward_source.receipt_id)
+                        self.assertIsNone(forward_source.rfc_message_id_hmac)
 
 
 _V1F3_FIXTURES = Path(__file__).parent / "fixtures" / "gmail" / "payment" / "v1f3"
@@ -1830,12 +1833,11 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         forwarded = V1f2ForwardedPaymentTests._email("owner@gmail.com", body, rfc_id="<owner-v1f3-payu@gmail.com>")
         pending = self._process(forwarded, "v1f3-payu-fwd")
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually, pending.source_kind),
-                         ("owner_forward", "imported", False, "email"))
-        self.assertEqual(pending.rfc_message_id_hmac,
-                         digest(_SECRET, RFC_MESSAGE_DOMAIN, "payu-v1f3-1@payu.example.test"))
+                         ("owner_forward", "imported", True, "email"))
+        self.assertIsNone(pending.rfc_message_id_hmac)
         self.assertEqual((pending.payment.gateway, pending.payment.gateway_name, pending.payment.status,
                           pending.payment.gateway_ref_hmac),
-                         (True, "PayU", "registered", digest(_SECRET, GATEWAY_REF_DOMAIN, "246813579")))
+                         (True, None, None, None))
         self.assertEqual((pending.payment.fields.merchant, pending.payment.fields.total_amount,
                           pending.payment.fields.currency, pending.payment.fields.payee_host),
                          ("SKLEP PRZYKŁADOWY", "109", "PLN", "shop.example.test"))
@@ -1865,12 +1867,11 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         forwarded.add_alternative(html, subtype="html")
         pending = self._process(forwarded, "v1f3-table-html")
         self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually, pending.source_kind),
-                         ("owner_forward", "imported", False, "email"))
-        self.assertEqual(pending.rfc_message_id_hmac,
-                         digest(_SECRET, RFC_MESSAGE_DOMAIN, "shop-v1f3-table@shop.example.test"))
+                         ("owner_forward", "imported", True, "email"))
+        self.assertIsNone(pending.rfc_message_id_hmac)
         self.assertEqual((pending.payment.fields.merchant, pending.payment.fields.total_amount,
                           pending.payment.fields.currency, pending.payment.order_reference_hmac),
-                         ("Example Shop", "42.5", "PLN", digest(_SECRET, ORDER_REFERENCE_DOMAIN, "xx12345")))
+                         ("Example Shop", "42.5", "PLN", None))
 
     def test_forwarder_note_amount_above_marker_is_never_used(self):
         plain = (_V1F3_FIXTURES / "forwarded_note_amount_plain.txt").read_text(encoding="utf-8")
@@ -1880,7 +1881,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         fallback = self._process(no_total_fwd, "v1f3-note-only")
         self.assertEqual((fallback.trust_path, fallback.outcome, fallback.forwarded_manually,
                           fallback.sender_domain, fallback.payment, fallback.rfc_message_id_hmac),
-                         ("spouse_forward", "imported", True, "shop.example.test", None, None))
+                         ("spouse_forward", "parse_failed", True, "shop.example.test", None, None))
 
         # When the forwarded table below the marker HAS a total, the note amount above the marker is still ignored.
         html_with_table = html.replace("<tr><td>Status</td><td>Opłacone</td></tr>",
@@ -1892,7 +1893,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         imported = self._process(with_table_fwd, "v1f3-note-with-table")
         self.assertEqual((imported.trust_path, imported.outcome, imported.forwarded_manually,
                           imported.payment.fields.merchant, imported.payment.fields.total_amount),
-                         ("spouse_forward", "imported", False, "Example Shop", "42.5"))
+                         ("spouse_forward", "imported", True, "Example Shop", "42.5"))
 
     def test_inline_marker_substring_in_cover_note_never_imports_uncut_outer_html(self):
         plain = (_V1F3_FIXTURES / "forwarded_note_amount_plain.txt").read_text(encoding="utf-8")
@@ -1905,7 +1906,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         forwarded.add_alternative(html, subtype="html")
         pending = self._process(forwarded, "v1f3-inline-marker-cover-note")
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain, pending.payment),
-                         ("imported", True, "shop.example.test", None))
+                         ("parse_failed", True, "shop.example.test", None))
 
     def test_outer_html_fallback_requires_an_actual_inline_cut(self):
         plain = (_V1F3_FIXTURES / "forwarded_table_dropped_plain.txt").read_text(encoding="utf-8")
@@ -1917,7 +1918,7 @@ class V1f3ForwardBodyTests(unittest.TestCase):
         with patch("hestia.budget.gmail_message.inline_forward_body", side_effect=lambda text: text):
             pending = self._process(forwarded, "v1f3-no-actual-cut")
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment),
-                         ("imported", True, None))
+                         ("parse_failed", True, None))
 
     def test_two_standalone_whole_line_markers_skip_outer_html_fallback(self):
         plain = (_V1F3_FIXTURES / "forwarded_table_dropped_plain.txt").read_text(encoding="utf-8")
@@ -1937,4 +1938,4 @@ class V1f3ForwardBodyTests(unittest.TestCase):
                    side_effect=lambda message, _render: inner if message.get("From") == "owner@gmail.com" else None):
             pending = self._process(forwarded, "v1f3-two-standalone-markers")
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment),
-                         ("imported", True, None))
+                         ("parse_failed", True, None))

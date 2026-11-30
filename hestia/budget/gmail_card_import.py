@@ -12,6 +12,7 @@ from ..db import AppMeta, BudgetAnalyticsAudit, BudgetGmailMessage, BudgetReceip
 from .analytics_core import AnalyticsError, canonical_money
 from .gmail_document import ImportedDocument
 from .gmail_payment import _payee_key
+from .gmail_trust import FORWARD_TRUST_PATHS
 from .receipt_fx import merge_receipt_conversion, read_receipt_conversion
 from .receipt_parser import merchant_word_tokens
 from .receipt_reconcile import _latch_receipt_source_changed, audit_payload, evidence_json, write_audit
@@ -39,12 +40,19 @@ def _waiting_filter(owner):
     return AppMeta.key.startswith(prefix, autoescape=True)
 
 
-def _staged_groups(session, owner):
+def _staged_groups(session, owner, *, for_matching=False):
     groups = defaultdict(list)
     rows = session.scalars(select(AppMeta).where(_waiting_filter(owner)).order_by(AppMeta.key))
     for meta in rows:
         data = json.loads(meta.value)
-        reference = data["provenance"]["number_hmac"] or data["rfc"] or meta.key
+        if data["trust"] in FORWARD_TRUST_PATHS:
+            if for_matching:
+                continue
+            # Legacy forward stages expire independently of authoritative copy clusters.
+            data["rfc"] = None
+            reference = meta.key
+        else:
+            reference = data["provenance"]["number_hmac"] or data["rfc"] or meta.key
         owner_key = meta.key.rsplit(":", 1)[0]
         groups[owner_key, data["provenance"]["seller_key"], reference].append((meta, data))
     return groups
@@ -186,6 +194,7 @@ def _pending_receipts(session, owner):
         BudgetReceipt.owner == owner, or_(pending, reopened),
         BudgetReceipt.gateway.is_(None), BudgetReceipt.evidence_for_receipt_id.is_(None),
         BudgetReceipt.linked_account_id.is_(None), BudgetReceipt.forwarded_manually == 0,
+        or_(BudgetGmailMessage.trust_path.is_(None), BudgetGmailMessage.trust_path.not_in(FORWARD_TRUST_PATHS)),
         BudgetReceipt.raw_shop_name.is_not(None), BudgetReceipt.total_amount.is_not(None),
         BudgetReceipt.currency.is_not(None), BudgetReceipt.receipt_kind == "purchase",
     ).order_by(BudgetGmailMessage.internal_date))
@@ -210,13 +219,13 @@ def _confirm(session, owner, receipt, match, now):
 
 
 def _existing_document(session, owner, invoice, provenance):
-    from .gmail_store import _document_number_key
+    from .gmail_store import _document_number_key, _unconfirmed_manual_forward
 
     if invoice.invoice_number is None:
         return None
     rows = session.execute(select(BudgetReceipt, AppMeta.value).outerjoin(
         AppMeta, AppMeta.key == _document_number_key(BudgetReceipt.id)).where(
-        BudgetReceipt.owner == owner,
+        BudgetReceipt.owner == owner, ~_unconfirmed_manual_forward(),
         or_(func.lower(BudgetReceipt.invoice_number) == invoice.invoice_number.casefold(),
             func.json_extract(AppMeta.value, "$.number_hmac") == provenance["number_hmac"])))
     outcomes = set()
@@ -243,7 +252,7 @@ def _duplicate_rfc(store, session, owner, rfc_hmac):
 
 
 def _waiting_documents(store, session, owner, now):
-    staged = _staged_groups(session, owner)
+    staged = _staged_groups(session, owner, for_matching=True)
     shared_rfcs = {rfc for (_, rfc), keys in _groups_by_rfc(staged).items() if len(keys) > 1}
     groups = {}
     pruned = []

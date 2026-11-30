@@ -1,5 +1,7 @@
 """Offline tests for Gmail transport, grant fences and resumable checkpoints."""
 from dataclasses import replace
+from email import policy
+from email.parser import BytesParser
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1485,6 +1487,141 @@ class GmailSyncTests(TestCase):
         self.assertEqual(inc["imported_count"], 1)
         self.assertEqual(self.transport.requests("/history")[-1]["startHistoryId"], ["150"])
         self.assertEqual(self.store.state(OWNER).history_id, "160")
+
+    def test_retry_reprocesses_legacy_forward_in_place_and_preserves_edits_and_links(self):
+        settings = replace(SETTINGS, owner_mailbox="owner@example.test", backfill_days=7)
+        self.service.settings = settings
+        self.transport.profile["emailAddress"] = settings.owner_mailbox
+        self.enable()
+        message_ids = ("linked-stub", "plain-stub", "edited-stub", "confirmed-link", "old-stub")
+        hashes = {key: digest(settings.hmac_secret, GMAIL_MESSAGE_DOMAIN, key) for key in message_ids}
+        pending = PendingMessage("", NOW, "owner_forward", "imported", forwarded_manually=True,
+                                 sender_domain="vendor.example.test")
+        self.store.commit(OWNER, 1, {}, [
+            replace(pending, gmail_id_hmac=value, internal_date=NOW - 8 * DAY if key == "old-stub" else NOW)
+            for key, value in hashes.items()
+        ])
+        source_receipts = {row.gmail_id_hmac: row.receipt_id for row in self.rows(db.BudgetGmailMessage)}
+        ids = {key: source_receipts[value] for key, value in hashes.items()}
+
+        with self.sessions.begin() as session:
+            session.add(db.BudgetConnection(id="forward-connection", owner=OWNER, application_id="fixture",
+                                            bank_name="Fixture", country="PL", enabled=True, next_attempt=0, failures=0))
+            session.flush()
+            session.add(db.BudgetAccount(id="forward-account", connection_id="forward-connection", owner=OWNER,
+                                         identification_hash="fixture", enabled=True, balances_json="{}"))
+            session.flush()
+            for entry in ("pending-entry", "confirmed-entry"):
+                session.add(db.BudgetTransaction(account_id="forward-account", entry_reference=entry,
+                                                 payload_json="{}", observed_at=NOW, uncertain=True))
+            session.flush()
+            linked = session.get(db.BudgetReceipt, ids["linked-stub"])
+            linked.import_expires_at = None
+            plain = session.get(db.BudgetReceipt, ids["plain-stub"])
+            plain.raw_shop_name = "Example forwarder placeholder"
+            confirmed = session.get(db.BudgetReceipt, ids["confirmed-link"])
+            for receipt, entry in ((linked, "pending-entry"), (confirmed, "confirmed-entry")):
+                receipt.linked_account_id, receipt.linked_entry_ref = "forward-account", entry
+                receipt.linked_fingerprint, receipt.linked_evidence = "stored-fingerprint", "{}"
+            confirmed.status, confirmed.payment_method, confirmed.import_expires_at = "confirmed", "card", None
+            confirmed.receipt_date, confirmed.total_amount, confirmed.currency = "2026-11-02", "20", "PLN"
+            edited = session.get(db.BudgetReceipt, ids["edited-stub"])
+            edited.version, edited.raw_shop_name = 2, "Owner edit"
+
+        fixture = Path(__file__).parent / "fixtures" / "gmail" / "manual_forward" / "invoice_inline.eml"
+        raw = fixture.read_bytes()
+        worker = mock.Mock()
+        worker.parse.side_effect = lambda _kind, payload: payload.decode("utf-8")
+        self.service.processor = gmail_message.GmailMessageProcessor(settings, worker)
+
+        self.transport.routes["/messages", None] = response(page(*message_ids))
+        for key, payload in (("linked-stub", raw), ("plain-stub", raw.replace(b"SYN-2026-17", b"SYN-2026-18"))):
+            envelope = BytesParser(policy=policy.default).parsebytes(payload)
+            variants = {"raw": {**_raw(payload), "id": key}, "metadata": {**_metadata(envelope), "id": key}}
+            self.transport.routes[f"/messages/{key}", None] = lambda params, data=variants: response(
+                data[params["format"][0]],
+            )
+        self.assertEqual(self.sync(force_full_resync=True)["imported_count"], 0)
+        self.assertEqual(self.transport.requests("/messages/linked-stub"), [])
+
+        self.tick()
+        self.service.schedule(OWNER, retry_parse_failed=True)
+        with mock.patch("hestia.budget.gmail_store.MAX_PENDING_IMPORTS", 4):
+            self.assertEqual(self.sync(poll=True)["imported_count"], 2)
+        self.assertEqual(len(self.transport.requests("/messages/linked-stub")), 2)
+        self.assertEqual(len(self.transport.requests("/messages/plain-stub")), 2)
+        for key in message_ids[2:]:
+            self.assertEqual(self.transport.requests(f"/messages/{key}"), [])
+        receipts = {row.id: row for row in self.rows(db.BudgetReceipt)}
+        self.assertEqual(set(receipts), set(ids.values()))
+        repaired = receipts[ids["linked-stub"]]
+        self.assertEqual((repaired.raw_shop_name, repaired.total_amount, repaired.receipt_date, repaired.version),
+                         ("Fixture Supplies", "19.27", "2026-11-04", 2))
+        self.assertEqual(repaired.import_expires_at, NOW + IMPORT_TTL)
+        plain = receipts[ids["plain-stub"]]
+        self.assertEqual((plain.raw_shop_name, plain.invoice_number, plain.import_expires_at),
+                         ("Fixture Supplies", "SYN-2026-18", NOW + IMPORT_TTL))
+        self.assertEqual((repaired.linked_account_id, repaired.linked_entry_ref,
+                          repaired.linked_fingerprint, repaired.linked_evidence),
+                         ("forward-account", "pending-entry", "stored-fingerprint", "{}"))
+        self.assertEqual((receipts[ids["confirmed-link"]].total_amount,
+                          receipts[ids["confirmed-link"]].linked_entry_ref), ("20", "confirmed-entry"))
+        self.assertEqual(receipts[ids["edited-stub"]].raw_shop_name, "Owner edit")
+        self.assertIsNone(receipts[ids["old-stub"]].total_amount)
+        sources = {row.gmail_id_hmac: row for row in self.rows(db.BudgetGmailMessage)}
+        self.assertEqual((sources[hashes["linked-stub"]].receipt_id, sources[hashes["linked-stub"]].trust_path),
+                         (repaired.id, "owner_forward"))
+
+        self.tick()
+        self.service.schedule(OWNER, retry_parse_failed=True)
+        self.assertEqual(self.sync(poll=True)["imported_count"], 0)
+        self.assertEqual(len(self.transport.requests("/messages/linked-stub")), 2)
+        self.assertEqual(len(self.transport.requests("/messages/plain-stub")), 2)
+        self.assertEqual(len(self.rows(db.BudgetReceipt)), len(message_ids))
+
+    def test_retry_forward_failure_keeps_receipt_and_concurrent_owner_edit_wins(self):
+        self.enable()
+        message_ids = ("failed-forward", "edited-during-parse", "auth-changed", "empty-result")
+        hashes = {key: digest(SETTINGS.hmac_secret, GMAIL_MESSAGE_DOMAIN, key) for key in message_ids}
+        pending = PendingMessage("", NOW, "spouse_forward", "imported", forwarded_manually=True,
+                                 sender_domain="vendor.example.test")
+        self.store.commit(OWNER, 1, {}, [replace(pending, gmail_id_hmac=key) for key in hashes.values()])
+        ids = {row.gmail_id_hmac: row.receipt_id for row in self.rows(db.BudgetGmailMessage)}
+
+        def process(_run, message_id, msg_hash):
+            result = replace(pending, gmail_id_hmac=msg_hash)
+            if message_id == "failed-forward":
+                return replace(result, outcome="parse_failed", parse_failed_reason="pdf_unsupported")
+            if message_id == "auth-changed":
+                return replace(result, trust_path="direct_allowlist", invoice=INVOICE)
+            if message_id == "empty-result":
+                return result
+            with self.sessions.begin() as session:
+                edited = session.get(db.BudgetReceipt, ids[msg_hash])
+                edited.raw_shop_name, edited.version = "Owner edit during parse", 2
+            return replace(result, invoice=INVOICE)
+
+        self.transport.routes["/messages", None] = response(page(*message_ids))
+        self.service.schedule(OWNER, retry_parse_failed=True)
+        with mock.patch.object(self.processor, "process", side_effect=process) as processor:
+            result = self.sync(poll=True)
+            self.assertEqual((result["imported_count"], result["skipped_count"]), (0, 3))
+            self.assertEqual(processor.call_count, 4)
+            self.assertEqual(self.store.status(OWNER)["parse_failed_reasons"], {"pdf_unsupported": 1, "other": 1})
+            self.tick()
+            self.service.schedule(OWNER, retry_parse_failed=True)
+            self.assertEqual(self.sync(poll=True)["skipped_count"], 0)
+            self.assertEqual(processor.call_count, 4)
+        receipts = {row.id: row for row in self.rows(db.BudgetReceipt)}
+        self.assertEqual(set(receipts), set(ids.values()))
+        edited = receipts[ids[hashes["edited-during-parse"]]]
+        self.assertEqual((edited.raw_shop_name, edited.total_amount), ("Owner edit during parse", None))
+        sources = {row.gmail_id_hmac: row for row in self.rows(db.BudgetGmailMessage)}
+        failed = sources[hashes["failed-forward"]]
+        self.assertEqual((failed.outcome, failed.receipt_id), ("parse_failed", ids[failed.gmail_id_hmac]))
+        untrusted = sources[hashes["auth-changed"]]
+        self.assertEqual((untrusted.outcome, untrusted.trust_path, untrusted.receipt_id),
+                         ("skipped_untrusted_sender", "spouse_forward", ids[untrusted.gmail_id_hmac]))
 
     def test_concurrent_retry_parse_failed_during_incremental_404_and_resumed_backfill(self):
         self.enable()
