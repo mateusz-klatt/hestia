@@ -10,6 +10,7 @@ import type { BudgetAccount, BudgetConnection } from "./model";
 import { receiptsApi as defaultReceiptsApi } from "./receipts_api";
 import type { ReceiptsApi } from "./receipts_api";
 import { ReceiptCertainMatches } from "./receipt_certain_matches";
+import type { ReceiptBulkScope } from "./receipt_certain_matches";
 import { ReceiptGroupController } from "./receipt_group_controller";
 import type { ReceiptGroupControllerTarget } from "./receipt_group_controller";
 import { LinkedTransactionIndicator } from "./receipt_link_indicator";
@@ -30,9 +31,7 @@ import {
   RECEIPT_STATUSES,
   RECEIPT_STATUS_KEYS,
   availableLinkOptions,
-  buildBulkConfirmRequest,
   buildBulkGroupPlan,
-  buildBulkSelectionPlan,
   buildCandidateSetKey,
   buildConfirmRequest,
   buildReceiptListRequest,
@@ -47,13 +46,11 @@ import {
   findAdjacentReceiptId,
   findCurrentLinkedCandidate,
   findNextUnconfirmedReceiptId,
-  formatBulkErrorBucket,
   hasActiveReceiptFilter,
   hasClientSideFilter,
   hasMatchingFieldsChanged,
   hasReceiptFieldOrLineEdits,
-  isBulkConfirmable,
-  isExcludedDraftForBulk,
+  isBulkPreviewSelectable,
   isGroupMemberEligible,
   isReceiptDraftDirty,
   isReceiptGrouped,
@@ -533,23 +530,9 @@ export function ReceiptsView({
   const [selectedForBulk, setSelectedForBulk] = useState<ReadonlySet<string>>(() => new Set());
   const [groupControllerTarget, setGroupControllerTarget] = useState<ReceiptGroupControllerTarget | null>(null);
   const [modalSession, setModalSession] = useState(0);
-  const [bulkConfirmPlan, setBulkConfirmPlan] = useState<{
-    targets: ReceiptSummary[];
-    excludedNeedsReview: number;
-    excludedDrafts: number;
-    merchants: string[];
-    linkById: boolean;
-  } | null>(null);
-  const [bulkProgress, setBulkProgress] = useState<{ total: number; done: number } | null>(null);
-  const [bulkReport, setBulkReport] = useState<{
-    confirmed: number;
-    failed: number;
-    remaining: number;
-    cancelled: boolean;
-    excludedNeedsReview: number;
-    excludedDrafts: number;
-    errors: [string, number][];
-  } | null>(null);
+  const [bulkTarget, setBulkTarget] = useState<{ scope: ReceiptBulkScope; trigger: HTMLButtonElement } | null>(null);
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const bulkPreviewAvailable = certainMatchesSupported && receiptsApi.receiptsBulkPreview !== undefined;
 
   const mounted = useRef(true);
   const listGeneration = useRef(0);
@@ -563,8 +546,6 @@ export function ReceiptsView({
   const latestReadyCandidatesRef = useRef<{ receiptId: string; candidates: readonly ReceiptCandidate[] } | null>(null);
   const staleCursorReloadedRef = useRef(false);
   const activeImageUrl = useRef<string | null>(null);
-  const bulkCancelledRef = useRef(false);
-  const bulkRunGenRef = useRef(0);
   const actorKeyRef = useRef(actorKey);
   const revisionRef = useRef(revision);
   const groupReturnFocusRef = useRef<HTMLButtonElement | null>(null);
@@ -573,7 +554,7 @@ export function ReceiptsView({
   const filterRef = useRef<ReceiptFilter>(filter);
   const searchMode = filter.query.trim() !== "";
   const searchModeRef = useRef(searchMode);
-  const bulkProgressRef = useRef(bulkProgress);
+  const bulkRunningRef = useRef(false);
   const autoAdvanceRef = useRef(autoAdvance);
   const groupControllerOpenRef = useRef(groupControllerTarget !== null);
   const groupCommittedWhileOpenRef = useRef(false);
@@ -603,10 +584,9 @@ export function ReceiptsView({
   useLayoutEffect(() => {
     filterRef.current = filter;
     searchModeRef.current = searchMode;
-    bulkProgressRef.current = bulkProgress;
     autoAdvanceRef.current = autoAdvance;
     groupControllerOpenRef.current = groupControllerTarget !== null;
-  }, [filter, searchMode, bulkProgress, autoAdvance, groupControllerTarget]);
+  }, [filter, searchMode, autoAdvance, groupControllerTarget]);
 
   useLayoutEffect(() => {
     if (selectedId === null || listState.kind !== "ready") return;
@@ -740,6 +720,19 @@ export function ReceiptsView({
     setDetailState({ kind: "loading" });
   }, [bumpDrawerSession, clearImage, linkSessionKey]);
 
+  const updateBulkRunning = useCallback((running: boolean) => {
+    bulkRunningRef.current = running;
+    setBulkRunning(running);
+  }, []);
+
+  const closeBulkPreview = useCallback(() => { setBulkTarget(null); }, []);
+
+  useLayoutEffect(() => {
+    if (bulkPreviewAvailable || bulkTarget === null) return;
+    closeBulkPreview();
+    updateBulkRunning(false);
+  }, [bulkPreviewAvailable, bulkTarget, closeBulkPreview, updateBulkRunning]);
+
   const clearAllReceiptsState = useCallback((disabled: boolean, disabledRevision: number | null = null) => {
     cancelSearchDebounce();
     listGeneration.current += 1;
@@ -748,8 +741,6 @@ export function ReceiptsView({
     activeRefreshRef.current = null;
     pendingScrollRestoreRef.current = null;
     pendingDrawerReconcileRef.current.clear();
-    bulkCancelledRef.current = true;
-    bulkRunGenRef.current += 1;
     receiptFloorGenRef.current.clear();
     receiptLinkMemoryRef.current.clear();
     staleCursorReloadedRef.current = false;
@@ -758,8 +749,8 @@ export function ReceiptsView({
     setModalSession((current) => current + 1);
     groupReturnFocusRef.current = null;
     setSelectedForBulk(new Set());
-    setBulkConfirmPlan(null);
-    setBulkProgress(null);
+    setBulkTarget(null);
+    updateBulkRunning(false);
     const resetFilter = { ...EMPTY_RECEIPT_FILTER, status: draftRef.current.status };
     draftRef.current = resetFilter;
     filterRef.current = resetFilter;
@@ -769,13 +760,12 @@ export function ReceiptsView({
     setNotice(null);
     setDisabledAtRevision(disabled ? disabledRevision : null);
     updateListState(() => (disabled ? { kind: "disabled" } : { kind: "error" }));
-  }, [cancelSearchDebounce, resetDrawer, updateGroupControllerTarget, updateListState]);
+  }, [cancelSearchDebounce, resetDrawer, updateBulkRunning, updateGroupControllerTarget, updateListState]);
 
   useLayoutEffect(() => {
     if (actorKeyRef.current !== actorKey) {
       actorKeyRef.current = actorKey;
       clearAllReceiptsState(false);
-      setBulkReport(null);
     }
   }, [actorKey, clearAllReceiptsState]);
 
@@ -895,7 +885,7 @@ export function ReceiptsView({
   ): boolean => {
     const runGuarded = (navTarget: DrawerNavigationTarget, force: boolean): boolean => {
       const currentId = openReceiptIdRef.current;
-      if (bulkProgressRef.current !== null || groupControllerOpenRef.current) return false;
+      if (bulkRunningRef.current || groupControllerOpenRef.current) return false;
       if (currentId !== null && store.get(currentId) !== null) return false;
       if (navTarget.kind === "open" && currentId === navTarget.receiptId) return false;
 
@@ -1353,174 +1343,11 @@ export function ReceiptsView({
       dirtyDraftReceiptIdRef.current = null;
       pendingNavRef.current = null;
       pendingDrawerReconcileRef.current.clear();
-      bulkCancelledRef.current = true;
-      bulkRunGenRef.current += 1;
       openReceiptIdRef.current = null;
       revokeObjectUrl(activeImageUrl.current);
       activeImageUrl.current = null;
     };
   }, [cancelSearchDebounce]);
-
-  const runBulkConfirm = useCallback(async (plan: {
-    targets: ReceiptSummary[];
-    excludedNeedsReview: number;
-    excludedDrafts: number;
-    merchants: string[];
-    linkById: boolean;
-  }) => {
-    const runToken = ++bulkRunGenRef.current;
-    const expectedActor = actorKey;
-    const isBulkCancelled = () => bulkCancelledRef.current;
-    const isGateLocked = () => receiptsApi.isAuthorizationLocked?.() === true;
-    const isSessionAlive = () =>
-      mounted.current && bulkRunGenRef.current === runToken && actorKeyRef.current === expectedActor;
-    bulkCancelledRef.current = false;
-    setBulkConfirmPlan(null);
-    setBulkReport(null);
-    setNotice(null);
-    setBulkProgress({ total: plan.targets.length, done: 0 });
-
-    let confirmed = 0;
-    let failed = 0;
-    let processed = 0;
-    let cancelled = false;
-    let aborted = false;
-    const errors = new Map<string, number>();
-
-    const recordError = (bucket: string) => {
-      failed += 1;
-      errors.set(bucket, (errors.get(bucket) ?? 0) + 1);
-    };
-    const isAuthAbort = (res: { ok: boolean; status?: number; error?: string }): boolean => {
-      if (checkBarrier(res)) return true;
-      return !res.ok && (
-        res.status === 401
-        || res.status === 403
-        || res.error === "budget_forbidden"
-        || res.error === "budget_stale_epoch"
-        || res.error === "budget_actor_changed"
-        || res.error === "budget_server_changed"
-      );
-    };
-
-    for (const target of plan.targets) {
-      if (!isSessionAlive() || isGateLocked()) {
-        aborted = true;
-        break;
-      }
-      if (isBulkCancelled()) {
-        cancelled = true;
-        break;
-      }
-      const lockToken = store.tryAcquire(target.receipt_id, "confirm");
-      if (lockToken === null) {
-        recordError(formatBulkErrorBucket(409, "budget_receipt_in_flight"));
-        processed += 1;
-        setBulkProgress({ total: plan.targets.length, done: processed });
-        continue;
-      }
-      let bulkOutcome: ReceiptSettledEvent["outcome"] | undefined;
-      try {
-        const detailRes = await receiptsApi.receiptDetail(target.receipt_id);
-        if (isAuthAbort(detailRes)) {
-          if (!detailRes.ok) {
-            recordError(formatBulkErrorBucket(detailRes.status, detailRes.error));
-            processed += 1;
-          }
-          aborted = true;
-          break;
-        }
-        if (!isSessionAlive() || isGateLocked()) {
-          aborted = true;
-          break;
-        }
-        if (isBulkCancelled()) {
-          cancelled = true;
-          break;
-        }
-        if (!detailRes.ok) {
-          recordError(formatBulkErrorBucket(detailRes.status, detailRes.error));
-          processed += 1;
-          setBulkProgress({ total: plan.targets.length, done: processed });
-          continue;
-        }
-        const built = detailRes.data.receipt.receipt_id !== target.receipt_id
-          ? { ok: false as const, errorCode: "budget_receipt_conflict" }
-          : buildBulkConfirmRequest(
-              detailRes.data.receipt,
-              detailRes.data.candidates ?? [],
-              t("budget.receipts.summaryLineDefault"),
-              { linkById: plan.linkById },
-            );
-        if (!built.ok) {
-          recordError(formatBulkErrorBucket(undefined, built.errorCode));
-          processed += 1;
-          setBulkProgress({ total: plan.targets.length, done: processed });
-          if (isBulkCancelled()) {
-            cancelled = true;
-            break;
-          }
-          continue;
-        }
-        if (!isSessionAlive() || isGateLocked()) {
-          aborted = true;
-          break;
-        }
-        if (isBulkCancelled()) {
-          cancelled = true;
-          break;
-        }
-        const confirmRes = await receiptsApi.confirmReceipt(built.request);
-        bulkOutcome = settledOutcome(confirmRes, "confirmed");
-        if (isAuthAbort(confirmRes)) {
-          if (!confirmRes.ok) {
-            recordError(formatBulkErrorBucket(confirmRes.status, confirmRes.error));
-            processed += 1;
-          }
-          aborted = true;
-          break;
-        }
-        if (!isSessionAlive()) {
-          aborted = true;
-          break;
-        }
-        if (confirmRes.ok) {
-          confirmed += 1;
-          setSelectedForBulk((current) => {
-            if (!current.has(target.receipt_id)) return current;
-            const next = new Set(current);
-            next.delete(target.receipt_id);
-            return next;
-          });
-        } else {
-          recordError(formatBulkErrorBucket(confirmRes.status, confirmRes.error));
-        }
-        processed += 1;
-        setBulkProgress({ total: plan.targets.length, done: processed });
-        if (isBulkCancelled()) {
-          cancelled = true;
-          break;
-        }
-      } finally {
-        store.release(target.receipt_id, lockToken, isSessionAlive() ? undefined : bulkOutcome);
-      }
-    }
-
-    if (!isSessionAlive()) return;
-    setBulkProgress(null);
-    setBulkReport({
-      confirmed,
-      failed,
-      remaining: Math.max(0, plan.targets.length - processed),
-      cancelled: cancelled || aborted,
-      excludedNeedsReview: plan.excludedNeedsReview,
-      excludedDrafts: plan.excludedDrafts,
-      errors: [...errors.entries()],
-    });
-    if (!aborted) {
-      void quietRefetchLoadedRange();
-    }
-  }, [actorKey, checkBarrier, quietRefetchLoadedRange, receiptsApi, store]);
 
   // Subscribe to persistent store so locks survive unmount/remount and late settlements refresh the panel.
   useEffect(() => {
@@ -1939,7 +1766,7 @@ export function ReceiptsView({
 
   const commitFilter = useCallback((next: ReceiptFilter) => {
     cancelSearchDebounce();
-    if (bulkProgressRef.current !== null || !validReceiptDateRange(next)) return;
+    if (bulkRunningRef.current || !validReceiptDateRange(next)) return;
     staleCursorReloadedRef.current = false;
     setNotice(null);
     filterRef.current = next;
@@ -1964,10 +1791,10 @@ export function ReceiptsView({
     draftRef.current = nextDraft;
     setDraft(nextDraft);
     cancelSearchDebounce();
-    if (bulkProgressRef.current !== null || !validReceiptDateRange(nextDraft)) return;
+    if (bulkRunningRef.current || !validReceiptDateRange(nextDraft)) return;
     searchDebounceRef.current = setTimeout(() => {
       searchDebounceRef.current = null;
-      if (!mounted.current || bulkProgressRef.current !== null) return;
+      if (!mounted.current || bulkRunningRef.current) return;
       const latest = draftRef.current;
       if (!validReceiptDateRange(latest)) return;
       staleCursorReloadedRef.current = false;
@@ -1979,7 +1806,7 @@ export function ReceiptsView({
   }, [cancelSearchDebounce]);
 
   const clearFilters = useCallback(() => {
-    if (bulkProgressRef.current !== null) return;
+    if (bulkRunningRef.current) return;
     cancelSearchDebounce();
     staleCursorReloadedRef.current = false;
     draftRef.current = EMPTY_RECEIPT_FILTER;
@@ -2009,41 +1836,31 @@ export function ReceiptsView({
       ? `NIP ${nip}`
       : t("budget.receipts.merchantWithNip", { merchant, nip })
   );
-  const confirmableRows = shownRows.filter(isBulkConfirmable);
-  const shownNeedsReviewCount = shownRows.filter((row) => row.status === "needs_review").length;
-  const shownExcludedDraftsCount = shownRows.filter(isExcludedDraftForBulk).length;
-  const allConfirmableSelected = confirmableRows.length > 0
-    && confirmableRows.every((row) => selectedForBulk.has(row.receipt_id));
-  const selectionPlan = buildBulkSelectionPlan(
-    shownRows,
-    selectedForBulk,
-    t("budget.receipts.unknownMerchant"),
-    formatWithNip,
-  );
+  const groupWritesAvailable = receiptsApi.receiptGroupCandidates !== undefined && receiptsApi.linkReceiptGroup !== undefined;
+  const previewRows = shownRows.filter(isBulkPreviewSelectable);
+  const selectAllRows = bulkPreviewAvailable ? previewRows : groupWritesAvailable ? shownRows.filter(isGroupMemberEligible) : [];
+  const allRowsSelected = selectAllRows.length > 0 && selectAllRows.every((row) => selectedForBulk.has(row.receipt_id));
+  const selectedPreviewRows = previewRows.filter((row) => selectedForBulk.has(row.receipt_id));
   const merchantGroups = merchantBulkGroups(shownRows, formatWithNip);
   const visibleMerchantActions = merchantGroups.length === 1
     ? merchantGroups
-    : merchantGroups.filter((group) => group.confirmableIds.length >= 2 || merchantGroups.length <= 3);
-  const groupWritesAvailable = receiptsApi.receiptGroupCandidates !== undefined && receiptsApi.linkReceiptGroup !== undefined;
+    : merchantGroups.filter((group) => group.receiptIds.length >= 2 || merchantGroups.length <= 3);
   const bulkGroupPlan = buildBulkGroupPlan(shownRows, selectedForBulk);
   const anyPending = pendingMap.size > 0;
-  const bulkBusy = bulkProgress !== null || drawerActionBusy !== null || groupControllerTarget !== null;
+  const bulkBusy = bulkRunning || drawerActionBusy !== null || groupControllerTarget !== null;
   const bulkControlsDisabled = bulkBusy || anyPending;
 
-  const formatMerchantsLine = (merchants: readonly string[]): string => {
-    const shown = merchants.slice(0, 5);
-    const rest = merchants.length - shown.length;
-    const base = shown.join(", ");
-    return rest > 0 ? `${base} (${t("budget.receipts.bulkConfirmMoreMerchants", { count: rest })})` : base;
+  const openBulkPreview = (scope: ReceiptBulkScope, trigger: HTMLButtonElement) => {
+    cancelSearchDebounce();
+    setBulkTarget((current) => current ?? { scope, trigger });
   };
 
   const toggleSelectAllLoaded = () => {
     setSelectedForBulk((current) => {
       const next = new Set(current);
-      if (allConfirmableSelected) {
-        for (const row of confirmableRows) next.delete(row.receipt_id);
-      } else {
-        for (const row of confirmableRows) next.add(row.receipt_id);
+      for (const row of selectAllRows) {
+        if (allRowsSelected) next.delete(row.receipt_id);
+        else next.add(row.receipt_id);
       }
       return next;
     });
@@ -2068,21 +1885,12 @@ export function ReceiptsView({
           <h4>{title}</h4>
           <p className="budget-muted">{t("budget.receipts.intro")}</p>
         </div>
-        {certainMatchesSupported ? (
-          <ReceiptCertainMatches key={`${actorKey}:${String(modalSession)}`}
-            api={receiptsApi} disabled={listState.kind !== "ready" || bulkControlsDisabled
-              || selectedId !== null || bulkConfirmPlan !== null}
-            locale={locale} store={store} onAccessLoss={checkBarrier}
-            onComplete={(confirmedIds) => {
-              if (confirmedIds.length > 0) {
-                setSelectedForBulk((current) => {
-                  const next = new Set(current);
-                  for (const id of confirmedIds) next.delete(id);
-                  return next;
-                });
-              }
-              void quietRefetchLoadedRange();
-            }} />
+        {bulkPreviewAvailable ? (
+          <button type="button" className="budget-primary"
+            disabled={listState.kind !== "ready" || bulkControlsDisabled || selectedId !== null}
+            onClick={(event) => { openBulkPreview({ kind: "all" }, event.currentTarget); }}>
+            {t("budget.receipts.certainMatchesTitle")}
+          </button>
         ) : null}
       </header>
 
@@ -2198,116 +2006,6 @@ export function ReceiptsView({
       {validReceiptDateRange(draft) ? null : <p className="budget-notice" role="alert">{t("budget.main.badRange")}</p>}
       {notice === null ? null : <p className="budget-notice" role="status">{notice}</p>}
 
-      {bulkProgress === null ? null : (
-        <div className="budget-notice budget-entries-action" role="status">
-          <span>{t("budget.receipts.bulkProgress", { done: bulkProgress.done, total: bulkProgress.total })}</span>
-          <button
-            type="button"
-            onClick={() => { bulkCancelledRef.current = true; }}
-          >
-            {t("budget.main.cancel")}
-          </button>
-        </div>
-      )}
-
-      {bulkReport === null ? null : (
-        <div
-          className="budget-notice budget-receipt-bulk-dialog"
-          role={bulkReport.failed > 0 ? "alert" : "status"}
-        >
-          <p>
-            {bulkReport.cancelled
-              ? t("budget.receipts.bulkCancelledSummary", {
-                  confirmed: bulkReport.confirmed,
-                  remaining: bulkReport.remaining,
-                  failed: bulkReport.failed,
-                })
-              : t("budget.receipts.bulkDoneSummary", {
-                  confirmed: bulkReport.confirmed,
-                  failed: bulkReport.failed,
-                })}
-          </p>
-          {bulkReport.excludedNeedsReview > 0 ? (
-            <p className="budget-muted">{t("budget.receipts.bulkExcludedReview", { count: bulkReport.excludedNeedsReview })}</p>
-          ) : null}
-          {bulkReport.excludedDrafts > 0 ? (
-            <p className="budget-muted">{t("budget.receipts.bulkExcludedDrafts", { count: bulkReport.excludedDrafts })}</p>
-          ) : null}
-          {bulkReport.errors.length === 0 ? null : (
-            <ul className="budget-entry-facts">
-              {bulkReport.errors.map(([code, count]) => (
-                <li key={code}>{t("budget.receipts.bulkErrorEntry", { code, count })}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-
-      {bulkConfirmPlan === null ? null : (
-        <div
-          className="budget-notice budget-receipt-bulk-dialog"
-          role="alertdialog"
-          aria-label={t(
-            bulkConfirmPlan.linkById ? "budget.receipts.bulkConfirmWithIdTitle" : "budget.receipts.bulkConfirmTitle",
-            { count: bulkConfirmPlan.targets.length },
-          )}
-        >
-          <p>
-            <strong>
-              {t(
-                bulkConfirmPlan.linkById ? "budget.receipts.bulkConfirmWithIdTitle" : "budget.receipts.bulkConfirmTitle",
-                { count: bulkConfirmPlan.targets.length },
-              )}
-            </strong>
-          </p>
-          <p className="budget-muted">
-            {t("budget.receipts.bulkConfirmMerchants", { merchants: formatMerchantsLine(bulkConfirmPlan.merchants) })}
-          </p>
-          {bulkConfirmPlan.excludedNeedsReview > 0 ? (
-            <p className="budget-warn" role="note">
-              {t("budget.receipts.bulkExcludedReview", { count: bulkConfirmPlan.excludedNeedsReview })}
-            </p>
-          ) : null}
-          {bulkConfirmPlan.excludedDrafts > 0 ? (
-            <p className="budget-warn" role="note">
-              {t("budget.receipts.bulkExcludedDrafts", { count: bulkConfirmPlan.excludedDrafts })}
-            </p>
-          ) : null}
-          <label className="budget-toggle">
-            <input
-              type="checkbox"
-              name="bulk_link_by_id"
-              checked={bulkConfirmPlan.linkById}
-              disabled={bulkBusy}
-              onChange={(event) => {
-                const checked = event.currentTarget.checked;
-                setBulkConfirmPlan((current) => current === null ? null : { ...current, linkById: checked });
-              }}
-            />
-            <span>{t("budget.receipts.bulkConfirmWithIdLinkOption")}</span>
-          </label>
-          {bulkConfirmPlan.linkById ? null : (
-            <p className="budget-muted">{t("budget.receipts.linkChoiceNone")}</p>
-          )}
-          <div className="budget-actions">
-            <button
-              type="button"
-              className="budget-primary"
-              disabled={bulkBusy}
-              onClick={() => { void runBulkConfirm(bulkConfirmPlan); }}
-            >
-              {t("budget.receipts.bulkConfirmAction")}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setBulkConfirmPlan(null); }}
-            >
-              {t("budget.main.cancel")}
-            </button>
-          </div>
-        </div>
-      )}
-
       {listState.kind === "loading" ? <p className="budget-muted" role="status">{t("budget.receipts.loading")}</p> : null}
 
       {listState.kind === "error" ? (
@@ -2340,30 +2038,23 @@ export function ReceiptsView({
                   <input
                     type="checkbox"
                     name="select_all_loaded"
-                    checked={allConfirmableSelected}
-                    disabled={bulkControlsDisabled || confirmableRows.length === 0}
+                    checked={allRowsSelected}
+                    disabled={bulkControlsDisabled || selectAllRows.length === 0}
                     onChange={toggleSelectAllLoaded}
                   />
                   <span>{t("budget.receipts.selectAllLoaded")}</span>
                 </label>
-                <button
-                  type="button"
-                  className="budget-primary"
-                  disabled={bulkControlsDisabled || selectionPlan.confirmable.length === 0}
-                  onClick={() => {
-                    setBulkConfirmPlan({
-                      targets: selectionPlan.confirmable,
-                      excludedNeedsReview: selectionPlan.excludedNeedsReview,
-                      excludedDrafts: selectionPlan.excludedDrafts,
-                      merchants: selectionPlan.merchants,
-                      linkById: false,
-                    });
-                  }}
-                >
-                  {selectionPlan.confirmable.length > 0
-                    ? t("budget.receipts.confirmSelected", { count: selectionPlan.confirmable.length })
-                    : t("budget.receipts.confirmSelectedZero")}
-                </button>
+                {bulkPreviewAvailable ? (
+                  <button type="button" className="budget-primary"
+                    disabled={bulkControlsDisabled || selectedId !== null || selectedPreviewRows.length === 0}
+                    onClick={(event) => {
+                      openBulkPreview({ kind: "selected", receipts: selectedPreviewRows }, event.currentTarget);
+                    }}>
+                    {selectedPreviewRows.length > 0
+                      ? t("budget.receipts.confirmSelected", { count: selectedPreviewRows.length })
+                      : t("budget.receipts.confirmSelectedZero")}
+                  </button>
+                ) : null}
                 {selectedForBulk.size > 0 ? (
                   <button
                     type="button"
@@ -2388,44 +2079,21 @@ export function ReceiptsView({
                     {t("budget.receipts.bulkLinkGroupAction")}
                   </button>
                 ) : null}
-                {visibleMerchantActions.map((group) => (
-                  <button
-                    key={group.key}
-                    type="button"
-                    disabled={bulkControlsDisabled}
-                    onClick={() => {
-                      const groupSet = new Set(group.confirmableIds);
-                      setBulkConfirmPlan({
-                        targets: shownRows.filter((row) => groupSet.has(row.receipt_id)),
-                        excludedNeedsReview: group.excludedNeedsReview,
-                        excludedDrafts: group.excludedDrafts,
-                        merchants: [group.merchant],
-                        linkById: false,
-                      });
-                    }}
-                  >
-                    {t("budget.receipts.confirmAllMerchant", { merchant: group.merchant })}
+                {bulkPreviewAvailable ? visibleMerchantActions.map((group) => (
+                  <button key={group.key} type="button" disabled={bulkControlsDisabled}
+                    onClick={() => { setSelectedForBulk(new Set(group.receiptIds)); }}>
+                    {t("budget.receipts.selectAllMerchant", { merchant: group.merchant })}
                   </button>
-                ))}
+                )) : null}
               </div>
               {groupWritesAvailable && selectedForBulk.size >= 2 && !bulkGroupPlan.eligible ? (
                 <p className="budget-muted" role="note">{t("budget.receipts.bulkLinkGroupHint")}</p>
-              ) : null}
-              {shownNeedsReviewCount > 0 ? (
-                <p className="budget-muted" role="note">
-                  {t("budget.receipts.bulkExcludedReview", { count: shownNeedsReviewCount })}
-                </p>
-              ) : null}
-              {shownExcludedDraftsCount > 0 ? (
-                <p className="budget-muted" role="note">
-                  {t("budget.receipts.bulkExcludedDrafts", { count: shownExcludedDraftsCount })}
-                </p>
               ) : null}
               <p className="budget-muted">{t("budget.receipts.shownCount", { count: shownRows.length })}</p>
               <ul className="budget-entry-list" aria-label={title}>
                 {shownRows.map((row) => {
                   const rowPending = pendingMap.get(row.receipt_id) ?? null;
-                  const rowConfirmable = isBulkConfirmable(row);
+                  const rowConfirmable = bulkPreviewAvailable && isBulkPreviewSelectable(row);
                   const rowSelectable = rowConfirmable || (groupWritesAvailable && isGroupMemberEligible(row));
                   const rowMerchantText = receiptMerchantGroupKey(row, formatWithNip) ?? t("budget.receipts.unknownMerchant");
                   return (
@@ -2526,6 +2194,34 @@ export function ReceiptsView({
           )}
         </>
       ) : null}
+
+      {!bulkPreviewAvailable || bulkTarget === null ? null : (
+        <ReceiptCertainMatches
+          api={receiptsApi}
+          scope={bulkTarget.scope}
+          trigger={bulkTarget.trigger}
+          locale={locale}
+          store={store}
+          onAccessLoss={checkBarrier}
+          onClose={closeBulkPreview}
+          onOpenDetails={(receiptId) => {
+            const trigger = findRowElement(listContainerRef.current, receiptId)?.querySelector<HTMLButtonElement>("button")
+              ?? bulkTarget.trigger;
+            if (requestDrawerNavigation({ kind: "open", receiptId, trigger })) closeBulkPreview();
+          }}
+          onRunningChange={updateBulkRunning}
+          onComplete={(confirmedIds) => {
+            if (confirmedIds.length > 0) {
+              setSelectedForBulk((current) => {
+                const next = new Set(current);
+                for (const id of confirmedIds) next.delete(id);
+                return next;
+              });
+            }
+            void quietRefetchLoadedRange();
+          }}
+        />
+      )}
 
       {selectedId === null ? null : (() => {
         const selectedIndex = shownRows.findIndex((row) => row.receipt_id === selectedId);

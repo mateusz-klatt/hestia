@@ -1529,24 +1529,12 @@ export function buildConfirmRequest(
   return { ok: true, request };
 }
 
-// ---- Bulk confirm eligibility, merchant/NIP grouping, and plain confirm builder ----
+// ---- Receipt selection and bulk confirmation ----
 
-export function isGmailImportSource(sourceKind: ReceiptSourceKind): boolean {
-  return sourceKind === "email" || sourceKind === "attachment";
-}
-
-/** Only unlinked Gmail imports (`email` / `attachment` with `imported` status) support bulk confirm. */
-export function isBulkConfirmable(
-  receipt: Pick<ReceiptSummary, "status" | "source_kind" | "linked" | "link_group">,
+export function isBulkPreviewSelectable(
+  receipt: Pick<ReceiptSummary, "status" | "link_group" | "evidence_for_receipt_id">,
 ): boolean {
-  return !isReceiptGrouped(receipt) && !receipt.linked && receipt.status === "imported" && isGmailImportSource(receipt.source_kind);
-}
-
-/** True for OCR / paste / live-text drafts and non-Gmail items excluded from bulk confirm (distinct from `needs_review`). */
-export function isExcludedDraftForBulk(
-  receipt: Pick<ReceiptSummary, "status" | "source_kind" | "linked" | "link_group">,
-): boolean {
-  return !isBulkConfirmable(receipt) && receipt.status !== "needs_review" && receipt.status !== "confirmed";
+  return receiptNeedsConfirmation(receipt) && !isReceiptGrouped(receipt) && receipt.evidence_for_receipt_id === null;
 }
 
 export interface MerchantBulkIdentity {
@@ -1599,9 +1587,7 @@ export function receiptMerchantGroupKey(
 export interface MerchantBulkGroup {
   key: string;
   merchant: string;
-  confirmableIds: string[];
-  excludedNeedsReview: number;
-  excludedDrafts: number;
+  receiptIds: string[];
 }
 
 export function merchantBulkGroups(
@@ -1610,146 +1596,39 @@ export function merchantBulkGroups(
 ): MerchantBulkGroup[] {
   const byGroup = new Map<string, MerchantBulkGroup>();
   for (const row of rows) {
+    if (!isBulkPreviewSelectable(row)) continue;
     const identity = receiptMerchantGroupIdentity(row, formatWithNip);
     if (identity === null) continue;
     let group = byGroup.get(identity.key);
     if (group === undefined) {
-      group = {
-        key: identity.key,
-        merchant: identity.label,
-        confirmableIds: [],
-        excludedNeedsReview: 0,
-        excludedDrafts: 0,
-      };
+      group = { key: identity.key, merchant: identity.label, receiptIds: [] };
       byGroup.set(identity.key, group);
     }
-    if (isBulkConfirmable(row)) {
-      group.confirmableIds.push(row.receipt_id);
-    } else if (row.status === "needs_review") {
-      group.excludedNeedsReview += 1;
-    } else if (isExcludedDraftForBulk(row)) {
-      group.excludedDrafts += 1;
-    }
+    group.receiptIds.push(row.receipt_id);
   }
-  return [...byGroup.values()].filter((group) => group.confirmableIds.length > 0);
+  return [...byGroup.values()];
 }
 
-export interface BulkSelectionPlan {
-  confirmable: ReceiptSummary[];
-  excludedNeedsReview: number;
-  excludedDrafts: number;
-  merchants: string[];
-}
-
-export function buildBulkSelectionPlan(
-  rows: readonly ReceiptSummary[],
-  selectedIds: ReadonlySet<string>,
-  unknownMerchantLabel: string,
-  formatWithNip?: (merchant: string | null, nip: string) => string,
-): BulkSelectionPlan {
-  const confirmable: ReceiptSummary[] = [];
-  const merchants: string[] = [];
-  const seenKeys = new Set<string>();
-  let excludedNeedsReview = 0;
-  let excludedDrafts = 0;
-
-  for (const row of rows) {
-    if (selectedIds.has(row.receipt_id) && isBulkConfirmable(row)) {
-      confirmable.push(row);
-      const identity = receiptMerchantGroupIdentity(row, formatWithNip);
-      const label = identity?.label ?? unknownMerchantLabel;
-      const seenKey = identity?.key ?? `unknown:${unknownMerchantLabel}`;
-      if (!seenKeys.has(seenKey)) {
-        seenKeys.add(seenKey);
-        merchants.push(label);
-      }
-    } else if (row.status === "needs_review") {
-      excludedNeedsReview += 1;
-    } else if (isExcludedDraftForBulk(row)) {
-      excludedDrafts += 1;
-    }
-  }
-  return { confirmable, excludedNeedsReview, excludedDrafts, merchants };
-}
-
-export function uniqueIdCandidate(
-  detail: Pick<
-    ReceiptDetail,
-    "status" | "linked" | "linked_account_id" | "linked_entry_ref" | "payment_method" | "evidence_for_receipt_id" | "link_group"
-  >,
-  candidates: readonly ReceiptCandidate[],
-): { candidate: ReceiptCandidate; index: number } | null {
-  if (detail.status !== "imported" || detail.evidence_for_receipt_id !== null) {
-    return null;
-  }
-  if (isReceiptGrouped(detail) || detail.linked || detail.linked_account_id !== null || detail.linked_entry_ref !== null) {
-    return null;
-  }
-  if (detail.payment_method === "cash" || detail.payment_method === "mixed") {
-    return null;
-  }
-  let found: { candidate: ReceiptCandidate; index: number } | null = null;
-  for (let index = 0; index < candidates.length; index += 1) {
-    const candidate = candidates[index];
-    if (candidate?.match_strength === "id" && candidate.fx == null) {
-      if (found !== null) {
-        return null;
-      }
-      found = { candidate, index };
-    }
-  }
-  if (found === null || found.candidate.candidate_token.trim() === "") {
-    return null;
-  }
-  return found;
-}
-
-/** Builds a bulk confirm request; links only when `linkById` is opted in AND a single `"id"` candidate exists. */
-export function buildBulkConfirmRequest(
-  detail: ReceiptDetail,
-  candidates: readonly ReceiptCandidate[],
-  summaryFallbackName: string,
-  options?: { linkById?: boolean },
-): { ok: true; request: ReceiptConfirmRequest; linkedById: boolean } | { ok: false; errorCode: string } {
-  if (!isBulkConfirmable(detail)) {
-    return {
-      ok: false,
-      errorCode: detail.status === "needs_review" ? "budget_receipt_conflict" : "budget_receipt_invalid_request",
-    };
-  }
-  const idMatch = options?.linkById === true ? uniqueIdCandidate(detail, candidates) : null;
-  const effectiveCandidates = idMatch === null ? [] : candidates;
-  const draft = draftFromDetail(detail, []);
-  if (idMatch !== null) {
-    draft.linkChoice = `candidate:${String(idMatch.index)}`;
-    draft.selectedCandidate = candidateSelectionBinding(idMatch.candidate);
-  } else {
-    draft.linkChoice = "unlink";
-    draft.selectedCandidate = null;
-  }
-  const built = buildConfirmRequest(detail, draft, effectiveCandidates, summaryFallbackName);
-  if (!built.ok) {
-    return {
-      ok: false,
-      errorCode: built.errorKey === "budget.receipts.totalMismatch"
-        ? "budget_receipt_total_mismatch"
-        : "budget_receipt_invalid_request",
-    };
-  }
-  return { ok: true, request: built.request, linkedById: idMatch !== null };
-}
-
-/** Builds a plain confirm (`link: null`) for an unlinked Gmail import. */
+/** An explicit empty candidate list is required before offering confirmation without a link. */
 export function buildPlainBulkConfirmRequest(
-  detail: ReceiptDetail,
+  result: ReceiptDetailResult,
   summaryFallbackName: string,
 ): { ok: true; request: ReceiptConfirmRequest } | { ok: false; errorCode: string } {
-  const built = buildBulkConfirmRequest(detail, [], summaryFallbackName, { linkById: false });
-  return built.ok ? { ok: true, request: built.request } : built;
-}
-
-export function formatBulkErrorBucket(status: number | undefined, error: string): string {
-  return status !== undefined && status > 0 ? `${String(status)} ${error}` : error;
+  const { receipt, candidates, group_candidates: groups, evidence_target: evidence } = result;
+  if (!isBulkPreviewSelectable(receipt) || receipt.linked || receipt.linked_account_id !== null
+    || receipt.linked_entry_ref !== null || !Array.isArray(candidates) || candidates.length !== 0
+    || evidence != null || (groups?.length ?? 0) > 0) {
+    return { ok: false, errorCode: "budget_receipt_invalid_request" };
+  }
+  const draft = draftFromDetail(receipt, candidates);
+  draft.linkChoice = "unlink";
+  draft.selectedCandidate = null;
+  const built = buildConfirmRequest(receipt, draft, candidates, summaryFallbackName);
+  return built.ok ? built : {
+    ok: false,
+    errorCode: built.errorKey === "budget.receipts.totalMismatch"
+      ? "budget_receipt_total_mismatch" : "budget_receipt_invalid_request",
+  };
 }
 
 // ---- M:1 receipt grouping eligibility, selection plans & safe write builders ----
