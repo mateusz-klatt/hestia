@@ -141,7 +141,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
 # 0.73.0: bounded owner-private preview for explicit bulk receipt matching and corrected device-token docs.
 # 0.74.0: owner-scoped receipt device evidence suggestions and attachment.
-CONTRACT_VERSION = "0.74.0"
+# 0.75.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
+CONTRACT_VERSION = "0.75.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -3556,11 +3557,16 @@ class BudgetReceiptCandidate(BaseModel):
     match_strength: Literal["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak", "ambiguous"]
     date_distance: int
     candidate_token: Annotated[str, Field(min_length=1, max_length=4096)]
-    match_rule: Annotated[Literal["rounded_up"] | None, Field(
-        default=None, json_schema_extra=_OMIT, description="Card round-up candidate, from 0.68.0.",
+    match_rule: Annotated[Literal["rounded_up", "similar_amount"] | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Card round-up from 0.68.0 or weak similar-amount candidate from 0.75.0.",
     )] = None
     rounding_delta: Annotated[str | None, Field(
         default=None, json_schema_extra=_OMIT, description="Bank amount minus receipt total, from 0.68.0.",
+    )] = None
+    amount_delta: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Signed bank debit amount minus receipt total in PLN for similar-amount candidates, from 0.75.0.",
     )] = None
     fx: Annotated[BudgetReceiptFx | None, Field(
         default=None, json_schema_extra=_OMIT,

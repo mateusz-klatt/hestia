@@ -1700,7 +1700,7 @@ def validate_confirm(values):
     kind = values["receipt_kind"]
     payment = values["payment_method"]
     currency = values["currency"]
-    # A missing method is unknown. Round-up confirm accepts it; other links reject it later.
+    # Round-up and similar-amount confirmations may save a missing method as unknown.
     if (kind not in RECEIPT_KINDS or not isinstance(currency, str) or not _CURRENCY.fullmatch(currency)
             or (payment is not None and payment not in PAYMENT_METHODS)):
         raise ReceiptError()
