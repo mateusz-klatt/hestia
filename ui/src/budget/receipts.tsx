@@ -80,6 +80,7 @@ import {
 import type {
   PendingReceiptStore,
   ReceiptActionKind,
+  ReceiptAttachEvidenceRequest,
   ReceiptCandidate,
   ReceiptConfirmDraft,
   ReceiptDetail,
@@ -3072,10 +3073,15 @@ function ReceiptDetailDrawer({
     }
   };
 
-  const submitAttachEvidence = async (detail: ReceiptDetail, target: ReceiptEvidenceTarget) => {
+  const submitAttachEvidence = async (
+    detail: ReceiptDetail,
+    { target_receipt_id, target_expected_version }:
+      Pick<ReceiptAttachEvidenceRequest, "target_receipt_id" | "target_expected_version">,
+  ) => {
     if (api.attachReceiptEvidence === undefined || !isOpenReceipt(detail.receipt_id)) return;
     const lock = store.tryAcquire(detail.receipt_id, "attach_evidence");
     if (lock === null) return;
+    closeManualPicker();
     keepActionErrorRef.current = null;
     setActionError(null);
     let outcome: ReceiptSettledEvent["outcome"] | undefined;
@@ -3083,8 +3089,8 @@ function ReceiptDetailDrawer({
       const result = await api.attachReceiptEvidence({
         receipt_id: detail.receipt_id,
         expected_version: detail.version,
-        target_receipt_id: target.receipt_id,
-        target_expected_version: target.version,
+        target_receipt_id,
+        target_expected_version,
       });
       if (onAccessLoss(result, { explicitDisabledOnly: true })
           || !drawerMountedRef.current || !isOpenReceipt(detail.receipt_id)) {
@@ -3426,7 +3432,12 @@ function ReceiptDetailDrawer({
                     type="button"
                     disabled={actionBusy !== null || groupControllerOpen
                       || (activeDraft !== null && isReceiptDraftDirty(detail, activeDraft, candidates))}
-                    onClick={() => { void submitAttachEvidence(detail, evidenceTarget); }}
+                    onClick={() => {
+                      void submitAttachEvidence(detail, {
+                        target_receipt_id: evidenceTarget.receipt_id,
+                        target_expected_version: evidenceTarget.version,
+                      });
+                    }}
                   >
                     {t("budget.receipts.attachEvidenceAction", {
                       merchant: evidenceTarget.raw_shop_name ?? t("budget.receipts.unknownMerchant"),
@@ -3718,6 +3729,11 @@ function ReceiptDetailDrawer({
                         currency={activeDraft.currency.trim().toUpperCase()}
                         accounts={accounts} connections={connections} locale={locale}
                         search={searchTransactions} onAccessLoss={onAccessLoss} onClose={closeManualPicker}
+                        onAttachEvidence={api.attachReceiptEvidence === undefined ? undefined : (target) => {
+                          void submitAttachEvidence(detail, target);
+                        }}
+                        evidenceActionDisabled={actionBusy !== null || groupControllerOpen
+                          || isReceiptDraftDirty(detail, activeDraft, candidates)}
                         onPick={(item) => {
                           onLinkChoiceTouched(detail.receipt_id, { kind: "empty" });
                           commitDraft(detail, candidates, {

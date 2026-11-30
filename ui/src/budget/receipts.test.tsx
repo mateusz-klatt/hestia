@@ -762,10 +762,11 @@ describe("manual bank transaction picker", () => {
     const item: ReceiptTransactionSearchItem = {
       id: "7." + "a".repeat(64), amount: "41.73", currency: "PLN", date: "2026-11-13",
       account_label: "Synthetic Checking ••1001", counterparty: "Synthetic market", title: "Purchase",
-      amount_delta: "-0.77", includes_fee: false,
+      amount_delta: "-0.77", date_delta_days: -1, includes_fee: false,
     };
     const second: ReceiptTransactionSearchItem = {
-      ...item, id: "8." + "b".repeat(64), title: "Another purchase", amount: "49.39", amount_delta: "6.89", includes_fee: true,
+      ...item, id: "8." + "b".repeat(64), title: "Another purchase", amount: "49.39", amount_delta: "6.89",
+      date: "2026-11-16", date_delta_days: 2, includes_fee: true,
     };
     const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>((request) =>
       ok(request.cursor === "page-2"
@@ -784,9 +785,10 @@ describe("manual bank transaction picker", () => {
     const initial = {
       receipt_id: receiptSummary().receipt_id, receipt_date: "2026-11-14", total_amount: "42.50", currency: "PLN",
       date_from: "2026-10-15", date_to: "2027-01-13", account_id: null, query: "", wide: false,
+      sort: "date", include_linked: false,
     };
     expect(search).toHaveBeenLastCalledWith(initial);
-    expect(picker().textContent).toContain("−0.77 PLN");
+    expect(picker().textContent).toContain("−0.77 PLN · −1 d");
     expect([...picker().querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]')]
       .map((input) => input.placeholder)).toEqual(["40.375", "44.625"]);
     expect(document.activeElement).toBe(searchBox());
@@ -840,7 +842,7 @@ describe("manual bank transaction picker", () => {
     const result = [...picker().querySelectorAll("button")].find((candidate) =>
       candidate.textContent.includes("Another purchase"));
     if (result === undefined) throw new Error("next-page transaction missing");
-    expect(result.textContent).toContain("+6.89 PLN · with fee");
+    expect(result.textContent).toContain("+6.89 PLN · +2 d · with fee");
     await click(result);
     expect(linkRadio("manual", dialog()).checked).toBe(true);
     expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
@@ -850,6 +852,77 @@ describe("manual bank transaction picker", () => {
     expect(clients.rApi.confirmReceipt).toHaveBeenCalledWith(expect.objectContaining({
       receipt_id: receiptSummary().receipt_id, link: { transaction_id: second.id },
     }));
+  });
+
+  it("changes sort and shows linked rows with a separate action only for eligible evidence", async () => {
+    const source = receiptSummary({ status: "imported", version: 3 });
+    const clients = fakeClients([source], receiptDetail(source));
+    const available: ReceiptTransactionSearchItem = {
+      id: "1." + "a".repeat(64), amount: "42.50", currency: "PLN", date: source.receipt_date,
+      account_label: "Konto testowe", counterparty: "Sklep testowy", title: "Wolna transakcja",
+      amount_delta: "0", date_delta_days: 0, includes_fee: false, linked_to: null,
+    };
+    const evidence = { target_receipt_id: "target", target_expected_version: 9 };
+    const occupied: ReceiptTransactionSearchItem[] = [
+      { ...available, id: "2." + "b".repeat(64), title: "Powiązana transakcja",
+        linked_to: { kind: "receipt", raw_shop_name: "Sklep [redacted]", receipt_date: "2026-11-13", evidence } },
+      { ...available, id: "3." + "c".repeat(64), title: "Druga powiązana transakcja",
+        linked_to: { kind: "receipt", raw_shop_name: "Inny sklep", receipt_date: "2026-11-12" } },
+      { ...available, id: "4." + "d".repeat(64), title: "Rezerwacja", linked_to: { kind: "group" } },
+      { ...available, id: "5." + "e".repeat(64), title: "Przelew", linked_to: { kind: "transfer" } },
+    ];
+    const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>((request) =>
+      ok({ items: request.include_linked === true ? [available, ...occupied] : [available], next_cursor: null }));
+    clients.rApi.searchReceiptTransactions = search;
+    const attach = vi.fn<NonNullable<ReceiptsApi["attachReceiptEvidence"]>>(() => ok({
+      ok: true,
+      receipt: receiptDetail({ ...source, status: "confirmed", version: 4, evidence_for_receipt_id: evidence.target_receipt_id }),
+    }));
+    clients.rApi.attachReceiptEvidence = attach;
+
+    await renderReceipts(clients, { transactionSearchSupported: true, locale: "pl" });
+    await click(openDetailButton(0, "Szczegóły"));
+    await click(button("Wybierz transakcję…", dialog()));
+    const sort = picker().querySelector<HTMLSelectElement>('select[name="sort"]');
+    if (sort === null) throw new Error("sort control missing");
+    const includeLinked = inputByName("include_linked", picker());
+    expect(sort.value).toBe("date");
+    expect([...sort.options].map((option) => option.textContent)).toEqual(["Najbliższa data", "Najbliższa kwota"]);
+    expect(includeLinked.closest("label")?.textContent).toBe("Pokaż powiązane");
+    expect(includeLinked.checked).toBe(false);
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "date", include_linked: false }));
+    expect(picker().textContent).toContain("0 d");
+    expect(picker().querySelector(".budget-chip")).toBeNull();
+
+    await choose(sort, "amount");
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "amount", include_linked: false }));
+    await click(includeLinked);
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ sort: "amount", include_linked: true }));
+    const rows = [...picker().querySelectorAll(".budget-receipt-picker-results li")];
+    expect(rows.map((row) => row.querySelector("button")?.disabled)).toEqual([false, true, true, true, true]);
+    expect(rows.slice(1).map((row) => row.querySelector(".budget-chip")?.textContent)).toEqual([
+      "Powiązany paragon: Sklep [redacted] (2026-11-13)",
+      "Powiązany paragon: Inny sklep (2026-11-12)",
+      "Zarezerwowana dla grupy paragonów",
+      "Część przelewu",
+    ]);
+    const disabledSelect = rows[1]?.querySelector("button");
+    if (disabledSelect == null) throw new Error("linked row missing");
+    await click(disabledSelect);
+
+    const evidenceActions = rows.flatMap((row) => [...row.querySelectorAll("button")])
+      .filter((action) => action.textContent === "Dołącz jako dowód do paragonu");
+    expect(evidenceActions).toHaveLength(1);
+    const action = button("Dołącz jako dowód do paragonu", picker());
+    expect(action.closest("li")).toBe(rows[1]);
+    expect(action.disabled).toBe(false);
+    expect(attach).not.toHaveBeenCalled();
+    await click(action);
+    expect(attach).toHaveBeenCalledExactlyOnceWith({
+      receipt_id: source.receipt_id, expected_version: source.version, ...evidence,
+    });
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    expect(document.body.querySelector(".budget-receipt-picker")).toBeNull();
   });
 
   it("uses the date and total typed on a partial forward and confirms through the same form", async () => {
@@ -879,7 +952,10 @@ describe("manual bank transaction picker", () => {
       expect(date.value).toBe("");
       expect(total.value).toBe("");
       await click(trigger);
-      const request = { receipt_id: detail.receipt_id, currency: "PLN", account_id: null, query: "", wide: false };
+      const request = {
+        receipt_id: detail.receipt_id, currency: "PLN", account_id: null, query: "", wide: false,
+        sort: "date", include_linked: false,
+      };
       expect(search).toHaveBeenLastCalledWith({ ...request, date_from: "2026-09-04", date_to: "2026-12-03" });
       expect(picker().textContent).toContain("Pokaż wszystkie kwoty i sprzedawców");
       await click(button("Zamknij", picker()));
