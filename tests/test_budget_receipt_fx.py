@@ -722,6 +722,7 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_responses_strip_fx_even_if_the_store_returns_it(self):
         fx = {"source": "nbp"}
+        rounded = {"match_strength": "medium", "match_rule": "rounded_up", "rounding_delta": "0.09"}
         receipt_id = str(uuid.uuid4())
         result = {
             "receipt": {"receipt_id": receipt_id, "fx_link": fx},
@@ -731,9 +732,17 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
                 {"match_strength": "id", "fx": {"source": "bank_original"}},
                 {"match_strength": "distinctive", "fx": None},
                 {"match_strength": "nip"},
+                rounded,
             ],
         }
-        with mock.patch.object(receipt_api, "_run_read", side_effect=lambda *_a, **_kw: deepcopy(result)):
+
+        def read(*_args, extended_matching, **_kwargs):
+            payload = deepcopy(result)
+            if not extended_matching:
+                payload["candidates"].pop()
+            return payload
+
+        with mock.patch.object(receipt_api, "_run_read", side_effect=read):
             for version in ("0.64.0", "0.65.0", "0.68.0", "0.69.0", "0.70.0"):
                 with self.subTest(version=version):
                     headers = {**self.headers("alice", origin=True), "X-Hestia-Contract-Version": version}
@@ -743,10 +752,54 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
                     if version == "0.70.0":
                         self.assertEqual(await response.json(), result)
                     else:
+                        candidates = [{"match_strength": "distinctive"}, {"match_strength": "nip"}]
+                        if version in ("0.68.0", "0.69.0"):
+                            candidates.append(rounded)
                         self.assertEqual(await response.json(), {
                             "receipt": {"receipt_id": receipt_id},
-                            "candidates": [{"match_strength": "distinctive"}, {"match_strength": "nip"}],
+                            "candidates": candidates,
                         })
+
+    async def test_round_up_and_fx_medium_candidates_use_separate_contract_gates(self):
+        transactions = (
+            http_fixture.transaction("round-up", amount="43", booking_date="2026-11-22",
+                                     transaction_date="2026-11-22", remittance_information=[f"Card purchase {_MERCHANT}"]),
+            http_fixture.transaction("fx", amount="10.75", currency="EUR", booking_date=_DAY,
+                                     remittance_information=[_MERCHANT]),
+        )
+        with self.sessions.begin() as session:
+            _cache(session)
+            session.add_all(db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference=tx["entry_reference"], payload_json=json.dumps(tx),
+                observed_at=_NOW, uncertain=False,
+            ) for tx in transactions)
+
+        text = f"{_MERCHANT}\nPARAGON FISKALNY\n{_DAY}\nSubscription 1 x 42,91 42,91 A\nSUMA PLN 42,91\nKARTA PŁATNICZA"
+        headers = {**self.headers(origin=True), "X-Hestia-Contract-Version": "0.70.0"}
+        parsed = await self.client.post(receipt_api.PREFIX + "/parse-text", json={"text": text}, headers=headers)
+        self.assertEqual(parsed.status, 200, await parsed.text())
+        draft = await parsed.json()
+        round_up, fx = draft["candidates"]
+        self.assertEqual((round_up["match_rule"], round_up["rounding_delta"], round_up["match_strength"]),
+                         ("rounded_up", "0.09", "medium"))
+        self.assertEqual((fx["fx"]["source"], fx["match_strength"]), ("nbp", "medium"))
+
+        expected = {"0.67.0": [], "0.68.0": [round_up], "0.69.0": [round_up], "0.70.0": [round_up, fx]}
+        for version, expected_candidates in expected.items():
+            with self.subTest(version=version):
+                response = await self.client.get(
+                    receipt_api.PREFIX + "/detail", params={"receipt_id": draft["receipt_id"]},
+                    headers={**headers, "X-Hestia-Contract-Version": version},
+                )
+                self.assertEqual(response.status, 200, await response.text())
+                candidates = (await response.json())["candidates"]
+                self.assertEqual(len(candidates), len(expected_candidates))
+                for actual, preview in zip(candidates, expected_candidates, strict=True):
+                    self.assertEqual(actual, {**preview, "candidate_token": actual["candidate_token"]})
+        confirmed = await self.client.post(receipt_api.PREFIX + "/confirm", headers=headers,
+                                           json=_values({"receipt": draft["draft"]}, round_up))
+        self.assertEqual(confirmed.status, 200, await confirmed.text())
+        self.assertEqual((await confirmed.json())["receipt"]["rounding_delta"], "0.09")
 
     async def test_opt_in_gates_candidates_and_link_details(self):
         tx = http_fixture.transaction("synthetic-fx", amount="408", booking_date=_DAY,
@@ -776,15 +829,71 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(match["match_strength"], "medium")
             self.assertFalse(current["receipt"]["linked"])
             body = _values(current, match)
-            legacy_headers = {**headers, "X-Hestia-Contract-Version": "0.64.0"}
-            legacy = await self.client.post(receipt_api.PREFIX + "/confirm", json=body, headers=legacy_headers)
-            self.assertEqual(legacy.status, 400)
+            for version in ("0.64.0", "0.68.0", "0.69.0"):
+                legacy_headers = {**headers, "X-Hestia-Contract-Version": version}
+                legacy = await self.client.post(receipt_api.PREFIX + "/confirm", json=body, headers=legacy_headers)
+                self.assertEqual(legacy.status, 400)
             response = await self.client.post(receipt_api.PREFIX + "/confirm", json=body, headers=headers)
             self.assertEqual(response.status, 200)
             linked = await response.json()
             api_contract.BudgetReceiptConfirmResult.model_validate(linked)
             self.assertEqual(linked["receipt"]["fx_link"], match["fx"])
-            headers["X-Hestia-Contract-Version"] = "0.64.0"
-            response = await self.client.get(path, params={"receipt_id": receipt_id}, headers=headers)
-            self.assertNotIn("fx_link", (await response.json())["receipt"])
+            for version in ("0.64.0", "0.68.0", "0.69.0"):
+                legacy_headers = {**headers, "X-Hestia-Contract-Version": version}
+                response = await self.client.get(path, params={"receipt_id": receipt_id}, headers=legacy_headers)
+                self.assertEqual(response.status, 200, await response.text())
+                self.assertNotIn("fx_link", (await response.json())["receipt"])
             transport.assert_not_called()
+
+    async def test_manual_picker_revalidates_currency_without_upgrading_to_fx(self):
+        manual = http_fixture.transaction("manual", amount="101", currency="EUR", booking_date=_DAY,
+                                          remittance_information=[_MERCHANT])
+        fx = http_fixture.transaction("fx", amount="408", booking_date=_DAY, remittance_information=[_MERCHANT])
+        with self.sessions.begin() as session:
+            receipt_id = _receipt(session, owner="alice")
+            _cache(session)
+            session.add_all(db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference=tx["entry_reference"], payload_json=json.dumps(tx),
+                observed_at=_NOW, uncertain=False,
+            ) for tx in (manual, fx))
+
+        headers = {**self.headers(origin=True), "X-Hestia-Contract-Version": "0.70.0"}
+        detail = await self.client.get(receipt_api.PREFIX + "/detail", headers=headers, params={"receipt_id": receipt_id})
+        self.assertEqual(detail.status, 200, await detail.text())
+        preview = await detail.json()
+        candidate, = preview["candidates"]
+        self.assertEqual(candidate["fx"]["source"], "nbp")
+
+        response = await self.client.post(receipt_api.PREFIX + "/transaction-search", headers=headers,
+                                          json={"receipt_id": receipt_id, "wide": True, "amount_min": "0"})
+        self.assertEqual(response.status, 200, await response.text())
+        selection, = (await response.json())["items"]
+        self.assertEqual((selection["amount"], selection["currency"]), ("101", "EUR"))
+        values = {**_values(preview, candidate), "link": {"transaction_id": selection["id"]}}
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, "manual"))
+            row.payload_json = json.dumps({**fx, "entry_reference": "manual"})
+        result = await self.client.post(receipt_api.PREFIX + "/confirm", headers=headers, json=values)
+        self.assertEqual((result.status, (await result.json())["error"]), (409, "budget_receipt_stale_source"))
+
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransaction, (self.alice_id, "manual")).payload_json = json.dumps(manual)
+        result = await self.client.post(receipt_api.PREFIX + "/confirm", headers=headers, json=values)
+        self.assertEqual(result.status, 200, await result.text())
+        saved = (await result.json())["receipt"]
+        self.assertTrue(saved["linked"])
+        self.assertNotIn("fx_link", saved)
+        with self.sessions() as session:
+            stored = session.get(db.BudgetReceipt, receipt_id)
+            self.assertEqual(stored.linked_entry_ref, "manual")
+            self.assertNotIn("fx", json.loads(stored.linked_evidence))
+
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, "manual"))
+            row.payload_json = json.dumps({**fx, "entry_reference": "manual"})
+            self.assertEqual(reconcile_receipt_links(session, "alice", _NOW + 1), 1)
+        reviewed = await self.client.get(receipt_api.PREFIX + "/detail", headers=headers, params={"receipt_id": receipt_id})
+        self.assertEqual(reviewed.status, 200, await reviewed.text())
+        receipt = (await reviewed.json())["receipt"]
+        self.assertEqual(receipt["status"], "needs_review")
+        self.assertNotIn("fx_link", receipt)

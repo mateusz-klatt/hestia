@@ -1169,7 +1169,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             total_amount=parsed["total_amount"], currency=parsed["currency"],
             receipt_date=parsed["receipt_date"], payment_method=parsed["payment_method"],
             receipt_kind=parsed["receipt_kind"], raw_shop_name=parsed["raw_shop_name"],
-            raw_nip=parsed["raw_nip"], document_kind=parsed.get("document_kind"),
+            raw_nip=parsed["raw_nip"], document_kind=parsed.get("document_kind", "receipt"),
             due_date=parsed.get("due_date"), invoice_number=parsed.get("invoice_number"), id=receipt_id,
         )
         with self._read(owner, permission=None) as session:
@@ -1405,7 +1405,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if not scope_accounts:
             return []
         unique_id_txs = self._unique_id_matches(session, owner, row)
-        fx_accounts = self._scope_accounts(session, owner, row, require_enabled_connection=True)[0] if include_fx else ()
+        fx_accounts = self._scope_accounts_for_rows(
+            session, owner, (row,), require_enabled_connection=True,
+        )[0] if include_fx else ()
         doc_kind = getattr(row, "document_kind", None)
         due = getattr(row, "due_date", None)
         invoice_matching = self._extended_matching and doc_kind == "invoice"
@@ -1649,7 +1651,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 raise ReceiptError()
             tx_amount = canonical_money(payload.get("amount"))
             if fx:
-                scope, _ = self._scope_accounts(session, owner, row, require_enabled_connection=True)
+                scope, _ = self._scope_accounts_for_rows(session, owner, (row,), require_enabled_connection=True)
                 if link["account_id"] not in scope or not self._is_matchable(SimpleNamespace(**cleaned)):
                     raise ReceiptError("budget_receipt_stale_source", 409)
             elif issued_as_id:
