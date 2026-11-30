@@ -66,7 +66,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
             for name, value in updates.items():
                 setattr(row, name, value)
 
-    async def detail(self, receipt_id, *, user="alice", version="0.69.0", device_token_secret=None):
+    async def detail(self, receipt_id, *, user="alice", version="0.70.0", device_token_secret=None):
         response = await self.client.get(
             receipt_api.PREFIX + "/detail", params={"receipt_id": receipt_id},
             headers=self._receipt_headers(user, version=version, device_token_secret=device_token_secret),
@@ -74,7 +74,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200, await response.text())
         return await response.json()
 
-    async def attach(self, source, target, *, source_version=1, target_version=1, version="0.69.0",
+    async def attach(self, source, target, *, source_version=1, target_version=1, version="0.70.0",
                      user="alice", device_token_secret=None):
         return await self._post_receipt("attach-evidence", {
             "receipt_id": source, "expected_version": source_version,
@@ -85,7 +85,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         source = self.source()
         target = self.target("distinctive", receipt_date="2026-04-13", total_amount="36.42",
                              tx={"booking_date": "2026-04-18", "transaction_date": "2026-04-17"})
-        for version in (None, "0.66.0", "0.68.0"):
+        for version in (None, "0.66.0", "0.68.0", "0.69.0"):
             with self.subTest(version=version):
                 self.assertNotIn("evidence_target", await self.detail(source, version=version))
                 self.assertEqual((await self.attach(source, target, version=version)).status, 404)
@@ -150,10 +150,25 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
 
         target = self.target("invoice-number", receipt_date="2026-05-15", tx={"booking_date": "2026-05-15"})
-        source = self.source(shop_name="Mistberry", receipt_date="2026-05-15")
-        self.change(source, invoice_number="TEST/DEMO/16")
-        self.change(target, invoice_number="test/demo/16")
-        self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
+        source = self.source(shop_name="Mistberry", receipt_date="2026-05-15", invoice_number="FV2026/11/001")
+        self.assertNotIn("evidence_target", await self.detail(source))
+        for invoice_number in ("fv2026/11/001", "abcde1"):
+            with self.subTest(invoice_number=invoice_number):
+                self.change(source, invoice_number=invoice_number.upper())
+                self.change(target, invoice_number=invoice_number)
+                self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], target)
+        response = await self.attach(source, target)
+        self.assertEqual(response.status, 200, await response.text())
+
+    async def test_weak_shared_invoice_number_cannot_suggest_or_attach(self):
+        source = self.source(shop_name="Mistberry")
+        target = self.target("weak-invoice-number")
+        for invoice_number in ("1", "2026", "INVOICE"):
+            with self.subTest(invoice_number=invoice_number):
+                self.change(source, invoice_number=invoice_number)
+                self.change(target, invoice_number=invoice_number)
+                self.assertNotIn("evidence_target", await self.detail(source))
+                self.assertEqual((await self.attach(source, target)).status, 409)
 
     async def test_ineligible_targets(self):
         source = self.source(shop_name="Fikcjusz sp. z o.o. PL Shop")

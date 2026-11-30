@@ -46,7 +46,7 @@ _MANY_TO_ONE_VERSION = (0, 59, 0)
 _LINK_INDICATORS_VERSION = (0, 60, 0)
 _DISPLAY_SHOP_NAME_VERSION = (0, 61, 0)
 _MULTI_STATUS_VERSION = (0, 65, 0)
-_EVIDENCE_TARGET_VERSION = (0, 69, 0)
+_EVIDENCE_TARGET_VERSION = (0, 70, 0)
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}

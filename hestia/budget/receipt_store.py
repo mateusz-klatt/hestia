@@ -829,9 +829,10 @@ def _payment_descriptors(value):
 
 
 def _related_evidence(source, target, payload, source_order, target_order, source_payee, target_payee, secret):
+    source_invoice = (source.invoice_number or "").casefold()
     if (source_order and source_order == target_order) or (
-        source.invoice_number and target.invoice_number
-        and source.invoice_number.casefold() == target.invoice_number.casefold()
+        len(source_invoice) >= 6 and source_invoice == (target.invoice_number or "").casefold()
+        and re.search(r"\d", source_invoice)
     ):
         return True
     # A shared provider name is not evidence of a shared underlying merchant.

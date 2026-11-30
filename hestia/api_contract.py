@@ -134,8 +134,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.65.0: optional multi-status filter on receipt lists (zero migration).
 # 0.66.0: Gmail worker_crash and discovery_pdf_too_large parse diagnostics.
 # 0.67.0: owner-private receipt transaction search and a manual selection on receipt confirmation.
-# 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
-CONTRACT_VERSION = "0.69.0"
+# 0.70.0: receipt evidence suggestions and owner-confirmed attachment.
+CONTRACT_VERSION = "0.70.0"
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -3618,7 +3618,7 @@ class BudgetReceiptDetailResult(BaseModel):
     evidence_target: Annotated[
         BudgetReceiptEvidenceTarget | None, Field(
             default=None, json_schema_extra=_OMIT,
-            description="Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible.",
+            description="Unique eligible confirmed target. Omitted before contract 0.70.0 or when ineligible.",
         ),
     ] = None
 
@@ -5150,7 +5150,7 @@ def _receipt_paths():
         ("attach-evidence", "attachBudgetReceiptEvidence", "BudgetReceiptAttachEvidenceRequest",
          "BudgetReceiptConfirmResult", "Attach an imported receipt as evidence for a confirmed bank-linked receipt.",
          "Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. "
-         "Requires contract version 0.69.0 or later.",
+         "Requires contract version 0.70.0 or later.",
          "Stale receipt version (budget_receipt_conflict), changed or ambiguous target (budget_receipt_stale_source), "
          "or missing SQLite users backend (budget_requires_sqlite_users).",
          "JSON body exceeds 16384 bytes."),
@@ -5166,7 +5166,7 @@ def _receipt_paths():
         if name.startswith("group/"):
             responses["404"] = _receipt_error("Unknown, disabled or foreign resource, or contract version below 0.59.0.")
         elif name == "attach-evidence":
-            responses["404"] = _receipt_error("Receipts disabled or contract version below 0.69.0.")
+            responses["404"] = _receipt_error("Receipts disabled or contract version below 0.70.0.")
         paths[prefix + name] = {"post": {
             "operationId": operation, "summary": summary,
             "description": (
@@ -5189,7 +5189,7 @@ def _receipt_paths():
             ]
         elif name == "attach-evidence":
             paths[prefix + name]["post"]["parameters"] = [
-                {**contract_version, "required": True, "description": "Evidence attachment is available from 0.69.0."}
+                {**contract_version, "required": True, "description": "Evidence attachment is available from 0.70.0."}
             ]
         elif name != "delete":
             paths[prefix + name]["post"]["parameters"] = [contract_version]
