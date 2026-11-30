@@ -266,7 +266,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                 self.assertEqual(entry["x-required-role"], "public" if path.endswith("callback") else "admin")
         for read_path in ("/api/budget/consent/renewal-reminders", "/api/budget/consent/reconcile"):
             self.assertIn("413", consent[read_path]["get"]["responses"])
-        analytics_reads = {"overview", "transactions", "categories", "rules", "transfers", "recurring",
+        analytics_reads = {"overview", "transactions", "uncategorised", "categories", "rules", "transfers", "recurring",
                            "spending-limits", "mortgages", "mortgage-reference-candidates", "inbox", "quarantine", "forecast",
                            "monthly-budget", "monthly-budget/charts"}
         analytics_writes = {"transactions-by-keys", "category-create", "category-update", "category-colors-spread", "category-translation-set",
@@ -299,7 +299,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                          ("parse-text", "confirm", "bulk-preview", "list", "search", "transaction-search", "detail", "group/detail",
                           "group/candidates", "group/link", "group/unlink", "image", "delete", "attach-evidence",
                           "device-token/pair-code", "device-token/pair-code-cancel", "device-token/login",
-                          "device-token/redeem", "device-token/list",
+                          "device-token/redeem", "device-token/list", "device-token/transaction-search",
                           "device-token/revoke", "gmail-status", "gmail-grant", "gmail-sync", "gmail-revoke")})
         for path, methods in receipts.items():
             name = path.rsplit("/", 1)[1]

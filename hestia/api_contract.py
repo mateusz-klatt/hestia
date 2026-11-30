@@ -137,8 +137,11 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.68.0: late invoice-ID matches and unambiguous card round-up matches on receipts.
 # 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
 # 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
-# 0.73.0: owner-private preview of certain receipt matches for explicit bulk confirmation.
+# 0.71.0: receipt device transaction search and manual linking.
+# 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
+# 0.73.0: bounded owner-private preview for explicit bulk receipt matching and corrected device-token docs.
 CONTRACT_VERSION = "0.73.0"
+RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -168,6 +171,7 @@ _P_BUDGET_CONNECTION_STATE = _P_BUDGET + "connection-state"
 _P_BUDGET_BACKGROUND = _P_BUDGET + "background-selection"
 _P_BUDGET_REFRESH = _P_BUDGET + "refresh"
 _P_BUDGET_JOBS = _P_BUDGET + "jobs"
+_P_RECEIPT_DEVICE_TX_SEARCH = _P_BUDGET + "receipts/device-token/transaction-search"
 _ADMIN_ROLE_DESC = "Requires the admin role."
 _NO_SUCH_USER = "no such user"
 _LOGIN_RETRY_HEADERS = {
@@ -853,6 +857,10 @@ class AuthFeatures(BaseModel):
     auth_contract: Annotated[int, Field(ge=2)]
     features: list[str]
     qr_origin: str | None
+    receipt_device_transaction_search: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether the installation has enabled receipt device transaction search. Available from 0.71.0.",
+    )] = False
 
 
 class AuthErrorDetail(BaseModel):
@@ -2247,6 +2255,31 @@ class BudgetAnalyticsTransactions(BudgetAnalyticsPeriod):
     transactions: list[BudgetAnalyticsTransaction]
     filtered_total: int
     next_cursor: str | None
+
+
+class BudgetAnalyticsUncategorisedAmount(BaseModel):
+    model_config = _READ
+    amount: str
+    currency: str
+
+
+class BudgetAnalyticsUncategorisedSuggestion(BaseModel):
+    model_config = _READ
+    category_id: str
+    source: Literal["receipt", "history", "rule"]
+
+
+class BudgetAnalyticsUncategorisedGroup(BaseModel):
+    model_config = _READ
+    counterparty_key: Annotated[str, Field(description="Folded analytics counterparty name, or folded description when unnamed.")]
+    counterparty_name: Annotated[str, Field(description="Counterparty display name. Empty for description-only groups.")]
+    amounts: list[BudgetAnalyticsUncategorisedAmount]
+    suggestion: BudgetAnalyticsUncategorisedSuggestion | None
+
+
+class BudgetAnalyticsUncategorisedGroups(BaseModel):
+    model_config = _READ
+    groups: list[BudgetAnalyticsUncategorisedGroup]
 
 
 class BudgetAnalyticsCurrency(BaseModel):
@@ -4230,6 +4263,8 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsBatchPreview, BudgetAnalyticsBatchPreviewResult,
                      BudgetAnalyticsRuleBatch, BudgetAnalyticsRuleBatchResult,
                      BudgetAnalyticsOverview, BudgetAnalyticsTransactions, BudgetAnalyticsTransfers,
+                     BudgetAnalyticsUncategorisedAmount, BudgetAnalyticsUncategorisedSuggestion,
+                     BudgetAnalyticsUncategorisedGroup, BudgetAnalyticsUncategorisedGroups,
                      BudgetAnalyticsDecisionResult, BudgetAnalyticsRecurring,
                      BudgetAnalyticsSpendingLimits, BudgetAnalyticsSpendingLimitResult,
                      BudgetAnalyticsMortgages, BudgetAnalyticsMortgageScheduleResult, BudgetAnalyticsMortgageReferenceCandidates,
@@ -4263,6 +4298,7 @@ def _ref(name: str) -> dict:
 _PATH_ROLES = {
     ("GET", "/api/budget/analytics/overview"): "admin",
     ("GET", "/api/budget/analytics/transactions"): "admin",
+    ("GET", "/api/budget/analytics/uncategorised"): "admin",
     ("POST", "/api/budget/analytics/transactions-by-keys"): "admin",
     ("GET", "/api/budget/analytics/categories"): "admin",
     ("GET", "/api/budget/analytics/rules"): "admin",
@@ -4316,6 +4352,7 @@ _PATH_ROLES = {
     ("POST", "/api/budget/receipts/list"): "admin",
     ("POST", "/api/budget/receipts/search"): "admin",
     ("POST", "/api/budget/receipts/transaction-search"): "admin",
+    ("POST", _P_RECEIPT_DEVICE_TX_SEARCH): "admin",
     ("GET", "/api/budget/receipts/detail"): "admin",
     ("GET", "/api/budget/receipts/group/detail"): "admin",
     ("POST", "/api/budget/receipts/group/candidates"): "admin",
@@ -4443,7 +4480,7 @@ def build_openapi() -> dict:
         "413": {"description": "request body exceeds the byte limit", **auth_err},
         "415": {"description": "Content-Type must be application/json", **auth_err},
     }
-    globals_contract_schema = {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"}
+    contract_version_schema = {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"}
     globals_contract_desc = (
         "Negotiate crib_humidity and opt-in crib_battery_ok (present only when HESTIA_RTL433_BATTERY_WARN "
         "is enabled) on Globals / GlobalsPatch starting at 0.62.0. Earlier versions or an omitted version "
@@ -4452,12 +4489,12 @@ def build_openapi() -> dict:
     globals_contract_header = {
         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
         "description": globals_contract_desc,
-        "schema": globals_contract_schema,
+        "schema": contract_version_schema,
     }
     globals_contract_query = {
         "name": "contract_version", "in": "query", "required": False,
         "description": globals_contract_desc,
-        "schema": globals_contract_schema,
+        "schema": contract_version_schema,
     }
     invalid_contract_err = {"description": "invalid contract version", **err}
     doc = {
@@ -4705,6 +4742,12 @@ def build_openapi() -> dict:
                     "operationId": "authFeatures",
                     "summary": "Public authentication contract and available features",
                     "description": "Public and Cache-Control: no-store. Only actually registered features are listed.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "description": "Request the receipt_device_transaction_search capability from 0.71.0. "
+                                       "An omitted, invalid, or unsupported version omits the field.",
+                        "schema": contract_version_schema,
+                    }],
                     "responses": {
                         "200": {
                             "description": "the authentication contract and feature strings",
@@ -5161,8 +5204,11 @@ _BUDGET_BROWSER_AUTH = (
     "Browser budget routes require the hestia_session cookie and configured same-origin Origin. "
     "A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every "
     "browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped "
-    "device token obtained through browser pairing or password login is accepted only on receipts parse-text, confirm, "
-    "list, search, delete, detail and image, plus device-token/revoke for itself. Household access is browser-only."
+    "device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, "
+    "list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus "
+    "device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on "
+    "/api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories "
+    "under /api/budget/analytics/. Household access is browser-only."
 )
 
 
@@ -5274,6 +5320,12 @@ def _receipt_paths():
             paths[prefix + name]["post"]["parameters"] = [
                 {**contract_version, "required": True, "description": "Evidence attachment is available from 0.69.0."}
             ]
+        elif name == "confirm":
+            paths[prefix + name]["post"]["parameters"] = [{
+                **contract_version,
+                "description": contract_version["description"] + " Receipt-review device tokens may submit "
+                               "link.transaction_id from 0.71.0 with the owner's budget.receipts.match grant.",
+            }]
         elif name != "delete":
             paths[prefix + name]["post"]["parameters"] = [contract_version]
     responses = _budget_responses("BudgetReceiptBulkPreviewResult")
@@ -5306,6 +5358,9 @@ def _receipt_paths():
         "413": _receipt_error("JSON body exceeds 16384 bytes."),
         "415": _receipt_error("Content-Type must be application/json."),
     })
+    search_request = {"required": True, "content": {_APP_JSON: {
+        "schema": _ref("BudgetReceiptTransactionSearchRequest"),
+    }}}
     paths[prefix + "transaction-search"] = {"post": {
         "operationId": "searchBudgetReceiptTransactions",
         "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
@@ -5314,8 +5369,32 @@ def _receipt_paths():
                        "Results sort by absolute amount difference, then by distance from the receipt date "
                        "(most recent first without a receipt date). Confirm with link.transaction_id to link a result.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
-        "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetReceiptTransactionSearchRequest")}}},
+        "requestBody": search_request,
         "responses": responses,
+    }}
+    device_read_limited = {
+        **_receipt_error("Device limit of 30 requests per minute shared by receipt detail and transaction search "
+                         "from 0.71.0 (device_token_rate_limited)."),
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
+    }
+    paths[_P_RECEIPT_DEVICE_TX_SEARCH] = {"post": {
+        "operationId": "searchBudgetReceiptDeviceTransactions",
+        "summary": "Find booked outflows for manual receipt linking with a receipt-review device token.",
+        "description": "Send the receipt-review device token as an Authorization bearer. Requires the owner's "
+                       "budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. "
+                       "Confirm with link.transaction_id to link a result.",
+        "parameters": [{**contract_version, "required": True, "description": "Available from 0.71.0."}],
+        "requestBody": search_request,
+        "responses": {
+            **responses,
+            "400": _receipt_error("Invalid filters, cursor or contract version. The effective date span must be "
+                                  "between 0 and 400 days. " + _RECEIPT_AMBIGUITY),
+            "401": _receipt_error(_DEVICE_UNAUTHENTICATED),
+            "403": _receipt_error("Receipt-review device scope or owner-scoped budget.receipts.match grant required."),
+            "404": _receipt_error("Unknown, disabled or foreign receipt, or contract version below 0.71.0."),
+            "408": _receipt_error("Request body read timed out."),
+            "429": device_read_limited,
+        },
     }}
     receipt_query = [_budget_query("receipt_id", required=True,
                                    schema={"type": "string",
@@ -5329,6 +5408,8 @@ def _receipt_paths():
     ):
         responses = _budget_responses(response) if response else _budget_responses("BudgetError")
         responses["401"] = _receipt_error(_DEVICE_UNAUTHENTICATED)
+        if name == "detail":
+            responses["429"] = device_read_limited
         if response is None:
             responses["200"] = {"description": "Owner-private WebP bytes (available from v1b).",
                                 "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}}}
@@ -5667,6 +5748,12 @@ def _analytics_paths():
          [period, currency, _budget_query("category_id", description="Category ID, or uncategorised for no category."),
           _budget_query("kind"), _budget_query("query", schema={"type": "string", "minLength": 1, "maxLength": 256}),
           *page, tx_contract_version]),
+        ("uncategorised", "getBudgetAnalyticsUncategorised", "BudgetAnalyticsUncategorisedGroups", [
+            {**month, "required": False, "deprecated": True,
+             "description": "Optional YYYY-MM compatibility parameter. The result always covers the trailing 12 months."},
+            {**tx_contract_version, "required": True,
+             "description": "Requires contract 0.72.0 or later. Earlier versions and an omitted header receive 404."},
+        ]),
         ("categories", "getBudgetAnalyticsCategories", "BudgetAnalyticsCategories", []),
         ("rules", "getBudgetAnalyticsRules", "BudgetAnalyticsRules", []),
         ("transfers", "getBudgetAnalyticsTransfers", "BudgetAnalyticsTransfers",
@@ -5695,6 +5782,13 @@ def _analytics_paths():
               "parameters": parameters, "responses": _analytics_responses(model)}}
              for path, operation, model, parameters in reads}
     read_overrides = {
+        "uncategorised": ("List uncategorised transactions for the last 12 months", (
+            "Owner-private read of uncategorised transactions in the trailing 12 months ending today in Europe/Warsaw. "
+            "Transfers and excluded entries are omitted. Groups use the folded counterparty name or description "
+            "from rule matching and return exact decimal amounts by row and currency. Suggestions prefer the "
+            "majority category for the same key, then categorised transactions linked to confirmed receipts "
+            "from the same shop or chain, then the closest existing rule value. Makes no bank requests or stored changes."
+        )),
         "mortgage-reference-candidates": ("List masked recurring bank payment references", (
             "Returns up to 200 distinct reference digests and masked labels from the owner's recurring charges. "
             "Requires X-Hestia-Contract-Version 0.64.0 or later. Makes no bank requests or stored changes."
@@ -5745,6 +5839,13 @@ def _analytics_paths():
     }
     for path, (summary, description) in read_overrides.items():
         paths[prefix + path]["get"].update(summary=summary, description=description)
+    uncategorised_responses = paths["/api/budget/analytics/uncategorised"]["get"]["responses"]
+    uncategorised_responses["404"]["description"] = (
+        "Analytics disabled, contract version older than 0.72.0 or missing contract header."
+    )
+    uncategorised_responses["413"]["description"] = (
+        "Analytics processing limit or 4 MiB UTF-8 JSON response cap exceeded. No partial groups."
+    )
     forecast_responses = paths[prefix + "forecast"]["get"]["responses"]
     forecast_descriptions = {
         "200": "Owner-private upcoming commitments estimate and freshness from one local snapshot.",

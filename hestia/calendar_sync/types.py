@@ -16,8 +16,9 @@ class PullMetrics:
 
 @dataclass
 class PollContext:
-    """Round-local state passed explicitly to provider pulls; never stored on shared objects."""
+    """Provider state for a round, with an optional cache from previous CalDAV inventories."""
     principal_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
+    caldav_inventories: dict[str, CalDAVInventory] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,12 @@ class RemoteEvent:
     etag: str | None
     updated: float
     deleted: bool = False
+
+
+@dataclass(frozen=True)
+class CalDAVInventory:
+    scope: tuple[str, str | None, str | None]
+    records: dict[tuple[str, str | None, bytes], RemoteEvent]
 
 
 @dataclass(frozen=True)

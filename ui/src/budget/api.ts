@@ -13,7 +13,7 @@ import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInb
   AnnotationRequest, AnnotationSaved, CategoryCreateRequest, CategorySaved, CategoryUpdateRequest, MortgagePaymentSaved,
   MortgagePaymentSetRequest, MortgageReferenceCandidates, MortgageSaveRequest, MortgageScheduleSaved, RuleCandidate, RulePreview, RuleSaved,
   SpendingLimitSaveRequest, SpendingLimitSaved, TransactionFilter, TransferDecisionRequest, TransferDecisionResult,
-  TransferList, TransferQueue } from "./analytics/model";
+  TransferList, TransferQueue, UncategorisedGroups } from "./analytics/model";
 import type {
   ReceiptAttachEvidenceRequest,
   ReceiptBulkPreviewResult,
@@ -39,6 +39,7 @@ const RECEIPT_CONTRACT_HEADER = "X-Hestia-Contract-Version";
 export const RECEIPT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.57.0" } as const;
 const RECEIPT_GROUP_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.59.0" } as const;
 const LINK_INDICATORS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.60.0" } as const;
+const UNCATEGORISED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.72.0" } as const;
 const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61.0" } as const;
 const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
@@ -340,6 +341,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** One server-bounded page matching 1..500 exact row keys across periods via JSON POST. */
   analyticsTransactionsByKeys: (request: AnalyticsTransactionsByKeysRequest) =>
     readVersionedAnalytics<AnalyticsTransactions>(url("analytics/transactions-by-keys"), LINK_INDICATORS_CONTRACT_HEADERS, request),
+  uncategorised: () => call<UncategorisedGroups>(
+    url("analytics/uncategorised"), { headers: UNCATEGORISED_CONTRACT_HEADERS }),
   categories: () => call<{ categories: AnalyticsCategory[] }>(url("analytics/categories")),
   /** The owner's explicit category/kind decision for one entry, versioned against concurrent edits. */
   annotate: (request: AnnotationRequest) => post<{ annotation: AnnotationSaved }>("analytics/annotation", request),
@@ -355,6 +358,10 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Shows what a rule would change; nothing is applied until the preview is saved. */
   previewRule: (candidate: RuleCandidate) => post<{ preview: RulePreview }>("analytics/rule-preview", candidate),
   saveRule: (previewId: string) => post<{ rule: RuleSaved }>("analytics/rule-save", { preview_id: previewId }),
+  previewRules: (candidates: RuleCandidate[]) =>
+    post<components["schemas"]["BudgetAnalyticsBatchPreviewResult"]>("analytics/rule-batch-preview", { rules: candidates }),
+  saveRules: (previewId: string) =>
+    post<components["schemas"]["BudgetAnalyticsRuleBatchResult"]>("analytics/rule-batch-save", { preview_id: previewId }),
   /** Read-only recurring-charge hints computed by the server across selected eligible expenses. */
   recurring: (currency?: string) => call<AnalyticsRecurring>(url("analytics/recurring", { currency })),
   /** Exact quarantine counts and bounded safe metadata, optionally for one owned account. */

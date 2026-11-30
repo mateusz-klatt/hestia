@@ -790,6 +790,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           initialProvisionalKeys={focusProvisional?.keys}
           initialProvisionalTotal={focusProvisional?.total}
           initialProvisionalTruncated={focusProvisional?.truncated}
+          canCreateRules={authorization?.own_budget?.permissions.includes("budget.edit") === true}
           {...(focusToday === undefined ? {} : { today: focusToday })}
           onCreateRule={(candidate) => { openAuthorizedView("rules", () => { setFocusRule(candidate); }); }} />
       ) : shownView === "year" ? (

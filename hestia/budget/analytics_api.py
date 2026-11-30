@@ -21,6 +21,7 @@ PREFIX = "/api/budget/analytics"
 FLAG = "HESTIA_BUDGET_ANALYTICS_ENABLED"
 MAX_FORECAST_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_MONTHLY_BUDGET_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_UNCATEGORISED_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_TRANSACTIONS_BY_KEYS_BYTES = 1048576
 _MONTHLY_BUDGET_OP = "monthly-budget"
 _MONTHLY_BUDGET_CHARTS_OP = "monthly-budget/charts"
@@ -29,9 +30,10 @@ _QUARANTINE_DISMISS_OP = "quarantine-dismiss"
 _QUARANTINE_DISMISS_BATCH_OP = "quarantine-dismiss-batch"
 _QUARANTINE_WRITES = frozenset({_QUARANTINE_DISMISS_OP, _QUARANTINE_DISMISS_BATCH_OP})
 _MORTGAGE_CANDIDATES_OP = "mortgage-reference-candidates"
+_UNCATEGORISED_OP = "uncategorised"
 READS = ("overview", "transactions", "categories", "rules", "transfers", "recurring", "spending-limits",
          "mortgages", _MORTGAGE_CANDIDATES_OP, "inbox", "quarantine", "forecast",
-         _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP)
+         _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _UNCATEGORISED_OP)
 WRITES = {
     "category-create": (api_contract.BudgetAnalyticsCategoryCreateRequest, "create_category", "category"),
     "category-update": (api_contract.BudgetAnalyticsCategoryUpdateRequest, "update_category", "category"),
@@ -63,12 +65,14 @@ _QUERY_FIELDS = {"overview": {"period", "currency"},
                  "quarantine": {"account_id"},
                  "forecast": {"months", "currency"},
                  _MONTHLY_BUDGET_OP: {"period", "currency"},
-                 _MONTHLY_BUDGET_CHARTS_OP: {"period", "currency", "history"}}
-_OPTIONAL_PERIOD_READS = frozenset({_MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP})
+                 _MONTHLY_BUDGET_CHARTS_OP: {"period", "currency", "history"},
+                 _UNCATEGORISED_OP: {"period"}}
+_OPTIONAL_PERIOD_READS = frozenset({_MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _UNCATEGORISED_OP})
 _BOUNDED_READ_CAPS = {
     "forecast": lambda: MAX_FORECAST_RESPONSE_BYTES,
     _MONTHLY_BUDGET_OP: lambda: MAX_MONTHLY_BUDGET_RESPONSE_BYTES,
     _MONTHLY_BUDGET_CHARTS_OP: lambda: MAX_MONTHLY_BUDGET_RESPONSE_BYTES,
+    _UNCATEGORISED_OP: lambda: MAX_UNCATEGORISED_RESPONSE_BYTES,
 }
 _CONTRACT_HEADER = "X-Hestia-Contract-Version"
 _CONTRACT_VERSION = re.compile(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\Z")
@@ -76,9 +80,10 @@ _APPOINTMENTS_INBOX_VERSION = (0, 58, 0)
 _LINK_INDICATORS_VERSION = (0, 60, 0)
 _QUARANTINE_DISMISS_VERSION = (0, 63, 0)
 _MORTGAGE_REFERENCES_VERSION = (0, 64, 0)
+_UNCATEGORISED_VERSION = (0, 72, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
-    _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "quarantine", *_QUARANTINE_WRITES,
+    _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "quarantine", _UNCATEGORISED_OP, *_QUARANTINE_WRITES,
 })
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 
@@ -155,9 +160,10 @@ def _encode_bounded(payload, limit):
 def _read(owner, operation, query, secret):
     store = _store(secret)
     result = getattr(store, operation.replace("-", "_").replace("/", "_"))(owner, **query)
-    with store._read(owner, permission=None if operation == "inbox" else "budget.view") as session:
-        result = DisplayResolver(session, owner, owner).decorate(
-            result, include_category_translations=operation == "categories")
+    if operation != _UNCATEGORISED_OP:
+        with store._read(owner, permission=None if operation == "inbox" else "budget.view") as session:
+            result = DisplayResolver(session, owner, owner).decorate(
+                result, include_category_translations=operation == "categories")
     if operation in _BOUNDED_READ_CAPS:
         return _encode_bounded(result, _BOUNDED_READ_CAPS[operation]())
     return {operation: result} if operation in ("categories", "rules") else result
@@ -200,6 +206,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 raise api._Rejected(404, "budget_analytics_disabled")
             if request.method == "GET":
                 version = _contract_version(request, operation)
+                if operation == _UNCATEGORISED_OP and version < _UNCATEGORISED_VERSION:
+                    raise api._Rejected(404, "budget_analytics_not_found")
                 query = _query(request, operation)
                 if operation == _MORTGAGE_CANDIDATES_OP and version < _MORTGAGE_REFERENCES_VERSION:
                     raise api._Rejected(400, "budget_analytics_contract_version_invalid")

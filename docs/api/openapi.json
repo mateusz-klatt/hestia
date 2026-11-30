@@ -294,6 +294,11 @@
               }
             ],
             "title": "Qr Origin"
+          },
+          "receipt_device_transaction_search": {
+            "description": "Whether the installation has enabled receipt device transaction search. Available from 0.71.0.",
+            "title": "Receipt Device Transaction Search",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7058,6 +7063,102 @@
           "scan_limited"
         ],
         "title": "BudgetAnalyticsTransfers",
+        "type": "object"
+      },
+      "BudgetAnalyticsUncategorisedAmount": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "title": "BudgetAnalyticsUncategorisedAmount",
+        "type": "object"
+      },
+      "BudgetAnalyticsUncategorisedGroup": {
+        "properties": {
+          "amounts": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsUncategorisedAmount"
+            },
+            "title": "Amounts",
+            "type": "array"
+          },
+          "counterparty_key": {
+            "description": "Folded analytics counterparty name, or folded description when unnamed.",
+            "title": "Counterparty Key",
+            "type": "string"
+          },
+          "counterparty_name": {
+            "description": "Counterparty display name. Empty for description-only groups.",
+            "title": "Counterparty Name",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsUncategorisedSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "counterparty_key",
+          "counterparty_name",
+          "amounts",
+          "suggestion"
+        ],
+        "title": "BudgetAnalyticsUncategorisedGroup",
+        "type": "object"
+      },
+      "BudgetAnalyticsUncategorisedGroups": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsUncategorisedGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "BudgetAnalyticsUncategorisedGroups",
+        "type": "object"
+      },
+      "BudgetAnalyticsUncategorisedSuggestion": {
+        "properties": {
+          "category_id": {
+            "title": "Category Id",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "receipt",
+              "history",
+              "rule"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category_id",
+          "source"
+        ],
+        "title": "BudgetAnalyticsUncategorisedSuggestion",
         "type": "object"
       },
       "BudgetArchivedBalances": {
@@ -19253,6 +19354,18 @@
       "get": {
         "description": "Public and Cache-Control: no-store. Only actually registered features are listed.",
         "operationId": "authFeatures",
+        "parameters": [
+          {
+            "description": "Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -24233,6 +24346,130 @@
         "x-required-role": "admin"
       }
     },
+    "/api/budget/analytics/uncategorised": {
+      "get": {
+        "description": "Owner-private read of uncategorised transactions in the trailing 12 months ending today in Europe/Warsaw. Transfers and excluded entries are omitted. Groups use the folded counterparty name or description from rule matching and return exact decimal amounts by row and currency. Suggestions prefer the majority category for the same key, then categorised transactions linked to confirmed receipts from the same shop or chain, then the closest existing rule value. Makes no bank requests or stored changes.",
+        "operationId": "getBudgetAnalyticsUncategorised",
+        "parameters": [
+          {
+            "deprecated": true,
+            "description": "Optional YYYY-MM compatibility parameter. The result always covers the trailing 12 months.",
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]{4}-[0-9]{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Requires contract 0.72.0 or later. Earlier versions and an omitted header receive 404.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAnalyticsUncategorisedGroups"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Analytics disabled, contract version older than 0.72.0 or missing contract header."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Version, financial source, reserved transfer leg, preview or cursor changed; reload and review."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Analytics processing limit or 4 MiB UTF-8 JSON response cap exceeded. No partial groups."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "List uncategorised transactions for the last 12 months",
+        "x-required-permission": "budget.view",
+        "x-required-role": "admin"
+      }
+    },
     "/api/budget/background-selection": {
       "post": {
         "description": "Requires the exact admin owner and a same-origin browser session; bearer-only mutations are rejected. expected_version is required. Missing versions or stale conflicting changes return 409 with current safe state after owner validation; an already-applied desired state returns 200 with changed=false even after a stale retry. No bank request is made.",
@@ -27745,7 +27982,7 @@
         "operationId": "confirmBudgetReceipt",
         "parameters": [
           {
-            "description": "Request native Gmail receipt values starting at 0.40.0. Earlier versions or an omitted header receive legacy receipt statuses and source kinds.",
+            "description": "Request native Gmail receipt values starting at 0.40.0. Earlier versions or an omitted header receive legacy receipt statuses and source kinds. Receipt-review device tokens may submit link.transaction_id from 0.71.0 with the owner's budget.receipts.match grant.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -28100,6 +28337,24 @@
             },
             "description": "SQLite users backend is required (budget_requires_sqlite_users). This read does not accept a JSON body."
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
           "500": {
             "content": {
               "application/json": {
@@ -28412,7 +28667,7 @@
     },
     "/api/budget/receipts/device-token/pair-code": {
       "post": {
-        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted only on receipts parse-text, confirm, list, search, delete, detail and image, plus device-token/revoke for itself. Household access is browser-only.",
+        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on /api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories under /api/budget/analytics/. Household access is browser-only.",
         "operationId": "pairBudgetReceiptDevice",
         "requestBody": {
           "content": {
@@ -28884,6 +29139,177 @@
         },
         "summary": "Revoke one receipts device token.",
         "x-required-permission": "device_admin",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/budget/receipts/device-token/transaction-search": {
+      "post": {
+        "description": "Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result.",
+        "operationId": "searchBudgetReceiptDeviceTransactions",
+        "parameters": [
+          {
+            "description": "Available from 0.71.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetReceiptTransactionSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetReceiptTransactionSearchResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Invalid filters, cursor or contract version. The effective date span must be between 0 and 400 days. Cookie plus Authorization returns 400 budget_auth_ambiguous."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "A missing or invalid credential, device_token_expired, or device_token_revoked."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Receipt-review device scope or owner-scoped budget.receipts.match grant required."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Unknown, disabled or foreign receipt, or contract version below 0.71.0."
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Request body read timed out."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "SQLite users backend is required (budget_requires_sqlite_users)."
+          },
+          "411": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Length is required."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "JSON body exceeds 16384 bytes."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Type must be application/json."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Find booked outflows for manual receipt linking with a receipt-review device token.",
+        "x-required-permission": "budget.receipts.match",
         "x-required-role": "admin"
       }
     },

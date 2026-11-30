@@ -2187,6 +2187,7 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/api/budget/analytics/spending-limits"): 403,
     ("GET", "/api/budget/analytics/transactions"): 403,
     ("GET", "/api/budget/analytics/transfers"): 403,
+    ("GET", "/api/budget/analytics/uncategorised"): 403,
     ("GET", "/api/budget/balances"): 403,
     ("GET", "/api/budget/connections"): 403,
     ("GET", "/api/budget/consent/pending"): 403,
@@ -2277,6 +2278,7 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/budget/receipts/device-token/redeem"): 403,
     ("POST", "/api/budget/receipts/device-token/list"): 403,
     ("POST", "/api/budget/receipts/device-token/revoke"): 403,
+    ("POST", "/api/budget/receipts/device-token/transaction-search"): 403,
 
     ("GET", "/api/budget/receipts/gmail-status"): 403,
     ("POST", "/api/budget/receipts/gmail-grant"): 403,

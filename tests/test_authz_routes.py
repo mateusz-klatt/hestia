@@ -15,7 +15,7 @@ from unittest import mock
 from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from sqlalchemy import select
-from hestia import auth, authz, db, proxy, store_sql, web
+from hestia import api_contract, auth, authz, db, proxy, store_sql, web
 from hestia.budget import device_token, household
 
 
@@ -384,6 +384,35 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
         response = await web._auth_features(make_mocked_request("GET", "/api/auth/features", app=app))
         self.assertEqual(json.loads(response.body)["features"], ["capabilities", "calendar_instances"])
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    async def test_device_picker_capability_requires_contract_0_71(self):
+        path = "/api/auth/features"
+        header = "X-Hestia-Contract-Version"
+        capability = "receipt_device_transaction_search"
+        bearer = ("Authorization", "Bearer synthetic")
+        for headers in ([], [(header, "0.70.0")], [(header, "invalid")], [(header, "0.999.0")],
+                        [(header, "0.71.0"), (header, "0.71.0")]):
+            with self.subTest(headers=headers):
+                response = await self.client.get(path, headers=[bearer, *headers])
+                self.assertEqual(response.status, 200)
+                self.assertNotIn(capability, await response.json())
+
+        headers = [bearer, (header, "0.71.0")]
+        response = await self.client.get(path, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        payload = api_contract.AuthFeatures.model_validate(await response.json())
+        self.assertIs(payload.receipt_device_transaction_search, True)
+        for flags in ({"HESTIA_PERSIST": "json"}, {"HESTIA_BUDGET_HTTP_ENABLED": "0"},
+                      {device_token.FLAG: "0"}):
+            with self.subTest(flags=flags), mock.patch.dict(os.environ, flags):
+                response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assertIs((await response.json())[capability], False)
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            response = await self.client.get(path, headers=headers)
+            self.assertEqual(response.status, 200)
+            self.assertIs((await response.json())[capability], False)
 
     async def test_capabilities_exact_shape_and_whoami_stays_vesta_compatible(self):
         response = await self.client.get("/api/me/capabilities", headers=self._cookie("admin"))

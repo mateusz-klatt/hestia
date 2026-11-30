@@ -289,6 +289,15 @@ class CalDAVReadTests(unittest.TestCase):
         self.assertEqual(transport.calls[1][0], "REPORT")
         self.assertNotIn(b"time-range", transport.calls[1][2]["body"])
 
+    def test_cancelled_event_with_a_malformed_property_fails_the_inventory(self):
+        raw = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cancelled@synthetic.test\r\n"
+               "STATUS:CANCELLED\r\nDTSTART:invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        item = dav_response(f'<d:getetag>"v1"</d:getetag><c:calendar-data>{escape(raw)}</c:calendar-data>',
+                            href=RESOURCE)
+        provider, _ = dav(dav_acl(), multistatus(item))
+        with self.assertRaisesRegex(ProviderError, "CalDAV event cannot be safely synchronized"):
+            provider.pull(None)
+
     def test_partial_listing_limits_and_changed_collection_are_never_deletions(self):
         bad = [multistatus(dav_response('<d:getetag>"v1"</d:getetag>', href=RESOURCE)),
                multistatus(dav_item(), dav_item()), multistatus(dav_response('', href=RESOURCE, propstatus=403)),

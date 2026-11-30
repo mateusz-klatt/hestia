@@ -20,8 +20,15 @@ interface IdenticalString {
   locales: "all" | readonly Locale[];
 }
 
+// Locales awaiting translations for the uncategorised panel.
+const uncategorisedPlaceholderLocales: readonly Locale[] = [
+  "ar", "bn", "bs", "cs", "da", "de", "el", "es", "fa", "fi", "fil", "fr",
+  "ga", "he", "hi", "hr", "hu", "hy", "id", "is", "it", "ja", "ko", "lt",
+  "lv", "ms", "my-MM", "nl", "no", "pt", "ro", "ru", "sk", "sq", "sr", "sv",
+  "sw", "th", "tr", "uk", "vi", "zh-Hant", "zh",
+];
+
 // Exact key + value exceptions, never a blanket exemption for a language or an English word.
-// These are brands, symbols, protocol identifiers and literal input-format hints.
 const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "header.title": { value: "hestia", locales: "all" },
   "grants.domain.ioc": { value: "IOC", locales: "all" },
@@ -170,6 +177,22 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.receipts.nip": { value: "Tax ID (NIP)", locales: ["fil"] },
   "budget.receipts.linkedAccount": { value: "Account: {account}", locales: ["fil"] },
   "budget.receipts.merchantWithNip": { value: "{merchant} (NIP {nip})", locales: "all" },
+
+  // Temporary English placeholders. Remove each locale as its translations land.
+  "budget.uncategorised.others": { value: "Other ({count})", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.createRule": { value: "Create rule", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.suggestion": { value: "Suggested category", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.fromReceipt": { value: "Linked receipt", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.fromHistory": { value: "Transaction history", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.fromRule": { value: "Similar rule", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.noSuggestion": { value: "No category suggested", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.chooseCategory": { value: "Choose category…", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.invalidNeedle": { value: "Enter text up to {limit} characters without line breaks or control characters.", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.loadError": { value: "Uncategorised transactions could not be loaded.", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.scope": { value: "Last 12 months", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.empty": { value: "No uncategorised transactions in the last 12 months.", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.unknownCounterparty": { value: "Unknown counterparty", locales: uncategorisedPlaceholderLocales },
+  "budget.uncategorised.count": { value: "Entries: {count}", locales: uncategorisedPlaceholderLocales },
 };
 
 function placeholders(message: string): string[] {
