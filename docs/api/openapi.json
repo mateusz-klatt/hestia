@@ -11403,6 +11403,70 @@
         "title": "BudgetReceiptAttachEvidenceRequest",
         "type": "object"
       },
+      "BudgetReceiptBulkPreviewRequest": {
+        "additionalProperties": false,
+        "description": "Empty JSON object. The authenticated owner determines the receipt set.",
+        "properties": {},
+        "title": "BudgetReceiptBulkPreviewRequest",
+        "type": "object"
+      },
+      "BudgetReceiptBulkPreviewResult": {
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetReceiptBulkPreviewRow"
+            },
+            "maxItems": 100,
+            "title": "Rows",
+            "type": "array"
+          },
+          "truncated": {
+            "description": "The preview omitted receipts or matches because a limit was exceeded.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rows",
+          "truncated"
+        ],
+        "title": "BudgetReceiptBulkPreviewResult",
+        "type": "object"
+      },
+      "BudgetReceiptBulkPreviewRow": {
+        "properties": {
+          "amount_delta": {
+            "description": "Booked debit minus receipt total in the receipt currency.",
+            "title": "Amount Delta",
+            "type": "string"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/BudgetReceiptCandidate"
+          },
+          "counterparty": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty"
+          },
+          "receipt": {
+            "$ref": "#/components/schemas/BudgetReceiptSummary"
+          }
+        },
+        "required": [
+          "receipt",
+          "candidate",
+          "counterparty",
+          "amount_delta"
+        ],
+        "title": "BudgetReceiptBulkPreviewRow",
+        "type": "object"
+      },
       "BudgetReceiptCandidate": {
         "properties": {
           "account_id": {
@@ -19130,7 +19194,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.72.0"
+    "version": "0.73.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -27769,6 +27833,149 @@
         "x-required-role": "admin"
       }
     },
+    "/api/budget/receipts/bulk-preview": {
+      "post": {
+        "description": "Read-only. Requires a same-origin owner browser session and the receipt grants needed to confirm each match. Checks up to 250 recent pending receipts dated from 400 days before the current UTC date through tomorrow. A sole strong debit is eligible only when no other pending receipt can claim it, including receipts outside the preview limits. Submit selected candidates individually to the existing confirm operation with their preview version and token.",
+        "operationId": "previewBudgetReceiptBulkMatches",
+        "parameters": [
+          {
+            "description": "Available from 0.73.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetReceiptBulkPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetReceiptBulkPreviewResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Receipts disabled or contract version below 0.73.0."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "SQLite users backend is required (budget_requires_sqlite_users)."
+          },
+          "411": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Length is required."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "JSON body exceeds 1024 bytes."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Type must be application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Preview up to 100 certain receipt matches from the owner's ledger.",
+        "x-required-permission": "legacy_receipts",
+        "x-required-role": "admin"
+      }
+    },
     "/api/budget/receipts/confirm": {
       "post": {
         "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. With budget.receipts.add, a caller can finalize their own draft. Other drafts and saved receipts require budget.receipts.edit. Changing a bank link requires budget.receipts.match. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.",
@@ -28460,7 +28667,7 @@
     },
     "/api/budget/receipts/device-token/pair-code": {
       "post": {
-        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted only on receipts parse-text, confirm, list, search, delete, detail and image, plus device-token/revoke for itself. Household access is browser-only.",
+        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on /api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories under /api/budget/analytics/. Household access is browser-only.",
         "operationId": "pairBudgetReceiptDevice",
         "requestBody": {
           "content": {

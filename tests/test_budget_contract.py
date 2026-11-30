@@ -296,7 +296,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                 self.assertEqual(names[0], "X-Budget-Grant")
                 self.assertTrue(methods["get"]["parameters"][0]["required"])
         self.assertEqual(set(receipts), {"/api/budget/receipts/" + name for name in
-                         ("parse-text", "confirm", "list", "search", "transaction-search", "detail", "group/detail",
+                         ("parse-text", "confirm", "bulk-preview", "list", "search", "transaction-search", "detail", "group/detail",
                           "group/candidates", "group/link", "group/unlink", "image", "delete", "attach-evidence",
                           "device-token/pair-code", "device-token/pair-code-cancel", "device-token/login",
                           "device-token/redeem", "device-token/list", "device-token/transaction-search",
@@ -783,7 +783,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",
                               "BudgetReceiptDeleteRequest", "BudgetReceiptGroupCandidatesRequest",
                               "BudgetReceiptGroupMemberInput", "BudgetReceiptGroupLinkRequest",
-                              "BudgetReceiptAttachEvidenceRequest",
+                              "BudgetReceiptAttachEvidenceRequest", "BudgetReceiptBulkPreviewRequest",
                               "BudgetReceiptGroupUnlinkRequest", "BudgetReceiptDeviceBrowserRequest",
                               "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
                               "BudgetReceiptDeviceRedeemRequest", "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptGmailGrantRequest",

@@ -6,7 +6,7 @@ import re
 import tempfile
 import unittest
 
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, update
 
 from hestia import db
 from hestia.budget.analytics_core import financial_fingerprint
@@ -175,6 +175,25 @@ class ImportedDetailPerformanceTests(unittest.TestCase):
                 self.assertTrue(outside["no_bank_data"])
                 self._assert_transaction_plans(statements + outside_statements)
 
+    def test_round_up_probes_dates_with_one_enabled_account(self):
+        self._grow_ledger()
+        day = "2026-08-19"
+        with self.sessions.begin() as session:
+            session.execute(update(db.BudgetAccount).where(
+                db.BudgetAccount.owner == "owner", db.BudgetAccount.id != "card",
+            ).values(enabled=False))
+            session.add(db.BudgetReceipt(**_receipt(7, receipt_date=day, payment_method=None)))
+            session.execute(insert(db.BudgetTransaction), _transaction("card", "round-up", json.dumps(payload(
+                amount="13.00", transaction_date=day, booking_date="2026-08-20", value_date=None,
+                remittance_information=[_SHOP],
+            ))))
+
+        result, statements = self._record_detail(7)
+        candidate, = result["candidates"]
+        self.assertEqual((candidate["account_id"], candidate["match_rule"], candidate["match_strength"]),
+                         ("card", "rounded_up", "strong"))
+        self._assert_transaction_plans(statements)
+
     def _assert_transaction_plans(self, statements):
         probes = 0
         reservation_checks = 0
@@ -194,6 +213,7 @@ class ImportedDetailPerformanceTests(unittest.TestCase):
                     if "budget_receipts" in statement:
                         reservation_checks += 1
                         self.assertNotRegex(plan, r"(?m)^SEARCH budget_transactions .*\(account_id=\?\)$")
+                        self.assertIn("SEARCH budget_transactions USING INTEGER PRIMARY KEY (rowid=?)", plan)
                         self.assertIn("uq_budget_receipts_tx_link (linked_account_id=? AND linked_entry_ref=?)", plan)
                     searches = re.findall(
                         r"SEARCH budget_transactions USING (?:COVERING )?INDEX "

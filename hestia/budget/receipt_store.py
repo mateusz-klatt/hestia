@@ -1351,7 +1351,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @staticmethod
     def _candidate_rows(session, owner, *, include_receipt_id=None, require_enabled_connection=False,
-                        card_filters=(), with_metadata=False, with_row_id=False, date_probe=None):
+                        filters=(), include_occupied=False, with_metadata=False, with_row_id=False, date_probe=None):
         # Confirmed and needs_review rows reserve a transaction. Re-issuing for one
         # needs_review receipt must still see that receipt's own reservation.
         held = [
@@ -1370,7 +1370,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Leg.account_id == Transaction.account_id, Leg.entry_reference == Transaction.entry_reference,
         )
         occupied = active_link | _group_reservation(owner, Transaction.account_id, Transaction.entry_reference)
-        query = select(Transaction).where(Transaction.uncertain.is_(False), ~transfer_leg)
+        query = select(Transaction).where(Transaction.uncertain.is_(False), ~transfer_leg, *filters)
         if date_probe is None:
             account_kind = Account.kind
             query = query.join_from(Transaction, Account).join(Connection).where(
@@ -1382,8 +1382,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             query = query.where(_ROW_ID.in_(date_probe), account.exists())
         # Automatic card matching checks whether the only plausible transaction is free.
         # An already occupied debit must still count when two purchases look identical.
-        if card_filters:
-            query = query.add_columns(account_kind, occupied).where(*card_filters)
+        if include_occupied:
+            query = query.add_columns(account_kind, occupied)
             if with_row_id:
                 query = query.add_columns(_ROW_ID)
         else:
@@ -1465,7 +1465,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return invoice_number_pattern(getattr(row, "invoice_number", None))
         return None
 
-    def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None):
+    def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None,
+                    uncapped=False):
         if (row.total_amount is None or row.currency is None or not _valid_date(row.receipt_date)
                 or row.payment_method in ("cash", "mixed")
                 or getattr(row, "evidence_for_receipt_id", None) is not None):
@@ -1617,6 +1618,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if exact_in_round_up_window:
             # Exact precedence covers the whole round-up window, including a booking at d+3.
             nearby_exact_count = max(1, nearby_exact_count)
+        limit = None if uncapped else MAX_CANDIDATES
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
         # Break equal-reference ties by account to match the default composite probe order.
         ranked.sort(key=lambda item: item[:-1])
@@ -1624,9 +1626,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if not ranked and self._extended_matching and nearby_exact_count == 0:
             candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts)
         else:
-            candidates = [item[-1] for item in ranked[:MAX_CANDIDATES]]
+            candidates = [item[-1] for item in ranked[:limit]]
         fx_ranked.sort(key=lambda item: item[:-1])
-        remaining = MAX_CANDIDATES - len(candidates)
+        remaining = len(fx_ranked) if limit is None else limit - len(candidates)
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
         return candidates + [item[-1] for item in fx_ranked[:remaining]]
 
