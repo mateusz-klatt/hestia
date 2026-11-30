@@ -1588,7 +1588,9 @@ def validate_confirm(values):
     kind = values["receipt_kind"]
     payment = values["payment_method"]
     currency = values["currency"]
-    if kind not in RECEIPT_KINDS or payment not in PAYMENT_METHODS or not isinstance(currency, str) or not _CURRENCY.fullmatch(currency):
+    # A missing method is unknown. Round-up confirm accepts it; other links reject it later.
+    if (kind not in RECEIPT_KINDS or not isinstance(currency, str) or not _CURRENCY.fullmatch(currency)
+            or (payment is not None and payment not in PAYMENT_METHODS)):
         raise ReceiptError()
     cleaned = {
         "receipt_kind": kind, "currency": currency, "payment_method": payment,

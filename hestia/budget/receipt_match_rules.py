@@ -192,24 +192,21 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
 
 
 def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
-    from .receipt_store import _indexed_payload_date, _shift_clamped, _valid_date
+    from .receipt_store import _indexed_date_probe, _shift_clamped, _valid_date
 
     if row.receipt_kind != "purchase" or "." not in total or not _valid_date(row.receipt_date):
         return []
     target = date.fromisoformat(row.receipt_date)
-    transaction_day = _indexed_payload_date("transaction_date")
-    booking_day = _indexed_payload_date("booking_date")
-    filters = (
-        Transaction.account_id.in_(scope_accounts),
-        or_(
-            transaction_day.between(_shift_clamped(target, -1).isoformat(), _shift_clamped(target, 1).isoformat()),
-            booking_day.between(target.isoformat(), _shift_clamped(target, 3).isoformat()),
-        ),
-    )
+    # Separate arms so each date field uses its own expression index.
+    probe = _indexed_date_probe(scope_accounts, per_key={
+        "transaction_date": ((_shift_clamped(target, -1), _shift_clamped(target, 1)),),
+        "booking_date": ((target, _shift_clamped(target, 3)),),
+    })
     sole = None
     for transaction, account_kind, occupied, row_id, metadata in store._candidate_rows(
-        session, owner, include_receipt_id=getattr(row, "id", None), card_filters=filters,
-        with_metadata=True, with_row_id=True,
+        session, owner, include_receipt_id=getattr(row, "id", None),
+        card_filters=(Transaction.account_id.in_(list(scope_accounts)),),
+        date_probe=probe, with_metadata=True, with_row_id=True,
     ):
         try:
             match = _rounded_up_match(store, row, total, target, transaction, account_kind)

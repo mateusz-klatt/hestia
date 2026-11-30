@@ -1,12 +1,12 @@
 """Index account-scoped receipt match dates.
 
-Revision ID: 0040
+Revision ID: 0038
 Revises: 0037
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0040"
+revision = "0038"
 down_revision = "0037"
 branch_labels = None
 depends_on = None
