@@ -431,7 +431,7 @@ class GmailMessageProcessor:
                                             invoice.currency, invoice.issue_date, invoice.due_date, "invoice", False, None,
                                             self._respect_items(message, invoice, "pdf", text))
             else:
-                document = extract_document(text, merchant=sender.merchant, pdf=True)
+                document = extract_document(text, merchant=sender.merchant, pdf=True, review_invoice=pending.review_only)
             if document is None:
                 continue
             document = replace(document, fx_fields=receipt_conversion_fields(text) or None)

@@ -33,6 +33,7 @@ class ImportedDocument:
 _REJECT = re.compile(r"wyciąg|zestawienie operacji|statement of account|historia rachunku|skierowanie|recepta|e-zwolnienie|wynik badania|newsletter|korekta|korygując|credit note", re.I)
 _OUT_OF_SCOPE = re.compile(r"^\s*(?:bilet(?:y|u|ów)?|tickets?|booking|rezerwacja|rezerwacji)\b", re.I | re.M)
 _DOCUMENT = re.compile(r"faktura|invoice|receipt|rachunek|paragon|\bbilling\s+number\b", re.I)
+_REVIEW_DOCUMENT = re.compile(r"\bnr\.? faktury\b|" + _DOCUMENT.pattern, re.I)
 _GENERIC_SELLER = re.compile(r"^(?:billing|(?:summary|invoice|receipt|statement|faktura|rachunek|paragon)\b)", re.I)
 _LABELS = {
     "invoice": r"faktura(?:\s+vat)?\s+nr\.?|(?:faktura\s+)?numer faktury|invoice number|billing number|invoice(?=\s*#)",
@@ -49,7 +50,29 @@ _LABELS = {
     "total2": r"suma brutto|suma(?=\s*:|\s+w\s+(?:PLN|EUR|USD|GBP)\b)|wartość brutto|kwota brutto|total amount|grand total|total",
     "total3": r"zapłacono|amount paid",
 }
-_LABEL = re.compile(r"^\s*(?:" + "|".join(f"(?P<{key}>{value})" for key, value in _LABELS.items()) + r")(?!\w)\s*[:.]?\s*(?P<value>.*)$", re.I)
+
+
+def _label_pattern(labels):
+    alternatives = "|".join(f"(?P<{key}>{value})" for key, value in labels.items())
+    return re.compile(rf"^\s*(?:{alternatives})(?!\w)\s*[:.]?\s*(?P<value>.*)$", re.I)
+
+
+_LABEL = _label_pattern(_LABELS)
+# These aliases apply only to worker-rendered review PDFs with no supplier template.
+_REVIEW_BUYER = rf"{BUYER_PARTY_LABELS}|(?:buyer|customer) NIP|buyer|nip (?:nabywcy|odbiorcy|klienta)"
+_REVIEW_LABELS = {
+    **_LABELS,
+    "invoice": _LABELS["invoice"] + r"|nr\.? faktury|invoice no\.?",
+    "issue": _LABELS["issue"] + r"|issue date",
+    "due": _LABELS["due"] + r"|zapłacić do|due date",
+    "seller": _LABELS["seller"] + r"|wystawca",
+    "buyer": _REVIEW_BUYER,
+    "nip": r"nip(?: (?:sprzedawcy|wystawcy))?",
+    "total2": _LABELS["total2"] + r"|razem brutto",
+    "sale": r"data sprzedaży",
+    "total_summary": r"razem",
+}
+_REVIEW_LABEL = _label_pattern(_REVIEW_LABELS)
 _PARAGON = re.compile(r"^\s*paragon\b", re.I | re.M)
 _RECEIPT_HEADING = re.compile(r"^\s*(?:payment\s+|sales\s+)?receipt\s*:?\s*$", re.I | re.M)
 _PAID = re.compile(r"zapłacono|amount paid|payment history|płatność kartą", re.I)
@@ -70,6 +93,7 @@ _EU_VAT_VALUE = re.compile(
 )
 _SELLER_ADDRESS = re.compile(r"\s+ul\.|,\s*[0-9]{2}-[0-9]{3}\b", re.I)
 _BUYER_INLINE = re.compile(rf"\b(?:{BUYER_PARTY_LABELS})\s*:", re.I)
+_REVIEW_BUYER_INLINE = re.compile(rf"\b(?:{_REVIEW_BUYER})\s*:", re.I)
 _VAT_SUMMARY = re.compile(r"^(?:suma\s*:|wartość brutto\s*:?)\s*$", re.I)
 _VAT_COLUMN = re.compile(r"^(?:wartość\s+|kwota\s+)?(netto|podatek(?:\s+vat)?|vat|brutto)\s*:?\s*$", re.I)
 
@@ -79,28 +103,31 @@ def _document_date(value: str):
     return _parse_date(match.group() if match else value)
 
 
-def _table_fields(lines: list[str], fields: dict[str, list[str]]) -> set[int]:
+def _table_fields(lines: list[str], fields: dict[str, list[str]], label: re.Pattern[str] = _LABEL) -> set[int]:
     """Read the invoice/date columns only when a complete header precedes them."""
     nonempty = [(index, line) for index, line in enumerate(lines) if line]
     headers = set()
     for index, (line_index, line) in enumerate(nonempty):
-        first = _LABEL.fullmatch(line)
+        first = label.fullmatch(line)
         if not first or first.group("invoice") is None or first.group("value"):
             continue
         following = nonempty[index + 1:]
         if not following:
             continue
-        second = _LABEL.fullmatch(following[0][1])
-        if not second or second.group("issue") is None or second.group("value"):
+        second = label.fullmatch(following[0][1])
+        if not second or second.group("value"):
+            continue
+        date_key = "issue" if second.group("issue") else "sale"
+        if date_key == "sale" and not second.groupdict().get("sale"):
             continue
         values = following[1:]
         if values and _TABLE_OTHER.fullmatch(values[0][1]):
             values = values[1:]
-        if len(values) < 2 or any(_LABEL.match(value) or _KNOWN_HEADER.match(value)
+        if len(values) < 2 or any(label.match(value) or _KNOWN_HEADER.match(value)
                                   or _VAT_COLUMN.fullmatch(value) for _, value in values[:2]):
             continue
         fields.setdefault("invoice", []).append(values[0][1])
-        fields.setdefault("issue", []).append(values[1][1])
+        fields.setdefault(date_key, []).append(values[1][1])
         headers.update((line_index, following[0][0]))
     return headers
 
@@ -143,7 +170,7 @@ def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
 
 
 def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool = False,
-                     pdf: bool = False) -> ImportedDocument | None:
+                     pdf: bool = False, review_invoice: bool = False) -> ImportedDocument | None:
     """Return a document only if the labelled values are safe and unambiguous."""
     if not isinstance(text, str) or len(text) > MAX_TEXT_BYTES:
         return None
@@ -154,16 +181,21 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     except (ReceiptError, UnicodeEncodeError):
         return None
     joined = "\n".join(lines)
-    if _REJECT.search(joined) or _OUT_OF_SCOPE.search(joined) or not _DOCUMENT.search(joined):
+    heading = _REVIEW_DOCUMENT if review_invoice else _DOCUMENT
+    if _REJECT.search(joined) or _OUT_OF_SCOPE.search(joined) or not heading.search(joined):
         return None
+    labels = _REVIEW_LABELS if review_invoice else _LABELS
+    label = _REVIEW_LABEL if review_invoice else _LABEL
     fields: dict[str, list[str]] = {}
-    table_headers = _table_fields(lines, fields)
+    table_headers = _table_fields(lines, fields, label)
     vat_totals, vat_headers = _vat_totals(lines)
+    buyer_inline = _REVIEW_BUYER_INLINE if review_invoice else _BUYER_INLINE
     seller_block = False
     buyer_seen = False
     following_values = _following_values(lines)
     explicit_seller = any(
-        (match := _LABEL.match(line)) is not None and (match.group("seller") or "").casefold() == "sprzedawca"
+        (match := label.match(line)) is not None
+        and (match.group("seller") or "").casefold() in ("sprzedawca", "wystawca")
         for line in lines
     )
     previous = ""
@@ -180,7 +212,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         if _SELLER_BUYER.fullmatch(line):
             seller_block = False
             buyer_seen = True
-            if not following or _LABEL.match(following):
+            if not following or label.match(following):
                 return None
             fields.setdefault("seller", []).append(following)
             seller_index = next(i for i in range(index + 1, len(lines)) if lines[i])
@@ -188,7 +220,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
                 nip_line = lines[nip_index]
                 if not nip_line or _EU_VAT_LABEL.match(nip_line) or _EU_VAT_VALUE.fullmatch(nip_line):
                     continue
-                nip_label = _LABEL.match(nip_line)
+                nip_label = label.match(nip_line)
                 if not nip_label or nip_label.group("nip") is None:
                     break
                 value = nip_label.group("value") or following_values[nip_index]
@@ -199,10 +231,10 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             continue
         if _EU_VAT_LABEL.match(line):
             continue
-        match = _LABEL.match(line)
+        match = label.match(line)
         if match is None:
             continue
-        key = next(key for key in _LABELS if match.group(key) is not None)
+        key = next(key for key in labels if match.group(key) is not None)
         if key == "receipt" and match.group("receipt").casefold().startswith("paragon"):
             if match.group("receipt").casefold() == "paragon" and not match.group("value"):
                 continue
@@ -220,17 +252,17 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             continue
         if key in ("seller", "issuer"):
             seller_block = True
-        if key == "nip" and not seller_block:
+        if key == "nip" and not seller_block and " " not in match.group("nip"):
             continue
         if not match.group("value") and index not in vat_totals and (
-            not following or _LABEL.match(following) or _KNOWN_HEADER.match(following)
+            not following or label.match(following) or _KNOWN_HEADER.match(following)
             or _VAT_COLUMN.fullmatch(following)
         ):
             continue
         value = (vat_totals.get(index) or match.group("value") or following).strip()
         if key == "seller":
             # A buyer label on the same line terminates the seller block.
-            buyer = _BUYER_INLINE.search(value)
+            buyer = buyer_inline.search(value)
             if buyer:
                 value = value[:buyer.start()]
                 seller_block = False
@@ -256,7 +288,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             if any(not _RECEIPT_NUMBER.fullmatch(value) for value in values):
                 return None
         elif any(not 1 <= len(value) <= 64 or not value.isprintable()
-                 or _LABEL.match(value) or _safe_field(value) is None for value in values):
+                 or label.match(value) or _safe_field(value) is None for value in values):
             return None
         return values[0] if len(set(values)) == 1 else None
 
@@ -274,6 +306,8 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     if number is None and (kind != "receipt" or not allow_unnumbered_receipt):
         return None
     dates = {}
+    if "issue" not in fields and "sale" in fields:
+        fields["issue"] = fields["sale"]
     for key in ("issue", "due", "paid_date"):
         values = fields.get(key, [])
         parsed = {_document_date(value) for value in values}
@@ -286,7 +320,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         return None
     total = None
     zero_due = False
-    for key in ("total0", "total1", "total2", "total3"):
+    for key in ("total0", "total1", "total2", "total_summary", "total3"):
         if key == "total1" and "total0" in fields:
             continue
         values = fields.get(key, [])
@@ -314,7 +348,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     # Stripe documents often have a seller heading before their labelled fields.
     if not sellers and re.search(r"invoice number|receipt number|billing number", joined, re.I):
         first = next((line for line in lines if line), "")
-        if first and not _GENERIC_SELLER.match(first) and not _DOCUMENT.search(first) and not _LABEL.match(first):
+        if first and not _GENERIC_SELLER.match(first) and not _DOCUMENT.search(first) and not label.match(first):
             safe_first = _safe_field(first) if len(first) <= 128 else None
             if safe_first:
                 seller = safe_first

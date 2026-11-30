@@ -60,11 +60,14 @@ def _body_reversal(line):
                 or (not _CONDITIONAL.match(line) and _REVERSAL_STATUS.search(line)))
 
 
-def _extract_purchase(text, *, pdf=False, merchant=""):
-    document = extract_document(text, merchant=merchant, allow_unnumbered_receipt=True, pdf=pdf)
+def _extract_purchase(text, *, pdf=False, merchant="", review_pdf=False):
+    invoice = extract_invoice(text) if review_pdf else None
+    document = extract_document(text, merchant=merchant, allow_unnumbered_receipt=True, pdf=pdf,
+                                review_invoice=review_pdf and invoice is None)
     if document is not None:
         return document
-    invoice = extract_invoice(text)
+    if not review_pdf:
+        invoice = extract_invoice(text)
     if (invoice is None or invoice.issue_date is None
             or not _FORWARDED_INVOICE_NUMBERS[invoice.issuer].fullmatch(invoice.invoice_number)):
         return None
@@ -139,7 +142,8 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         payment_lines.extend(lines)
         if attachments_only and kind != "pdf":
             continue
-        document = _extract_purchase(text, pdf=kind == "pdf", merchant=review_merchant or "")
+        pdf = kind == "pdf"
+        document = _extract_purchase(text, pdf=pdf, merchant=review_merchant or "", review_pdf=pdf and pending.review_only)
         if document is None:
             continue
         if selected is not None and document != selected:
