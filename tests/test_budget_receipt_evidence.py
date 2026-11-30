@@ -415,6 +415,17 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                          ("alice", "receipt_device_token", device["token_id"]))
         self.assertEqual(json.loads(device_audit.after_json), {"actor": actor})
 
+    async def test_evidence_target_redacts_merchant_names_with_long_digit_runs(self):
+        source = self.source()
+        target = self.target("device-redaction", shop_name="Fikcjusz 012345678901")
+        device = await self.pair_device("Evidence redaction test")
+
+        for secret in (device["token"], None):
+            preview = await self.detail(source, version=api_contract.CONTRACT_VERSION, device_token_secret=secret)
+            self.assertEqual(preview["evidence_target"], {
+                "receipt_id": target, "version": 1, "raw_shop_name": "[usunięto]", "receipt_date": "2026-04-15",
+            })
+
     async def test_device_evidence_cannot_read_or_attach_foreign_receipts(self):
         source = self.source()
         foreign_source = self.source(owner="bob", submitted_by="bob", shop_name="Private Synthetic Receipt")

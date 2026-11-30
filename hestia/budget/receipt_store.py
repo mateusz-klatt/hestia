@@ -2380,7 +2380,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     result["candidates"] = []
                 result["evidence_target"] = {
                     "receipt_id": target.id, "version": target.version,
-                    "raw_shop_name": target.raw_shop_name, "receipt_date": target.receipt_date,
+                    "raw_shop_name": redact_digit_field(target.raw_shop_name),
+                    "receipt_date": target.receipt_date,
                 }
             return result
 
