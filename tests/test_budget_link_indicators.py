@@ -699,6 +699,7 @@ class LinkIndicatorsHTTPTests(unittest.IsolatedAsyncioTestCase):
             ("POST", receipt_api.PREFIX + "/delete"),
             ("POST", receipt_api.PREFIX + "/device-token/revoke"),
             ("POST", receipt_api.PREFIX + "/device-token/transaction-search"),
+            ("POST", receipt_api.PREFIX + "/attach-evidence"),
         }
         self.assertEqual(device_token.ALLOWED, expected_allowed)
 

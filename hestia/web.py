@@ -204,7 +204,7 @@ _PATH_USERS = "/api/users"
 _PATH_RECEIPT_GROUP_DETAIL = "/api/budget/receipts/group/detail"
 _PATH_RECEIPT_GROUP_LINK = "/api/budget/receipts/group/link"
 _PATH_RECEIPT_GROUP_UNLINK = "/api/budget/receipts/group/unlink"
-_PATH_RECEIPT_ATTACH_EVIDENCE = "/api/budget/receipts/attach-evidence"
+_PATH_RECEIPT_ATTACH_EVIDENCE = device_token.ATTACH_EVIDENCE_PATH
 _PATH_RECEIPT_BULK_PREVIEW = "/api/budget/receipts/bulk-preview"
 _PATH_USER_GRANTS = "/api/users/grants"
 _PATH_WHOLE_HOME = "/api/whole-home"
@@ -1190,10 +1190,13 @@ async def _auth_features(request):
     except ValueError:
         version = (0, 0, 0)
     if version >= api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION:
-        payload["receipt_device_transaction_search"] = (
+        receipt_device_matching = (
             _AUTH_ENABLED and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
             and device_token.budget_http_enabled() and device_token.receipts_enabled()
         )
+        payload["receipt_device_transaction_search"] = receipt_device_matching
+        if version >= api_contract.RECEIPT_DEVICE_EVIDENCE_VERSION:
+            payload["receipt_device_evidence"] = receipt_device_matching
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
