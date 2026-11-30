@@ -379,6 +379,9 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         api_fixture.BudgetAPITests.assert_private_headers(self, response)
         result = api_contract.BudgetReceiptTransactionSearchResult.model_validate(await response.json())
         self.assertEqual([item.title for item in result.items], ["Alice private description"])
+        current = await self._post("transaction-search", body, version="0.68.0")
+        self.assertEqual(current.status, 200, await current.text())
+        self.assertEqual(await current.json(), result.model_dump())
         result = await self.get("connections")
         self.assertTrue((await result.json())["capabilities"]["receipt_transaction_search"])
         with mock.patch.dict(os.environ, {receipt_api.FLAG: "0"}):

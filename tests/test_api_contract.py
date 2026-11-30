@@ -71,6 +71,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertNotIn("default", detail["properties"].pop("evidence_target"))
         schemas.pop("BudgetReceiptAttachEvidenceRequest")
         schemas.pop("BudgetReceiptEvidenceTarget")
+        document["info"]["version"] = "0.68.0"
+        canonical_0_68 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_68).hexdigest(),
+                         "2dca3ab95a3049a4c0fc69d5dd02d4ec8e6653441c2e3e77ebf19f4a4066f778")
+
+        # 0.68.0 additive receipt match rules.
+        schemas["BudgetReceiptDetail"]["properties"].pop("rounding_delta")
+        receipt_candidate = schemas["BudgetReceiptCandidate"]["properties"]
+        receipt_candidate.pop("match_rule")
+        receipt_candidate.pop("rounding_delta")
+        for strength in ("weak", "medium", "strong"):
+            receipt_candidate["match_strength"]["enum"].remove(strength)
         document["info"]["version"] = "0.67.0"
         canonical_0_67 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_67).hexdigest(),
