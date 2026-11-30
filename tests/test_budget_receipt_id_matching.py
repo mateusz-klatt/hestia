@@ -825,9 +825,14 @@ class ReceiptIdMatchingTests(AnalyticsCase):
         self.assertTrue(original_probes)
 
         self._insert_receipt(
-            receipt_id=peer, receipt_date="2026-10-16", document_kind="invoice", due_date="2099-11-15",
+            receipt_id=peer, receipt_date="2026-10-16", document_kind="invoice", due_date="2099-11-31",
             total_amount="67.99", payment_method=None,
         )
+        ledger_probes.clear()
+        candidate, = self.receipts.detail("owner", identifier)["candidates"]
+        self.assertEqual(candidate["entry_reference"], reference_digest("shared-debit"))
+        self.assertEqual(ledger_probes, original_probes)
+
         for due_date in ("2099-11-15", "2027-01-30"):
             with self.subTest(due_date=due_date):
                 with self.sessions.begin() as session:
