@@ -1,0 +1,18 @@
+From: Forwarder <owner@example.test>
+To: owner@example.test
+Subject: Fwd: November invoice
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test; dmarc=pass header.from=example.test
+Content-Type: text/plain; charset="utf-8"
+
+Synthetic cover note
+
+---------- Forwarded message ---------
+From: accounts@vendor.example.test
+Date: Wed, 4 Nov 2026 13:00:00 +0100
+Subject: November invoice
+
+Invoice number: SYN-2026-17
+Seller: Fixture Supplies
+Date of issue: 2026-11-04
+Date due: 2026-12-04
+Total amount: 19.27 PLN
