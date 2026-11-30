@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 import hashlib
 import hmac
+from itertools import chain
 import json
 import logging
 import math
@@ -63,6 +64,7 @@ MAX_CANDIDATES = 100
 _SUGGESTION_WINDOW_DAYS = 2
 _INVOICE_EARLY_DAYS = 1
 _INVOICE_DUE_GRACE_DAYS = 14
+_MAX_INVOICE_PEER_WINDOW_DAYS = 120
 _BANK_DATE_FIELDS = ("transaction_date", "booking_date", "value_date")
 MAX_GROUP_TX_CANDIDATES = 10
 MAX_GROUP_SPAN_DAYS = 14
@@ -1427,7 +1429,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     def _sole_debit_for_another_receipt(self, session, owner, row, total, debit_key, payload, include_receipt_id):
         bank_dates = [date.fromisoformat(day) for day in map(payload.get, _BANK_DATE_FIELDS) if _valid_date(day)]
-        date_ranges = [
+        receipt_ranges = [
             Receipt.receipt_date.between(
                 _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS).isoformat(),
                 _shift_clamped(day, _SUGGESTION_WINDOW_DAYS).isoformat(),
@@ -1435,18 +1437,25 @@ class BudgetReceiptStore(BudgetHTTPStore):
             for day in bank_dates
         ]
         invoice_start = _shift_clamped(min(bank_dates), -_INVOICE_DUE_GRACE_DAYS).isoformat()
-        invoice_end = _shift_clamped(max(bank_dates), _INVOICE_EARLY_DAYS).isoformat()
-        date_ranges.append(and_(
-            Receipt.document_kind == "invoice", Receipt.receipt_date <= invoice_end,
-            or_(Receipt.receipt_date >= invoice_start, Receipt.due_date >= invoice_start),
-        ))
-        peers = session.scalars(select(Receipt).where(
+        last_bank_day = max(bank_dates)
+        invoice_end = _shift_clamped(last_bank_day, _INVOICE_EARLY_DAYS).isoformat()
+        latest_due = _shift_clamped(last_bank_day, _MAX_INVOICE_PEER_WINDOW_DAYS).isoformat()
+        invoice_dates = and_(Receipt.document_kind == "invoice", Receipt.receipt_date <= invoice_end)
+        bounded_dates = or_(
+            and_(Receipt.document_kind != "invoice", or_(*receipt_ranges)),
+            and_(invoice_dates,
+                 or_(Receipt.receipt_date >= invoice_start, Receipt.due_date >= invoice_start),
+                 or_(Receipt.due_date.is_(None), Receipt.due_date <= latest_due)),
+        )
+        # Outlying due dates can still compete. Check them before probing the ledger for other peers.
+        outlier_dates = and_(invoice_dates, Receipt.due_date > latest_due)
+        peer_query = select(Receipt).where(
             Receipt.owner == owner, Receipt.id != getattr(row, "id", None), Receipt.currency == row.currency,
             Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
             Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
             or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
-            or_(*date_ranges),
-        ))
+        )
+        peers = chain.from_iterable(session.scalars(peer_query.where(dates)) for dates in (outlier_dates, bounded_dates))
         account_id, _ = debit_key
         purchase_debits = None
         for peer in peers:
@@ -1463,6 +1472,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 bounds = _match_date_bounds(
                     date.fromisoformat(peer.receipt_date), document_kind="invoice", due_date=peer.due_date,
                 )
+                if (bounds[1] - bounds[0]).days > _MAX_INVOICE_PEER_WINDOW_DAYS:
+                    return True
                 exact_debits = self._other_exact_debits(session, owner, row, total, debit_key, [bounds], include_receipt_id)
             else:
                 if purchase_debits is None:

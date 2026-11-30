@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from aiohttp import web
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from hestia import api_contract, db, web as hestia_web
 from hestia.budget import config, gmail_config, receipt_api
@@ -804,6 +804,44 @@ class ReceiptIdMatchingTests(AnalyticsCase):
         candidate, = self.receipts.detail("owner", first)["candidates"]
         self.assertEqual(candidate["entry_reference"], reference_digest("shared"))
         self.assertEqual(self.receipts.detail("owner", second)["candidates"], [])
+
+    def test_long_invoice_peer_window_blocks_amount_only_suggestion_without_a_ledger_probe(self):
+        identifier = "10000000-0000-4000-8005-000000000005"
+        peer = "10000000-0000-4000-8005-000000000006"
+        self._insert_receipt(receipt_id=identifier, total_amount="67.99", payment_method=None)
+        self.add_transaction("a", "shared-debit", amount="67.99", booking_date="2026-11-15", value_date=None)
+        self.add_transaction("a", "peer-debit", amount="67.99", booking_date="2027-01-22", value_date=None)
+        ledger_probes = []
+
+        def record(_conn, _cursor, statement, parameters, _context, _executemany):
+            if "budget_transactions.rowid IN" in statement:
+                ledger_probes.append(parameters)
+
+        event.listen(self.engine, "before_cursor_execute", record)
+        self.addCleanup(event.remove, self.engine, "before_cursor_execute", record)
+        candidate, = self.receipts.detail("owner", identifier)["candidates"]
+        self.assertEqual(candidate["entry_reference"], reference_digest("shared-debit"))
+        original_probes = ledger_probes.copy()
+        self.assertTrue(original_probes)
+
+        self._insert_receipt(
+            receipt_id=peer, receipt_date="2026-10-16", document_kind="invoice", due_date="2099-11-15",
+            total_amount="67.99", payment_method=None,
+        )
+        for due_date in ("2099-11-15", "2027-01-30"):
+            with self.subTest(due_date=due_date):
+                with self.sessions.begin() as session:
+                    session.get(db.BudgetReceipt, peer).due_date = due_date
+                ledger_probes.clear()
+                self.assertEqual(self.receipts.detail("owner", identifier)["candidates"], [])
+                self.assertEqual(ledger_probes, original_probes)
+
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, peer).due_date = "2027-01-29"
+        ledger_probes.clear()
+        candidate, = self.receipts.detail("owner", identifier)["candidates"]
+        self.assertEqual(candidate["entry_reference"], reference_digest("shared-debit"))
+        self.assertEqual(len(ledger_probes), len(original_probes) + 1)
 
     def test_amount_only_competitors_must_have_matching_amount_date_and_account_scope(self):
         identifier = "10000000-0000-4000-8002-000000000015"
