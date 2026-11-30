@@ -1178,9 +1178,19 @@ async def _auth_features(request):
         features.extend(["device_exchange", "budget_native_read"])
     if calendar_instances:
         features.append("calendar_instances")
-    response = _json(HTTPStatus.OK, {
+    payload = {
         "auth_contract": 2, "features": features, "qr_origin": qr_origin,
-    })
+    }
+    try:
+        version = _contract_version(request)
+    except ValueError:
+        version = (0, 0, 0)
+    if version >= api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION:
+        payload["receipt_device_transaction_search"] = (
+            _AUTH_ENABLED and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
+            and device_token.budget_http_enabled() and device_token.receipts_enabled()
+        )
+    response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
 

@@ -51,7 +51,7 @@ _MULTI_STATUS_VERSION = (0, 65, 0)
 _RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
 _EVIDENCE_TARGET_VERSION = (0, 69, 0)
 _FX_VERSION = (0, 70, 0)
-_DEVICE_MANUAL_LINK_VERSION = (0, 70, 0)
+_DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}

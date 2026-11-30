@@ -458,6 +458,34 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         response = await self.post("receipts/transaction-search", self._filters(), headers=self._device_headers(device))
         self.assertEqual(response.status, 403)
 
+    async def test_device_picker_and_manual_confirm_require_contract_0_71(self):
+        device = await self._device()
+        path = device_token.TRANSACTION_SEARCH_PATH
+        bearer = {"Authorization": "Bearer " + device["token"]}
+        header = "X-Hestia-Contract-Version"
+        old_headers = {**bearer, header: "0.70.0"}
+        picker_headers = {**bearer, header: "0.71.0"}
+
+        for headers in (bearer, old_headers):
+            response = await self.client.post(path, json=self._filters(), headers=headers)
+            self.assertEqual((response.status, (await response.json())["error"]), (404, "budget_receipt_not_found"))
+
+        with mock.patch.object(device_token, "DETAIL_LIMIT", 1):
+            response = await self.client.post(path, json=self._filters(), headers=picker_headers)
+            self.assertEqual(response.status, 200, await response.text())
+            item, = (await response.json())["items"]
+            params = {"receipt_id": self.anchor["receipt_id"]}
+            for headers, status in ((picker_headers, 429), (old_headers, 200), (bearer, 200)):
+                response = await self.client.get(device_token.DETAIL_PATH, params=params, headers=headers)
+                self.assertEqual(response.status, status, await response.text())
+
+        confirm = confirm_values(self.anchor, link={"transaction_id": item["id"]})
+        response = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=old_headers)
+        self.assertEqual((response.status, (await response.json())["error"]), (403, "budget_browser_session_required"))
+        response = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=picker_headers)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertTrue((await response.json())["receipt"]["linked"])
+
     async def test_device_picker_requires_token_and_rejects_browser_credentials(self):
         path = device_token.TRANSACTION_SEARCH_PATH
         for headers, status in (({}, 401), ({"Authorization": "Bearer invalid"}, 401),
