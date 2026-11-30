@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 from xml.sax.saxutils import escape
 
-from icalendar import Calendar
+from icalendar import Calendar, LazyCalendar
 from sqlalchemy import event as sqlalchemy_event
 
 from hestia import db
@@ -206,8 +206,10 @@ class CalendarIncrementalFastPathTests(unittest.TestCase):
             http.multistatus(item1_v2, item2_v1),
             http.dav_acl(token="tok-2"),
         ])
-        with self.statements() as statements:
+        with self.statements() as statements, \
+             patch.object(LazyCalendar, "from_ical", wraps=LazyCalendar.from_ical) as parse:
             self.assertEqual(engine.run_once(), {"read": 1, "delivered": 0, "errors": {}})
+        self.assertEqual(parse.call_count, 1)
         self.assertEqual(transport.responses, [])
         self.assertEqual([call[0] for call in transport.calls], ["PROPFIND", "REPORT", "PROPFIND"])
         self.assertFalse(any(sql.startswith(("INSERT ", "DELETE ")) for sql, _ in statements))
@@ -228,6 +230,53 @@ class CalendarIncrementalFastPathTests(unittest.TestCase):
         transport.responses.append(http.dav_acl(token="tok-2"))
         self.assertEqual(engine.run_once(), {"read": 1, "delivered": 0, "errors": {}})
         self.assertEqual([call[0] for call in transport.calls], ["PROPFIND"])
+
+    def test_full_inventory_cache_checks_etag_and_content_and_preserves_series(self):
+        zone = "Europe/Warsaw"
+        start = {"dateTime": "2026-03-22T09:00:00+01:00", "timeZone": zone}
+        end = {"dateTime": "2026-03-22T10:00:00+01:00", "timeZone": zone}
+        original = {"dateTime": "2026-03-29T09:00:00+02:00", "timeZone": zone}
+        series = {"summary": "Synthetic series", "description": "", "location": "", "start": start, "end": end,
+                  "recurrence": ["EXDATE:20260412T070000Z", "RDATE:20260406T070000Z", "RRULE:FREQ=WEEKLY"],
+                  "exceptions": [{"originalStartTime": original, "status": "cancelled"}]}
+        all_day = {"summary": "Synthetic holiday", "description": "", "location": "",
+                   "start": {"date": "2026-10-24"}, "end": {"date": "2026-10-26"}}
+
+        series_item = fixed_dav_item(series, uid="series@synthetic.test")
+        day_href = http.CALENDAR + "all-day.ics"
+        day_item = fixed_dav_item(all_day, uid="holiday@synthetic.test", href=day_href)
+        series_new_etag = fixed_dav_item(series, uid="series@synthetic.test", etag='"v2"')
+        edited_day = {**all_day, "end": {"date": "2026-10-27"}}
+        day_new_content = fixed_dav_item(edited_day, uid="holiday@synthetic.test", href=day_href)
+        caldav, transport = http.dav(
+            http.dav_acl(token="1"), http.multistatus(series_item, day_item), http.dav_acl(token="1"),
+            http.dav_acl(token="2"), http.multistatus(series_item, day_item), http.dav_acl(token="2"),
+            http.dav_acl(token="3"), http.multistatus(series_new_etag, day_new_content), http.dav_acl(token="3"),
+            http.dav_acl(token="4"), http.multistatus(day_new_content), http.dav_acl(token="4"),
+            http.dav_acl(token="5"), http.multistatus(series_new_etag, day_new_content), http.dav_acl(token="5"),
+        )
+        with patch.object(p, "_ical_record", wraps=p._ical_record) as parse:
+            first = caldav.pull(None)
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual([event.payload for event in first.events], [series, all_day])
+            first.events[0].payload["exceptions"][0]["status"] = "tentative"
+            warm = caldav.pull(first.cursor)
+            self.assertTrue(warm.full and warm.complete)
+            self.assertEqual([event.payload for event in warm.events], [series, all_day])
+            self.assertEqual(parse.call_count, 2)
+
+            updated = caldav.pull(warm.cursor)
+            self.assertEqual(parse.call_count, 4)
+            self.assertEqual([event.etag for event in updated.events], ['"v2"', '"v1"'])
+            self.assertEqual([event.payload for event in updated.events], [series, edited_day])
+
+            removed = caldav.pull(updated.cursor)
+            self.assertEqual([event.remote_id for event in removed.events], [day_href])
+            self.assertEqual(parse.call_count, 4)
+            restored = caldav.pull(removed.cursor)
+            self.assertEqual([event.payload for event in restored.events], [series, edited_day])
+            self.assertEqual(parse.call_count, 5)
+        self.assertEqual(transport.responses, [])
 
     def test_switching_caldav_principal_forces_full_read(self):
         self.configure_endpoints("apple")
@@ -987,6 +1036,32 @@ class CalendarPollerCredentialRotationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"client_secret=sec-2", transport.calls[10][2]["body"])
         self.assertIn(b"refresh_token=ref-2", transport.calls[10][2]["body"])
         self.assertTrue(all(call[2]["headers"]["Authorization"] == "Bearer acc-2" for call in transport.calls[11:14]))
+
+    async def test_full_polls_reuse_parsed_events_across_provider_creation(self):
+        parsed = config.parse_config({
+            "version": 1,
+            "accounts": {"synthetic": {"provider": "caldav", "username_env": "CACHE_USER", "password_env": "CACHE_PASS"}},
+            "groups": [{"id": "family", "calendars": [
+                {"id": "apple", "account": "synthetic", "calendar_id": http.CALENDAR},
+            ]}],
+        })
+        inventory = http.multistatus(fixed_dav_item())
+        transport = http.QueueTransport(
+            http.dav_acl(token="tok-1"), inventory, http.dav_acl(token="tok-1"),
+            http.dav_acl(token="tok-2"), inventory, http.dav_acl(token="tok-2"),
+        )
+        with patch.dict(os.environ, {"CACHE_USER": "synthetic", "CACHE_PASS": "synthetic"}), \
+             patch.object(runtime, "load_config", return_value=parsed), \
+             patch.object(db, "db_path", return_value=self.db_path), \
+             patch.object(p, "HTTPTransport", return_value=transport), \
+             patch.object(runtime.asyncio, "sleep", side_effect=[None, asyncio.CancelledError()]), \
+             patch.object(p, "_ical_record", wraps=p._ical_record) as parse:
+            with self.assertRaises(asyncio.CancelledError):
+                await runtime.poll_calendars()
+
+        self.assertEqual(transport.responses, [])
+        self.assertEqual([call[0] for call in transport.calls], ["PROPFIND", "REPORT", "PROPFIND"] * 2)
+        self.assertEqual(parse.call_count, 1)
 
 
 if __name__ == "__main__":

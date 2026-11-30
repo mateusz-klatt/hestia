@@ -16,7 +16,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from icalendar import Calendar, Event, Timezone, vRecur
+from icalendar import Calendar, Event, LazyCalendar, Timezone, vRecur
 
 from .time_zones import canonical_zone
 
@@ -401,12 +401,24 @@ def _ical_content(event: Event, parent: dict | None = None, *, floating_time_zon
     return result
 
 
-def from_ical(data: str | bytes, *, floating_time_zone: str | None = None) -> tuple[str, dict]:
-    """Read one resource; explicitly opt in to anchoring floating times in IANA.
+def _ical_series(data: str | bytes) -> tuple[str, Event, list[Event]]:
+    calendar = LazyCalendar.from_ical(data)
+    # Resolve time zones before event properties, even when VTIMEZONE is listed
+    # last. Materialize all components to retain validation of the whole resource.
+    _ = calendar.subcomponents
+    masters, exceptions = [], []
+    for event in calendar.walk("VEVENT"):
+        (exceptions if "RECURRENCE-ID" in event else masters).append(event)
+    if len(masters) != 1:
+        _fail("A CalDAV resource must contain exactly one series master")
+    master = masters[0]
+    uid = str(master.get("UID", ""))
+    if not uid or any(str(event.get("UID", "")) != uid for event in exceptions):
+        _fail("A CalDAV resource must have one nonempty UID")
+    return uid, master, exceptions
 
-    No timezone is inferred from the host, calendar hints or embedded VTIMEZONEs.
-    An opted-in floating value becomes a zoned value, including on future writes.
-    """
+
+def _ical_series_payload(master: Event, exceptions: list[Event], *, floating_time_zone: str | None) -> dict:
     if floating_time_zone is not None:
         if (not isinstance(floating_time_zone, str) or floating_time_zone in ("localtime", "posixrules")
                 or floating_time_zone.startswith(("right/", "posix/"))):
@@ -415,19 +427,21 @@ def from_ical(data: str | bytes, *, floating_time_zone: str | None = None) -> tu
             ZoneInfo(floating_time_zone)
         except (ValueError, ZoneInfoNotFoundError):
             _fail("floating_time_zone must name an IANA time zone")
+    result = _ical_content(master, floating_time_zone=floating_time_zone)
+    result["exceptions"] = [_ical_content(event, result, floating_time_zone=floating_time_zone)
+                            for event in exceptions]
+    return validate_payload(result)
+
+
+def from_ical(data: str | bytes, *, floating_time_zone: str | None = None) -> tuple[str, dict]:
+    """Read one resource; explicitly opt in to anchoring floating times in IANA.
+
+    No timezone is inferred from the host, calendar hints or embedded VTIMEZONEs.
+    An opted-in floating value becomes a zoned value, including on future writes.
+    """
     try:
-        calendar = Calendar.from_ical(data)
-        events = calendar.walk("VEVENT")
-        masters = [event for event in events if "RECURRENCE-ID" not in event]
-        if len(masters) != 1:
-            _fail("A CalDAV resource must contain exactly one series master")
-        uid = str(masters[0].get("UID", ""))
-        if not uid or any(str(event.get("UID", "")) != uid for event in events):
-            _fail("A CalDAV resource must have one nonempty UID")
-        result = _ical_content(masters[0], floating_time_zone=floating_time_zone)
-        result["exceptions"] = [_ical_content(event, result, floating_time_zone=floating_time_zone)
-                                for event in events if "RECURRENCE-ID" in event]
-        return uid, validate_payload(result)
+        uid, master, exceptions = _ical_series(data)
+        return uid, _ical_series_payload(master, exceptions, floating_time_zone=floating_time_zone)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         if isinstance(exc, EventValidationError):
             raise
