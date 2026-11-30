@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from fractions import Fraction
 from functools import cache, cmp_to_key, lru_cache
-from itertools import chain, groupby
+from itertools import chain, groupby, product
 import json
 import os
 import re
@@ -18,7 +18,7 @@ from . import analytics_core as core
 from .analytics_core import AnalyticsError, MAX_ROWS, canonical_money, compare_money, negate_money, sum_money
 from .config import BudgetConfigError
 from .loan_references import (
-    MAX_MATCH_REFERENCES, bank_loan_debit_kind, extract_reference_hashes, loan_reference_candidates,
+    MAX_MATCH_REFERENCES, extract_reference_hashes, loan_debit_kind, loan_reference_candidates,
     mask_loan_references, normalized_loan_label,
 )
 from .mortgage_reminders import (DEFAULT_STALE_AFTER_DAYS, MortgageInputError, MortgageLimitError,
@@ -47,9 +47,7 @@ _BASELINE_ESTIMATORS = frozenset({"median", "trimmed_mean"})
 _CONFIG_ERROR = "Invalid forecast configuration"
 _MAX_MATCH_DISTANCE = 5
 _INFERRED_MAX_MATCH_DISTANCE = 3
-_LOAN_KEYWORDS = re.compile(r"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b")
 _SCHEDULE_INSURANCE = re.compile(r"\b(?:UBEZPIECZENI[A-Z]*|INSURANCE)\b")
-_INSURANCE_KEYWORDS = re.compile(r"\b(?:UBEZPIECZENI[A-Z]*|POLIS[A-Z]*|SKLADK[A-Z]*|BEZP|INSURANCE|POLICY)\b")
 _PAIR_AMOUNT_TOLERANCE = Fraction(5, 100)
 _FIRST_MONTH = 1900 * 12
 _LAST_MONTH = 9999 * 12 + 11
@@ -823,19 +821,9 @@ def _partition_hints(hints, evaluation, stale_accounts):
         key = (hint.currency, hint.normalized_label, hint.label_source, amount,
                hint.first_date, hint.last_date, hint.account_ids)
         label = normalized_loan_label(hint.normalized_label)
-        bank_kind = bank_loan_debit_kind(label)
-        loan_kind = bank_kind or _unstructured_loan_kind(label)
-        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind,
+        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_debit_kind(label),
                                   extract_reference_hashes(hint.label)))
     return active, lapsed_count, stale_count
-
-
-def _unstructured_loan_kind(label):
-    if _INSURANCE_KEYWORDS.search(label):
-        return "other_insurance"
-    if _LOAN_KEYWORDS.search(label):
-        return "instalment"
-    return None
 
 
 def _schedule_link_fields(active):
@@ -924,7 +912,7 @@ class _LoanPair:
 
 
 def _pair_candidates(candidates, linked, reserved, blocked):
-    median = cache(_median_money)
+    median = cache(lambda values: Fraction(_median_money(values)))
     for schedule_id, rows in candidates.items():
         anchors = linked.get(schedule_id, ())
         if schedule_id in blocked or len(anchors) == 2:
@@ -937,20 +925,19 @@ def _pair_candidates(candidates, linked, reserved, blocked):
 def _schedule_pairs(schedule, available, anchors, median):
     expected = Fraction(schedule.amount)
     instalments = [row for row in available if row.active.loan_kind == "instalment"]
+    if not anchors and schedule.match_references:
+        instalments = [row for row in instalments if not row.active.references]
     insurers = [row for row in available if row.active.loan_kind == "insurance"]
-    for instalment in instalments:
-        if not anchors and schedule.match_references and instalment.active.references:
+    for instalment, insurance in product(instalments, insurers):
+        if anchors and anchors[0] not in (instalment, insurance):
             continue
-        for insurance in insurers:
-            if anchors and anchors[0] not in (instalment, insurance):
-                continue
-            if not _same_debit_window(instalment, insurance):
-                continue
-            amount = sum_money(median(row.active.hint.observed_amounts or (row.active.amount,))
-                               for row in (instalment, insurance))
-            error = abs(Fraction(amount) - expected) / expected
-            if error <= _PAIR_AMOUNT_TOLERANCE:
-                yield _LoanPair(instalment, insurance, error)
+        if not _same_debit_window(instalment, insurance):
+            continue
+        amount = sum(median(row.active.hint.observed_amounts or (row.active.amount,))
+                     for row in (instalment, insurance))
+        error = abs(amount - expected) / expected
+        if error <= _PAIR_AMOUNT_TOLERANCE:
+            yield _LoanPair(instalment, insurance, error)
 
 
 def _choose_pairs(pairs):
@@ -1024,7 +1011,7 @@ def _select_matches(linked, pairs, inferred, exact):
     return matches, used_hints
 
 
-def _project_month(month, evaluation_date, schedules, hints, schedule_links):
+def _project_month(month, evaluation_date, schedules, hints, pending_schedule_links):
     items = []
     for schedule in schedules:
         if month in schedule.paid_months:
@@ -1050,7 +1037,7 @@ def _project_month(month, evaluation_date, schedules, hints, schedule_links):
         items.append(({
             "source": "recurring", "schedule_id": None, "label": hint.label, "amount": active.amount,
             "currency": hint.currency, "expected_date": expected, "confidence": "high" if high_confidence else "medium",
-            "past_due": False, "account_stale": active.account_stale, **schedule_links.get(active.key, {}),
+            "past_due": False, "account_stale": active.account_stale, **pending_schedule_links.pop(active.key, {}),
         }, tie_breaker))
     return items
 
@@ -1116,6 +1103,7 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
     active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts)
     match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links)
+    # One action per hint, even when the same series projects in several months.
     schedule_links = {hint.key: _schedule_link_fields(hint) for hint in remaining} if include_schedule_links else {}
     projected = [_project_month(month, evaluation_date, enabled, remaining, schedule_links) for month in horizon]
     if not isinstance(baselines, Sequence) or isinstance(baselines, (str, bytes)):

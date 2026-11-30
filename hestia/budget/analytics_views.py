@@ -40,7 +40,7 @@ from .analytics_core import AnalyticsError
 from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
 from .bank_metadata import exchange_evidence
 from .client import _reject_constant, _unique_error_fields
-from .loan_references import bank_loan_debit_kind, loan_reference_candidates, normalized_loan_label
+from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
 from .scheduler import shared_state
@@ -421,10 +421,11 @@ def _candidates(snapshot, blocked, reserved):
         raise AnalyticsError() from None
 
 
-def _recurring_hints(snapshot, bank_loan_rows=frozenset()):
+def _recurring_hints(snapshot, loan_rows=None):
     from .recurring import RecurringEntry, RecurringInputError, detect_recurring_charges
 
     entries = []
+    loan_rows = {} if loan_rows is None else loan_rows
     for row in snapshot["transactions"]:
         payload, metadata = row["payload"], row["metadata"] or {}
         # A one-off label is real spending and not a commitment, so it cannot seed a hint.
@@ -433,9 +434,11 @@ def _recurring_hints(snapshot, bank_loan_rows=frozenset()):
         description = "\n".join(payload["remittance_information"])
         creditor = metadata.get("creditor_name")
         kind = row["effective"]["kind"]
-        if (row["account_id"], row["entry_reference"]) in bank_loan_rows:
-            # The bank title distinguishes contracts even when the creditor is the same bank.
-            creditor = None
+        prefer_remittance = loan_rows.get((row["account_id"], row["entry_reference"]))
+        if prefer_remittance is not None:
+            if prefer_remittance:
+                # The bank title distinguishes contracts even when the creditor is the same bank.
+                creditor = None
             if row["effective"]["source"] == "rule":
                 kind = row["_default_kind"]
         entries.append(RecurringEntry(
@@ -466,16 +469,27 @@ def _snapshot_recurring(snapshot):
     return hints
 
 
+def _loan_remittance_preference(row):
+    creditor = ((row["metadata"] or {}).get("creditor_name") or "").strip()
+    from_rule = row["effective"]["source"] == "rule"
+    if not creditor and not from_rule:
+        return None
+    title = normalized_loan_label(" ".join(row["_match_texts"]["description"].split()))
+    if bank_loan_debit_kind(title):
+        return True
+    if from_rule and loan_debit_kind(normalized_loan_label(creditor) if creditor else title) in ("instalment", "insurance"):
+        return False
+    return None
+
+
 def _forecast_recurring(snapshot):
     hints = snapshot.get("_forecast_recurring")
     if hints is not None:
         return hints
-    loan_rows = frozenset(
-        (row["account_id"], row["entry_reference"])
-        for row in snapshot["transactions"]
-        if ((row["metadata"] or {}).get("creditor_name") or row["effective"]["source"] == "rule")
-        and bank_loan_debit_kind(normalized_loan_label(" ".join(row["_match_texts"]["description"].split())))
-    )
+    loan_rows = {
+        (row["account_id"], row["entry_reference"]): preference
+        for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
+    }
     if not loan_rows:
         return _snapshot_recurring(snapshot)
     hints = _recurring_hints(snapshot, loan_rows)

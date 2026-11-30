@@ -55,12 +55,26 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_75_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_76_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.76.0")
+        self.assertEqual(document["info"]["version"], "0.77.0")
+        for schema, fields in (("Item", ("match_references",)), ("Deduplication", ("match_references", "reason"))):
+            forecast_row = schemas["BudgetAnalyticsForecast" + schema]
+            for field in fields:
+                self.assertNotIn(field, forecast_row["required"])
+                self.assertIn("0.77.0", forecast_row["properties"].pop(field)["description"])
+        forecast_parameters = paths["/api/budget/analytics/forecast"]["get"]["parameters"]
+        forecast_header = next(parameter for parameter in forecast_parameters if parameter["in"] == "header")
+        self.assertIn("0.77.0", forecast_header["description"])
+        forecast_header["description"] = forecast_header["description"].partition(" Opt in to schedule")[0]
+        document["info"]["version"] = "0.76.0"
+        canonical_0_76 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_76).hexdigest(),
+                         "0d58deecbed3e6f1f41364e3ac8fd71ce5a165e85dc99feb589733d304fa5947")
+
         picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
         for field in ("sort", "include_linked"):
             self.assertNotIn(field, picker_request["required"])

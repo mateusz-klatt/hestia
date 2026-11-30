@@ -1226,6 +1226,30 @@ class ForecastProjectionTests(ProjectionCase):
         for field in ("deduplications", "months", "totals"):
             self.assertEqual(categorized[field], uncategorized[field])
 
+    def test_forecast_dedupes_a_loan_identified_by_creditor_with_or_without_exclusion_rule(self):
+        schedule = self.add_schedule("Synthetic leasing", amount="100")
+        rule = self.rule(field="counterparty_name", value="LEASING", kind="excluded")
+        for month in (8, 9, 10):
+            reference = f"lease-{month}"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=["Synthetic monthly debit"])
+            self.metadata("a", reference, {"creditor_name": "SYNTHETIC LEASING"})
+
+        self.assertEqual(self.output("lease-10")["effective"]["rule_id"], rule)
+        self.assertEqual(self.store.recurring("owner")["total_hints"], 0)
+        with_rule = self.store.forecast("owner", months="1")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetRule, rule).enabled = False
+        self.assertEqual(self.output("lease-10")["effective"]["kind"], "expense")
+        self.assertEqual(self.store.recurring("owner")["total_hints"], 1)
+        without_rule = self.store.forecast("owner", months="1")
+
+        self.assertEqual(with_rule["months"], without_rule["months"])
+        self.assertEqual(with_rule["deduplications"], without_rule["deduplications"])
+        self.assertEqual([(row["schedule_id"], row["recurring_label"], row["match_type"])
+                          for row in with_rule["deduplications"]], [(schedule["id"], "SYNTHETIC LEASING", "inferred")])
+        self.assertEqual([row["source"] for row in with_rule["months"][0]["items"]], ["mortgage"])
+
     def test_policy_renewal_retains_all_evidence_and_forecasts_only_the_latest_premium(self):
         for month in range(5, 11):
             amount, title = ("145.58", "Składka") if month <= 7 else ("143.40", "Odnowienie ubezpieczenia")

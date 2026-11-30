@@ -2158,7 +2158,7 @@
             "type": "string"
           },
           "match_references": {
-            "description": "Masked references for this recurring series, available from 0.77.0.",
+            "description": "Masked references on the first projected row of this recurring series, available from 0.77.0.",
             "items": {
               "$ref": "#/components/schemas/BudgetAnalyticsMortgageMatchReference"
             },

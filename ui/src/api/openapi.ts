@@ -3308,7 +3308,7 @@ export interface components {
             label: string;
             /**
              * Match References
-             * @description Masked references for this recurring series, available from 0.77.0.
+             * @description Masked references on the first projected row of this recurring series, available from 0.77.0.
              */
             match_references?: components["schemas"]["BudgetAnalyticsMortgageMatchReference"][];
             /** Past Due */

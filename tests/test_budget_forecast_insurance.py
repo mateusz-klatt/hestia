@@ -123,27 +123,66 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
         result = _forecast(schedules=[schedule], hints=[installment, insurance], months=1)
         self.assertEqual(result["deduplications"], [])
 
+    def test_saved_reference_allows_amount_fallback_for_debits_without_bank_references(self):
+        schedule = _schedule("linked", label="Rata kredytu", match_references=[_match_reference("91000009")])
+        installment = _hint("RATA KREDYTU", amount="95")
+        insurance = _hint("SKŁADKA BEZP KREDYT", amount="20")
+        cases = (
+            (schedule, [installment], ["95"]),
+            (replace(schedule, label="Rata + ubezpieczenie"),
+             [replace(installment, amount="80"), insurance], ["80", "20"]),
+        )
+        for candidate, hints, amounts in cases:
+            with self.subTest(schedule=candidate.label):
+                result = _forecast(schedules=[candidate], hints=hints, months=1)
+                self.assertCountEqual([(row["match_type"], row["amount"]) for row in result["deduplications"]],
+                                      [("inferred", amount) for amount in amounts])
+                self.assertEqual([row["source"] for row in result["months"][0]["items"]], ["mortgage"])
+
+    def test_explicitly_linked_components_on_different_accounts_stay_visible(self):
+        reference = "91000001"
+        schedule = _schedule("linked", label="Rata + ubezpieczenie", match_references=[_match_reference(reference)])
+        installment = _hint(f"RATA KREDYTU NR {reference}", amount="80")
+        insurance = _hint(f"SKŁADKA BEZP KREDYT {reference}", amount="20", account_ids=("other",))
+        result = _forecast(schedules=[schedule], hints=[installment, insurance], months=1,
+                           account_timestamps={"source": (None, None), "other": (None, None)})
+        self.assertEqual(result["deduplications"], [])
+        self.assertCountEqual([(row["source"], row["amount"]) for row in result["months"][0]["items"]],
+                              [("mortgage", "100"), ("recurring", "80"), ("recurring", "20")])
+
     def test_exact_reference_does_not_absorb_multiple_installments(self):
         reference = "91000001"
         linked = _schedule("linked", label="Rata + ubezpieczenie",
                            match_references=[_match_reference(reference)])
         hints = [_hint(f"RATA KREDYTU NR {reference}", amount="80"),
                  _hint(f"SPŁATA KREDYTU NR {reference}", amount="81"),
-                 _hint(f"SKŁADKA BEZP KREDYT {reference}", amount="20")]
+                 _hint(f"SKŁADKA BEZP KREDYT {reference}", amount="20"),
+                 _hint("SKŁADKA BEZP KREDYT 92000002", amount="20")]
         result = _forecast(schedules=[linked], hints=hints, months=1)
         self.assertEqual(result["deduplications"], [])
-        self.assertEqual(len(result["months"][0]["items"]), 4)
+        self.assertEqual(len(result["months"][0]["items"]), 5)
 
     def test_linkable_reference_fields_are_opt_in_and_respect_reference_cap(self):
-        for count in (MAX_MATCH_REFERENCES, MAX_MATCH_REFERENCES + 1):
+        for count in (0, MAX_MATCH_REFERENCES, MAX_MATCH_REFERENCES + 1):
             tokens = [f"TESTLN{index:04d}" for index in range(count)]
             hint = _hint(f"RATA KREDYTU NR {', '.join(tokens)}", amount="80")
             for enabled in (False, True):
                 with self.subTest(count=count, enabled=enabled):
                     result = _forecast(hints=[hint], months=1, include_schedule_links=enabled)
                     (item,) = result["months"][0]["items"]
-                    if enabled and count <= MAX_MATCH_REFERENCES:
+                    if enabled and count == MAX_MATCH_REFERENCES:
                         self.assertEqual(item["match_references"], [_match_reference(token) for token in tokens])
                     else:
                         self.assertNotIn("match_references", item)
                     self.assertTrue(all(token not in json.dumps(result) for token in tokens))
+
+    def test_link_metadata_appears_only_on_the_first_projected_occurrence(self):
+        reference = "91000001"
+        for last_date, projected_months in (("2026-10-15", 3), ("2026-11-15", 2)):
+            with self.subTest(last_date=last_date):
+                hint = _hint(f"RATA KREDYTU NR {reference}", amount="80", last_date=last_date)
+                result = _forecast(hints=[hint], months=3, include_schedule_links=True)
+                rows = [item for month in result["months"] for item in month["items"]]
+                self.assertEqual(len(rows), projected_months)
+                self.assertEqual(rows[0]["match_references"], [_match_reference(reference)])
+                self.assertTrue(all("match_references" not in item for item in rows[1:]))

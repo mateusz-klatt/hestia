@@ -3009,7 +3009,8 @@ class BudgetAnalyticsForecastItem(BaseModel):
     past_due: bool
     account_stale: bool
     match_references: Annotated[_MortgageMatchReferences, Field(
-        json_schema_extra=_OMIT, description="Masked references for this recurring series, available from 0.77.0.",
+        json_schema_extra=_OMIT,
+        description="Masked references on the first projected row of this recurring series, available from 0.77.0.",
     )] = None
 
 
