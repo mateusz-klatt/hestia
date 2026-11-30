@@ -66,7 +66,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
             for name, value in updates.items():
                 setattr(row, name, value)
 
-    async def detail(self, receipt_id, *, user="alice", version="0.70.0", device_token_secret=None):
+    async def detail(self, receipt_id, *, user="alice", version="0.69.0", device_token_secret=None):
         response = await self.client.get(
             receipt_api.PREFIX + "/detail", params={"receipt_id": receipt_id},
             headers=self._receipt_headers(user, version=version, device_token_secret=device_token_secret),
@@ -74,7 +74,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200, await response.text())
         return await response.json()
 
-    async def attach(self, source, target, *, source_version=1, target_version=1, version="0.70.0",
+    async def attach(self, source, target, *, source_version=1, target_version=1, version="0.69.0",
                      user="alice", device_token_secret=None):
         return await self._post_receipt("attach-evidence", {
             "receipt_id": source, "expected_version": source_version,
@@ -85,7 +85,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         source = self.source()
         target = self.target("distinctive", receipt_date="2026-04-13", total_amount="36.42",
                              tx={"booking_date": "2026-04-18", "transaction_date": "2026-04-17"})
-        for version in (None, "0.66.0", "0.68.0", "0.69.0"):
+        for version in (None, "0.66.0", "0.67.0", "0.68.0"):
             with self.subTest(version=version):
                 self.assertNotIn("evidence_target", await self.detail(source, version=version))
                 self.assertEqual((await self.attach(source, target, version=version)).status, 404)

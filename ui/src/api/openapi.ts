@@ -1475,7 +1475,7 @@ export interface paths {
         put?: never;
         /**
          * Attach an imported receipt as evidence for a confirmed bank-linked receipt.
-         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.70.0 or later. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.
+         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.
          */
         post: operations["attachBudgetReceiptEvidence"];
         delete?: never;
@@ -6525,7 +6525,7 @@ export interface components {
         BudgetReceiptDetailResult: {
             /** Candidates */
             candidates?: components["schemas"]["BudgetReceiptCandidate"][] | null;
-            /** @description Unique eligible confirmed target. Omitted before contract 0.70.0 or when ineligible. */
+            /** @description Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible. */
             evidence_target?: components["schemas"]["BudgetReceiptEvidenceTarget"] | null;
             /** Group Candidates */
             group_candidates?: components["schemas"]["BudgetReceiptGroupCandidate"][] | null;
@@ -15605,7 +15605,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Evidence attachment is available from 0.70.0. */
+                /** @description Evidence attachment is available from 0.69.0. */
                 "X-Hestia-Contract-Version": string;
             };
             path?: never;
@@ -15653,7 +15653,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description Receipts disabled or contract version below 0.70.0. */
+            /** @description Receipts disabled or contract version below 0.69.0. */
             404: {
                 headers: {
                     [name: string]: unknown;
