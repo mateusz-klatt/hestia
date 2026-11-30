@@ -647,6 +647,12 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         headers = self._device_headers(device)
         with self.sessions.begin() as session:
             row = session.get(db.BudgetTransaction, (self.alice_id, reference))
+            row.uncertain = True
+        denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=headers)
+        self.assertEqual((denied.status, (await denied.json())["error"]), (409, "budget_receipt_stale_source"))
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, reference))
+            row.uncertain = False
             original = row.payload_json
             row.payload_json = json.dumps({**json.loads(original), "amount": "101"})
         denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=headers)
