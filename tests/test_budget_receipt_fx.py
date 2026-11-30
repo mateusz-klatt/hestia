@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
@@ -140,7 +140,7 @@ class FXReceiptTests(fixture.AnalyticsCase):
 
     def test_market_suggestion_is_medium_and_requires_explicit_link(self):
         self.bank()
-        self.bank("out-of-tolerance", amount="412.01")
+        self.bank("out-of-tolerance", amount="460.01")
         self.bank("purchase-not-refund", amount="408", direction="CRDT")
         self.bank("pending", status="PDNG")
         self.bank("other-owner", account="foreign", original=("EUR", "100"))
@@ -161,6 +161,63 @@ class FXReceiptTests(fixture.AnalyticsCase):
         self.assertEqual(result["fx_link"], match["fx"])
         self.transport.assert_not_called()
 
+    def test_pln_market_spread_needs_a_distinctive_remittance_token(self):
+        self.bank(amount="444", remittance=["Card payment · EXAMPLE"])
+        receipt_id = self.receipt()
+        with self.sessions.begin() as session:
+            _cache(session)
+        for amount, remittance, strength in (
+            ("387.99", [_MERCHANT], None),
+            ("388", [_MERCHANT], "medium"),
+            ("444", ["Card payment · EXAMPLE"], "medium"),
+            ("460", [_MERCHANT], "medium"),
+            ("460.01", [_MERCHANT], None),
+            ("444", ["Card payment · EXAMPLEPLUS"], None),
+            ("388", ["Bank card debit"], "weak"),
+            ("412", ["Bank card debit"], "weak"),
+            ("420", ["Bank card debit"], "weak"),
+            ("420.01", ["Bank card debit"], None),
+        ):
+            with self.subTest(amount=amount, remittance=remittance):
+                self.change_transaction(reference="fx", amount=amount, remittance_information=remittance)
+                candidates = self.detail(receipt_id)["candidates"]
+                self.assertEqual([item["match_strength"] for item in candidates], [strength] if strength else [])
+                if candidates:
+                    self.assertEqual(candidates[0]["merchant_token_hit"], strength == "medium")
+
+    def test_pln_market_date_window_uses_indexed_bank_dates(self):
+        self.bank(amount="444")
+        receipt_id = self.receipt()
+        with self.sessions.begin() as session:
+            _cache(session)
+        for transaction_date, booking_date, value_date, expected_distance in (
+            (None, "2026-11-19", None, None),
+            ("2026-11-20", "2026-11-25", None, 1),
+            (_DAY, _DAY, None, 0),
+            (None, "2026-11-24", None, 3),
+            (None, "2026-11-25", "2026-11-24", 3),
+            (None, "2026-11-25", None, None),
+        ):
+            with self.subTest(transaction_date=transaction_date, booking_date=booking_date, value_date=value_date):
+                self.change_transaction(reference="fx", transaction_date=transaction_date, booking_date=booking_date,
+                                        value_date=value_date)
+                candidates = self.detail(receipt_id)["candidates"]
+                self.assertEqual([item["date_distance"] for item in candidates],
+                                 [] if expected_distance is None else [expected_distance])
+
+    def test_pln_market_keeps_only_the_receipt_with_remittance_evidence(self):
+        self.bank(amount="412", remittance=["Card purchase · EXAMPLE"])
+        supported = self.receipt()
+        unsupported = self.receipt(merchant="Unrelated Seller")
+        with self.sessions.begin() as session:
+            _cache(session)
+        detail = self.detail(supported)
+        match, = detail["candidates"]
+        self.assertEqual(match["match_strength"], "medium")
+        self.assertEqual(self.detail(unsupported)["candidates"], [])
+        self.assertTrue(self.receipts.confirm("owner", _values(detail, match), include_fx=True)["receipt"]["linked"])
+        self.assertEqual(self.detail(unsupported)["candidates"], [])
+
     def test_market_estimates_normalize_published_quote_units(self):
         cases = (
             ("CLP", "0.40", "10000", "40", "4000", "0.004"),
@@ -174,7 +231,7 @@ class FXReceiptTests(fixture.AnalyticsCase):
         )
         for index, (currency, mid, total, correct, wrong, per_unit) in enumerate(cases):
             with self.subTest(currency=currency):
-                day = f"2026-11-{10 + index:02d}"
+                day = (date(2026, 10, 1) + timedelta(days=index * 4)).isoformat()
                 self.bank(f"{currency}-correct", amount=correct, day=day)
                 self.bank(f"{currency}-wrong", amount=wrong, day=day)
                 receipt = self.receipt(currency=currency, amount=total, day=day)
@@ -239,8 +296,7 @@ class FXReceiptTests(fixture.AnalyticsCase):
             second = _receipt(session, currency="USD", amount="105")
         for identifier in (receipt_id, second):
             detail = self.detail(identifier)
-            match, = detail["candidates"]
-            self.assertEqual(match["match_strength"], "ambiguous")
+            self.assertEqual(detail["candidates"], [])
             self.assertFalse(detail.get("group_candidates"))
 
     def test_explicit_conflict_never_falls_through_to_the_market_rate(self):
@@ -305,6 +361,22 @@ class FXReceiptTests(fixture.AnalyticsCase):
             self.assertEqual(reconcile_receipt_links(session, "owner", _NOW + 1), 0)
             _cache(session, quote=_quote("4.01"))
             self.assertEqual(reconcile_receipt_links(session, "owner", _NOW + 2), 1)
+
+    def test_existing_market_link_outside_the_new_date_window_is_reconciled(self):
+        self.bank(amount="412", day="2026-11-25")
+        receipt_id = self.receipt()
+        with self.sessions.begin() as session:
+            _cache(session)
+        # A booking on d+4 was accepted at the original 3% tolerance.
+        with mock.patch.object(receipt_fx, "_pln_debit_match", return_value=(4, True)):
+            detail = self.detail(receipt_id)
+            candidate, = detail["candidates"]
+            self.receipts.confirm("owner", _values(detail, candidate), include_fx=True)
+        with self.sessions.begin() as session:
+            self.assertEqual(reconcile_receipt_links(session, "owner", _NOW + 1), 0)
+            _cache(session, quote=_quote("3.9"))
+            self.assertEqual(reconcile_receipt_links(session, "owner", _NOW + 2), 1)
+        self.assertEqual(self.detail(receipt_id)["receipt"]["status"], "needs_review")
 
     def test_scaled_market_link_survives_cache_eviction_and_refetch(self):
         self.bank(amount="115")
@@ -520,7 +592,7 @@ class FXReceiptTests(fixture.AnalyticsCase):
             _cache(session, currency="USD")
         self.assertEqual(self.detail(identifier)["candidates"], [])
 
-    def test_merchant_evidence_outranks_a_closer_market_amount(self):
+    def test_multiple_pln_market_debits_are_ambiguous_even_with_one_merchant_hit(self):
         self.bank("merchant", amount="408")
         identifier = self.receipt()
         with self.sessions.begin() as session:
@@ -532,10 +604,7 @@ class FXReceiptTests(fixture.AnalyticsCase):
         sole, = self.detail(identifier)["candidates"]
         self.assertEqual(sole["match_strength"], "medium")
         self.bank("look-alike", amount="400", remittance=["Another provider"])
-        candidates = self.detail(identifier)["candidates"]
-        self.assertEqual([item["amount"] for item in candidates], ["408", "400"])
-        self.assertEqual([item["merchant_token_hit"] for item in candidates], [True, False])
-        self.assertEqual([item["match_strength"] for item in candidates], ["ambiguous", "ambiguous"])
+        self.assertEqual(self.detail(identifier)["candidates"], [])
 
     def test_peer_pool_limit_stays_ambiguous(self):
         self.bank(original=("EUR", "100"))
@@ -874,6 +943,40 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200, await response.text())
                 self.assertNotIn("fx_link", (await response.json())["receipt"])
             transport.assert_not_called()
+
+    async def test_pln_card_debit_is_ambiguous_for_two_imported_receipts_and_stales_confirmation(self):
+        transaction = http_fixture.transaction(
+            "subscription-card-debit", amount="444", booking_date=_DAY, transaction_date=_DAY,
+            remittance_information=["Card purchase · EXAMPLE"],
+        )
+        with self.sessions.begin() as session:
+            first = _receipt(session, owner="alice")
+            _cache(session)
+            session.add(db.BudgetTransaction(account_id=self.alice_id, entry_reference=transaction["entry_reference"],
+                                             payload_json=json.dumps(transaction), observed_at=_NOW, uncertain=False))
+        headers = {**self.headers(origin=True), "X-Hestia-Contract-Version": "0.70.0"}
+
+        async def detail(receipt_id):
+            response = await self.client.get(receipt_api.PREFIX + "/detail", headers=headers,
+                                             params={"receipt_id": receipt_id})
+            self.assertEqual(response.status, 200, await response.text())
+            return await response.json()
+
+        preview = await detail(first)
+        candidate, = preview["candidates"]
+        self.assertEqual(candidate["match_strength"], "medium")
+        self.assertFalse(preview["receipt"]["linked"])
+
+        with self.sessions.begin() as session:
+            second = _receipt(session, owner="alice")
+        for receipt_id in (first, second):
+            current = await detail(receipt_id)
+            self.assertEqual(current["candidates"], [])
+            self.assertFalse(current["receipt"]["linked"])
+
+        response = await self.client.post(receipt_api.PREFIX + "/confirm", headers=headers,
+                                          json=_values(preview, candidate))
+        self.assertEqual((response.status, (await response.json())["error"]), (409, "budget_receipt_stale_source"))
 
     async def test_manual_picker_revalidates_currency_without_upgrading_to_fx(self):
         manual = http_fixture.transaction("manual", amount="101", currency="EUR", booking_date=_DAY,

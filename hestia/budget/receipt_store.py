@@ -38,7 +38,7 @@ from .gmail_payment import _payee_key, bank_payee_texts, bank_ref_tokens, canoni
 from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key,
                           digest, receipt_ref_hmacs,
                           retain_imports, tombstone_receipt)
-from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, receipt_conversion_fields,
+from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, is_pln_debit, receipt_conversion_fields,
                          write_receipt_conversion)
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
 from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, invoice_number_pattern,
@@ -1585,13 +1585,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 evidence = link_evidence(
                     owner, transaction.account_id, transaction.entry_reference, payload,
                     shop_name, row.raw_nip, creditor, fingerprint, debtor=debtor)
-                fx = None
+                fx = pln_match = None
                 if cross_currency:
                     suggestion = fx_candidate(session, owner, row, transaction, payload, fingerprint,
                                               receipt_fields=fx_fields)
                     if suggestion is None:
                         continue
-                    fx, deviation, published_mid = suggestion
+                    fx, deviation, published_mid, pln_match = suggestion
                     evidence["fx"] = fx_link_evidence(row, fx, published_mid)
                 token = self._candidate_token(
                     evidence, transaction.account_id, tx_row_id, id_match=id_hit and not invoice_id_hit and not cross_currency,
@@ -1631,6 +1631,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 candidate["match_strength"] = (
                     "ambiguous" if fx["conflicting"] else "medium" if fx["source"] == "nbp" else "id"
                 )
+                if pln_match is not None:
+                    distance, merchant_hit = pln_match
+                    candidate.update(date_distance=distance, merchant_token_hit=merchant_hit)
+                    if not fx["conflicting"]:
+                        candidate["match_strength"] = "medium" if merchant_hit else "weak"
                 fx_ranked.append((
                     not is_current_link, fx["conflicting"], fx["source"] == "nbp", not id_hit, not nip_hit,
                     -distinctive_score, -generic_score, distance, deviation,
@@ -1667,7 +1672,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
         if self._similar_amount_matching and not (candidates or fx_ranked or nearby_exact_count):
             return similar_amount_candidates(self, session, owner, row, total, scope_accounts, regular_bounds)
-        return candidates + [item[-1] for item in fx_ranked[:remaining]]
+        return candidates + [
+            item[-1] for item in fx_ranked[:remaining]
+            if not (item[2] and is_pln_debit(item[-1]) and item[-1]["match_strength"] == "ambiguous")
+        ]
 
     def _mark_fx_ambiguity(self, session, owner, row, ranked, *, limit):
         if not ranked or limit <= 0:
@@ -1716,9 +1724,17 @@ class BudgetReceiptStore(BudgetHTTPStore):
         for peer in peers:
             if peer.currency == candidate["currency"]:
                 continue
-            if peer.card_last4 in self._card_accounts and account_id not in self._card_accounts[peer.card_last4]:
+            if (peer.payment_method is not None and peer.card_last4 in self._card_accounts
+                    and account_id not in self._card_accounts[peer.card_last4]):
                 continue
             if _date_distance(payload, peer.receipt_date, document_kind=peer.document_kind, due_date=peer.due_date) is None:
+                continue
+            if ranked[2] and is_pln_debit(payload):
+                suggestion = fx_candidate(session, owner, peer, transaction, payload, fingerprint)
+                if suggestion is not None and (pln_match := suggestion[3]) is not None and (
+                    pln_match[1] or not candidate["merchant_token_hit"]
+                ):
+                    return True
                 continue
             groups, generic = merchant_score_groups(peer.raw_shop_name, peer.raw_nip)
             match = _merchant_tx_match(
@@ -1923,7 +1939,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 suggestion = fx_candidate(session, owner, fx_row, transaction, payload, fingerprint)
                 if suggestion is None or suggestion[0]["conflicting"]:
                     raise ReceiptError("budget_receipt_stale_source", 409)
-                details, _, published_mid = suggestion
+                details, _, published_mid, _ = suggestion
                 current["fx"] = fx_link_evidence(fx_row, details, published_mid)
             expected = self._evidence_mac(current)
             stored = evidence_json(current)
@@ -1958,6 +1974,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
         verified = self._verify_link(
             session, owner, cleaned, resolved, row.id, row=row, issued_as_id=issued_as_id, rule=rule, fx=fx,
         )
+        if fx and is_pln_debit(payload) and _json(stored)["fx"]["details"]["source"] == "nbp":
+            preview = _receipt_preview(row)
+            for key in ("raw_shop_name", "raw_nip", "receipt_kind", "receipt_date", "total_amount", "currency",
+                        "payment_method"):
+                setattr(preview, key, cleaned[key])
+            candidates = self._candidates(session, owner, preview, {}, include_receipt_id=row.id, include_fx=True)
+            if not any(
+                candidate["account_id"] == resolved["account_id"]
+                and candidate["entry_reference"] == link["entry_reference"]
+                and candidate.get("fx", {}).get("source") == "nbp"
+                for candidate in candidates
+            ):
+                raise ReceiptError("budget_receipt_stale_source", 409)
         if rule == "rounded_up":
             delta = rounding_delta(cleaned["total_amount"], canonical_money(payload["amount"]))
             stored = evidence_json({**_json(stored), "rounding_delta": delta})
