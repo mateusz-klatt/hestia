@@ -7,7 +7,7 @@ from sqlalchemy import Boolean, Float, Integer, Numeric, String, and_, case, cas
 from ..db import AppMeta, BudgetReceipt as Receipt, BudgetTransaction as Transaction, BudgetTransactionMetadata
 from .analytics_core import canonical_money, negate_money, sum_money
 from .device_token import DeviceTokenError
-from .receipt_fx import _TOLERANCE as _FX_TOLERANCE, receipt_conversion_key
+from .receipt_fx import _PLN_DEBIT_TOLERANCE_WITH_TOKEN, _TOLERANCE as _FX_TOLERANCE, receipt_conversion_key
 from .receipt_fx_rates import NBP_CURRENCIES, NBP_QUOTE_UNITS, _PREFIX as _QUOTE_PREFIX
 from .receipt_parser import DRAFT_TTL_SECONDS, normalize_shop_name
 from .receipt_reconcile import entry_reference_digest
@@ -117,10 +117,12 @@ def _possible_fx(debits, total, booked):
     estimate = case((receipt_pln, total / mid), else_=total * mid)
     # A small margin preserves the FX tolerance boundary under SQLite's floating-point arithmetic.
     tolerance = float(_FX_TOLERANCE) + 1e-9
+    # Bulk offers are debit-only, and the reverse probe conservatively includes potential merchant hits.
+    upper_tolerance = case((receipt_pln, tolerance), else_=float(_PLN_DEBIT_TOLERANCE_WITH_TOKEN) + 1e-9)
     compatible_quote = exists(select(1).where(
         AppMeta.key == _QUOTE_PREFIX + quote_currency + ":" + Receipt.receipt_date,
         mid > 0,
-        booked.between(estimate * (1 - tolerance), estimate * (1 + tolerance)),
+        booked.between(estimate * (1 - tolerance), estimate * (1 + upper_tolerance)),
     ).correlate(Receipt, debits))
     return or_(bank_evidence, remittance_evidence, explicit_receipt,
                and_(quote_currency_supported, compatible_quote))

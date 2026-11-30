@@ -440,8 +440,8 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual(self.preview(), {})
 
     def test_preview_reverse_checks_fx_tolerance_for_a_future_peer(self):
-        first = self.receipt(amount="408", day="2026-11-23")
-        self.bank(amount="408", day="2026-11-22")
+        first = self.receipt(amount="444", day="2026-11-23")
+        self.bank(amount="444", day="2026-11-24")
         with self.sessions.begin() as session:
             fx_fixture._cache(session, day="2026-11-25")
         self.receipt(amount="10", currency="EUR", day="2026-11-25")
@@ -449,7 +449,7 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
 
         peer = self.receipt(amount="100", currency="EUR", day="2026-11-25")
         candidate, = self.candidates(peer)
-        self.assertEqual(candidate["fx"]["source"], "nbp")
+        self.assertEqual((candidate["fx"]["source"], candidate["match_strength"]), ("nbp", "medium"))
         self.assertEqual(self.preview(), {})
 
     def test_preview_reverse_reserves_explicit_cross_currency_matches(self):
