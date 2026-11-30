@@ -6,8 +6,9 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from fractions import Fraction
 from functools import cache, cmp_to_key, lru_cache
-from itertools import chain
+from itertools import chain, groupby
 import json
 import os
 import re
@@ -16,12 +17,15 @@ from types import MappingProxyType
 from . import analytics_core as core
 from .analytics_core import AnalyticsError, MAX_ROWS, canonical_money, compare_money, negate_money, sum_money
 from .config import BudgetConfigError
-from .loan_references import extract_reference_hashes, mask_loan_references, normalized_loan_label
+from .loan_references import (
+    MAX_MATCH_REFERENCES, bank_loan_debit_kind, extract_reference_hashes, loan_reference_candidates,
+    mask_loan_references, normalized_loan_label,
+)
 from .mortgage_reminders import (DEFAULT_STALE_AFTER_DAYS, MortgageInputError, MortgageLimitError,
                                  MortgageSchedule, evaluate_mortgage_reminders, installment_due_date)
 from .recurring import RecurringHint, RecurringOccurrence
 
-RULE_VERSION = 2
+RULE_VERSION = 3
 LAPSED_AFTER_DAYS = 45
 MAX_FORECAST_HINTS = 200
 MAX_BASELINE_CATEGORIES = 32
@@ -44,6 +48,9 @@ _CONFIG_ERROR = "Invalid forecast configuration"
 _MAX_MATCH_DISTANCE = 5
 _INFERRED_MAX_MATCH_DISTANCE = 3
 _LOAN_KEYWORDS = re.compile(r"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b")
+_SCHEDULE_INSURANCE = re.compile(r"\b(?:UBEZPIECZENI[A-Z]*|INSURANCE)\b")
+_INSURANCE_KEYWORDS = re.compile(r"\b(?:UBEZPIECZENI[A-Z]*|POLIS[A-Z]*|SKLADK[A-Z]*|BEZP|INSURANCE|POLICY)\b")
+_PAIR_AMOUNT_TOLERANCE = Fraction(5, 100)
 _FIRST_MONTH = 1900 * 12
 _LAST_MONTH = 9999 * 12 + 11
 # Prefer complete Polish and compact forms, then uppercase print forms, before
@@ -724,6 +731,8 @@ class _ActiveHint:
     amount: str
     last_date: date
     account_stale: bool
+    loan_kind: str | None
+    references: set[str]
 
 
 @dataclass(frozen=True, repr=False)
@@ -738,15 +747,20 @@ class _DeduplicationMatch:
     def installment(self):
         return self.schedule.schedule_id, self.due
 
-    def audit(self):
+    def audit(self, *, include_schedule_links):
         row = {
             "schedule_id": self.schedule.schedule_id, "schedule_label": self.schedule.label,
             "recurring_label": self.active.hint.label, "amount": self.active.amount, "currency": self.schedule.currency,
             "matched_due_date": self.due, "last_observed_date": self.active.hint.last_date,
             "day_distance": self.distance, "account_stale": self.active.account_stale,
         }
-        if self.match_type != "exact":
+        if self.match_type == "pair":
+            row["match_type"] = "inferred"
+        elif self.match_type != "exact":
             row.update(match_type=self.match_type, amount_delta=_amount_delta(self.active.amount, self.schedule.amount))
+        if include_schedule_links:
+            row.update(reason=f"covered by schedule {self.schedule.schedule_id}")
+            row.update(_schedule_link_fields(self.active))
         return row
 
 
@@ -808,8 +822,30 @@ def _partition_hints(hints, evaluation, stale_accounts):
         amount = canonical_money(hint.amount)
         key = (hint.currency, hint.normalized_label, hint.label_source, amount,
                hint.first_date, hint.last_date, hint.account_ids)
-        active.append(_ActiveHint(hint, key, amount, last_date, account_stale))
+        label = normalized_loan_label(hint.normalized_label)
+        bank_kind = bank_loan_debit_kind(label)
+        loan_kind = bank_kind or _unstructured_loan_kind(label)
+        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind,
+                                  extract_reference_hashes(hint.label)))
     return active, lapsed_count, stale_count
+
+
+def _unstructured_loan_kind(label):
+    if _INSURANCE_KEYWORDS.search(label):
+        return "other_insurance"
+    if _LOAN_KEYWORDS.search(label):
+        return "instalment"
+    return None
+
+
+def _schedule_link_fields(active):
+    if active.loan_kind not in ("instalment", "insurance"):
+        return {}
+    references = {
+        row["hash"]: {"hash": row["hash"], "last4": row["last4"]}
+        for row in loan_reference_candidates(active.hint.label)
+    }
+    return {"match_references": list(references.values())} if 0 < len(references) <= MAX_MATCH_REFERENCES else {}
 
 
 def _due_date(schedule, month):
@@ -826,76 +862,169 @@ def _within_inferred_amount(hint_amount, schedule_amount):
     return compare_money(_amount_delta(hint_amount, schedule_amount).removeprefix("-"), tolerance) <= 0
 
 
-def _deduplicate(schedules, active_hints):
-    schedule_references = {schedule.schedule_id: {reference["hash"] for reference in schedule.match_references or ()}
-                           for schedule in schedules}
-    linked = defaultdict(list)
-    inferred = []
-    exact = []
-    for active in active_hints:
-        label = active.hint.normalized_label
-        hint_references = extract_reference_hashes(active.hint.label)
-        loan_label = _LOAN_KEYWORDS.search(normalized_loan_label(label))
-        last_month = _month_number(active.last_date)
-        first_month = max(_FIRST_MONTH, last_month - 1)
-        last_candidate_month = min(_LAST_MONTH, last_month + 1)
-        candidate_months = [_month_name(number) for number in range(first_month, last_candidate_month + 1)]
-        for schedule in schedules:
-            if schedule.currency != active.hint.currency:
-                continue
-            references = schedule_references[schedule.schedule_id]
-            max_distance = _MAX_MATCH_DISTANCE
-            if references:
-                if references.isdisjoint(hint_references):
-                    continue
-                match_type = "linked"
-            elif loan_label:
-                if not _within_inferred_amount(active.amount, schedule.amount):
-                    continue
-                match_type = "inferred"
-                max_distance = _INFERRED_MAX_MATCH_DISTANCE
-            else:
-                if compare_money(active.amount, schedule.amount) != 0:
-                    continue
-                match_type = "exact"
-            for month in candidate_months:
-                due = _due_date(schedule, month)
-                if due is None:
-                    continue
-                distance = abs((active.last_date - date.fromisoformat(due)).days)
-                if distance > max_distance:
-                    continue
-                match = _DeduplicationMatch(schedule, active, due, distance, match_type)
-                if match_type == "linked":
-                    linked[active.key].append(match)
-                elif match_type == "inferred":
-                    inferred.append(match)
-                else:
-                    exact.append(match)
-                break
+def _due_match(schedule, active, match_type):
+    observed_month = _month_number(active.last_date)
+    first_month = max(_FIRST_MONTH, observed_month - 1)
+    last_month = min(_LAST_MONTH, observed_month + 1)
+    max_distance = _INFERRED_MAX_MATCH_DISTANCE if match_type == "inferred" else _MAX_MATCH_DISTANCE
+    for number in range(first_month, last_month + 1):
+        due = _due_date(schedule, _month_name(number))
+        if due is None:
+            continue
+        distance = abs((active.last_date - date.fromisoformat(due)).days)
+        if distance <= max_distance:
+            return _DeduplicationMatch(schedule, active, due, distance, match_type)
+    return None
 
-    # A reference can cover several debits on one schedule. Two schedules claiming
-    # the same debit leave it visible, without falling back to inference.
-    matches = [candidates[0] for candidates in linked.values() if len(candidates) == 1]
-    inferred = [match for match in inferred if match.active.key not in linked]
+
+def _match_type(schedule, active, references, includes_insurance):
+    if not references.isdisjoint(active.references):
+        return "linked"
+    if includes_insurance:
+        if active.loan_kind in ("instalment", "insurance"):
+            return "pair"
+    elif active.loan_kind == "instalment":
+        if not (references and active.references) and _within_inferred_amount(active.amount, schedule.amount):
+            return "inferred"
+    elif active.loan_kind is None and not references and compare_money(active.amount, schedule.amount) == 0:
+        return "exact"
+    return None
+
+
+def _same_debit_window(first, second):
+    first_accounts = first.active.hint.account_ids
+    return (len(first_accounts) == 1 and first_accounts == second.active.hint.account_ids
+            and first.due == second.due
+            and abs((first.active.last_date - second.active.last_date).days) <= _MAX_MATCH_DISTANCE)
+
+
+def _linked_by_schedule(linked):
+    # A cross-claimed series or several linked series of the same kind require owner review.
+    blocked = {match.schedule.schedule_id for rows in linked.values() if len(rows) > 1 for match in rows}
+    by_schedule = defaultdict(list)
+    for rows in linked.values():
+        if len(rows) == 1:
+            by_schedule[rows[0].schedule.schedule_id].append(rows[0])
+    for schedule_id, rows in by_schedule.items():
+        roles = {row.active.loan_kind in ("insurance", "other_insurance") for row in rows}
+        if len(rows) != len(roles) or (len(rows) == 2 and not _same_debit_window(*rows)):
+            blocked.add(schedule_id)
+    return {key: rows for key, rows in by_schedule.items() if key not in blocked}, blocked
+
+
+@dataclass(frozen=True, repr=False)
+class _LoanPair:
+    instalment: _DeduplicationMatch
+    insurance: _DeduplicationMatch
+    error: Fraction
+
+    @property
+    def resources(self):
+        return self.instalment.schedule.schedule_id, self.instalment.active.key, self.insurance.active.key
+
+
+def _pair_candidates(candidates, linked, reserved, blocked):
+    median = cache(_median_money)
+    for schedule_id, rows in candidates.items():
+        anchors = linked.get(schedule_id, ())
+        if schedule_id in blocked or len(anchors) == 2:
+            continue
+        available = [row for row in rows if row.active.key not in reserved]
+        available.extend(anchors)
+        yield from _schedule_pairs(rows[0].schedule, available, anchors, median)
+
+
+def _schedule_pairs(schedule, available, anchors, median):
+    expected = Fraction(schedule.amount)
+    instalments = [row for row in available if row.active.loan_kind == "instalment"]
+    insurers = [row for row in available if row.active.loan_kind == "insurance"]
+    for instalment in instalments:
+        if not anchors and schedule.match_references and instalment.active.references:
+            continue
+        for insurance in insurers:
+            if anchors and anchors[0] not in (instalment, insurance):
+                continue
+            if not _same_debit_window(instalment, insurance):
+                continue
+            amount = sum_money(median(row.active.hint.observed_amounts or (row.active.amount,))
+                               for row in (instalment, insurance))
+            error = abs(Fraction(amount) - expected) / expected
+            if error <= _PAIR_AMOUNT_TOLERANCE:
+                yield _LoanPair(instalment, insurance, error)
+
+
+def _choose_pairs(pairs):
+    used = set()
+    for _, group in groupby(sorted(pairs, key=lambda pair: pair.error), key=lambda pair: pair.error):
+        available = [pair for pair in group if used.isdisjoint(pair.resources)]
+        counts = Counter(resource for pair in available for resource in pair.resources)
+        for pair in available:
+            # A tied schedule cannot take a worse match after an ambiguous best match.
+            used.add(pair.resources[0])
+            if all(counts[resource] == 1 for resource in pair.resources):
+                used.update(pair.resources[1:])
+                yield pair
+
+
+def _candidate_matches(schedules, active_hints):
+    for schedule in schedules:
+        references = {reference["hash"] for reference in schedule.match_references or ()}
+        includes_insurance = bool(_SCHEDULE_INSURANCE.search(normalized_loan_label(schedule.label)))
+        for active in active_hints:
+            if schedule.currency != active.hint.currency or active.hint.cadence != "monthly":
+                continue
+            match_type = _match_type(schedule, active, references, includes_insurance)
+            if match_type is not None and (match := _due_match(schedule, active, match_type)) is not None:
+                yield match
+
+
+def _deduplicate(schedules, active_hints, *, include_schedule_links):
+    linked, pairs = defaultdict(list), defaultdict(list)
+    inferred, exact = [], []
+    for match in _candidate_matches(schedules, active_hints):
+        if match.match_type == "linked":
+            linked[match.active.key].append(match)
+        elif match.match_type == "pair":
+            pairs[match.schedule.schedule_id].append(match)
+        elif match.match_type == "inferred":
+            inferred.append(match)
+        else:
+            exact.append(match)
+
+    matches, used_hints = _select_matches(linked, pairs, inferred, exact)
+    audits = [match.audit(include_schedule_links=include_schedule_links) for match in matches]
+    return audits, [active for active in active_hints if active.key not in used_hints]
+
+
+def _select_matches(linked, pairs, inferred, exact):
+    linked_schedules, blocked_schedules = _linked_by_schedule(linked)
+    matches = [match for rows in linked_schedules.values() for match in rows]
+    for pair in _choose_pairs(_pair_candidates(pairs, linked_schedules, linked, blocked_schedules)):
+        matches.extend(match for match in (pair.instalment, pair.insurance) if match.match_type == "pair")
+    used_hints = {match.active.key for match in matches}
+    occupied_schedules = blocked_schedules | {match.schedule.schedule_id for match in matches}
+    inferred = [match for match in inferred if match.active.key not in linked and match.active.key not in used_hints
+                and match.schedule.schedule_id not in occupied_schedules]
     inferred_by_hint = Counter(match.active.key for match in inferred)
     inferred_by_schedule = Counter(match.schedule.schedule_id for match in inferred)
     matches.extend(match for match in inferred
                    if inferred_by_hint[match.active.key] == inferred_by_schedule[match.schedule.schedule_id] == 1)
 
-    used_installments = {match.installment for match in matches}
-    used_hints = {match.active.key for match in matches}
+    occupied_schedules.update(match.schedule.schedule_id for match in matches)
+    used_hints.update(match.active.key for match in matches)
+    used_installments = set()
     for match in sorted(exact, key=lambda item: (item.distance, item.due, *item.active.key, item.schedule.schedule_id)):
-        if match.installment in used_installments or match.active.key in used_hints:
+        if (match.schedule.schedule_id in occupied_schedules or match.installment in used_installments
+                or match.active.key in linked or match.active.key in used_hints):
             # An occupied instalment leaves its competing hint eligible for a later edge.
             continue
         used_installments.add(match.installment)
         used_hints.add(match.active.key)
         matches.append(match)
-    return [match.audit() for match in matches], [active for active in active_hints if active.key not in used_hints]
+    return matches, used_hints
 
 
-def _project_month(month, evaluation_date, schedules, hints):
+def _project_month(month, evaluation_date, schedules, hints, schedule_links):
     items = []
     for schedule in schedules:
         if month in schedule.paid_months:
@@ -921,7 +1050,7 @@ def _project_month(month, evaluation_date, schedules, hints):
         items.append(({
             "source": "recurring", "schedule_id": None, "label": hint.label, "amount": active.amount,
             "currency": hint.currency, "expected_date": expected, "confidence": "high" if high_confidence else "medium",
-            "past_due": False, "account_stale": active.account_stale,
+            "past_due": False, "account_stale": active.account_stale, **schedule_links.get(active.key, {}),
         }, tie_breaker))
     return items
 
@@ -967,7 +1096,7 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
                       baselines: Sequence[CategoryBaseline] = (), baseline_estimator: str = "median",
                       baseline_expenses: Sequence[tuple] = (),
                       baseline_evidence: Mapping = MappingProxyType({}),
-                      baseline_conflicts: Sequence[Mapping] = ()) -> dict:
+                      baseline_conflicts: Sequence[Mapping] = (), include_schedule_links: bool = False) -> dict:
     """Evaluate validated horizon and currency values against gathered owner data."""
     try:
         reminders = evaluate_mortgage_reminders(owner, evaluation_date, schedules)
@@ -986,8 +1115,9 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     enabled = [schedule for schedule in schedules if schedule.enabled and (currency is None or schedule.currency == currency)]
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
     active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts)
-    match_audits, remaining = _deduplicate(enabled, active)
-    projected = [_project_month(month, evaluation_date, enabled, remaining) for month in horizon]
+    match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links)
+    schedule_links = {hint.key: _schedule_link_fields(hint) for hint in remaining} if include_schedule_links else {}
+    projected = [_project_month(month, evaluation_date, enabled, remaining, schedule_links) for month in horizon]
     if not isinstance(baselines, Sequence) or isinstance(baselines, (str, bytes)):
         raise ForecastDataError()
     for item in baselines:

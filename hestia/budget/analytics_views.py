@@ -40,7 +40,7 @@ from .analytics_core import AnalyticsError
 from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
 from .bank_metadata import exchange_evidence
 from .client import _reject_constant, _unique_error_fields
-from .loan_references import loan_reference_candidates
+from .loan_references import bank_loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
 from .scheduler import shared_state
@@ -421,7 +421,7 @@ def _candidates(snapshot, blocked, reserved):
         raise AnalyticsError() from None
 
 
-def _recurring_hints(snapshot):
+def _recurring_hints(snapshot, bank_loan_rows=frozenset()):
     from .recurring import RecurringEntry, RecurringInputError, detect_recurring_charges
 
     entries = []
@@ -430,6 +430,14 @@ def _recurring_hints(snapshot):
         # A one-off label is real spending and not a commitment, so it cannot seed a hint.
         if core.active_one_off_label(row["annotation"], payload["amount"]) is not None:
             continue
+        description = "\n".join(payload["remittance_information"])
+        creditor = metadata.get("creditor_name")
+        kind = row["effective"]["kind"]
+        if (row["account_id"], row["entry_reference"]) in bank_loan_rows:
+            # The bank title distinguishes contracts even when the creditor is the same bank.
+            creditor = None
+            if row["effective"]["source"] == "rule":
+                kind = row["_default_kind"]
         entries.append(RecurringEntry(
             owner=snapshot["owner"],
             account_id=row["account_id"],
@@ -437,11 +445,11 @@ def _recurring_hints(snapshot):
             amount=core.canonical_money(payload["amount"]),
             currency=payload["currency"],
             direction=payload["credit_debit_indicator"],
-            effective_kind=row["effective"]["kind"],
+            effective_kind=kind,
             date=core.effective_date(payload),
             fingerprint=row["financial_fp"],
-            counterparty_name=metadata.get("creditor_name"),
-            description="\n".join(payload["remittance_information"]),
+            counterparty_name=creditor,
+            description=description,
         ))
     selected = frozenset(row["id"] for row in snapshot["accounts"] if row["enabled"])
     try:
@@ -455,6 +463,23 @@ def _snapshot_recurring(snapshot):
     if hints is None:
         hints = _recurring_hints(snapshot)
         snapshot["_recurring"] = hints
+    return hints
+
+
+def _forecast_recurring(snapshot):
+    hints = snapshot.get("_forecast_recurring")
+    if hints is not None:
+        return hints
+    loan_rows = frozenset(
+        (row["account_id"], row["entry_reference"])
+        for row in snapshot["transactions"]
+        if ((row["metadata"] or {}).get("creditor_name") or row["effective"]["source"] == "rule")
+        and bank_loan_debit_kind(normalized_loan_label(" ".join(row["_match_texts"]["description"].split())))
+    )
+    if not loan_rows:
+        return _snapshot_recurring(snapshot)
+    hints = _recurring_hints(snapshot, loan_rows)
+    snapshot["_forecast_recurring"] = hints
     return hints
 
 
@@ -1331,7 +1356,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             marks.append(month)
         return [self._mortgage_schedule_dict(row, paid[row.id]) for row in rows]
 
-    def forecast(self, owner, *, months=None, currency=None, include_match_references=True):
+    def forecast(self, owner, *, months=None, currency=None, include_match_references=True, include_schedule_links=False):
         """Project private commitments from one read-only SQLite snapshot."""
         months, currency = _forecast_query(months, currency)
         try:
@@ -1342,7 +1367,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)
                 schedule_models = _mortgage_models(owner, schedules)
-                hints = _snapshot_recurring(snapshot)
+                hints = _forecast_recurring(snapshot)
                 baselines, estimator, conflicts = forecast_mod.baselines_for_snapshot(
                     snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps)
                 result = forecast_mod.evaluate_forecast(
@@ -1351,6 +1376,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     schedules=schedule_models, hints=hints,
                     snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                     baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
+                    include_schedule_links=include_schedule_links,
                 )
             if not include_match_references:
                 for match in result["deduplications"]:

@@ -3264,12 +3264,22 @@ export interface components {
             /** Last Observed Date */
             last_observed_date: string;
             /**
+             * Match References
+             * @description Masked references for this series, available from 0.77.0.
+             */
+            match_references?: components["schemas"]["BudgetAnalyticsMortgageMatchReference"][];
+            /**
              * Match Type
              * @enum {string}
              */
             match_type?: "linked" | "inferred";
             /** Matched Due Date */
             matched_due_date: string;
+            /**
+             * Reason
+             * @description Coverage reason with the schedule ID, available from 0.77.0.
+             */
+            reason?: string;
             /** Recurring Label */
             recurring_label: string;
             /** Schedule Id */
@@ -3296,6 +3306,11 @@ export interface components {
             expected_date: string;
             /** Label */
             label: string;
+            /**
+             * Match References
+             * @description Masked references for this recurring series, available from 0.77.0.
+             */
+            match_references?: components["schemas"]["BudgetAnalyticsMortgageMatchReference"][];
             /** Past Due */
             past_due: boolean;
             /** Schedule Id */
@@ -10590,7 +10605,7 @@ export interface operations {
                 currency?: string;
             };
             header?: {
-                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. */
+                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.77.0. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

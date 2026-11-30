@@ -81,6 +81,7 @@ _LINK_INDICATORS_VERSION = (0, 60, 0)
 _QUARANTINE_DISMISS_VERSION = (0, 63, 0)
 _MORTGAGE_REFERENCES_VERSION = (0, 64, 0)
 _UNCATEGORISED_VERSION = (0, 72, 0)
+_FORECAST_SCHEDULE_LINKS_VERSION = (0, 77, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
     _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "quarantine", _UNCATEGORISED_OP, *_QUARANTINE_WRITES,
@@ -219,6 +220,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     query["include_import_keys"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
+                    if operation == "forecast":
+                        query["include_schedule_links"] = version >= _FORECAST_SCHEDULE_LINKS_VERSION
                 result = await asyncio.to_thread(_read, owner, operation, query, secret)
                 if operation in _BOUNDED_READ_CAPS:
                     return web.Response(body=result, content_type="application/json", charset="utf-8",

@@ -1162,6 +1162,70 @@ class ForecastProjectionTests(ProjectionCase):
                     "destination_kind": "owner_inbox", "enabled": True, "expected_version": 0}
         return self.store.save_mortgage_schedule("owner", **(defaults | overrides))
 
+    def test_forecast_dedupes_three_variable_loans_with_separate_insurance_before_and_after_rules_disabled(self):
+        expected_audits = []
+        schedules = []
+        category = self.store.create_category("owner", "Synthetic loan instalments")["id"]
+        specific = self.rule(category=category, value="RATA KREDYTU NR", priority=10)
+        broad = self.rule(value="RATA KREDYTU", priority=20)
+        exclusion = self.rule(value="BEZP KREDYT", kind="excluded", priority=10)
+        loan_specs = (
+            ("Mieszkanie", "1000", 888, "100"),
+            ("Druga nieruchomość", "1300", 1074, "200"),
+            ("Samochód", "1650", 1311, "300"),
+        )
+        for index, (name, amount, installment, insurance) in enumerate(loan_specs, start=1):
+            schedule = self.add_schedule(f"{name} – rata + ubezpieczenie", amount=amount, start_date="2025-03-01")
+            schedules.append(schedule["id"])
+            expected_audits.extend((
+                (schedule["id"], f"RATA KREDYTU NR ••••{index:04d}", str(installment - 55)),
+                (schedule["id"], f"SKŁADKA MIESIĘCZNA BEZP KREDYT ••••{index:04d}", insurance),
+            ))
+            for occurrence in range(20):
+                year, month = divmod(2025 * 12 + 2 + occurrence, 12)
+                # The last debit is outside the 5% window. The other observations put the median inside it.
+                variation = -55 if occurrence == 19 else (occurrence % 5 - 2) * 9
+                observed_amount = str(installment + variation)
+                installment_key = f"installment-{index}-{occurrence}"
+                insurance_key = f"insurance-{index}-{occurrence}"
+                self.add_transaction("a", installment_key, amount=observed_amount,
+                                     booking_date=f"{year:04d}-{month + 1:02d}-15",
+                                     remittance_information=[f"RATA KREDYTU NR {91000000 + index}"])
+                self.add_transaction("a", insurance_key, amount=insurance,
+                                     booking_date=f"{year:04d}-{month + 1:02d}-16",
+                                     remittance_information=[f"SKŁADKA MIESIĘCZNA BEZP KREDYT {92000000 + index}"])
+                self.metadata("a", installment_key, {"creditor_name": "Synthetic Bank"})
+                self.metadata("a", insurance_key, {"creditor_name": "Synthetic Bank"})
+
+        self.add_hint("SKŁADKA MIESIĘCZNA BEZP KREDYT 93000004", account="foreign", amount="100", day=16)
+        foreign = self.store.forecast("other", months="1")
+        self.assertEqual([(row["source"], row["label"]) for row in foreign["months"][0]["items"]],
+                         [("recurring", "SKŁADKA MIESIĘCZNA BEZP KREDYT ••••0004")])
+        self.assertEqual(self.output("installment-1-19")["effective"],
+                         {"kind": "expense", "category_id": category, "source": "rule", "rule_id": specific})
+        self.assertEqual(self.output("insurance-1-19")["effective"]["kind"], "excluded")
+        categorized = self.store.forecast("owner", months="2", include_schedule_links=True)
+        with self.sessions.begin() as session:
+            for rule_id in (specific, broad, exclusion):
+                session.get(db.BudgetRule, rule_id).enabled = False
+        self.assertEqual(self.output("installment-1-19")["effective"],
+                         {"kind": "expense", "category_id": None, "source": "default", "rule_id": None})
+        self.assertEqual(self.output("insurance-1-19")["effective"]["kind"], "expense")
+        uncategorized = self.store.forecast("owner", months="2", include_schedule_links=True)
+
+        for projected in (categorized, uncategorized):
+            api_contract.BudgetAnalyticsForecast.model_validate(projected)
+            self.assertEqual(projected["summary"]["deduped_recurring_count"], 6)
+            self.assertCountEqual([(row["schedule_id"], row["recurring_label"], row["amount"])
+                                   for row in projected["deduplications"]], expected_audits)
+            self.assertTrue(all(row["reason"] == f"covered by schedule {row['schedule_id']}"
+                                for row in projected["deduplications"]))
+            for month in projected["months"]:
+                self.assertCountEqual([(row["source"], row["schedule_id"]) for row in month["items"]],
+                                      [("mortgage", schedule_id) for schedule_id in schedules])
+        for field in ("deduplications", "months", "totals"):
+            self.assertEqual(categorized[field], uncategorized[field])
+
     def test_policy_renewal_retains_all_evidence_and_forecasts_only_the_latest_premium(self):
         for month in range(5, 11):
             amount, title = ("145.58", "Składka") if month <= 7 else ("143.40", "Odnowienie ubezpieczenia")

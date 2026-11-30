@@ -15,11 +15,23 @@ _REFERENCES = re.compile(
 _NON_ALNUM = re.compile(r"[^A-Z0-9]")
 _TWO_DIGITS = re.compile(r"[0-9][A-Z]*[0-9]")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4}")
+_BANK_INSTALMENT = re.compile(r"\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b")
+_INSURANCE = r"\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\b"
+_LOAN = r"\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\b"
+_BANK_LOAN_INSURANCE = re.compile(rf"{_INSURANCE}.{{0,24}}{_LOAN}|{_LOAN}.{{0,24}}{_INSURANCE}")
 
 
 def normalized_loan_label(label: str) -> str:
     decomposed = unicodedata.normalize("NFKD", label.upper().replace("Ł", "L"))
     return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+def bank_loan_debit_kind(normalized: str) -> str | None:
+    if _BANK_LOAN_INSURANCE.search(normalized):
+        return "insurance"
+    if _BANK_INSTALMENT.search(normalized):
+        return "instalment"
+    return None
 
 
 def _reference_tokens(label):

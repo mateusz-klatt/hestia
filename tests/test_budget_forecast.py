@@ -774,7 +774,7 @@ class CategoryBaselineTests(unittest.TestCase):
         result = _forecast(baselines=[_baseline(monthly_amounts=("10", "20"))], months=1)
         self.assertEqual(result["months"][0]["items"], [])
         self.assertEqual(result["deduplications"], [])
-        self.assertEqual(result["rule_version"], 2)
+        self.assertEqual(result["rule_version"], 3)
 
     def test_build_sorts_amounts_and_keeps_current_spend_apart(self):
         expenses = [
