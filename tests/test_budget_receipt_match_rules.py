@@ -494,6 +494,50 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         values.update(changes)
         self.add_transaction(account, reference, **values)
 
+    def explain_round_up(self, identifier, reference, account="a"):
+        """Explain why a known synthetic ceil debit was accepted or excluded."""
+        candidates = self.candidates(identifier)
+        account_id = self.accounts[account]
+        if any(item.get("match_rule") == "rounded_up" and item["account_id"] == account_id
+               and item["entry_reference"] == fixtures.reference_digest(reference) for item in candidates):
+            return "eligible"
+        with self.sessions() as session:
+            receipt = session.get(db.BudgetReceipt, identifier)
+            scope, _ = self.receipts._scope_accounts(session, "owner", receipt)
+            if account_id not in scope:
+                return "outside the receipt's account scope"
+            rows = self.receipts._candidate_rows(
+                session, "owner", include_receipt_id=identifier,
+                card_filters=(db.BudgetTransaction.account_id == account_id,
+                              db.BudgetTransaction.entry_reference == reference),
+            )
+            if not rows:
+                return "outside the eligible ledger rows"
+            (transaction, kind, occupied), = rows
+            if occupied:
+                return "debit is already reserved"
+            bank_payload = json.loads(transaction.payload_json)
+            target = date.fromisoformat(receipt.receipt_date)
+            if receipt_match_rules._accepted_round_up(bank_payload, target) is None:
+                if bank_payload["value_date"] and not (bank_payload["transaction_date"] or bank_payload["booking_date"]):
+                    return "only the value date is available"
+                return "outside the purchase or fallback booking window"
+            if not receipt_match_rules._uses_card(
+                self.receipts, receipt, transaction, kind, bank_payload["remittance_information"],
+            ):
+                return "missing card purchase evidence"
+            match = receipt_match_rules._rounded_up_match(
+                self.receipts, receipt, receipt.total_amount, target, transaction, kind,
+            )
+            if match is None:
+                return "not a booked same-currency ceil debit"
+            if receipt_match_rules._other_receipt_matches(self.receipts, session, "owner", receipt,
+                                                          transaction, kind, match):
+                return "another receipt can claim this debit"
+        if any(item.get("match_rule") is None and item.get("fx") is None for item in candidates):
+            return "an exact debit has priority"
+        return "ambiguous ceil debits or a hidden exact debit for this receipt"
+
     def test_ride_round_up_follows_transaction_date_then_booking_date(self):
         self.use_card_account()
         self.add_transaction(
@@ -556,6 +600,11 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
                     credit_debit_indicator="DBIT", remittance_information=[_RIDE_TEXT], **dates,
                 )
                 self.assertEqual(self.candidates(identifier), [])
+                self.assertEqual(
+                    self.explain_round_up(identifier, "ride-ceil"),
+                    "only the value date is available" if name == "value date only"
+                    else "outside the purchase or fallback booking window",
+                )
 
     def test_dense_ride_cluster_keeps_each_unique_ceil_debit(self):
         self.use_card_account()
@@ -624,6 +673,42 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         self.assertEqual(candidate["account_id"], self.accounts["a"])
         self.change_transaction("a", "merchant-only", remittance_information=["Bank transfer Fikcyjna"])
         self.assertEqual(self.candidates(identifier), [])
+
+    def test_ride_round_up_recognizes_card_marker_after_merchant_on_current_account(self):
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["a"]).kind = "current"
+        identifier = self.add_ride()
+        reference = "merchant-then-card"
+        self.add_ride_debit(reference, "13.00", transaction_date=_RIDE_DATE, booking_date="2026-11-20")
+        self.assertEqual(self.explain_round_up(identifier, reference), "missing card purchase evidence")
+        final_marker = "; Transakcja kartą"
+        for book_day, suffix in (
+            ("2026-11-20", " - Płatność kartą"),
+            (_RIDE_DATE, " | Debit card purchase"),
+            ("2026-11-18", final_marker),
+        ):
+            with self.subTest(booking=book_day, card_marker=suffix):
+                self.change_transaction(
+                    "a", reference, booking_date=book_day, remittance_information=[f"{_RIDE_TEXT}{suffix}"],
+                )
+                self.assertEqual(self.explain_round_up(identifier, reference), "eligible")
+                candidate, = self.candidates(identifier)
+                self.assertEqual((candidate["match_strength"], candidate["date_distance"]), ("weak", 0))
+                self.assertFalse(self.receipts.detail("owner", identifier)["receipt"]["linked"])
+
+        candidate, = self.candidates(identifier)
+        request = self.confirmation(identifier, candidate)
+        self.change_transaction(
+            "a", reference, remittance_information=[f"{_RIDE_TEXT} | Bank transfer | Card purchase"],
+        )
+        self.assertEqual(self.explain_round_up(identifier, reference), "missing card purchase evidence")
+        with self.assertRaises(ReceiptError) as stale:
+            self.receipts.confirm("owner", request)
+        self.assertEqual(stale.exception.status, 409)
+
+        self.change_transaction("a", reference, remittance_information=[_RIDE_TEXT + final_marker])
+        saved = self.receipts.confirm("owner", request)["receipt"]
+        self.assertEqual((saved["linked"], saved["rounding_delta"]), (True, "0.05"))
 
     def test_invalid_peer_receipt_date_does_not_cancel_a_unique_round_up(self):
         self.use_card_account()
@@ -707,6 +792,7 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
                         )
                     self.assertEqual(self.candidates(exact), [])
                     self.assertEqual(self.candidates(ride), [])
+                    self.assertEqual(self.explain_round_up(ride, reference), "another receipt can claim this debit")
                     detail = self.receipts.detail("owner", exact)["receipt"]
                     debit, = picker.search_transactions("owner", {
                         "receipt_id": exact, "date_from": booked, "date_to": booked, "wide": True,

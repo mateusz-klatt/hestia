@@ -41,7 +41,7 @@ from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, re
                          write_receipt_conversion)
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
 from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, invoice_number_pattern,
-                                  remittance_has_invoice_number, rounded_up_candidates, rounding_delta,
+                                  remittance_has_invoice_number, round_up_card_debit, rounded_up_candidates, rounding_delta,
                                   stored_rounding_delta)
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
                              _REMOVED, _STOP_TOKENS,
@@ -1766,8 +1766,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 if tx_amount != cleaned["total_amount"] and (fee_adjusted is None or tx_amount != fee_adjusted):
                     raise ReceiptError()
             elif rule == "rounded_up":
-                from .gmail_card_match import _payment_matches
-
                 assert row is not None
                 if (canonical_money(row.total_amount) != cleaned["total_amount"]
                         or any(cleaned[key] != getattr(row, key) for key in (
@@ -1776,9 +1774,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     raise ReceiptError("budget_receipt_stale_source", 409)
                 # Both card and unknown confirmations require the ledger debit to be a card purchase.
                 lines = payload.get("remittance_information", [])
-                if not isinstance(lines, list) or not _payment_matches(
-                    SimpleNamespace(payment_method="card"), transaction, account.kind, lines, None,
-                ):
+                if not round_up_card_debit(transaction, account.kind, lines):
                     raise ReceiptError("budget_receipt_stale_source", 409)
                 candidates = self._candidates(session, owner, row, {}, include_receipt_id=row.id)
                 if not any(

@@ -13,6 +13,7 @@ from .receipt_parser import chain_for, fold_text, merchant_score_groups, normali
 from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
 
 MIN_DOCUMENT_ID_LENGTH = 6
+_REMITTANCE_SECTION = re.compile(r"(?<=\s)[-–—](?=\s)|[;|]")
 
 
 def invoice_number_pattern(invoice_number):
@@ -137,12 +138,22 @@ def _exact_peer_claims(store, session, owner, peer, transaction, match, total):
     ) is not None
 
 
-def _uses_card(store, row, transaction, account_kind, lines):
+def round_up_card_debit(transaction, account_kind, lines, *, last4=None, mapped_accounts=None):
     from .gmail_card_match import _payment_matches
 
+    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
+        return False
+    # A current-account card debit may put the purchase label after the merchant.
+    # Keep the full lines as well, including any card suffix and transfer markers.
+    sections = [section for line in lines for section in _REMITTANCE_SECTION.split(line)[1:]]
+    return _payment_matches(SimpleNamespace(card_last4=last4), transaction, account_kind,
+                            [*lines, *sections], mapped_accounts)
+
+
+def _uses_card(store, row, transaction, account_kind, lines):
     last4 = getattr(row, "card_last4", None)
-    return _payment_matches(SimpleNamespace(card_last4=last4), transaction, account_kind, lines,
-                            store._card_accounts.get(last4))
+    return round_up_card_debit(transaction, account_kind, lines, last4=last4,
+                               mapped_accounts=store._card_accounts.get(last4))
 
 
 def _rounded_up_match(store, row, total, target, transaction, account_kind):
@@ -157,8 +168,6 @@ def _rounded_up_match(store, row, total, target, transaction, account_kind):
         return None
     day, distance = accepted
     lines = payload.get("remittance_information", [])
-    if not isinstance(lines, list) or any(not isinstance(line, str) for line in lines):
-        return None
     if not _uses_card(store, row, transaction, account_kind, lines):
         return None
     return payload, amount, delta, day, distance, financial_fingerprint(payload)
