@@ -1672,9 +1672,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
         if self._similar_amount_matching and not (candidates or fx_ranked or nearby_exact_count):
             return similar_amount_candidates(self, session, owner, row, total, scope_accounts, regular_bounds)
+        # Bulk preview uses uncapped candidates to account for contenders before proposing an exact debit.
         return candidates + [
             item[-1] for item in fx_ranked[:remaining]
-            if not (item[2] and is_pln_debit(item[-1]) and item[-1]["match_strength"] == "ambiguous")
+            if uncapped or not (item[2] and is_pln_debit(item[-1]) and item[-1]["match_strength"] == "ambiguous")
         ]
 
     def _mark_fx_ambiguity(self, session, owner, row, ranked, *, limit):

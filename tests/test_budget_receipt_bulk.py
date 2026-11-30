@@ -171,6 +171,19 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertIn("fx", candidate)
         self.assertEqual(self.preview(), {})
 
+    def test_preview_respects_ambiguous_fx_peers_omitted_from_receipt_details(self):
+        self.bank(amount="444", day=fx_fixture._DAY)
+        exact = self.receipt(amount="444", day=fx_fixture._DAY)
+        self.assertEqual(set(self.preview()), {exact})
+
+        with self.sessions.begin() as session:
+            fx_fixture._cache(session)
+        first = self.receipt(currency="EUR", amount="100", day=fx_fixture._DAY)
+        second = self.receipt(currency="EUR", amount="100", day=fx_fixture._DAY)
+        self.assertEqual(self.candidates(first), [])
+        self.assertEqual(self.candidates(second), [])
+        self.assertEqual(self.preview(), {})
+
     def test_preview_checks_strong_peer_candidates_beyond_the_detail_limit(self):
         first = self.receipt(day="2026-11-16")
         second = self.receipt(day="2026-11-22")

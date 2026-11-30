@@ -185,6 +185,13 @@ class FXReceiptTests(fixture.AnalyticsCase):
                 if candidates:
                     self.assertEqual(candidates[0]["merchant_token_hit"], strength == "medium")
 
+    def test_pln_market_suppresses_conflicting_fee_evidence(self):
+        self.bank(amount="444", remittance=[_MERCHANT, "FX fee: 2 PLN", "FX fee: 3 PLN"])
+        receipt_id = self.receipt()
+        with self.sessions.begin() as session:
+            _cache(session)
+        self.assertEqual(self.detail(receipt_id)["candidates"], [])
+
     def test_pln_market_date_window_uses_indexed_bank_dates(self):
         self.bank(amount="444")
         receipt_id = self.receipt()
@@ -286,6 +293,14 @@ class FXReceiptTests(fixture.AnalyticsCase):
             _receipt(session)
         match, = self.detail(receipt_id)["candidates"]
         self.assertEqual(match["match_strength"], "ambiguous")
+
+    def test_explicit_fx_keeps_a_merchant_match_despite_unqualified_peers(self):
+        self.bank(original=("EUR", "100"))
+        receipt_id = self.receipt()
+        self.receipt(merchant="Unrelated Seller")
+        self.receipt(amount="200")
+        candidate, = self.detail(receipt_id)["candidates"]
+        self.assertEqual(candidate["match_strength"], "id")
 
     def test_multiple_currencies_compete_but_do_not_form_a_group(self):
         self.bank(amount="400")
