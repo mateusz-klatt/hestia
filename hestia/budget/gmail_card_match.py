@@ -219,7 +219,7 @@ def card_purchase_candidates(session, owner, invoice, *, received_date=None, inc
                or_(*(func.json_extract(valid_json, "$." + key).between(start, end) for key in _DATE_KEYS)))
     candidates = []
     for transaction, account_kind, occupied in BudgetReceiptStore._candidate_rows(
-        session, owner, include_receipt_id=include_receipt_id, card_filters=filters
+        session, owner, include_receipt_id=include_receipt_id, filters=filters, include_occupied=True,
     ):
         try:
             candidate = _card_row(session, owner, invoice, transaction, account_kind, amount, receipt_date, start,

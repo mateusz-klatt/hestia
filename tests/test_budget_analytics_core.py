@@ -3,6 +3,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 import unicodedata
 import unittest
+from unittest.mock import patch
 
 from hestia.budget.analytics_core import (AnalyticsError, CLASSIFICATION_VERSION, bank_card_transfer_allowed,
     canonical_money, compare_money, compatible_kind, compile_rules, default_effective_kind, effective_date,
@@ -259,6 +260,66 @@ class PeriodAndRuleTests(unittest.TestCase):
                 self.assertTrue(mixed_safe)
                 self.assertEqual(match_rule(mixed, crdt, match_texts(crdt)), (primary, expected_kind))
                 self.assertEqual(match_rule(mixed, dbit, match_texts(dbit)), (exp_high, "expense"))
+
+    def test_rule_scan_reuses_direction_and_needle_preparation(self):
+        expense = {"enabled": True, "kind": "expense", "field": "description", "operator": "contains",
+                   "value": "shop"}
+        misses = [expense | {"value": f"synthetic-miss-{i}"} for i in range(300)]
+        auto = expense | {"kind": "auto"}
+        passes = (
+            ([*misses, expense, auto], "DBIT", expense, "expense"),
+            ([*misses, expense, auto], "CRDT", auto, "unclassified_credit"),
+            ([*misses, expense], "CRDT", expense, "refund"),
+            ([*misses, expense, auto], None, auto, "unclassified_credit"),
+        )
+        for rules, indicator, expected, kind in passes:
+            with self.subTest(indicator=indicator, kind=kind):
+                body = payload(credit_debit_indicator=indicator)
+                compiled, _ = compile_rules(rules)
+                texts = match_texts(body)
+                with (patch("hestia.budget.analytics_core._resolved_kind") as resolve,
+                      patch("hestia.budget.analytics_core.fold_text") as fold):
+                    self.assertEqual(match_rule(compiled, body, texts), (expected, kind))
+                    resolve.assert_not_called()
+                    fold.assert_not_called()
+
+    def test_invalid_expense_matcher_raises_only_when_reached(self):
+        expense = {"enabled": True, "kind": "expense", "field": "description", "operator": "regex",
+                   "value": "shop"}
+        income = expense | {"kind": "income", "operator": "contains"}
+        compiled, safe = compile_rules([expense, income])
+        self.assertFalse(safe)
+        credit = payload(credit_debit_indicator="CRDT")
+        self.assertEqual(match_rule(compiled, credit, match_texts(credit)), (income, "income"))
+        unknown = payload(credit_debit_indicator=None)
+        self.assertEqual(match_rule(compiled, unknown, match_texts(unknown)), (None, "unclassified_credit"))
+        for body in (payload(), credit | {"remittance_information": ["No match"]}):
+            with self.assertRaises(AnalyticsError):
+                match_rule(compiled, body, match_texts(body))
+
+    def test_indexed_exact_hits_keep_order_with_contains_and_malformed_rules(self):
+        contains = {"enabled": True, "kind": "expense", "field": "description", "operator": "contains",
+                    "value": "shop"}
+        description = contains | {"operator": "equals", "value": "Synthetic SHOP"}
+        counterparty = description | {"field": "counterparty_name"}
+        miss = description | {"value": "Other"}
+        invalid = description | {"operator": "regex"}
+        body = payload()
+        texts = match_texts(body, {"creditor_name": "Synthetic SHOP"})
+        passes = (
+            ([contains, description, counterparty], contains),
+            ([description, contains, counterparty], description),
+            ([miss, counterparty, description], counterparty),
+            ([description, description | {"id": "duplicate"}, invalid], description),
+        )
+        for rules, expected in passes:
+            with self.subTest(rules=rules):
+                compiled, _ = compile_rules(rules)
+                self.assertIs(match_rule(compiled, body, texts)[0], expected)
+        compiled, safe = compile_rules([invalid, description])
+        self.assertFalse(safe)
+        with self.assertRaises(AnalyticsError):
+            match_rule(compiled, body, texts)
 
     def test_bank_card_repayment_detection_and_scope_guards(self):
         positives = (

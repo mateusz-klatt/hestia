@@ -18,7 +18,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, union, union_all
+from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -92,6 +92,7 @@ _TOKEN_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 _TOKEN_LIMIT = 4096
 _MAX_ROW_ID = 2**63 - 1
 _ROW_ID = literal_column("budget_transactions.rowid")
+_ACTIVE_LINK = text("budget_receipts.status IN ('confirmed', 'needs_review')")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.ASCII)
 _MONTH = re.compile(r"[0-9]{4}-[0-9]{2}\Z", re.ASCII)
 _SUMMARY_FIELDS = (
@@ -153,34 +154,22 @@ def _indexed_payload_date(key):
 
 
 def _indexed_date_probe(account_ids, ranges=(), *, per_key=None):
-    """One UNION arm per date field and range, each matching a single expression index.
+    """Collect row IDs with one 0038 expression-index probe per date field and range.
 
-    An OR of the three expressions makes SQLite search by account alone when the
-    table has no statistics. Each arm constrains account_id and exactly one expression.
+    The caller's rowid IN lookup deduplicates hits across dates and ranges.
     """
     if per_key is None:
         per_key = {key: ranges for key in _BANK_DATE_FIELDS}
     ids = list(account_ids)
-    table = Transaction.__table__
     arms = []
     for key, key_ranges in per_key.items():
         expr = _indexed_payload_date(key)
         for start, end in key_ranges:
-            arms.append(select(
-                table.c.account_id.label("probe_account_id"),
-                table.c.entry_reference.label("probe_entry_reference"),
-            ).where(
-                table.c.account_id.in_(ids),
+            arms.append(select(_ROW_ID).select_from(Transaction).where(
+                Transaction.account_id.in_(ids),
                 expr.between(start.isoformat(), end.isoformat()),
             ))
-    return union(*arms).subquery("date_probe")
-
-
-def _join_date_probe(query, probe):
-    return query.join(probe, and_(
-        Transaction.account_id == probe.c.probe_account_id,
-        Transaction.entry_reference == probe.c.probe_entry_reference,
-    ))
+    return union_all(*arms)
 
 
 def _indexed_date_exists(session, account_ids, start, end):
@@ -899,6 +888,21 @@ def _enabled_account_filters(owner, *, require_enabled_connection):
     return filters
 
 
+def _enabled_account_ids(session, owner, *, require_enabled_connection):
+    return set(session.scalars(select(Account.id).join(Connection).where(
+        *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
+    )))
+
+
+def _eligible_transaction_account(owner, *, require_enabled_connection):
+    # Keep account joins inside the correlated query so SQLite can drive the
+    # ledger lookup from the date-probed row IDs.
+    return select(Account.kind).join(Connection).where(
+        Account.id == Transaction.account_id,
+        *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
+    ).correlate(Transaction)
+
+
 def _payment_descriptors(value):
     words = merchant_word_tokens(value)
     names = set(GATEWAY_TOKENS.intersection(words))
@@ -1236,10 +1240,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return candidates, no_bank_data
 
     def _scope_accounts_for_rows(self, session, owner, rows, *, require_enabled_connection) -> tuple[set[str], bool]:
-        enabled = set(session.scalars(select(Account.id).join(Connection).where(
-            *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
-        )).all())
-        scoped = enabled
+        enabled = _enabled_account_ids(session, owner, require_enabled_connection=require_enabled_connection)
+        return self._card_account_scope(enabled, rows)
+
+    def _card_account_scope(self, account_ids, rows) -> tuple[set[str], bool]:
+        scoped = account_ids
         card_filtered = False
         for item in rows:
             card_last4 = getattr(item, "card_last4", None)
@@ -1287,22 +1292,17 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return set()
         transfer_leg = exists().where(
             Leg.account_id == Transaction.account_id, Leg.entry_reference == Transaction.entry_reference,
-            Leg.account_id == Account.id, Account.owner == owner,
         )
         doc_kind = getattr(row, "document_kind", None)
         due = getattr(row, "due_date", None)
         date_bounds = _match_date_bounds(
             date.fromisoformat(row.receipt_date), document_kind=doc_kind, due_date=due, invoice_id=invoice_window,
         )
-        account_ids = session.scalars(select(Account.id).join(Connection).where(
-            *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
-        )).all()
+        account_ids = _enabled_account_ids(session, owner, require_enabled_connection=require_enabled_connection)
         # Receipt-linked and grouped transactions still count when testing ID uniqueness.
-        query = _join_date_probe(
-            select(Transaction).join(Account).join(Connection),
-            _indexed_date_probe(account_ids, (date_bounds,)),
-        ).where(
-            *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
+        query = select(Transaction).where(
+            _ROW_ID.in_(_indexed_date_probe(account_ids, (date_bounds,))),
+            _eligible_transaction_account(owner, require_enabled_connection=require_enabled_connection).exists(),
             Transaction.uncertain.is_(False), ~transfer_leg,
         )
         matches_by_target: dict[tuple[str, str, bool], set[tuple[str, str]]] = {target: set() for target in targets}
@@ -1351,35 +1351,43 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @staticmethod
     def _candidate_rows(session, owner, *, include_receipt_id=None, require_enabled_connection=False,
-                        card_filters=(), filters=(), with_metadata=False, with_row_id=False, date_probe=None):
+                        filters=(), include_occupied=False, with_metadata=False, with_row_id=False, date_probe=None):
         # Confirmed and needs_review rows reserve a transaction. Re-issuing for one
         # needs_review receipt must still see that receipt's own reservation.
         held = [
             Receipt.owner == owner,
             Receipt.linked_account_id == Transaction.account_id,
             Receipt.linked_entry_ref == Transaction.entry_reference,
-            Receipt.status.in_(("confirmed", "needs_review")),
+            # Match the partial index predicate so SQLite can look up a reservation by transaction.
+            _ACTIVE_LINK,
+            Receipt.linked_account_id.is_not(None),
+            Receipt.linked_entry_ref.is_not(None),
         ]
         if include_receipt_id is not None:
             held.append(Receipt.id != include_receipt_id)
         active_link = exists().where(*held)
         transfer_leg = exists().where(
             Leg.account_id == Transaction.account_id, Leg.entry_reference == Transaction.entry_reference,
-            Leg.account_id == Account.id, Account.owner == owner,
         )
         occupied = active_link | _group_reservation(owner, Transaction.account_id, Transaction.entry_reference)
+        query = select(Transaction).where(Transaction.uncertain.is_(False), ~transfer_leg, *filters)
+        if date_probe is None:
+            account_kind = Account.kind
+            query = query.join_from(Transaction, Account).join(Connection).where(
+                *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
+            )
+        else:
+            account = _eligible_transaction_account(owner, require_enabled_connection=require_enabled_connection)
+            account_kind = account.scalar_subquery()
+            query = query.where(_ROW_ID.in_(date_probe), account.exists())
         # Automatic card matching checks whether the only plausible transaction is free.
         # An already occupied debit must still count when two purchases look identical.
-        columns = (Transaction, Account.kind, occupied) if card_filters else (Transaction, _ROW_ID)
-        if with_row_id and card_filters:
-            columns = (*columns, _ROW_ID)
-        query = select(*columns).join_from(Transaction, Account).join(Connection)
-        if date_probe is not None:
-            query = _join_date_probe(query, date_probe)
-        query = query.where(
-            *_enabled_account_filters(owner, require_enabled_connection=require_enabled_connection),
-            Transaction.uncertain.is_(False), ~transfer_leg, *(card_filters or (~occupied,)), *filters,
-        )
+        if include_occupied:
+            query = query.add_columns(account_kind, occupied)
+            if with_row_id:
+                query = query.add_columns(_ROW_ID)
+        else:
+            query = query.add_columns(_ROW_ID).where(~occupied)
         if with_metadata:
             query = _with_transaction_metadata(query, owner)
         return session.execute(query).all()
@@ -1388,9 +1396,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # A peer can be two days from any date on the chosen debit, with another two days to its own debit.
         days = 2 * _SUGGESTION_WINDOW_DAYS
         ranges = [(_shift_clamped(day, -days), _shift_clamped(day, days)) for day in bank_dates]
-        account_ids = session.scalars(select(Account.id).join(Connection).where(
-            *_enabled_account_filters(owner, require_enabled_connection=False),
-        )).all()
+        account_ids = _enabled_account_ids(session, owner, require_enabled_connection=False)
         linked_key = (getattr(row, "linked_account_id", None), getattr(row, "linked_entry_ref", None))
         exact_debits = {}
         for tx, _ in self._candidate_rows(
@@ -1501,7 +1507,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
         weak_candidate = None
         for transaction, tx_row_id, metadata in self._candidate_rows(
             session, owner, include_receipt_id=include_receipt_id,
-            filters=(Transaction.account_id.in_(scope_accounts),),
             date_probe=_indexed_date_probe(scope_accounts, bounds),
             with_metadata=True,
         ):
@@ -1615,7 +1620,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             nearby_exact_count = max(1, nearby_exact_count)
         limit = None if uncapped else MAX_CANDIDATES
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
-        ranked.sort(key=lambda item: item[:7])
+        # Break equal-reference ties by account to match the default composite probe order.
+        ranked.sort(key=lambda item: item[:-1])
         # Ambiguous exact debits still take priority even when no suggestion is shown.
         if not ranked and self._extended_matching and nearby_exact_count == 0:
             candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts)
@@ -2445,7 +2451,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 "anchor_receipt_id": anchor.id, "transactions": [], "proposals": [],
                 "eligible_receipts": [], "eligible_evidence": [],
             }
-        scope_accounts, _ = self._scope_accounts(session, owner, anchor, for_group=True)
+        enabled_accounts = _enabled_account_ids(session, owner, require_enabled_connection=True)
+        scope_accounts, _ = self._card_account_scope(enabled_accounts, (anchor,))
         if not scope_accounts:
             return {
                 "anchor_receipt_id": anchor.id, "transactions": [], "proposals": [],
@@ -2462,6 +2469,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Receipt.owner == owner, Receipt.id != anchor.id,
             Receipt.status.in_(("confirmed", "imported")),
             Receipt.currency == anchor.currency, Receipt.receipt_kind == anchor.receipt_kind,
+            Receipt.receipt_date.between(
+                _shift_clamped(anchor_date, -MAX_GROUP_SPAN_DAYS).isoformat(),
+                _shift_clamped(anchor_date, MAX_GROUP_SPAN_DAYS).isoformat(),
+            ),
             Receipt.linked_account_id.is_(None), Receipt.evidence_for_receipt_id.is_(None),
             ~_receipt_grouped(owner, Receipt.id),
         ).order_by(Receipt.receipt_date.desc(), Receipt.id)).all())
@@ -2472,8 +2483,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 continue
             if candidate.payment_method in ("cash", "mixed"):
                 continue
-            if abs((date.fromisoformat(candidate.receipt_date) - anchor_date).days) > MAX_GROUP_SPAN_DAYS:
-                continue
             if candidate.gateway is None:
                 peer_pool_all.append(candidate)
             else:
@@ -2483,11 +2492,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             for ev_row in evidence_pool_all
         }
         ev_scopes = {
-            ev_row.id: self._scope_accounts(session, owner, ev_row, for_group=True)[0]
+            ev_row.id: self._card_account_scope(enabled_accounts, (ev_row,))[0]
             for ev_row in evidence_pool_all
         }
         peer_scopes = {
-            peer.id: self._scope_accounts(session, owner, peer, for_group=True)[0]
+            peer.id: self._card_account_scope(enabled_accounts, (peer,))[0]
             for peer in peer_pool_all
         }
         ranked_txs = []
@@ -2497,7 +2506,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
         ),)
         for transaction, tx_row_id, metadata in self._candidate_rows(
             session, owner, require_enabled_connection=True, with_metadata=True,
-            filters=(Transaction.account_id.in_(scope_accounts),),
             date_probe=_indexed_date_probe(scope_accounts, bounds),
         ):
             try:
@@ -2584,7 +2592,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         proposals = []
         anchor_ctx = (anchor, anchor_chain, anchor_payee_key, None)
         by_id = {row.id: row for row in (anchor, *peer_pool_all)}
-        summary_cache = {anchor.id: self._summary(session, anchor)}
+        summary_cache = {}
 
         def summary_of(item_row):
             cached = summary_cache.get(item_row.id)

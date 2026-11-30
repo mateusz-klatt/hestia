@@ -22,7 +22,8 @@ from .device_token import write_device_audit
 from .receipt_parser import (ReceiptError, fold_text, merchant_tokens, merchant_word_tokens, normalize_shop_name,
                              redact_digit_field, redact_pan)
 from .receipt_reconcile import _payload_party_name, evidence_json, link_evidence, resolved_party_names
-from .receipt_store import BudgetReceiptStore, _ROW_ID, _enabled_account_filters, _json, _shift_clamped, _short_account_label
+from .receipt_store import (BudgetReceiptStore, _ACTIVE_LINK, _ROW_ID, _enabled_account_filters, _json,
+                            _shift_clamped, _short_account_label)
 from .views import BudgetHTTPStore, BudgetQueryError, _date_filter
 
 MANUAL_LINK_VERSION = (0, 67, 0)
@@ -32,7 +33,6 @@ _BOOKING_DATE = literal_column("""CASE WHEN json_valid(budget_transactions.paylo
     json_extract(budget_transactions.payload_json, '$.transaction_date'),
     '0001-01-01'
 ) END""")
-_ACTIVE_LINK = text("budget_receipts.status IN ('confirmed', 'needs_review')")
 _MASKED_SUFFIX = re.compile(r"[A-Za-z0-9]{1,4}\Z")
 _ACCOUNT_DIGITS = re.compile(r"\d{8,}")
 _STALE = "budget_receipt_stale_source"
