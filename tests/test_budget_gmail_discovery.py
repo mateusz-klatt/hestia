@@ -61,7 +61,7 @@ class GmailDocumentDiscoveryTests(TestCase):
                 self.assertEqual(pending.rfc_message_id_hmac,
                                  digest(SECRET, RFC_MESSAGE_DOMAIN, "Invoice-42@respect.example"))
 
-    def test_forwarded_origin_and_inline_attachment_share_provenance(self):
+    def test_forwarded_origin_and_inline_attachment_both_wait_for_review(self):
         original = _email(UNLISTED, DOCUMENT)
         attached = _email(SPOUSE, "Cover message", rfc_id="<forward@spouse.example>")
         attached.add_attachment(original)
@@ -71,13 +71,14 @@ class GmailDocumentDiscoveryTests(TestCase):
             with self.subTest(subject=message.get_body().get_content()):
                 pending = self.process(message)
                 self.assertEqual((pending.trust_path, pending.card_required, pending.forwarded_manually),
-                                 ("spouse_forward", True, False))
+                                 ("spouse_forward", False, True))
                 self.assertEqual(pending.invoice.issuer, "Cedar Tools")
-                self.assertEqual(pending.rfc_message_id_hmac,
-                                 digest(SECRET, RFC_MESSAGE_DOMAIN, "Invoice-42@respect.example"))
+                self.assertEqual(pending.sender_domain, "cedar.example")
+                self.assertEqual((pending.rfc_message_id_hmac, pending.document_provenance), (None, None))
         missing = _email(SPOUSE, f"Forwarded message:\nFrom: {UNLISTED}\n\nHere's your document link.")
         pending = self.process(missing)
-        self.assertEqual((pending.forwarded_manually, pending.card_required, pending.invoice), (True, False, None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.card_required, pending.invoice),
+                         ("parse_failed", True, False, None))
 
     def test_spouse_forward_with_only_the_pdf_and_no_original_headers(self):
         for cover in ("Przesyłam nasz rachunek.", "----- Forwarded message -----\nW załączniku."):
@@ -86,10 +87,11 @@ class GmailDocumentDiscoveryTests(TestCase):
             outer.add_attachment(DOCUMENT_PDF, maintype="application", subtype="pdf", filename="Faktura.pdf")
             with self.subTest(cover=cover):
                 pending = self.process(outer)
-                self.assertEqual((pending.trust_path, pending.card_required, pending.invoice.issuer, pending.source_kind),
-                                 ("spouse_forward", True, "Cedar Tools", "attachment"))
-                self.assertEqual(pending.rfc_message_id_hmac,
-                                 digest(SECRET, RFC_MESSAGE_DOMAIN, "forwarding-cover@example.test"))
+                self.assertEqual((pending.trust_path, pending.card_required, pending.forwarded_manually,
+                                  pending.invoice.issuer, pending.source_kind),
+                                 ("spouse_forward", False, True, "Cedar Tools", "attachment"))
+                self.assertEqual((pending.rfc_message_id_hmac, pending.document_provenance, pending.sender_domain),
+                                 (None, None, None))
         self.assertIsNone(self.process(_email(SPOUSE, DOCUMENT)).invoice)
         outer.replace_header("Subject", "Potwierdzenie anulowania zamówienia")
         self.assertIsNone(self.process(outer).invoice)
@@ -291,6 +293,20 @@ class GmailDocumentDiscoveryTests(TestCase):
         result = self.process(message)
         self.assertEqual((result.outcome, result.parse_failed_reason), ("parse_failed", "discovery_pdf_too_large"))
         self.assertNotIn("pdf", [call.args[0] for call in self.worker.parse.call_args_list])
+
+    def test_allowlisted_attached_origin_does_not_exempt_discovery_pdf(self):
+        settings = replace(self.settings, sender_allowlist=("@vendor.example.test",),
+                           spouse_forward_senders=("spouse@example.test",))
+        self.processor = GmailMessageProcessor(settings, self.worker, discover_documents=True)
+        original = _email("invoices@vendor.example.test", "See attached.", rfc_id=None)
+        pdf = b"%PDF-1.4".ljust(_MAX_DISCOVERY_PDF_BYTES + 1, b" ")
+        original.add_attachment(pdf, maintype="application", subtype="pdf")
+        cover = _email("spouse@example.test", "Forwarding an invoice", rfc_id=None)
+        cover.add_attachment(original)
+        result = self.process(cover)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.forwarded_manually),
+                         ("parse_failed", "discovery_pdf_too_large", True))
+        self.worker.parse.assert_not_called()
 
     def test_two_pdfs_of_same_document_keep_matching_and_drop_differing_positions(self):
         base_text = _settlement_text()
