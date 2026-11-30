@@ -91,7 +91,7 @@ class ReceiptColumnSplitTests(TestCase):
 
     def test_drops_unlabeled_quantity_price_fragments(self):
         rows = (("PALIWO 95", "10L * 6,00 60,00 B"), ("KUBEK", "1szt * 12,99 12,99 A"))
-        fragments = "1szt. x70,00 A\n2 szt x 3,49 A\n1 x 12,99 A"
+        fragments = "1szt. x70,00 A\n2 szt x 3,49 A\n1 x 12,99 A\n2 szt x 3,499 A\n1 x 12 A"
         for layout, body in _item_layouts(rows):
             with self.subTest(layout=layout):
                 parsed = parse_receipt(f"{_HEADER}{fragments}\n\n{body}\nSUMA PLN 72,99")
@@ -114,6 +114,21 @@ class ReceiptColumnSplitTests(TestCase):
                 self.assertEqual(
                     [(line["raw_name"], line["quantity"]) for line in parsed["lines"]],
                     [("Kabel 2x1,5", "2"), ("KUBEK", "1")],
+                )
+
+    def test_short_item_columns_reconcile_with_an_opust_and_deposit(self):
+        drink = ("NAPOJ 0,5L", "2 szt x 3,49")
+        rows = (("PLYN SPRYSK. szt.", "1szt. x70,00"), drink, ("OPUST NAPOJ 0,5L", "-1,50 A"), drink)
+        deposits = _item_layouts((("DRS KAUCJA PUSZKA", "2 x 0,50"),))
+        for (layout, body), (_, deposit) in zip(_item_layouts(rows), deposits, strict=True):
+            with self.subTest(layout=layout):
+                parsed = parse_receipt(f"{_HEADER}{body}\nSUMA 82,46\n{deposit}\nDO ZAPŁATY 83,46")
+                self.assertEqual(parsed["math_delta"], "0")
+                self.assertEqual(
+                    [(line["raw_name"], line["line_kind"], line["discount_amount"], line["net_line_total"])
+                     for line in parsed["lines"]],
+                    [("PLYN SPRYSK.", "item", "0", "70"), ("NAPOJ 0,5L", "item", "1.5", "5.48"),
+                     ("NAPOJ 0,5L", "item", "0", "6.98"), ("DRS KAUCJA PUSZKA", "deposit", "0", "1")],
                 )
 
     def test_column_split_matches_row_order_with_duplicate_items_and_deposit(self):

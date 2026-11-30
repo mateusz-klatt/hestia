@@ -227,6 +227,7 @@ _PRICE_ONLY_CALCULATION = re.compile(
     rf"(?P<unit_price>{_OCR_ITEM_PRICE})\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z",
     re.IGNORECASE | re.ASCII,
 )
+_PRICE_FRAGMENT = re.compile(rf"{_NUMBER}{_MULTIPLICATION}{_NUMBER}\s*(?:PLN\s*)?[A-G]?\Z", re.IGNORECASE | re.ASCII)
 _SPACED_MULTIPLICATION = re.compile(r" [x×*]|[x×*] ", re.IGNORECASE)
 _COLUMN_SUBTOTAL = re.compile(
     rf"\s*SUMA(?:\s+PLN)?(?:\s*:\s*|\s+)(?P<amount>-?{_ARITHMETIC_AMOUNT})\s*\Z", re.IGNORECASE,
@@ -1131,7 +1132,7 @@ def _line_kind(name, gross):
 
 def _make_line(name, match, line_no):
     original = _ITEM_UNIT_SUFFIX.sub("", " ".join(name.split()))
-    if (_PRICE_ONLY_CALCULATION.fullmatch(original) or _ITEM_QTY_TAIL.fullmatch(original)
+    if (_PRICE_FRAGMENT.fullmatch(original) or _ITEM_QTY_TAIL.fullmatch(original)
             or (original.startswith("-") and _DISCOUNT_AMOUNT.fullmatch(original))):
         original = _UNNAMED_ITEM
     gross = _decimal(match["gross"])
@@ -1252,9 +1253,12 @@ def _bare_item(calculation, price, pending):
     return _FieldMatch(calculation.groupdict() | {"quantity": None, "unit": None, "unit_price": None}), _UNNAMED_ITEM
 
 
-def _can_split_discount_item(item, gross, following):
+def _can_split_discount_item(item, gross, following, *, allow_missing_ptu=False):
     discount = _SPLIT_DISCOUNT_AMOUNT.fullmatch(following)
-    if discount is None or item["ptu"] is None or item["ptu"].upper() != discount["ptu"].upper():
+    ptu = item["ptu"]
+    if discount is None or (ptu is None and not allow_missing_ptu):
+        return False
+    if ptu is not None and ptu.upper() != discount["ptu"].upper():
         return False
     name = item["name"]
     if _DISCOUNT_PREFIX.match(name) or _line_kind(name, format(gross, "f")) != "item":
@@ -1326,6 +1330,9 @@ def _parse_lines(lines, shop_header_index):
                 pending = None
                 continue
         else:
+            if _PRICE_FRAGMENT.fullmatch(value):
+                pending = None
+                continue
             match = _named_unit_match(value) or _BARE_UNIT.fullmatch(value) or _item_match(value)
             name = (match["name"] or match["unit"]) if match is not None else None
         if match is None:
@@ -1357,7 +1364,7 @@ def _orphan_name(value):
     if (len(value) > MAX_LINE_NAME_LEN or value.startswith(_REMOVED)
             or _COLUMN_NAME_BOUNDARY.search(fold_text(value)) or not re.search(r"[^\W\d_]", value)
             or _TIME.search(value)
-            or _ITEM_GROSS_TAIL.fullmatch(value) or _BARE_UNIT.fullmatch(value)):
+            or _ITEM_GROSS_TAIL.fullmatch(value) or _BARE_UNIT.fullmatch(value) or _PRICE_FRAGMENT.fullmatch(value)):
         return False
     if _DISCOUNT_PREFIX.match(value) and (discount := _DISCOUNT_AMOUNT.search(value)):
         if not discount["amount"].isdigit() or value[discount.end("amount"):].strip():
@@ -1373,16 +1380,20 @@ def _pair_column_rows(names, amounts):
         return None
     joined = []
     previous_item = previous_gross = None
+    inferred_gross = False
     for name, amount in zip(names, amounts, strict=True):
         if _DISCOUNT_PREFIX.match(name):
-            if previous_item is None or not _can_split_discount_item(previous_item, previous_gross, amount):
+            if previous_item is None or not _can_split_discount_item(
+                previous_item, previous_gross, amount, allow_missing_ptu=inferred_gross,
+            ):
                 return None
             previous_item = None
             # Replay the verified amount as a legacy item discount.
             name = "OPUST"
         else:
             calculation = _COLUMN_CALCULATION.fullmatch(amount)
-            if calculation is None:
+            inferred_gross = calculation is None
+            if inferred_gross:
                 price = _PRICE_ONLY_CALCULATION.fullmatch(amount)
                 if price is None:
                     return None
