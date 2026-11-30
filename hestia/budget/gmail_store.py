@@ -272,11 +272,14 @@ def tombstone_receipt(session, owner, receipt_id):
     _tombstone_messages(session, BudgetGmailMessage.owner == owner, BudgetGmailMessage.receipt_id == receipt_id)
 
 
-def _unconfirmed_import():
+def _unconfirmed_manual_forward():
     # Confirmation sets a payment method. Ledger drift can later return the receipt to review.
-    return or_(BudgetReceipt.status == "imported",
-               and_(BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
-                    BudgetReceipt.payment_method.is_(None)))
+    return and_(BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
+                or_(BudgetReceipt.payment_method.is_(None), BudgetReceipt.import_expires_at.is_not(None)))
+
+
+def _unconfirmed_import():
+    return or_(BudgetReceipt.status == "imported", _unconfirmed_manual_forward())
 
 
 def _delete_imports(session, owner, expires_at=None):
@@ -746,6 +749,7 @@ class GmailStore(BudgetStore):
         documents = session.scalars(select(BudgetReceipt).where(
             BudgetReceipt.owner == owner, BudgetReceipt.gateway.is_(None),
             BudgetReceipt.evidence_for_receipt_id.is_(None), BudgetReceipt.status != "draft",
+            ~_unconfirmed_manual_forward(),
             BudgetReceipt.document_kind.in_(("invoice", "receipt", "payment_confirmation")),
             BudgetReceipt.receipt_kind == gateway_row.receipt_kind,
             BudgetReceipt.currency == gateway_row.currency,
@@ -837,23 +841,27 @@ class GmailStore(BudgetStore):
         return None
 
     @staticmethod
-    def _invoice(session, owner, item, now):
+    def _invoice(session, owner, item, now, *, receipt=None):
         invoice = item.invoice
         invoice_number = invoice.invoice_number
         if (item.document_provenance is not None and invoice.document_kind == "receipt" and invoice.receipt_number
                 and invoice_number.casefold() == invoice.receipt_number.casefold()):
             invoice_number = None
-        receipt = BudgetReceipt(id=str(uuid.uuid4()), owner=owner, raw_shop_name=invoice.issuer, raw_nip=invoice.nip,
-                                invoice_number=invoice_number, receipt_date=invoice.issue_date,
-                                due_date=invoice.due_date, total_amount=invoice.amount, currency=invoice.currency,
-                                card_last4=getattr(invoice, "card_last4", None),
-                                payment_method=getattr(invoice, "payment_method", None),
-                                status="imported", document_kind=getattr(invoice, "document_kind", "invoice"), source_kind=item.source_kind,
-                                version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL)
-        session.add(receipt)
+        fields = dict(raw_shop_name=invoice.issuer, raw_nip=invoice.nip, invoice_number=invoice_number,
+                      receipt_date=invoice.issue_date, due_date=invoice.due_date, total_amount=invoice.amount,
+                      currency=invoice.currency, card_last4=getattr(invoice, "card_last4", None),
+                      payment_method=getattr(invoice, "payment_method", None),
+                      document_kind=getattr(invoice, "document_kind", "invoice"), source_kind=item.source_kind)
+        if receipt is None:
+            receipt = BudgetReceipt(id=str(uuid.uuid4()), owner=owner, status="imported", version=1,
+                                    created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL, **fields)
+            session.add(receipt)
+        else:
+            for name, value in fields.items():
+                setattr(receipt, name, value)
         session.flush()
         write_receipt_conversion(session, owner, receipt.id, item.fx_fields or getattr(invoice, "fx_fields", None))
-        if item.document_provenance is not None:
+        if item.document_provenance is not None and not item.forwarded_manually:
             session.add(AppMeta(key=_document_number_key(receipt.id),
                                 value=json.dumps(item.document_provenance, sort_keys=True)))
         if lines := getattr(invoice, "items", ()):
@@ -865,19 +873,24 @@ class GmailStore(BudgetStore):
         return receipt.id
 
     @staticmethod
-    def _payment(session, owner, payment, now):
+    def _payment(session, owner, payment, now, *, receipt=None):
         fields = payment.fields
-        receipt = BudgetReceipt(
-            id=str(uuid.uuid4()), owner=owner, raw_shop_name=fields.merchant,
-            receipt_date=payment.receipt_date.isoformat(), total_amount=fields.total_amount, currency=fields.currency,
-            status="imported", document_kind="payment_confirmation", source_kind="email",
-            gateway=payment.gateway_name, gateway_status=payment.status,
-            gateway_ref_hmac=payment.gateway_ref_hmac, blik_ref_hmac=payment.blik_ref_hmac,
-            card_last4=payment.card_last4, payment_method=payment.payment_method, fee_amount=fields.fee_amount,
-            payee_host=fields.payee_host,
-            version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL,
-        )
-        session.add(receipt)
+        values = dict(raw_shop_name=fields.merchant, receipt_date=payment.receipt_date.isoformat(),
+                      total_amount=fields.total_amount, currency=fields.currency, document_kind="payment_confirmation",
+                      card_last4=payment.card_last4, payment_method=payment.payment_method,
+                      fee_amount=fields.fee_amount, payee_host=fields.payee_host)
+        manual = receipt is not None
+        if manual:
+            for name, value in values.items():
+                setattr(receipt, name, value)
+        else:
+            receipt = BudgetReceipt(
+                id=str(uuid.uuid4()), owner=owner, status="imported", source_kind="email", version=1,
+                created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL,
+                gateway=payment.gateway_name, gateway_status=payment.status, gateway_ref_hmac=payment.gateway_ref_hmac,
+                blik_ref_hmac=payment.blik_ref_hmac, **values,
+            )
+            session.add(receipt)
         session.flush()
         write_receipt_conversion(session, owner, receipt.id, payment.fx_fields)
         if payment.items and not payment.gateway:
@@ -888,6 +901,8 @@ class GmailStore(BudgetStore):
                 raw_name_key=fold_text(fields.description)[:128], quantity="1",
                 gross_line_total=fields.total_amount, net_line_total=fields.total_amount,
             ))
+        if manual:
+            return receipt.id
         session.add(AppMeta(key=_payment_sender_key(receipt.id), value=payment.sender_hmac))
         refs = tuple(dict.fromkeys(ref for ref in (
             payment.gateway_ref_hmac, payment.gateway_ref_secondary_hmac,
@@ -905,14 +920,25 @@ class GmailStore(BudgetStore):
         return receipt.id
 
     @staticmethod
-    def _manual(session, owner, item, now):
-        """A manual forward waits for the owner. No body, full address, or transaction link is stored."""
-        receipt = BudgetReceipt(
-            id=str(uuid.uuid4()), owner=owner, raw_shop_name="przekazane ręcznie",
-            forwarded_sender_domain=item.sender_domain, forwarded_manually=1,
-            status="needs_review", document_kind="invoice", source_kind=item.source_kind,
-            version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL)
-        session.add(receipt)
+    def _manual(session, owner, item, now, *, receipt=None):
+        """Save structured fields of a forward for owner review."""
+        if receipt is None:
+            receipt = BudgetReceipt(
+                id=str(uuid.uuid4()), owner=owner, raw_shop_name="przekazane ręcznie",
+                forwarded_manually=1, status="needs_review", document_kind="invoice",
+                version=1, created_at=now, updated_at=now, import_expires_at=now + IMPORT_TTL)
+            session.add(receipt)
+        else:
+            receipt.version += 1
+            receipt.updated_at = now
+            if receipt.import_expires_at is None:
+                receipt.import_expires_at = receipt.created_at + IMPORT_TTL
+        receipt.forwarded_sender_domain = item.sender_domain
+        receipt.source_kind = item.source_kind
+        if item.invoice is not None:
+            return GmailStore._invoice(session, owner, item, now, receipt=receipt)
+        if item.payment is not None:
+            return GmailStore._payment(session, owner, item.payment, now, receipt=receipt)
         session.flush()
         return receipt.id
 
@@ -945,22 +971,23 @@ class GmailStore(BudgetStore):
                 reason = item.parse_failed_reason
                 # Review placeholders are keyed by their outer Gmail ID.
                 rfc_hmac = None if item.forwarded_manually else item.rfc_message_id_hmac
-                if self._duplicate(session, owner, rfc_hmac):
-                    outcome = "skipped_duplicate"
-                elif item.failed_gateway is not None:
-                    outcome = self._failed_gateway(session, owner, item.failed_gateway, now=now,
-                                                   expires_at=item.internal_date + PROVENANCE_TTL)
-                elif item.document_provenance is not None:
-                    duplicate = self._duplicate_document(session, owner, item, now)
-                    if duplicate == "multiple_documents":
-                        outcome, reason = "parse_failed", duplicate
-                    else:
-                        outcome = duplicate or outcome
-                elif item.payment is not None:
-                    if item.payment.gateway_ref_hmac is not None:
-                        outcome = self._merge_gateway(session, owner, item.payment, now) or outcome
-                    else:
-                        outcome = self._duplicate_payment(session, owner, item.payment) or outcome
+                if not item.forwarded_manually:
+                    if self._duplicate(session, owner, rfc_hmac):
+                        outcome = "skipped_duplicate"
+                    elif item.failed_gateway is not None:
+                        outcome = self._failed_gateway(session, owner, item.failed_gateway, now=now,
+                                                       expires_at=item.internal_date + PROVENANCE_TTL)
+                    elif item.document_provenance is not None:
+                        duplicate = self._duplicate_document(session, owner, item, now)
+                        if duplicate == "multiple_documents":
+                            outcome, reason = "parse_failed", duplicate
+                        else:
+                            outcome = duplicate or outcome
+                    elif item.payment is not None:
+                        if item.payment.gateway_ref_hmac is not None:
+                            outcome = self._merge_gateway(session, owner, item.payment, now) or outcome
+                        else:
+                            outcome = self._duplicate_payment(session, owner, item.payment) or outcome
                 if outcome == "imported":
                     if enforce_pending_cap and self._pending_count(session, owner) >= MAX_PENDING_IMPORTS:
                         drained = False
@@ -972,11 +999,12 @@ class GmailStore(BudgetStore):
                     else:
                         receipt_id = self._invoice(session, owner, item, now)
                     imported += 1
-                    receipt_row = session.get(BudgetReceipt, receipt_id)
-                    if item.payment is not None and item.payment.gateway_name is not None:
-                        self._attach_evidence(session, owner, receipt_row)
-                    elif not item.forwarded_manually:
-                        self._attach_gateway_for_document(session, owner, receipt_row)
+                    if not item.forwarded_manually:
+                        receipt_row = session.get(BudgetReceipt, receipt_id)
+                        if item.payment is not None and item.payment.gateway_name is not None:
+                            self._attach_evidence(session, owner, receipt_row)
+                        else:
+                            self._attach_gateway_for_document(session, owner, receipt_row)
                 else:
                     skipped += 1
                     if outcome == "parse_failed":

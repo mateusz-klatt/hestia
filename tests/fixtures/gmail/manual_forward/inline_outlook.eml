@@ -1,0 +1,20 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: FW: Example purchase confirmation Outlook
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test; dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <forward-outlook@example.test>
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+
+Example cover note.
+
+-----Original Message-----
+From: Example Merchant <billing@merchant.example.test>
+Sent: Friday, November 20, 2026 3:27 PM
+To: owner@example.test
+Subject: Example purchase confirmation Outlook
+
+Thank you for your order.
+Amount paid: 17.25 PLN

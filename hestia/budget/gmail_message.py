@@ -24,7 +24,7 @@ from .gmail_respect import settlement_items
 from .gmail_shop_items import inspect_shop_items
 from .gmail_store import (DOCUMENT_NUMBER_DOMAIN, DOCUMENT_RECEIPT_DOMAIN, GATEWAY_REF_DOMAIN, ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN, PAYMENT_SENDER_DOMAIN,
                           RFC_MESSAGE_DOMAIN, PendingMessage, PendingPayment, digest, normalize_parse_failed_reason)
-from .gmail_trust import (_FORWARD_MARKERS, _INVALID_FORWARD, _forward_sender, _forwarded_original, _inline_forward,
+from .gmail_trust import (PaymentSender, _INVALID_FORWARD, _forward_sender, _forwarded_original, _inline_forward,
                           _is_forward_marker, classify_sender, domain_matches, forward_sender_domain, inline_forward_body,
                           mime_parts, payment_sender_for, sender_address)
 from .gmail_worker import MAX_HTML_BYTES, MAX_PDF_BYTES, PDFUnsupported, WorkerRejected, WorkerUnavailable
@@ -50,6 +50,12 @@ _ENGLISH_FORWARD_DATE_24H = re.compile(
 _ENGLISH_FORWARD_DATE_12H = re.compile(
     r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
     r"([0-9]{1,2}), ([0-9]{4}) at (1[0-2]|[1-9]):([0-5][0-9]) ([AP]M)",
+    re.IGNORECASE,
+)
+_OUTLOOK_FORWARD_DATE_12H = re.compile(
+    r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), "
+    r"(January|February|March|April|May|June|July|August|September|October|November|December) "
+    r"([0-9]{1,2}), ([0-9]{4}) (1[0-2]|0?[1-9]):([0-5][0-9]) ([AP]M)",
     re.IGNORECASE,
 )
 _POLISH_FORWARD_MONTHS = {
@@ -201,7 +207,7 @@ def _has_rfc822_attachment(message):
 
 
 def _parse_forward_date(value):
-    value = value.replace("\u202f", " ").replace("\u00a0", " ")
+    value = value.replace("\u202f", " ").replace("\u00a0", " ").strip()
     if match := _POLISH_FORWARD_DATE.fullmatch(value):
         day, month, year, hour, minute = match.groups()
         return datetime(int(year), _POLISH_FORWARD_MONTHS[month.casefold()], int(day),
@@ -210,10 +216,10 @@ def _parse_forward_date(value):
         day, month, year, hour, minute = match.groups()
         return datetime(int(year), _ENGLISH_FORWARD_MONTHS[month.casefold()], int(day),
                         int(hour), int(minute), tzinfo=_WARSAW)
-    if match := _ENGLISH_FORWARD_DATE_12H.fullmatch(value):
+    if match := _ENGLISH_FORWARD_DATE_12H.fullmatch(value) or _OUTLOOK_FORWARD_DATE_12H.fullmatch(value):
         month, day, year, hour, minute, meridiem = match.groups()
         hour = int(hour) % 12 + (12 if meridiem.upper() == "PM" else 0)
-        return datetime(int(year), _ENGLISH_FORWARD_MONTHS[month.casefold()], int(day),
+        return datetime(int(year), _ENGLISH_FORWARD_MONTHS[month[:3].casefold()], int(day),
                         hour, int(minute), tzinfo=_WARSAW)
     return parsedate_to_datetime(value)
 
@@ -226,11 +232,11 @@ def _payment_receipt_date(message, pending):
         return None
     if pending.trust_path not in ("spouse_forward", "owner_forward"):
         return fallback
-    headers = message.get_all("Date", ())
+    headers = [value for name, value in message.raw_items() if name.lower() == "date"]
     if len(headers) != 1:
         return fallback
     try:
-        inner = _parse_forward_date(str(headers[0]))
+        inner = _parse_forward_date(headers[0])
         if inner.tzinfo is None:
             return fallback
         inner = inner.astimezone(UTC)
@@ -258,13 +264,39 @@ class GmailMessageProcessor:
                                document_senders=getattr(self.settings, "document_senders", ()),
                                require_authentication=self.require_auth)
 
-    def _manual_forward(self, outer, inner, pending):
-        attached = _has_rfc822_attachment(outer)
-        return replace(pending, outcome="imported", invoice=None, forwarded_manually=True,
-                       sender_domain=forward_sender_domain(inner), source_kind="attachment" if attached else "email")
+    @staticmethod
+    def _for_review(result, original, outer):
+        return replace(result, forwarded_manually=True, sender_domain=forward_sender_domain(original),
+                       rfc_message_id_hmac=None, failed_gateway=None,
+                       source_kind="attachment" if _has_rfc822_attachment(outer) else result.source_kind)
+
+    def _manual_forward(self, original, outer, pending, *, payment_tried=False):
+        from .gmail_discovery import discover_document
+
+        # The verified forwarder authorizes review. The original only selects parsers.
+        domain = forward_sender_domain(original)
+        sender = payment_sender_for(original.raw_items(), getattr(self.settings, "payment_senders", ()))
+        document_sender = payment_sender_for(original.raw_items(), getattr(self.settings, "document_senders", ()))
+        merchant = (document_sender or sender).merchant if document_sender or sender else domain[:128]
+        document = discover_document(self, original, pending, inline_outer=outer, review_merchant=merchant)
+        if document is not None and (document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
+                                     or document.parse_failed_reason == "multiple_documents"):
+            return self._for_review(document, original, outer)
+        failure = document or _parse_failed(pending, "other")
+        if not payment_tried:
+            inline_outer = None if _has_rfc822_attachment(outer) else outer
+            hint = sender or PaymentSender(domain, merchant)
+            payment = self._payment(original, pending, hint, inline_outer=inline_outer)
+            if payment.outcome == "imported":
+                return self._for_review(replace(payment, diagnostic_reason=(
+                    failure.parse_failed_reason if document is not None else None
+                )), original, outer)
+            if payment.outcome != pending.outcome:
+                failure = payment
+        return self._for_review(failure, original, outer)
 
     def _nested_inline_original(self, message):
-        """Recognize two valid inline envelopes only to create a manual placeholder."""
+        """Recognize two valid inline envelopes and select the innermost for review."""
         for kind, part in _body_parts(message):
             try:
                 payload = _document_payload(kind, part)
@@ -272,14 +304,14 @@ class GmailMessageProcessor:
             except (WorkerRejected, UnicodeError):
                 continue
             lines = text.splitlines()
-            markers = [i for i, line in enumerate(lines) if line.strip(" \t-:").casefold() in _FORWARD_MARKERS]
+            markers = [i for i, line in enumerate(lines) if _is_forward_marker(line)]
             if len(markers) != 2:
                 continue
             first = _inline_forward("\n".join(lines[:markers[1]]) + "\n\n")
             second = _inline_forward("\n".join(lines[markers[1]:]))
             if (first is not None and first is not _INVALID_FORWARD and _forward_sender(first)
                     and second is not None and second is not _INVALID_FORWARD and _forward_sender(second)):
-                return first
+                return second
         return None
 
     def _respect_items(self, message, invoice, kind, text):
@@ -576,11 +608,12 @@ class GmailMessageProcessor:
         if pending.trust_path in ("spouse_forward", "owner_forward"):
             render_html = lambda payload: self.worker.parse("html", payload)
             inner = _forwarded_original(message, render_html)
-            if inner is _INVALID_FORWARD:
+            attached = _has_rfc822_attachment(message)
+            if inner is _INVALID_FORWARD and not attached:
                 nested_inline = self._nested_inline_original(message)
                 if nested_inline is not None:
-                    return self._manual_forward(message, nested_inline, pending)
-            if inner in (None, _INVALID_FORWARD) and self.discover_documents and not _has_rfc822_attachment(message):
+                    return self._manual_forward(nested_inline, message, pending)
+            if inner in (None, _INVALID_FORWARD) and self.discover_documents and not attached:
                 return discover_document(self, message, pending, attachments_only=True) or pending
             if inner is _INVALID_FORWARD:
                 return pending
@@ -590,11 +623,11 @@ class GmailMessageProcessor:
             if nested is _INVALID_FORWARD:
                 return replace(pending, outcome="skipped_non_receipt")
             if nested is not None:
-                if _forwarded_original(nested, render_html) is not None:
+                if _forward_sender(nested) is None or _forwarded_original(nested, render_html) is not None:
                     return replace(pending, outcome="skipped_non_receipt")
-                return self._manual_forward(message, inner, pending)
+                return self._manual_forward(nested, inner, pending)
             sender = payment_sender_for(inner.raw_items(), payment_senders)
-            inline_outer = None if _has_rfc822_attachment(message) else message
+            inline_outer = None if attached else message
             if cancelled := self._cancelled_order(inner, pending, sender, inline_outer=inline_outer):
                 return cancelled
             manual = _forward_sender(inner) not in self.settings.sender_allowlist
@@ -608,26 +641,28 @@ class GmailMessageProcessor:
                 document_failure = imported
             if not manual:
                 imported = self._invoice(inner, pending)
-                pattern = None if imported.invoice is None else _FORWARDED_INVOICE_NUMBERS.get(imported.invoice.issuer)
-                if (imported.outcome == "imported" and pattern is not None
-                        and pattern.fullmatch(imported.invoice.invoice_number)):
-                    return imported
+                if imported.outcome == "imported":
+                    pattern = _FORWARDED_INVOICE_NUMBERS.get(imported.invoice.issuer)
+                    if pattern is not None and pattern.fullmatch(imported.invoice.invoice_number):
+                        return imported
+                    return self._for_review(imported, inner, message)
+                if document_failure.outcome == pending.outcome:
+                    document_failure = imported
             if sender is not None:
                 imported = self._payment(inner, pending, sender, inline_outer=inline_outer)
                 if document_failure.diagnostic_reason == "pdf_no_text":
                     imported = replace(imported, diagnostic_reason="pdf_no_text")
                 if imported.outcome == "imported":
                     return imported
-                if imported.diagnostic_reason is not None:
-                    return replace(self._manual_forward(message, inner, pending),
-                                   diagnostic_reason=imported.diagnostic_reason)
+                if imported.outcome != pending.outcome:
+                    document_failure = imported
             if self.discover_documents:
                 discovered = discover_document(self, inner, pending, inline_outer=inline_outer)
                 if discovered is not None:
                     return discovered
-            if sender is None and document_failure.outcome != pending.outcome:
-                return document_failure
-            return self._manual_forward(message, inner, pending)
+            if document_failure.outcome != pending.outcome:
+                return self._for_review(document_failure, inner, message)
+            return self._manual_forward(inner, message, pending, payment_tried=sender is not None)
         sender = payment_sender_for(message.raw_items(), payment_senders)
         if cancelled := self._cancelled_order(message, pending, sender):
             return cancelled

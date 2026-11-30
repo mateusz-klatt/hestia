@@ -60,8 +60,8 @@ def _body_reversal(line):
                 or (not _CONDITIONAL.match(line) and _REVERSAL_STATUS.search(line)))
 
 
-def _extract_purchase(text, *, pdf=False):
-    document = extract_document(text, merchant="", allow_unnumbered_receipt=True, pdf=pdf)
+def _extract_purchase(text, *, pdf=False, merchant=""):
+    document = extract_document(text, merchant=merchant, allow_unnumbered_receipt=True, pdf=pdf)
     if document is not None:
         return document
     invoice = extract_invoice(text)
@@ -72,9 +72,12 @@ def _extract_purchase(text, *, pdf=False):
                             invoice.issue_date, invoice.due_date, "invoice", False, None)
 
 
-def discover_document(processor, message, pending, *, inline_outer=None, attachments_only=False):
-    """Return an uncommitted candidate from one original envelope, pending a unique bank match."""
-    from .gmail_message import _document_parts, _document_payload, _is_pdf_part, _parse_failed
+def discover_document(processor, message, pending, *, inline_outer=None, attachments_only=False,
+                      review_merchant=None):
+    """Extract a purchase for manual review or for corroboration against a unique bank match."""
+    from .gmail_message import (
+        _PartOversized, _document_parts, _document_payload, _is_pdf_part, _parse_failed, _worker_reason,
+    )
 
     subjects = message.get_all("Subject", ())
     if any(confirms_order_cancellation(str(subject)) or _subject_rejected(str(subject), None)
@@ -96,12 +99,12 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
                            if kind == "pdf" and len(pdf_payloads[part]) > _MAX_DISCOVERY_PDF_BYTES}
     settings = processor.settings
     for envelope in oversized_envelopes:
-        if attachments_only or classify_sender(
+        if review_merchant is None and (attachments_only or classify_sender(
             envelope.raw_items(), settings.sender_allowlist, settings.spouse_forward_senders,
             getattr(settings, "owner_mailbox", None),
             document_senders=getattr(settings, "document_senders", ()),
             require_authentication=processor.require_auth,
-        ) != "direct_allowlist":
+        ) != "direct_allowlist"):
             return _parse_failed(pending, "discovery_pdf_too_large")
     selected = None
     source_kind = "email"
@@ -112,11 +115,15 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
             if not payload:
                 continue
             text = processor.worker.parse(kind, payload)
-        except WorkerRejected:
+        except WorkerRejected as error:
             # A second unreadable document cannot safely corroborate the first.
-            return None
+            if review_merchant is None:
+                return None
+            if isinstance(error, _PartOversized):
+                return replace(pending, outcome="skipped_oversized")
+            return _parse_failed(pending, _worker_reason(error))
         if kind == "pdf" and not text.strip():
-            return None
+            return None if review_merchant is None else _parse_failed(pending, "pdf_no_text")
         lines = [line.strip() for line in text.splitlines()]
         if any(_body_marker(line, None) or _NOTICE.match(line) or confirms_order_cancellation(line)
                or _body_reversal(line) for line in lines):
@@ -124,11 +131,11 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
         payment_lines.extend(lines)
         if attachments_only and kind != "pdf":
             continue
-        document = _extract_purchase(text, pdf=kind == "pdf")
+        document = _extract_purchase(text, pdf=kind == "pdf", merchant=review_merchant or "")
         if document is None:
             continue
         if selected is not None and document != selected:
-            return None
+            return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
         if selected is None or kind == "pdf" and source_kind != "attachment":
             selected = document
         elif kind == "pdf" and selected.items != document.items:
@@ -139,4 +146,4 @@ def discover_document(processor, message, pending, *, inline_outer=None, attachm
         return None
     last4, payment_method = purchase_payment_scope(payment_lines)
     selected = replace(selected, card_last4=last4, payment_method=payment_method)
-    return replace(processor._document_result(message, pending, selected, source_kind), card_required=True)
+    return replace(processor._document_result(message, pending, selected, source_kind), card_required=review_merchant is None)

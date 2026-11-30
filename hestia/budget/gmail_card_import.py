@@ -210,13 +210,13 @@ def _confirm(session, owner, receipt, match, now):
 
 
 def _existing_document(session, owner, invoice, provenance):
-    from .gmail_store import _document_number_key
+    from .gmail_store import _document_number_key, _unconfirmed_manual_forward
 
     if invoice.invoice_number is None:
         return None
     rows = session.execute(select(BudgetReceipt, AppMeta.value).outerjoin(
         AppMeta, AppMeta.key == _document_number_key(BudgetReceipt.id)).where(
-        BudgetReceipt.owner == owner,
+        BudgetReceipt.owner == owner, ~_unconfirmed_manual_forward(),
         or_(func.lower(BudgetReceipt.invoice_number) == invoice.invoice_number.casefold(),
             func.json_extract(AppMeta.value, "$.number_hmac") == provenance["number_hmac"])))
     outcomes = set()

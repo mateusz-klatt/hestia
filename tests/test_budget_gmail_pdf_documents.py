@@ -566,7 +566,7 @@ class DocumentPipeline(unittest.TestCase):
                 text = fixture('stripe_invoice').replace('November 3, 2026', issue)
                 self.assertEqual(self.process(self.message([text])).outcome, outcome)
 
-    def test_r5_nested_forward_requires_manual_and_does_not_parse_pdf(self):
+    def test_r5_nested_forward_extracts_pdf_for_manual_review(self):
         original = self.message([fixture('stripe_invoice')])
         relay = _email('relay@untrusted.example.test', 'forward', rfc_id=None)
         relay.add_attachment(original)
@@ -574,9 +574,15 @@ class DocumentPipeline(unittest.TestCase):
         outer.add_attachment(relay)
         result = self.process(outer)
         self.assertEqual((result.outcome, result.forwarded_manually, result.sender_domain),
-                         ('imported', True, 'untrusted.example.test'))
-        self.assertIsNone(result.invoice)
-        self.assertFalse(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+                         ('imported', True, 'stripe.example.test'))
+        self.assertEqual(result.invoice.invoice_number, 'INV-42')
+        self.assertTrue(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+        self.assertEqual(self.commit(result), (1, 0, True))
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, result.gmail_id_hmac))
+            receipt = session.get(db.BudgetReceipt, source.receipt_id)
+            self.assertEqual((source.trust_path, receipt.status, receipt.linked_account_id),
+                             ('spouse_forward', 'needs_review', None))
 
     def test_r5_forwarded_template_requires_exact_sender_and_provider_number(self):
         from tests.test_budget_gmail_message import INVOICE
@@ -584,23 +590,20 @@ class DocumentPipeline(unittest.TestCase):
         self.settings.payment_senders = ()
         self.settings.document_senders = (PaymentSender('@respectenergy.pl', 'Vendor'),)
         self.settings.sender_allowlist = (sender,)
-        for actual_sender, text, expected in (
-            (sender, INVOICE, False),
-            ('other@respectenergy.pl', INVOICE, True),
-            (sender, INVOICE.replace('RE/2026/00042', 'FV/2026/11/42'), True),
+        for actual_sender, number, expected in (
+            (sender, 'RE/2026/00042', False),
+            ('other@respectenergy.pl', 'RE/2026/00042', True),
+            (sender, 'FV/2026/11/42', True),
         ):
-            with self.subTest(sender=actual_sender, text=text):
-                original = self.message([text], sender=actual_sender)
+            with self.subTest(sender=actual_sender, number=number):
+                original = self.message([INVOICE.replace('RE/2026/00042', number)], sender=actual_sender)
                 outer = _email('spouse@example.test', 'forward', rfc_id=None)
                 outer.add_attachment(original)
                 result = self.process(outer)
                 self.assertEqual((result.outcome, result.forwarded_manually), ('imported', expected))
-                if expected:
-                    self.assertIsNone(result.invoice)
-                else:
-                    self.assertEqual(result.invoice.issuer, 'Respect Energy')
+                self.assertEqual((result.invoice.issuer, result.invoice.invoice_number), ('Respect Energy', number))
 
-    def test_r5_outer_inline_pdf_requires_trusted_original_sender(self):
+    def test_r5_outer_inline_pdf_requires_trusted_original_sender_for_automatic_import(self):
         for sender, expected in (('billing@stripe.example.test', False), ('unknown@other.example.test', True)):
             with self.subTest(sender=sender):
                 body = f'Forwarded message\nFrom: {sender}\nSubject: Receipt\n\nSee attached.'
@@ -610,9 +613,8 @@ class DocumentPipeline(unittest.TestCase):
                 self.worker.reset_mock()
                 result = self.process(outer)
                 self.assertEqual((result.outcome, result.forwarded_manually), ('imported', expected))
-                self.assertEqual(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list), not expected)
-                if not expected:
-                    self.assertEqual(result.invoice.invoice_number, 'INV-42')
+                self.assertTrue(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+                self.assertEqual(result.invoice.invoice_number, 'INV-42')
 
     def test_r6_same_number_pdf_consistency_and_invoice_fields(self):
         invoice = fixture('stripe_invoice').replace('Przykład Studio\n',
@@ -685,7 +687,7 @@ class DocumentPipeline(unittest.TestCase):
         outer = _email('spouse@example.test', 'No forwarded message', rfc_id=None)
         self.assertEqual(self.process(outer).outcome, 'skipped_non_receipt')
 
-    def test_n2_forwarded_payment_and_manual_fallback_keep_empty_pdf_diagnostic(self):
+    def test_n2_forwarded_payment_and_terminal_failure_keep_empty_pdf_diagnostic(self):
         self.worker.parse.side_effect = lambda kind, payload: '' if kind == 'pdf' else payload.decode()
         for body, manual in (('Amount paid: 123 EUR', False), ('No payment amount', True)):
             with self.subTest(manual=manual):
@@ -693,9 +695,14 @@ class DocumentPipeline(unittest.TestCase):
                 outer = _email('spouse@example.test', 'forward', rfc_id=None)
                 outer.add_attachment(inner)
                 result = self.process(outer)
-                self.assertEqual((result.outcome, result.forwarded_manually, result.diagnostic_reason),
-                                 ('imported', manual, 'pdf_no_text'))
-                self.assertEqual(self.commit(result), (1, 0, True))
+                if manual:
+                    self.assertEqual((result.outcome, result.parse_failed_reason, result.forwarded_manually),
+                                     ('parse_failed', 'pdf_no_text', True))
+                    self.assertEqual(self.commit(result), (0, 1, True))
+                else:
+                    self.assertEqual((result.outcome, result.diagnostic_reason, result.forwarded_manually),
+                                     ('imported', 'pdf_no_text', False))
+                    self.assertEqual(self.commit(result), (1, 0, True))
         self.assertEqual(self.store.status(OWNER)['parse_failed_reasons'], {'pdf_no_text': 2})
 
     def test_n2_empty_diagnostic_recorded_once_without_payment_sender(self):
@@ -751,7 +758,7 @@ class DocumentPipeline(unittest.TestCase):
                 self.assertNotIn('123456789013', provenance)
                 self.assertTrue(json.loads(provenance)['receipt_number_hmac'])
 
-    def test_r5_nested_inline_forward_is_manual_without_reading_pdf(self):
+    def test_r5_nested_inline_forward_extracts_pdf_for_manual_review(self):
         single = _email('spouse@example.test', 'Forwarded message\nFrom: relay@untrusted.example.test\n\nBody',
                         rfc_id=None)
         self.assertIsNone(self.processor._nested_inline_original(single))
@@ -762,13 +769,14 @@ class DocumentPipeline(unittest.TestCase):
                              filename='invoice.pdf')
         result = self.process(outer)
         self.assertEqual((result.outcome, result.forwarded_manually, result.sender_domain),
-                         ('imported', True, 'untrusted.example.test'))
-        self.assertFalse(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
+                         ('imported', True, 'stripe.example.test'))
+        self.assertEqual(result.invoice.invoice_number, 'INV-42')
+        self.assertTrue(any(call.args[0] == 'pdf' for call in self.worker.parse.call_args_list))
         invalid = _email('spouse@example.test', body.replace('From: billing@stripe.example.test', 'From: invalid'),
                          rfc_id=None)
         self.assertEqual(self.process(invalid).outcome, 'skipped_non_receipt')
 
-    def test_r5_nested_html_is_manual_and_bad_render_is_ignored(self):
+    def test_r5_nested_html_without_a_document_records_a_manual_parse_failure(self):
         from hestia.budget.gmail_worker import WorkerRejected
         body = ('Forwarded message\nFrom: relay@untrusted.example.test\n\n'
                 'Forwarded message\nFrom: billing@stripe.example.test\n\nInvoice attached')
@@ -776,7 +784,8 @@ class DocumentPipeline(unittest.TestCase):
         self.worker.parse.return_value = body
         self.worker.parse.side_effect = None
         result = self.process(outer)
-        self.assertEqual((result.outcome, result.forwarded_manually), ('imported', True))
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.forwarded_manually, result.sender_domain),
+                         ('parse_failed', 'other', True, 'stripe.example.test'))
         self.worker.parse.side_effect = WorkerRejected()
         self.assertIsNone(self.processor._nested_inline_original(outer))
 

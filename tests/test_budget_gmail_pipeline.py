@@ -467,7 +467,9 @@ class GmailPipelineTests(TestCase):
                 invoice, = list(session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.status == "imported")))
                 review, = list(session.scalars(select(db.BudgetReceipt).where(db.BudgetReceipt.status == "needs_review")))
                 self.assertEqual((review.forwarded_manually, review.forwarded_sender_domain, review.invoice_number),
-                                 (1, "pl.orange.com", None))
+                                 (1, "pl.orange.com", "26110200000001"))
+                self.assertEqual((review.total_amount, review.receipt_date, review.raw_ocr_text, review.image_relpath),
+                                 ("88.1", "2026-11-14", None, None))
                 self.assertEqual((invoice.raw_shop_name, invoice.raw_nip, invoice.invoice_number, invoice.total_amount,
                                   invoice.currency, invoice.receipt_date, invoice.due_date),
                                  ("Orange", "5260250995", "26110200000001", "88.1", "PLN", "2026-11-14", "2026-11-30"))

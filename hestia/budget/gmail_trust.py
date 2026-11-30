@@ -41,11 +41,14 @@ _FORWARD_MARKERS = frozenset({
     "begin forwarded message",
     "przekazana wiadomość",
     "wiadomość przekazana dalej",
+    "original message",
+    "wiadomość oryginalna",
 })
 _FORWARD_HEADERS = frozenset({
     "from", "od", "date", "data", "sent", "wysłano", "subject", "temat", "to", "do", "cc", "dw",
     "reply-to", "message-id",
 })
+_FORWARD_HEADER_NAMES = {"od": "from", "data": "date", "sent": "date", "wysłano": "date", "temat": "subject"}
 
 
 @dataclass(frozen=True)
@@ -364,12 +367,7 @@ def _split_inline_forward(lines):
         chars += len(line) + 1
         if chars > _MAX_FORWARD_HEADER_CHARS:
             return _INVALID_FORWARD
-        if name == "od":
-            name = "from"
-        elif name == "data":
-            name = "date"
-        elif name == "temat":
-            name = "subject"
+        name = _FORWARD_HEADER_NAMES.get(name, name)
         if name in fields:
             return _INVALID_FORWARD
         fields[name] = value.strip()
@@ -392,7 +390,8 @@ def _inline_forward(text):
     if fields.get("subject"):
         original["Subject"] = fields["subject"]
     if fields.get("date"):
-        original["Date"] = fields["date"]
+        # The structured header parser can drop AM/PM on localized dates.
+        original.set_raw("Date", fields["date"])
     if fields.get("message-id"):
         original["Message-ID"] = fields["message-id"]
     original.set_content("\n".join(lines[index:]))

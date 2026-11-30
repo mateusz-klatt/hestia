@@ -98,12 +98,15 @@ class GmailSenderAuthPolicyTests(TestCase):
         self.assertEqual(rejected.outcome, "skipped_untrusted_sender")
         self.assertEqual(self.run.message.call_count, 1)
 
-        unknown = _email(SPOUSE, f"Begin forwarded message:\nFrom: shop@unlisted.example\n\n{INVOICE}")
+        unknown = _email(SPOUSE, f"Begin forwarded message:\nFrom: shop@unlisted.example.test\n\n{INVOICE}")
         for settings in (self.settings, strict):
             with self.subTest(strict=settings.require_sender_authentication):
                 pending = self._process(unknown, settings=settings)
-                self.assertEqual((pending.trust_path, pending.forwarded_manually, pending.sender_domain,
-                                  pending.invoice), ("spouse_forward", True, "unlisted.example", None))
+                self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
+                                  pending.sender_domain, pending.card_required),
+                                 ("spouse_forward", "imported", True, "unlisted.example.test", False))
+                self.assertEqual((pending.invoice.issuer, pending.invoice.invoice_number),
+                                 ("Respect Energy", "RE/2026/00042"))
 
     def test_configured_senders_and_unambiguous_metadata_are_still_required(self):
         wrong_sender = _email()

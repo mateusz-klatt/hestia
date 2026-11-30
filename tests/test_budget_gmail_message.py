@@ -392,7 +392,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
         invoice_parser.assert_not_called()
         self.assertEqual((pending.outcome, pending.invoice), ("imported", None))
 
-    def test_forwarded_payment_parses_inner_message_and_falls_back_to_manual_on_reject_or_missing_total(self):
+    def test_forwarded_payment_parses_inner_message_and_reports_reject_or_missing_total(self):
         inner_id = "<inner-shop-42@shop.example.test>"
         outer_id = "<outer-forward-99@gmail.com>"
         original = self._payment_email("Amount paid: 123 PLN", rfc_id=inner_id)
@@ -410,8 +410,8 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 self.assertEqual(pending.rfc_message_id_hmac,
                                  digest(SECRET, RFC_MESSAGE_DOMAIN, "inner-shop-42@shop.example.test"))
 
-        # Missing total or explicit rejection on a matched payment sender falls back to manual review.
-        for body in ("No amount in this message", "Payment failed\nAmount paid: 123 PLN"):
+        for body, outcome in (("No amount in this message", "parse_failed"),
+                              ("Payment failed\nAmount paid: 123 PLN", "skipped_non_receipt")):
             with self.subTest(fallback_body=body):
                 inner = self._payment_email(body, rfc_id=inner_id)
                 message = _email(SPOUSE, "Synthetic cover note", rfc_id=outer_id)
@@ -419,7 +419,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 pending = self._process(_metadata(message), _raw(message))
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
                                   pending.sender_domain, pending.payment, pending.rfc_message_id_hmac),
-                                 ("spouse_forward", "imported", True, "billing.shop.example.test", None, None))
+                                 ("spouse_forward", outcome, True, "billing.shop.example.test", None, None))
 
         # Attached message/rfc822 forwards never fall back to the outer cover note's HTML part.
         attached_no_total = self._payment_email("No amount in this message", rfc_id=inner_id)
@@ -427,7 +427,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
         outer_with_html.add_alternative("<p>Amount paid: 999 PLN</p>", subtype="html")
         outer_with_html.add_attachment(attached_no_total)
         pending = self._process(_metadata(outer_with_html), _raw(outer_with_html))
-        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("imported", True, None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("parse_failed", True, None))
 
     def test_inline_forwarded_payment_falls_back_to_outer_html_only_on_missing_total(self):
         self.settings.payment_senders = (PaymentSender("@shop.example.test", "Example Shop"),)
@@ -462,12 +462,12 @@ class GmailMessageProcessorTests(unittest.TestCase):
         self.assertEqual(pending.rfc_message_id_hmac,
                          digest(SECRET, RFC_MESSAGE_DOMAIN, "inline-shop-42@shop.example.test"))
 
-        # Zero or multiple markers in the rendered outer HTML skip the fallback and require manual review.
+        # An outer HTML alternative without a marker can't supply the missing total.
         no_marker_html_msg = _email(OWNER, plain, rfc_id="<outer-inline-nomarker@gmail.com>")
         no_marker_html_msg.add_alternative("<p>Razem: 51,00 PLN</p>", subtype="html")
         pending = self._process(_metadata(no_marker_html_msg), _raw(no_marker_html_msg))
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment),
-                         ("imported", True, None))
+                         ("parse_failed", True, None))
 
         # An additional quoted substring is not a second whole-line marker when a valid cut exists.
         quoted_marker_html = html.replace(
@@ -485,16 +485,17 @@ class GmailMessageProcessorTests(unittest.TestCase):
         rejected_msg = _email(OWNER, rejected_plain, rfc_id="<outer-inline-rej@gmail.com>")
         rejected_msg.add_alternative(html, subtype="html")
         pending = self._process(_metadata(rejected_msg), _raw(rejected_msg))
-        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("imported", True, None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment),
+                         ("skipped_non_receipt", True, None))
 
         plain_only = _email(OWNER, plain, rfc_id="<outer-plain-only@gmail.com>")
         pending = self._process(_metadata(plain_only), _raw(plain_only))
-        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("imported", True, None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("parse_failed", True, None))
 
         html_only = _email(OWNER, html.replace("<p>Razem: 42,50 PLN</p>", "<p>No amount</p>"), subtype="html",
                            rfc_id="<outer-html-only@gmail.com>")
         pending = self._process(_metadata(html_only), _raw(html_only))
-        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("imported", True, None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.payment), ("parse_failed", True, None))
 
     def test_direct_invoice_accepts_its_provider_domains(self):
         for name, issuer, domains in (
@@ -544,8 +545,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 forwarded.add_attachment(invoice)
                 pending = self._process(_metadata(forwarded), _raw(forwarded))
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
-                                  pending.sender_domain, pending.invoice),
+                                  pending.sender_domain, pending.rfc_message_id_hmac),
                                  ("spouse_forward", "imported", True, sender_domain, None))
+                self.assertIsNotNone(pending.invoice.invoice_number)
 
     def test_display_name_and_reply_to_do_not_supply_the_issuer_domain(self):
         sender = "x@evil.example"
@@ -561,16 +563,19 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 self.assertEqual((pending.trust_path, pending.outcome, pending.invoice),
                                  ("direct_allowlist", "skipped_non_receipt", None))
 
-    def test_mismatched_issuer_in_trusted_forward_needs_review_without_invoice(self):
+    def test_mismatched_issuer_in_trusted_forward_only_parses_for_review(self):
         text = (PDF_TEXT / "orange_invoice.txt").read_text(encoding="utf-8")
         for body in (text, "Synthetic body without an invoice"):
             with self.subTest(body_has_invoice=body == text):
                 forwarded = _email(SPOUSE, "Synthetic cover note")
                 forwarded.add_attachment(_email(MERCHANT, body))
                 pending = self._process(_metadata(forwarded), _raw(forwarded))
-                self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
-                                  pending.sender_domain, pending.invoice, pending.rfc_message_id_hmac),
-                                 ("spouse_forward", "imported", True, "respectenergy.pl", None, None))
+                self.assertEqual((pending.trust_path, pending.forwarded_manually, pending.sender_domain,
+                                  pending.rfc_message_id_hmac), ("spouse_forward", True, "respectenergy.pl", None))
+                if body == text:
+                    self.assertEqual((pending.outcome, pending.invoice.issuer), ("imported", "Orange"))
+                else:
+                    self.assertEqual((pending.outcome, pending.invoice), ("parse_failed", None))
 
     def test_untrusted_or_oversize_metadata_never_fetches_raw(self):
         spoof = _email("malicious@evil.example")
@@ -667,7 +672,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
         outer.add_attachment(relay)
         pending = self._process(_metadata(outer), _raw(outer))
         self.assertEqual((pending.outcome, pending.forwarded_manually), ("imported", True))
-        self.assertIsNone(pending.invoice)
+        self.assertEqual(pending.invoice.invoice_number, "RE/2026/00042")
         self.assertIsNone(pending.rfc_message_id_hmac)
 
     def test_mixed_depth_three_and_ambiguous_or_malformed_inner_forwards_are_rejected(self):
@@ -688,12 +693,15 @@ class GmailMessageProcessorTests(unittest.TestCase):
         self.worker.parse.assert_not_called()
 
     def test_inline_merchant_without_provider_pattern_needs_review(self):
-        for text in ("Please pay this bill", INVOICE.replace("RE/2026/00042", "FV/2026/11/42")):
+        for text, outcome, expected in (
+            ("Please pay this bill", "parse_failed", None),
+            (INVOICE.replace("RE/2026/00042", "FV/2026/11/42"), "imported", "FV/2026/11/42"),
+        ):
             message = _email(SPOUSE, f"Begin forwarded message:\nFrom: {MERCHANT}\n\n{text}")
             pending = self._process(_metadata(message), _raw(message))
             self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain),
-                             ("imported", True, "respectenergy.pl"))
-            self.assertIsNone(pending.invoice)
+                             (outcome, True, "respectenergy.pl"))
+            self.assertEqual(getattr(pending.invoice, "invoice_number", None), expected)
 
     def test_known_domain_with_provider_pattern_needs_review_without_exact_mailbox(self):
         for rules in ((MERCHANT,), ("@respectenergy.pl",)):
@@ -702,12 +710,12 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 message = _email(
                     SPOUSE, f"Begin forwarded message:\nFrom: synthetic-other@respectenergy.pl\nMessage-ID: {RFC_ID}\n\n{INVOICE}")
                 pending = self._process(_metadata(message), _raw(message))
-                self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain, pending.invoice),
-                                 ("imported", True, "respectenergy.pl", None))
+                self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain,
+                                  pending.invoice.invoice_number),
+                                 ("imported", True, "respectenergy.pl", "RE/2026/00042"))
                 self.assertIsNone(pending.rfc_message_id_hmac)
-        self.worker.parse.assert_not_called()
 
-    def test_direct_sender_never_unwraps_nested_mail_and_unknown_forwards_are_not_imported(self):
+    def test_direct_sender_never_unwraps_nested_mail_and_unknown_forwards_need_review(self):
         direct = _email(MERCHANT, "")
         inner = _email("attacker@evil.example")
         inner.add_attachment(b"%PDF-fixture", maintype="application", subtype="pdf")
@@ -716,8 +724,9 @@ class GmailMessageProcessorTests(unittest.TestCase):
         self.worker.parse.assert_called_once_with("text", b"\n")
         unknown_forward = _email(SPOUSE, f"Begin forwarded message:\nFrom: attacker@evil.example\n\n{INVOICE}")
         pending = self._process(_metadata(unknown_forward), _raw(unknown_forward))
-        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain, pending.invoice),
-                         ("imported", True, "evil.example", None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.sender_domain,
+                          pending.invoice.invoice_number, pending.rfc_message_id_hmac),
+                         ("imported", True, "evil.example", "RE/2026/00042", None))
 
     def test_invalid_or_missing_rfc_message_ids_are_not_hashed(self):
         for rfc_id in (None, "no-brackets@respect.example", "<Invoice-42@local>", "< Invoice@respect.example>"):
@@ -796,7 +805,7 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 self.assertEqual(pending.invoice.invoice_number, "RE/2026/00042")
                 self.assertIsNone(pending.sender_domain)
 
-    def test_spouse_forward_of_unknown_shop_needs_review(self):
+    def test_spouse_forward_without_structured_fields_records_failure(self):
         shop = "billing@corner-shop.example"
         inline = _email(SPOUSE, f"Begin forwarded message:\nFrom: {shop}\n\nPlease pay this shop bill")
         original = _email(shop, "Please pay this shop bill", rfc_id="<shop-1@corner-shop.example>")
@@ -807,7 +816,8 @@ class GmailMessageProcessorTests(unittest.TestCase):
                 pending = self._process(_metadata(message), _raw(message))
                 self.assertEqual((pending.trust_path, pending.outcome, pending.forwarded_manually,
                                   pending.sender_domain, pending.source_kind, pending.invoice),
-                                 ("spouse_forward", "imported", True, "corner-shop.example", source, None))
+                                 ("spouse_forward", "parse_failed", True, "corner-shop.example", source, None))
+                self.assertEqual(pending.parse_failed_reason, "other")
 
     def test_untrusted_forwarder_is_rejected(self):
         message = _email("intruder@evil.example", f"Begin forwarded message:\nFrom: {MERCHANT}\n\n{INVOICE}")
@@ -925,16 +935,17 @@ class GmailMessageProcessorTests(unittest.TestCase):
         self.assertEqual((pending.outcome, pending.parse_failed_reason), ("parse_failed", "pdf_unsupported"))
         self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported"])
 
-        # Spouse forward falling back from failed _invoice to _manual_forward is imported, not parse_failed.
+        # A failed forward retains the same PDF diagnostic as a direct invoice.
         inner = _email(MERCHANT)
         inner.set_content(b"%PDF-fixture", maintype="application", subtype="pdf")
         outer = _email(SPOUSE, "Forwarding PDF", rfc_id="<spouse-pdf@gmail.com>")
         outer.add_attachment(inner)
         self.worker.parse.side_effect = PDFUnsupported()
-        with self.assertNoLogs("hestia.budget.gmail_message", level="INFO"):
+        with self.assertLogs("hestia.budget.gmail_message", level="INFO") as logs:
             pending = self._process(_metadata(outer), _raw(outer))
         self.assertEqual((pending.outcome, pending.forwarded_manually, pending.parse_failed_reason),
-                         ("imported", True, None))
+                         ("parse_failed", True, "pdf_unsupported"))
+        self.assertEqual(logs.output, ["WARNING:hestia.budget.gmail_message:gmail parse_failed reason=pdf_unsupported"])
 
     def test_octet_stream_pdf_detection_requires_pdf_extension_and_header(self):
         for filename in ("invoice.pdf", "Faktura.PDF", "bill.Pdf"):

@@ -77,7 +77,8 @@ class GmailDocumentDiscoveryTests(TestCase):
                                  digest(SECRET, RFC_MESSAGE_DOMAIN, "Invoice-42@respect.example"))
         missing = _email(SPOUSE, f"Forwarded message:\nFrom: {UNLISTED}\n\nHere's your document link.")
         pending = self.process(missing)
-        self.assertEqual((pending.forwarded_manually, pending.card_required, pending.invoice), (True, False, None))
+        self.assertEqual((pending.outcome, pending.forwarded_manually, pending.card_required, pending.invoice),
+                         ("parse_failed", True, False, None))
 
     def test_spouse_forward_with_only_the_pdf_and_no_original_headers(self):
         for cover in ("Przesyłam nasz rachunek.", "----- Forwarded message -----\nW załączniku."):
