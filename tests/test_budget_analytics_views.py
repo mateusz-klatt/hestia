@@ -15,6 +15,7 @@ from hestia import api_contract, db
 from hestia.budget import analytics_views as views
 from hestia.budget import forecast
 from hestia.budget import month_budget
+from hestia.budget import uncategorised
 from hestia.budget.analytics_core import AnalyticsError
 from hestia.budget.analytics_views import BudgetAnalyticsViews, projection_snapshot
 from hestia.budget.config import BudgetConfigError
@@ -60,6 +61,196 @@ class ProjectionCase(AnalyticsCase):
         with self.assertRaises(AnalyticsError) as error:
             call()
         self.assertEqual((error.exception.code, error.exception.status, str(error.exception)), (code, status, code))
+
+
+class UncategorisedTests(ProjectionCase):
+    def setUp(self):
+        super().setUp()
+        self.now = datetime(2026, 11, 29, 23, tzinfo=timezone.utc).timestamp()
+
+    def merchant_transaction(self, reference, name, *, account="a", owner="owner", **changes):
+        value = self.add_transaction(account, reference, **changes)
+        field = "creditor_name" if value["credit_debit_indicator"] == "DBIT" else "debtor_name"
+        with self.sessions.begin() as session:
+            session.add(db.BudgetTransactionMetadata(
+                account_id=self.accounts[account], entry_reference=reference, owner=owner,
+                ledger_fingerprint=self.fingerprint(account, reference), payload_json=json.dumps({field: name}),
+                source="api", observed_at=self.now, version=1,
+            ))
+
+    def receipt(self, reference, *, receipt_id, account="a", owner="owner", raw_name=None, shop=None, group=None,
+                status="confirmed"):
+        with self.sessions.begin() as session:
+            receipt = db.BudgetReceipt(id=receipt_id, owner=owner, shop_id=shop, raw_shop_name=raw_name,
+                                       status=status, source_kind="paste", receipt_date="2026-11-01",
+                                       total_amount="12", currency="PLN", payment_method="card",
+                                       version=1, created_at=self.now, updated_at=self.now)
+            session.add(receipt)
+            if group is None:
+                receipt.linked_account_id = self.accounts[account]
+                receipt.linked_entry_ref = reference
+                receipt.linked_fingerprint = self.fingerprint(account, reference)
+                receipt.linked_evidence = "{}"
+            else:
+                session.flush()
+                session.add(db.BudgetReceiptLinkMember(group_id=group, owner=owner, receipt_id=receipt_id))
+
+    def groups(self, owner="owner", period=None):
+        return {row["counterparty_key"]: row for row in self.store.uncategorised(owner, period)["groups"]}
+
+    def test_groups_by_analytics_key_with_description_fallback_and_trailing_window(self):
+        self.merchant_transaction("named-one", "SYNTHETIC CAFFÈ", amount="12.00")
+        self.merchant_transaction("named-two", "Synthetic Caffe\u0300", amount="3.50", currency="EUR",
+                                  credit_debit_indicator="CRDT", booking_date="2026-10-01")
+        self.add_transaction("a", "first-fallback", amount="4", booking_date="2025-12-01",
+                             remittance_information=["Synthetic Caffe\u0300"])
+        self.merchant_transaction("different", "Synthetic Caffe", amount="50")
+        self.merchant_transaction("too-early", "Synthetic Caffè", booking_date="2025-11-30")
+        self.merchant_transaction("future", "Synthetic Caffè", booking_date="2026-12-01")
+        self.merchant_transaction("pending", "Synthetic Caffè", status="PDNG")
+        self.add_transaction("a", "unnamed", remittance_information=[])
+        self.add_transaction("a", "named-category-unnamed-payee", remittance_information=[])
+        self.add_transaction("a", "fallback-1", remittance_information=["SYNTHETIC ROUTE", "CAFFE\u0300"])
+        self.add_transaction("a", "fallback-2", remittance_information=["Synthetic Route", "Caffè"])
+        self.add_transaction("a", "fallback-history", remittance_information=["Synthetic ROUTE", "Caffè"])
+        category = self.store.create_category("owner", "Synthetic category")["id"]
+        self.annotation(reference="named-category-unnamed-payee", category_id=category)
+        self.annotation(reference="fallback-history", category_id=category)
+        groups = self.groups()
+        self.assertEqual(set(groups), {"synthetic caffè", "synthetic caffe", "synthetic route\ncaffè", ""})
+        self.assertEqual(groups["synthetic caffè"]["counterparty_name"], "SYNTHETIC CAFFÈ")
+        self.assertCountEqual(groups["synthetic caffè"]["amounts"], [
+            {"amount": "12.00", "currency": "PLN"}, {"amount": "3.50", "currency": "EUR"},
+            {"amount": "4", "currency": "PLN"},
+        ])
+        fallback_group = groups["synthetic route\ncaffè"]
+        self.assertEqual(fallback_group["counterparty_name"], "")
+        self.assertEqual(len(fallback_group["amounts"]), 2)
+        self.assertEqual(fallback_group["suggestion"], {"category_id": category, "source": "history"})
+        self.assertEqual(groups[""]["counterparty_name"], "")
+        self.assertIsNone(groups[""]["suggestion"])
+        self.assertEqual(self.groups(period="2026-09"), groups)
+
+    def test_trailing_window_at_leap_day_and_invalid_clock(self):
+        self.now = datetime(2028, 2, 29, 12, tzinfo=timezone.utc).timestamp()
+        self.merchant_transaction("outside", "Synthetic Outside", booking_date="2027-02-28")
+        self.merchant_transaction("inside", "Synthetic Inside", booking_date="2027-03-01")
+        self.assertEqual(set(self.groups()), {"synthetic inside"})
+        self.now = 1e20
+        self.assert_invalid(self.groups, code="budget_analytics_data_error", status=500)
+
+    def test_transfers_card_repayments_and_excluded_never_enter_groups_or_history(self):
+        with self.sessions.begin() as session:
+            card = session.get(db.BudgetAccount, self.accounts["b"])
+            card.kind, card.kind_confirmed_at = "credit_card", self.now
+        self.pair(debit_date="2026-11-20", credit_date="2026-11-21")
+        self.decide()
+        self.add_transaction("a", "card-repayment", amount="800", remittance_information=["Spłata karty kredytowej"])
+        self.add_transaction("a", "manual-exclusion", remittance_information=["Synthetic Skip"])
+        self.annotation(reference="manual-exclusion", kind="excluded")
+        self.merchant_transaction("present", "Synthetic Visible")
+        self.merchant_transaction("skip-history", "Synthetic Visible", booking_date="2026-09-01")
+        self.merchant_transaction("early-history", "Synthetic Visible", booking_date="2025-11-30")
+        category = self.store.create_category("owner", "Synthetic hidden")["id"]
+        self.annotation(reference="skip-history", category_id=category, kind="excluded")
+        self.annotation(reference="early-history", category_id=category)
+        self.assertEqual(self.groups(), {"synthetic visible": {
+            "counterparty_key": "synthetic visible", "counterparty_name": "Synthetic Visible",
+            "amounts": [{"amount": "12.30", "currency": "PLN"}], "suggestion": None,
+        }})
+
+    def test_history_majority_then_confirmed_receipt_chain_then_nearest_rule(self):
+        receipt_category = self.store.create_category("owner", "Synthetic provisions")["id"]
+        history_category = self.store.create_category("owner", "Synthetic meals")["id"]
+        rule_category = self.store.create_category("owner", "Synthetic supplies")["id"]
+        archived_category = self.store.create_category("owner", "Synthetic archived")["id"]
+        self.merchant_transaction("target-with-receipt", "Synthetic Branch")
+        self.merchant_transaction("target-receipt-only", "Asset Outlet")
+        self.merchant_transaction("unconfirmed-receipt", "Different Payee")
+        self.merchant_transaction("target-with-history", "Synthetic Counter")
+        self.merchant_transaction("target-with-rule", "Synthetic Stall")
+        self.merchant_transaction("chain-history", "Another Descriptor", booking_date="2026-09-01")
+        for index, name in enumerate(("Synthetic Branch", "Synthetic Counter", "SYNTHETIC COUNTER", "Synthetic Counter")):
+            reference = f"history-{index}"
+            self.merchant_transaction(reference, name, booking_date="2026-10-01")
+            self.annotation(reference=reference, category_id=history_category if index != 1 else rule_category)
+        self.annotation(reference="chain-history", category_id=receipt_category)
+        self.rule(value="Synthetic Stall Far Away", operator="equals", category=receipt_category, priority=1)
+        self.rule(value="Synthetic Stall Nearby", category=rule_category, priority=10)
+        self.rule(value="Asset Outlet Elsewhere", category=rule_category, priority=10)
+        self.rule(value="Synthetic Branch Elsewhere", category=rule_category, priority=10)
+        self.rule(value="Synthetic Counter Elsewhere", category=rule_category, priority=10)
+        self.rule(value="Synthetic Stall", category=history_category, priority=0, enabled=False)
+        self.rule(field="mcc", value="Synthetic Stall", category=history_category, priority=0)
+        self.rule(value="Synthetic Stall", category=archived_category, priority=0)
+        self.store.update_category("owner", archived_category, name="Synthetic archived", archived=True, expected_version=1)
+        with self.sessions.begin() as session:
+            for identifier in ("chain-target", "chain-history"):
+                session.add(db.BudgetShop(id=identifier, owner="owner", chain_key="synthetic-chain", name=identifier,
+                                          version=1, created_at=self.now, updated_at=self.now))
+            session.add(db.BudgetReceiptLinkGroup(
+                id="receipt-group", owner="owner", account_id=self.accounts["a"], entry_reference="target-receipt-only",
+                currency="PLN", tx_amount="12", credit_debit_indicator="DBIT", status="confirmed",
+                linked_fingerprint=self.fingerprint("a", "target-receipt-only"), linked_evidence="{}",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+        self.receipt("target-with-receipt", receipt_id="receipt-1", shop="chain-target")
+        self.receipt("chain-history", receipt_id="receipt-2", shop="chain-history")
+        self.receipt("target-receipt-only", receipt_id="receipt-3", shop="chain-target", group="receipt-group")
+        self.receipt("unconfirmed-receipt", receipt_id="receipt-4", shop="chain-target", status="needs_review")
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}):
+            groups = self.groups()
+            with mock.patch.object(uncategorised, "MAX_RECEIPT_LINKS", 1):
+                self.assert_invalid(self.groups, code="budget_analytics_limit", status=413)
+        self.assertEqual(groups["synthetic branch"]["suggestion"], {"category_id": history_category, "source": "history"})
+        self.assertEqual(groups["asset outlet"]["suggestion"], {"category_id": receipt_category, "source": "receipt"})
+        self.assertEqual(groups["synthetic counter"]["suggestion"], {"category_id": history_category, "source": "history"})
+        self.assertEqual(groups["synthetic stall"]["suggestion"], {"category_id": rule_category, "source": "rule"})
+        self.assertIsNone(groups["different payee"]["suggestion"])
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RECEIPTS_ENABLED": "0"}):
+            self.assertEqual(self.groups()["asset outlet"]["suggestion"], {"category_id": rule_category, "source": "rule"})
+
+    def test_receipt_shop_requires_categorised_links_and_is_owner_private(self):
+        owner_category = self.store.create_category("owner", "Synthetic Garden")["id"]
+        foreign_category = self.store.create_category("other", "Synthetic Foreign Garden")["id"]
+        self.merchant_transaction("owner-group", "Synthetic Payee", amount="12")
+        self.merchant_transaction("owner-no-evidence", "Synthetic Private", amount="13")
+        self.merchant_transaction("owner-unknown-shop", "Synthetic Unknown Shop", amount="14")
+        self.merchant_transaction("owner-empty-receipt", "Synthetic Blank Document", amount="15")
+        self.merchant_transaction("owner-earlier", "Synthetic Private", booking_date="2025-11-30")
+        self.merchant_transaction("owner-receipt-history", "Synthetic Old Payee", booking_date="2026-10-01")
+        self.store.create_category("owner", "Synthetic Unknown Shop")
+        self.annotation(reference="owner-receipt-history", category_id=owner_category)
+        self.annotation(reference="owner-earlier", category_id=owner_category)
+        self.merchant_transaction("foreign-group", "SYNTHETIC PAYEE", account="foreign", owner="other", amount="80")
+        self.merchant_transaction("foreign-history", "Synthetic Private", account="foreign", owner="other",
+                                  booking_date="2026-10-01")
+        self.store.annotate("other", self.accounts["foreign"], "foreign-history", mode="manual", category_id=foreign_category,
+                            kind="auto", expected_version=0, expected_fingerprint=self.fingerprint("foreign", "foreign-history"))
+        self.rule(owner="other", value="Synthetic Private Elsewhere", category=foreign_category)
+        self.receipt("owner-group", receipt_id="receipt-1", raw_name="SYNTHETIC GARDEN")
+        self.receipt("owner-unknown-shop", receipt_id="receipt-2", raw_name="Synthetic Unknown Shop")
+        self.receipt("owner-empty-receipt", receipt_id="receipt-3")
+        self.receipt("owner-earlier", receipt_id="receipt-5", raw_name="Synthetic Unknown Shop")
+        self.receipt("owner-receipt-history", receipt_id="receipt-6", raw_name="Synthetic Garden")
+        self.receipt("foreign-group", receipt_id="receipt-4", account="foreign", owner="other",
+                     raw_name="Synthetic Garden")
+        self.receipt("foreign-history", receipt_id="receipt-7", account="foreign", owner="other",
+                     raw_name="Synthetic Garden")
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}):
+            groups = self.groups()
+            foreign_groups = self.groups(owner="other")
+        self.assertEqual(groups["synthetic payee"]["amounts"], [{"amount": "12", "currency": "PLN"}])
+        self.assertEqual(groups["synthetic payee"]["suggestion"], {"category_id": owner_category, "source": "receipt"})
+        for key in ("synthetic private", "synthetic unknown shop", "synthetic blank document"):
+            self.assertIsNone(groups[key]["suggestion"])
+        self.assertEqual(set(foreign_groups), {"synthetic payee"})
+        self.assertEqual(foreign_groups["synthetic payee"]["amounts"], [{"amount": "80", "currency": "PLN"}])
+        self.assertEqual(foreign_groups["synthetic payee"]["suggestion"],
+                         {"category_id": foreign_category, "source": "receipt"})
+
+    def test_empty_window(self):
+        self.assertEqual(self.groups(), {})
 
 
 class ReportTests(ProjectionCase):

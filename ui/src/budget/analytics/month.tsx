@@ -14,7 +14,7 @@ import { TransfersPanel } from "./transfers";
 export interface MonthViewProps {
   api: Pick<BudgetApi,
     "overview" | "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "transfers"
-    | "decideTransfer">;
+    | "decideTransfer"> & Partial<Pick<BudgetApi, "uncategorised" | "previewRules" | "saveRules">>;
   receiptsList?: ReceiptsApi["receiptsList"] | undefined;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[] | undefined;
@@ -35,11 +35,12 @@ export interface MonthViewProps {
   /** Injected clock for tests. */
   today?: () => Date;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
+  canCreateRules?: boolean | undefined;
 }
 
 export function MonthView({ api, receiptsList, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
   initialCurrency, initialProvisionalKeys, initialProvisionalTotal, initialProvisionalTruncated,
-  today = () => new Date(), onCreateRule }: MonthViewProps) {
+  today = () => new Date(), onCreateRule, canCreateRules }: MonthViewProps) {
   const latest = currentMonth(today());
   const initialPeriod = initialMonth !== undefined && isMonth(initialMonth) && initialMonth < latest ? initialMonth : latest;
   const [month, setMonth] = useState(initialPeriod);
@@ -68,7 +69,7 @@ export function MonthView({ api, receiptsList, accounts, connections = [], local
         locale={locale} revision={revision + changes} onAccessLoss={onAccessLoss} onChanged={changed}
         initialCurrency={initialCurrency} initialProvisionalKeys={provisionalKeys}
         initialProvisionalTotal={provisionalTotal} initialProvisionalTruncated={provisionalTruncated}
-        focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule} />
+        focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule} canCreateRules={canCreateRules} />
     </section>
   );
 }

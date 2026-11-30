@@ -55,11 +55,27 @@ class OpenApiArtifactTests(unittest.TestCase):
             "docs/api/openapi.json is stale — run `python -m hestia.api_contract`",
         )
 
-    def test_openapi_preserves_0_70_0_and_earlier_snapshots(self):
+    def test_openapi_preserves_0_71_0_and_earlier_snapshots(self):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.71.0")
+        self.assertEqual(document["info"]["version"], "0.72.0")
+        uncategorised = document["paths"].pop("/api/budget/analytics/uncategorised")["get"]
+        self.assertEqual(uncategorised["x-required-permission"], "budget.view")
+        period, header = uncategorised["parameters"]
+        self.assertEqual((period["name"], period["in"], period["required"], period["deprecated"]),
+                         ("period", "query", False, True))
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        self.assertIn("0.72.0", uncategorised["responses"]["404"]["description"])
+        for schema in ("BudgetAnalyticsUncategorisedAmount", "BudgetAnalyticsUncategorisedSuggestion",
+                       "BudgetAnalyticsUncategorisedGroup", "BudgetAnalyticsUncategorisedGroups"):
+            schemas.pop(schema)
+        document["info"]["version"] = "0.71.0"
+        canonical_0_71 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_71).hexdigest(),
+                         "32d541feddb9aeac1b6736d6d97b734aa4004c2b9eaba6903d6bf551fa0cdddc")
+
         document["paths"].pop("/api/budget/receipts/device-token/transaction-search")
         document["paths"]["/api/auth/features"]["get"].pop("parameters")
         schemas["AuthFeatures"]["properties"].pop("receipt_device_transaction_search")
@@ -68,9 +84,9 @@ class OpenApiArtifactTests(unittest.TestCase):
         parse_post = document["paths"]["/api/budget/receipts/parse-text"]["post"]
         confirm_post["parameters"] = parse_post["parameters"]
         document["info"]["version"] = "0.70.0"
-        # SHA-256 of canonical JSON parsed from b7f49ff6:docs/api/openapi.json.
         canonical_0_70 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        self.assertEqual(hashlib.sha256(canonical_0_70).hexdigest(), "6a33e167a421b85ff0318ed59b3c81c2288ddb6ea903e5e996da99d4ea04bc0e")
+        self.assertEqual(hashlib.sha256(canonical_0_70).hexdigest(),
+                         "6a33e167a421b85ff0318ed59b3c81c2288ddb6ea903e5e996da99d4ea04bc0e")
 
         schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
         candidate = schemas["BudgetReceiptCandidate"]["properties"]

@@ -244,7 +244,7 @@ class ParserEdgeTests(unittest.TestCase):
         bare = parse_receipt("2 szt 5,00 A\nSUMA PLN 5,00\n")
         self.assertEqual(bare["lines"][0]["raw_name"], "szt")
         self.assertEqual(bare["lines"][0]["raw_unit"], "szt")
-        calculated = parse_receipt("MLEKO\n2 x 3,50=7,00 A\nSUMA PLN 7,00\n")
+        calculated = parse_receipt("PARAGON FISKALNY\nMLEKO\n2 x 3,50=7,00 A\nSUMA PLN 7,00\n")
         self.assertEqual(calculated["lines"][0]["raw_name"], "MLEKO")
         self.assertEqual(calculated["lines"][0]["gross_line_total"], "7")
         undated = parse_receipt("SKLEP\n2026-02-30\nSUMA PLN\nKONIEC\n")
