@@ -704,6 +704,12 @@ describe("CategorySwatch and CategoryBadge render", () => {
     });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
+    const allCategories = host.querySelector<HTMLElement>(".budget-overview-all summary");
+    if (allCategories === null) throw new Error("Category disclosure missing");
+    await act(async () => {
+      allCategories.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     const yearSwatches = [...host.querySelectorAll<HTMLElement>(".budget-categories .budget-cat-swatch")];
     expect(yearSwatches.map((el) => cssColorToHex(el.style.backgroundColor))).toEqual([
       expected.get("transport").background,

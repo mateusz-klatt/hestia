@@ -67,17 +67,24 @@ async function settle(): Promise<void> {
 async function show(overview: (period: string) => Promise<Answer>,
   options: { period?: string; current?: boolean; revision?: number; lost?: boolean;
     locale?: string; onCurrencies?: (currencies: string[]) => void;
+    onOpenMonthBudget?: (month: string) => void;
     loadCategories?: () => Promise<BudgetResult<{ categories: AnalyticsCategory[] }>> } = {}) {
   const onAccessLoss = vi.fn(() => options.lost === true);
   const categories = options.loadCategories === undefined ? {} : { loadCategories: options.loadCategories };
   await act(async () => {
     root.render(<OverviewPanel overview={overview} period={options.period ?? "2026-11"} current={options.current ?? true}
       accounts={accounts} locale={options.locale ?? "en"} revision={options.revision ?? 0}
-      onAccessLoss={onAccessLoss} onCurrencies={options.onCurrencies} {...categories} />);
+      onAccessLoss={onAccessLoss} onCurrencies={options.onCurrencies} onOpenMonthBudget={options.onOpenMonthBudget} {...categories} />);
     await Promise.resolve();
   });
   await settle();
   return onAccessLoss;
+}
+
+async function click(element: HTMLElement | null): Promise<void> {
+  if (element === null) throw new Error("Overview control missing");
+  await act(async () => { element.click(); await Promise.resolve(); });
+  await settle();
 }
 
 describe("period overview", () => {
@@ -152,8 +159,33 @@ describe("period overview", () => {
     expect(mobileBlock).toMatch(/\.budget-categories tbody td\s*\{[^}]*display:\s*table-cell;/);
   });
 
+  it("ranks five spending categories per currency and links to the shown month's budget", async () => {
+    const amounts = ["2", "3", "12345678901234567890.01", "100", "12345678901234567890.02", "10", "1"];
+    const data = rich("2026-07", { categories: [
+      ...amounts.map((amount, index) => ({
+        currency: "PLN", category_id: `category-${String(index)}`, name: `Category ${String(index)}`,
+        archived: false, expenses: amount, refunds: "0", net_spending: amount,
+      })),
+      { currency: "PLN", category_id: null, name: null, archived: false, expenses: "50", refunds: "0", net_spending: "50" },
+      { currency: "EUR", category_id: "cat-travel", name: "Synthetic Travel", archived: false, expenses: "89.9", refunds: "0", net_spending: "89.9" },
+    ] });
+    const onOpenMonthBudget = vi.fn();
+    await show(() => Promise.resolve({ ok: true, data }), { period: data.period, onOpenMonthBudget });
+    const topNames = (currency: string) => [...host.querySelectorAll(`.budget-total[aria-label="${currency}"] ol li > :first-child`)]
+      .map((name) => name.textContent);
+    expect(topNames("PLN")).toEqual(["Category 4", "Category 2", "Category 3", "Category 5", "Category 1"]);
+    expect(topNames("EUR")).toEqual(["Synthetic Travel"]);
+    expect(host.querySelector(".budget-categories")).toBeNull();
+    expect(host.querySelector(".budget-overview-all")).toBeNull();
+    const link = host.querySelector<HTMLButtonElement>(".budget-overview-actions button");
+    expect(link?.textContent).toBe("All categories and limits →");
+    await click(link);
+    expect(onOpenMonthBudget).toHaveBeenCalledExactlyOnceWith("2026-07");
+  });
+
   it("lists categories under their own currency, marking archived ones and the uncategorised row", async () => {
-    await show((period) => Promise.resolve<Answer>({ ok: true, data: rich(period) }));
+    await show((period) => Promise.resolve<Answer>({ ok: true, data: rich(period) }), { period: "2026" });
+    await click(host.querySelector<HTMLElement>(".budget-overview-all summary"));
     const pln = host.querySelector('[aria-label="Spending by category PLN"]');
     expect([...pln?.querySelectorAll("tr") ?? []].map((row) => row.textContent)).toEqual([
       "Synthetic Food300.00 PLN", "Synthetic Old (archived)7.00 PLN", "Uncategorised50.00 PLN"]);
@@ -182,20 +214,22 @@ describe("period overview", () => {
   });
 
   it("shows a labelled amount on its own row with a one-off tag", async () => {
-    const data = rich("2026-11");
+    const data = rich("2026");
     data.categories = [...data.categories, {
       currency: "PLN", category_id: null, name: "Remont łazienki", archived: false,
       expenses: "2000", refunds: "0", net_spending: "2000", one_off: true,
       one_off_key: "ab".repeat(32),
     }];
-    await show((period) => Promise.resolve<Answer>({ ok: true, data: { ...data, period } }));
+    await show(() => Promise.resolve<Answer>({ ok: true, data }), { period: data.period });
+    await click(host.querySelector<HTMLElement>(".budget-overview-all summary"));
     const row = host.querySelector(".budget-one-off");
     expect(row?.textContent).toContain("Remont łazienki");
     expect(row?.textContent).toContain("one-off");
     expect(row?.textContent).toContain("2,000.00 PLN");
     expect(row?.classList.contains("is-uncategorised")).toBe(false);
     await loadLocale("pl");
-    await show((period) => Promise.resolve<Answer>({ ok: true, data: { ...data, period } }), { locale: "pl" });
+    await show(() => Promise.resolve<Answer>({ ok: true, data }), { locale: "pl", period: data.period });
+    await click(host.querySelector<HTMLElement>(".budget-overview-all summary"));
     expect(host.querySelector(".budget-one-off")?.textContent).toContain("jednorazowe");
   });
 
@@ -204,7 +238,7 @@ describe("period overview", () => {
       { id: "cat-transport", name: "Synthetic Transport", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
       { id: "cat-fuel", name: "Synthetic Fuel", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: "cat-transport" },
     ];
-    const data = rich("2026-11", {
+    const data = rich("2026", {
       categories: [
         { currency: "PLN", category_id: "cat-transport", name: "Synthetic Transport", archived: false, expenses: "10", refunds: "0", net_spending: "10" },
         { currency: "PLN", category_id: "cat-fuel", name: "Synthetic Fuel", archived: false, expenses: "40", refunds: "0", net_spending: "40" },
@@ -212,8 +246,12 @@ describe("period overview", () => {
       ],
     });
     await show(() => Promise.resolve<Answer>({ ok: true, data }), {
+      period: data.period,
       loadCategories: () => Promise.resolve({ ok: true, data: { categories: links } }),
     });
+    expect(host.querySelector(".budget-overview-category-list")?.textContent).toContain("Synthetic Transport50.00 PLN");
+    expect(host.querySelector(".budget-overview-category-list")?.textContent).not.toContain("Synthetic Fuel");
+    await click(host.querySelector<HTMLElement>(".budget-overview-all summary"));
     const table = host.querySelector('[aria-label="Spending by category PLN"]');
     const rows = [...table?.querySelectorAll("tbody tr") ?? []];
     expect(rows.map((row) => row.getAttribute("data-depth"))).toEqual(["0", "1", "0"]);

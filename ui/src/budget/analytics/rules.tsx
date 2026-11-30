@@ -13,26 +13,37 @@ import { CATEGORY_NAME_MAX, KIND_CHOICES, RELOAD_ERRORS, RULE_FIELDS, RULE_FIELD
   accountName as nameOf, labelOf, ruleCandidate, validCandidate, validCategoryName } from "./model";
 import type { AnalyticsCategory, AnalyticsRule, KindChoice, RuleCandidate, RulePreview } from "./model";
 import { RulePreviewPanel, isPreviewGone, ruleFailure } from "./rule_preview";
+import { UncategorisedPanel } from "./uncategorised";
 import "./categories.css";
 
 type Loss = (result: { ok: boolean; status?: number; error?: string }) => boolean;
 type Listed<T> = T[] | "loading" | "error";
 
 export interface CategoriesViewProps {
-  api: Pick<BudgetApi, "categories" | "createCategory" | "updateCategory" | "spreadCategoryColors" | "rules" | "previewRule" | "saveRule">;
+  api: Pick<BudgetApi, "categories" | "createCategory" | "updateCategory" | "spreadCategoryColors"
+    | "rules" | "previewRule" | "saveRule" | "uncategorised" | "previewRules" | "saveRules">;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[] | undefined;
   locale?: string;
   revision: number;
   onAccessLoss: Loss;
   initialRule?: RuleCandidate | null | undefined;
+  initialUncategorisedOpen?: boolean;
+  canCreateRules?: boolean;
 }
 
 export function CategoriesView({ api, accounts, connections = [], locale = "en", revision, onAccessLoss,
-  initialRule = null }: CategoriesViewProps) {
+  initialRule = null, initialUncategorisedOpen = false, canCreateRules = true }: CategoriesViewProps) {
   const [categories, setCategories] = useState<Listed<AnalyticsCategory>>("loading");
   const [rules, setRules] = useState<Listed<AnalyticsRule>>("loading");
   const [changes, setChanges] = useState(0);
+  const [uncategorisedOpen, setUncategorisedOpen] = useState(initialUncategorisedOpen);
+  const [closedUncategorisedKey, setClosedUncategorisedKey] = useState<string | null>(null);
+  const [expandedSingles, setExpandedSingles] = useState(false);
+  const uncategorisedSummaryRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (initialUncategorisedOpen) uncategorisedSummaryRef.current?.focus();
+  }, [initialUncategorisedOpen]);
   // Every reload takes a new generation: lists and saves from an older one are dropped, and the panels drop any
   // preview or pending state that belonged to the previous one.
   const generation = useRef(0);
@@ -64,11 +75,26 @@ export function CategoriesView({ api, accounts, connections = [], locale = "en",
   }, [onAccessLoss, reload]);
 
   const shown = Array.isArray(categories) ? categories : [];
+  const uncategorisedKey = `${String(revision)}:${String(changes)}:${String(canCreateRules)}`;
   return (
     <section className="budget-month" aria-label={t("budget.rules.sectionAria")}>
       <CategoriesPanel categories={categories} api={api} run={run} locale={locale} onSaved={reload} epoch={epoch} />
       <RulesPanel rules={rules} categories={shown} accounts={accounts} connections={connections} api={api} run={run}
         onSaved={reload} epoch={epoch} initialRule={initialRule} />
+      <details className="budget-uncategorised-disclosure" open={uncategorisedOpen} onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const open = event.currentTarget.open;
+        setUncategorisedOpen(open);
+        if (!open) setClosedUncategorisedKey(uncategorisedKey);
+      }}>
+        <summary ref={uncategorisedSummaryRef}>{t("budget.transactions.uncategorised")}</summary>
+        {/* Keep drafts across collapse, and defer a reload until the section is open. */}
+        {uncategorisedOpen || closedUncategorisedKey === uncategorisedKey ? (
+          <UncategorisedPanel key={uncategorisedKey} readGroups={api.uncategorised} ruleApi={canCreateRules ? api : undefined}
+            locale={locale} categories={shown} accountName={(id) => nameOf(accounts, connections, id, t("budget.transactions.account"))}
+            openSingles={expandedSingles} onSinglesToggle={setExpandedSingles} onAccessLoss={onAccessLoss} onChanged={reload} />
+        ) : null}
+      </details>
     </section>
   );
 }

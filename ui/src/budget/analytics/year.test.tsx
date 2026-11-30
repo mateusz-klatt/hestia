@@ -36,7 +36,7 @@ afterEach(async () => {
 async function settle(): Promise<void> {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
-async function show(overview: BudgetApi["overview"]) {
+async function show(overview: BudgetApi["overview"], onOrganiseUncategorised?: () => void) {
   const onOpenMonth = vi.fn();
   await act(async () => {
     root.render(<YearView api={{
@@ -44,7 +44,7 @@ async function show(overview: BudgetApi["overview"]) {
       analyticsTransactions: vi.fn<BudgetApi["analyticsTransactions"]>(() => Promise.resolve({ ok: true, data: entriesOf("2026", []) })),
       categories: vi.fn<BudgetApi["categories"]>(() => Promise.resolve({ ok: true, data: { categories: [] } })),
     }} accounts={[]} locale="en" revision={0} onAccessLoss={() => false}
-      onOpenMonth={onOpenMonth} today={() => new Date(2026, 10, 21, 12)} />);
+      onOpenMonth={onOpenMonth} onOrganiseUncategorised={onOrganiseUncategorised} today={() => new Date(2026, 10, 21, 12)} />);
     await Promise.resolve();
   });
   await settle();
@@ -83,6 +83,36 @@ describe("year view", () => {
     expect(host.querySelector('table[aria-label="Months PLN"] thead')?.textContent).toContain("To classify");
     expect(rows("EUR")[0]).toBe("January——");
     expect(host.querySelector('table[aria-label="Months EUR"] thead')?.textContent).not.toContain("To classify");
+  });
+
+  it("shows the top categories and the uncategorised link, and expands all categories inline", async () => {
+    const organise = vi.fn();
+    const onOpenMonth = await show((period) => Promise.resolve({ ok: true, data: {
+      ...yearOf(period),
+      categories: [{ currency: "PLN", category_id: "cat-food", name: "Synthetic Food", archived: false,
+        expenses: "100", refunds: "0", net_spending: "100" }],
+    } }), organise);
+    const disclosure = host.querySelector<HTMLDetailsElement>(".budget-overview-all");
+    if (disclosure === null) throw new Error("Year category disclosure missing");
+    const summary = disclosure.querySelector("summary");
+    const chip = host.querySelector<HTMLButtonElement>(".budget-overview-actions button");
+    if (summary === null || chip === null) throw new Error("Year overview controls missing");
+    expect(summary.textContent).toBe("Show all categories");
+    expect(chip.textContent).toBe("Organise uncategorised transactions");
+    expect(disclosure.open).toBe(false);
+    expect(host.querySelector(".budget-categories")).toBeNull();
+    expect(host.querySelector(".budget-overview-category-list")?.textContent).toContain("Synthetic Food100.00 PLN");
+    await click(chip);
+    expect(organise).toHaveBeenCalledExactlyOnceWith();
+
+    await click(summary);
+    expect(disclosure.open).toBe(true);
+    expect(host.querySelector('table[aria-label="Spending by category PLN"]')?.textContent).toContain("Synthetic Food");
+    expect(rows("PLN")).toEqual(["January100.00 PLN2,000.00 PLN", "February200.50 PLN0.00 PLN"]);
+    await click(labelled("Open January"));
+    expect(onOpenMonth).toHaveBeenCalledExactlyOnceWith("2026-01");
+    await click(summary);
+    expect(host.querySelector(".budget-categories")).toBeNull();
   });
 
   it("opens a month and moves between years without passing the current one", async () => {
