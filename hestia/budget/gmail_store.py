@@ -1,7 +1,7 @@
 """SQLite grant fences, receipt storage and keyed Gmail provenance."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 import hmac
@@ -90,6 +90,13 @@ def normalize_parse_failed_reason(reason):
     return reason if isinstance(reason, str) and reason in _PARSE_FAILED_REASON_SET else "other"
 
 
+def _add_failed_reasons(reasons, outcome, reason, diagnostic):
+    if outcome == "parse_failed":
+        reasons.append(normalize_parse_failed_reason(reason))
+    if diagnostic is not None and not (outcome == "parse_failed" and reason == diagnostic):
+        reasons.append(normalize_parse_failed_reason(diagnostic))
+
+
 def _normalize_reason_counts(raw):
     counts = {}
     for reason, count in raw.items():
@@ -116,6 +123,35 @@ def _already_processed(source, retry_skipped_before):
         and source.outcome in ("skipped_untrusted_sender", "skipped_non_receipt", "parse_failed")
         and source.receipt_id is None
     )
+
+
+def _forward_stub(session, source):
+    """Find an untouched placeholder during an explicitly requested retry window."""
+    if (source is None or source.outcome != "imported" or source.receipt_id is None
+            or source.trust_path not in ("owner_forward", "spouse_forward")):
+        return None
+    meta = session.get(AppMeta, _retry_window_key(source.owner))
+    if meta is None:
+        return None
+    marker = json.loads(meta.value)
+    cutoff = marker.get("forward_stubs_cutoff")
+    if marker["state"] != "running" or cutoff is None or source.internal_date < cutoff:
+        return None
+    return session.scalar(select(BudgetReceipt).where(
+        BudgetReceipt.id == source.receipt_id, BudgetReceipt.owner == source.owner,
+        BudgetReceipt.status == "needs_review", BudgetReceipt.forwarded_manually == 1,
+        BudgetReceipt.version == 1,
+        BudgetReceipt.total_amount.is_(None), BudgetReceipt.receipt_date.is_(None),
+        BudgetReceipt.document_kind == "invoice", BudgetReceipt.source_kind.in_(("email", "attachment")),
+        BudgetReceipt.currency.is_(None), BudgetReceipt.invoice_number.is_(None), BudgetReceipt.due_date.is_(None),
+        BudgetReceipt.payee_host.is_(None), BudgetReceipt.raw_nip.is_(None), BudgetReceipt.shop_id.is_(None),
+        BudgetReceipt.image_relpath.is_(None), BudgetReceipt.payment_method.is_(None),
+        or_(BudgetReceipt.raw_ocr_text.is_(None), BudgetReceipt.raw_ocr_text == ""),
+        ~select(BudgetReceiptLine.receipt_id).where(
+            BudgetReceiptLine.receipt_id == BudgetReceipt.id,
+            BudgetReceiptLine.owner == BudgetReceipt.owner,
+        ).exists(),
+    ))
 
 
 def digest(secret, domain, value):
@@ -367,7 +403,7 @@ class GmailStore(BudgetStore):
             if not row.run_requested and row.last_attempt_at is not None and row.last_attempt_at + cooldown > now:
                 raise GmailError("budget_receipt_gmail_cooldown", 429)
             if retry_parse_failed:
-                cutoff = self._request_full_window(session, row, now, backfill_days)
+                cutoff = self._request_full_window(session, row, now, backfill_days, reprocess_forward_stubs=True)
                 session.execute(delete(BudgetGmailMessage).where(
                     BudgetGmailMessage.owner == owner,
                     BudgetGmailMessage.outcome == "parse_failed",
@@ -387,13 +423,16 @@ class GmailStore(BudgetStore):
             row.version += 1
 
     @staticmethod
-    def _request_full_window(session, row, now, backfill_days):
+    def _request_full_window(session, row, now, backfill_days, *, reprocess_forward_stubs=False):
         cutoff = max(0, int(now) - backfill_days * DAY)
         key = _retry_window_key(row.owner)
         meta = session.get(AppMeta, key)
-        if meta is not None:
-            cutoff = min(cutoff, json.loads(meta.value)["cutoff"])
-        session.merge(AppMeta(key=key, value=json.dumps({"state": "pending", "cutoff": cutoff})))
+        marker = json.loads(meta.value) if meta is not None else {}
+        if reprocess_forward_stubs:
+            marker["forward_stubs_cutoff"] = min(cutoff, marker.get("forward_stubs_cutoff", cutoff))
+        cutoff = min(cutoff, marker.get("cutoff", cutoff))
+        marker.update(state="pending", cutoff=cutoff)
+        session.merge(AppMeta(key=key, value=json.dumps(marker)))
         row.force_full_resync = 1
         return cutoff
 
@@ -542,9 +581,17 @@ class GmailStore(BudgetStore):
                 row.grant_generation += 1
 
     def known(self, owner, gmail_hmac, *, retry_skipped_before=None):
+        known, _ = self.sync_message_state(owner, gmail_hmac, retry_skipped_before=retry_skipped_before)
+        return known
+
+    def sync_message_state(self, owner, gmail_hmac, *, retry_skipped_before=None):
+        """Return whether sync should skip the message and whether it would reuse a receipt."""
         with self.sessions() as session:
-            return (_already_processed(session.get(BudgetGmailMessage, (owner, gmail_hmac)), retry_skipped_before)
-                    or session.get(AppMeta, gmail_card_import.waiting_key(owner, gmail_hmac)) is not None)
+            source = session.get(BudgetGmailMessage, (owner, gmail_hmac))
+            if _already_processed(source, retry_skipped_before):
+                reprocess = _forward_stub(session, source) is not None
+                return not reprocess, reprocess
+            return session.get(AppMeta, gmail_card_import.waiting_key(owner, gmail_hmac)) is not None, False
 
     @staticmethod
     def _duplicate(session, owner, rfc_hmac):
@@ -942,6 +989,22 @@ class GmailStore(BudgetStore):
         session.flush()
         return receipt.id
 
+    def _reprocess_forward_stub(self, session, source, receipt, item, now, new_reasons):
+        if item.outcome == "imported" and item.trust_path != source.trust_path:
+            source.outcome = "skipped_untrusted_sender"
+            return False
+        outcome, reason = item.outcome, item.parse_failed_reason
+        if outcome == "imported" and item.invoice is None and item.payment is None:
+            outcome = "parse_failed"
+        _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
+        source.outcome = outcome
+        if outcome == "imported":
+            forward = replace(item, forwarded_manually=True,
+                              sender_domain=item.sender_domain or receipt.forwarded_sender_domain)
+            self._manual(session, source.owner, forward, now, receipt=receipt)
+            return True
+        return False
+
     def commit(self, owner, generation, changes, pending=(), *, starting_recovery=False, starting_incremental=False,
                retry_skipped_before=None, settle_cards=False, enforce_pending_cap=True, parser_abort=None):
         """Commit up to one chunk; never advance a page past an uncommitted message."""
@@ -957,6 +1020,13 @@ class GmailStore(BudgetStore):
             staged = set()
             for item in pending:
                 source = session.get(BudgetGmailMessage, (owner, item.gmail_id_hmac))
+                stub = _forward_stub(session, source)
+                if stub is not None:
+                    if self._reprocess_forward_stub(session, source, stub, item, now, new_reasons):
+                        imported += 1
+                    else:
+                        skipped += 1
+                    continue
                 if _already_processed(source, retry_skipped_before):
                     continue
                 if item.card_required:
@@ -1007,10 +1077,7 @@ class GmailStore(BudgetStore):
                             self._attach_gateway_for_document(session, owner, receipt_row)
                 else:
                     skipped += 1
-                    if outcome == "parse_failed":
-                        new_reasons.append(normalize_parse_failed_reason(reason))
-                if item.diagnostic_reason is not None and not (outcome == "parse_failed" and reason == item.diagnostic_reason):
-                    new_reasons.append(normalize_parse_failed_reason(item.diagnostic_reason))
+                _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
                 if source is None:
                     source = BudgetGmailMessage(owner=owner, gmail_id_hmac=item.gmail_id_hmac)
                     session.add(source)
@@ -1043,7 +1110,8 @@ class GmailStore(BudgetStore):
                     }
                     if marker["state"] == "pending":
                         reset_reasons = True
-                        retry_meta.value = json.dumps({"state": "running", "cutoff": marker["cutoff"]})
+                        marker["state"] = "running"
+                        retry_meta.value = json.dumps(marker)
                 else:
                     reset_reasons = True
             if reset_reasons or new_reasons:
