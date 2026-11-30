@@ -1,0 +1,207 @@
+# Informacje o wydaniu v2.0.0
+
+> **Status** · Projekt do UAT właściciela na podstawie `6871ce3`. Zakres zmian od
+> `v1.8.0` obejmuje migracje SQLite `0020`–`0037` oraz kontrakt OpenAPI
+> `0.24.0` → `0.71.0`.
+
+## Podsumowanie
+
+Budżet zyskuje pulpit miesięczny, prognozę zobowiązań i widok kwarantanny.
+Paragony można przeglądać, poprawiać i powiązać z wyciągiem, a opcjonalny import
+Gmail rozpoznaje więcej dokumentów i potwierdzeń. Wydanie usprawnia też
+synchronizację kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych
+i urządzeń.
+
+## Zmiany według obszaru
+
+### Budżet
+
+- **Miesiąc** domyślnie ukrywa przelewy własne, spłaty kart i pozycje wykluczone. Filtr **Wszystkie** je przywraca. #336
+- Zwykłe zaksięgowane zakupy wchodzą do budżetu bez ręcznego zatwierdzania rodzaju wydatku. #313
+- Zakupy na rozpoznanych kartach kredytowych przestały trafiać do listy możliwych spłat. #231
+- Rozpoznawanie spłat kart uwzględnia wybrane rachunki i jednoznaczne dane banku, ograniczając podwójne liczenie wydatków. #319
+- Zwroty dziedziczą kategorię z pasującej reguły wydatku u sprzedawcy. #285
+- Pulpit **Budżet miesiąca** pokazuje wpływy, wydatki, dostępną pulę, tempo wydatków i limity kategorii. #230
+- Konfigurowalne okno dochodów pozwala przypisać wpływy z końca miesiąca do budżetu następnego miesiąca. #233
+- Oczekiwane daty wpływów mieszczą się w wybranym oknie, a zaksięgowany dochód w tym oknie jest widoczny jako aktywność. #234
+- Pulpit miesiąca pokazuje wykres tempa wydatków, porównanie miesięcy i podział na kategorie. #236
+- Na wykresie tempa wydatków prognoza rośnie skokowo w terminach płatności i wyróżnia zaległe zobowiązania. #250
+- Pulpit pokazuje zadłużenie kart kredytowych i pozwala ustawić limit dla każdej karty. #286
+- Odsyłacz przy wyniku tymczasowym otwiera listę transakcji ograniczoną do pozycji wymagających sprawdzenia. #247
+- **Kwarantanna** pokazuje, które zapisy bankowe pominięto w podsumowaniu i z jakiego powodu. #222
+- Kwarantanna pomija nieistotne duplikaty importu. Właściciel może odrzucić nierozstrzygniętą pozycję lub całą partię po potwierdzeniu. #335
+- Wybór transakcji otwiera panel ze szczegółami i dokumentami. Kategorię można zmienić w tym panelu. #308
+- Nagłówki tabeli sortują transakcje według daty, kategorii lub kwoty. #310
+- Widok miesiąca pobiera kolejne strony transakcji w tle, a widok roku porządkuje sumy na kartach. #244
+- Zestawienia mieszczą się na wąskich ekranach, a lista zachowuje kolejność podczas parowania przelewów. #253
+- Kwoty na kartach podsumowania mieszczą się w jednym wierszu. #235
+- Transakcje z miesiąca lub roku można wyeksportować do XLSX lub CSV. #256
+- Drzewo kategorii pokazuje sumy i limity dla całych gałęzi. #248
+- Jednorazowy wydatek może mieć własną etykietę widoczną na wykresach i w zestawieniach. #251
+- Kolory kategorii są spójne między widokami budżetu. #257
+- Wykres pokazuje osiem największych kategorii głównych, łączy resztę w **Pozostałe** i wyróżnia gotówkę stałym kolorem. #258
+- Kategorie główne mają zapisywane kolory, które można ponownie rozłożyć równomiernie. #268
+- Krótszy pasek nawigacji grupuje rzadziej używane widoki. Kliknięcie kategorii otwiera jej edytor. #316
+- Przewijane tabele wykresów, wyraźniejsze drzewo kategorii i pojedyncza aktywna karta ułatwiają pracę na telefonie. #320
+- Podgląd i zapis reguł w partiach przyspieszają klasyfikowanie transakcji. #242
+- Właściciel może zapisać do 5000 reguł budżetu. #246
+- Reguła może dopasować transakcję po rachunku kontrahenta, z numerem maskowanym w interfejsie. #259
+- Regułę rachunku kontrahenta można rozpocząć z listy transakcji. #266
+- Kategorie i etykiety mogą mieć tłumaczenia wyświetlane według preferencji użytkownika. #265
+- Interfejs budżetu korzysta z 45 katalogów językowych. #270
+
+### Paragony
+
+- **Paragony i dowody** domyślnie pokazują status **Wymaga działania**, który obejmuje kilka statusów. Ostatni wybór filtra jest zapamiętywany. #337
+- Filtry stosują się od razu. Edycja zachowuje pozycję listy, a panel szczegółów pozwala przechodzić między dokumentami i automatycznie przejść dalej po zatwierdzeniu. #322
+- Nowy widok pozwala znaleźć i poprawić paragony, faktury oraz potwierdzenia płatności. #287
+- Wklejony tekst paragonu można rozpoznać, zatwierdzić i powiązać z transakcją. #238
+- Szczegóły pokazują propozycje dopasowania również dla szkiców i importów. Okno wyszukiwania dla faktury uwzględnia termin płatności. #292
+- Dopasowania są sortowane według siły przed ograniczeniem listy. Słabe dopasowanie po opisie nie wystarcza do powiązania zbiorczego. #293
+- Jeden silny kandydat bankowy jest wstępnie wybrany w szczegółach paragonu. #294
+- Dokładny identyfikator płatności ma pierwszeństwo w dopasowaniu. Opcjonalne powiązanie zbiorcze obejmuje jednoznaczne dopasowania po identyfikatorze. #300
+- Dwa lub więcej paragonów można powiązać z jedną transakcją bankową po uzgodnieniu ich sumy. #317
+- Powiązany dokument lub transakcję widać w **Miesiącu** i **Paragonach i dowodach**. #323
+- Gdy metoda płatności jest nieznana, potwierdzenie płatności może otrzymać propozycje z wszystkich aktywnych rachunków właściciela. #340
+- Właściciel może ręcznie wyszukać zaksięgowane obciążenie według daty, rachunku, opisu lub zakresu kwot i wybrać je w szczegółach paragonu. #341
+- Numer faktury lub silna referencja pomaga odnaleźć późną spłatę. Jednoznaczne zaokrąglenie płatności kartą jest widoczne osobno od sumy dokumentu. #339
+- Dopasowanie walutowe wykorzystuje kwotę pierwotną banku lub inne jednoznaczne dane o przewalutowaniu. Przy ich braku kurs NBP może dać sugestię do ręcznego zatwierdzenia. #342
+- Powiązany dokument można dołączyć jako dowód płatności, gdy jest jeden kwalifikujący się, potwierdzony paragon z transakcją. #344
+- Niepełny odczyt pozycji można zatwierdzić według sumy dokumentu, z pozycją wyrównującą lub samą sumą. #321
+- OCR dokładniej odczytuje ilości, rabaty i podział płatności. #309
+- OCR zachowuje zweryfikowane pozycje bez nazw i odzyskuje rozdzielone rabaty. #314
+- OCR potrafi odtworzyć pozycje rozdzielone na kolumny i usuwa zbędne oznaczenia jednostek z nazw. #326
+- Rozpoznany NIP sprzedawcy pozwala wyświetlić jego ujednoliconą nazwę, a edytor zachowuje oryginalny odczyt. #331
+- NIP nabywcy w odczycie OCR nie jest używany jako identyfikator sprzedawcy. #333
+- Etykiety w edytorze pozycji są nad odpowiadającymi im polami. #325
+- Urządzenie Vesta z uprawnieniem do dopasowywania może wyszukać obciążenie i ręcznie powiązać je z paragonem przez kontrakt `0.71.0`. #352
+
+### Gmail
+
+- Gdy import jest włączony, domyślna polityka rozszerza wyszukiwanie poza listę nadawców. Tryb ścisły wymaga skonfigurowanych reguł i uwierzytelnienia nadawcy, a kolejka w tym trybie wstrzymuje import przy 200 oczekujących dokumentach. #312
+- Wadliwy PDF jest izolowany, gdy parser działa po sprawdzeniu. Powtarzający się błąd tego samego dokumentu trafia do błędów importu, by synchronizacja mogła ruszyć dalej. #338
+- Jeśli kilka dokumentów pasuje do jednego obciążenia karty, przypadek trafia do przeglądu. Wcześniejsze automatyczne powiązanie może zostać cofnięte. #318
+- Opcjonalny import faktur działa w osobnym zakresie dostępu Gmail tylko do odczytu. #260
+- Synchronizacja trafia do kolejki w tle, a obsługiwane ręczne przekazania mogą trafić do przeglądu. #267
+- Izolowany parser odczytuje tekst z załączonych PDF-ów w określonych limitach. #278
+- Import podaje przyczyny niepowodzenia odczytu, rozpoznaje PDF-y wysłane jako pliki binarne i obsługuje ponowienie po poprawie parsera. #279
+- Obsługiwanych jest więcej układów faktur telekomunikacyjnych. #280
+- Wiadomość potwierdzająca płatność może utworzyć dokument również bez załącznika PDF. #284
+- Wiadomość od operatora płatności jest dowodem zapłaty, z informacją o stanie płatności i opłacie, gdy są dostępne. #295
+- Ręczne przekazanie może zachować dane płatności z oryginalnej wiadomości. #296
+- Odczyt przekazań rozpoznaje dodatkowe sposoby wyróżniania kwot i zapisu wiadomości w HTML. #297
+- Odczyt przekazań lepiej rozróżnia referencję operatora od identyfikatora transakcji i zachowuje datę oryginalnej wiadomości. #301
+- Zaufani nadawcy dokumentów mogą być źródłem PDF-ów spoza gotowych szablonów faktur. #303
+- Pozycje z obsługiwanych potwierdzeń zakupów i subskrypcji są importowane po uzgodnieniu z sumą. #305
+- Opisy zachowują polskie znaki, a powiadomienia o anulowaniu zamówienia są pomijane. #307
+- Dopasowanie kartowe rozpoznaje także faktury krajowej jednostki obsługiwanego dostawcy. #327
+
+### Prognoza
+
+- Konflikt szacunku kategorii pomija ją i wyświetla informację o konflikcie. Pozostałe zobowiązania są nadal dostępne. #252
+- Harmonogram kredytu i powiązana rata o zmiennym oprocentowaniu pojawiają się jako jedno zobowiązanie. Właściciel może powiązać referencję z historią płatności. #334
+- **Prognoza** pokazuje przyszłe raty i wykryte cykliczne opłaty według miesiąca i waluty. #228
+- Szacunki nieregularnych rachunków mogą korzystać z historii wydatków skonfigurowanej kategorii. #249
+- Opłata miesięczna może pozostać w tej samej serii po zmianie ceny. #311
+- Oddzielne rachunki i częstotliwości płatności są analizowane jako różne serie. #319
+- Jednoznaczna referencja polisy pomaga utrzymać jedną serię po zmianie składki. #330
+- Szacowane kwoty są wyświetlane z dokładnością do jednostki rozliczeniowej waluty. #289
+- Wykres i tabela stosują to samo zaokrąglenie, także gdy suma łączy kwoty zaplanowane i szacowane. #290
+
+### Kalendarz
+
+- Przy niezmienionym kalendarzu odpytywanie CalDAV sprawdza metadane i może pominąć pobieranie treści zdarzeń. #324
+- Adres użytkownika CalDAV jest ustalany od katalogu głównego usługi, a diagnostykę synchronizacji można włączyć przy rozwiązywaniu problemów. #329
+- Pełne pobranie CalDAV ponownie wykorzystuje rozpoznane, zweryfikowane zdarzenia i ich wyjątki. #349
+- Agenda w Vesta może pobrać wystąpienia cyklicznych zdarzeń w wybranym przedziale dat. #282
+- Opcjonalne monitorowanie terminów zgłasza nowe i lepsze terminy w prywatnej **Skrzynce** właściciela. #304
+
+### Czujniki
+
+- Skonfigurowany drugi czujnik 433 MHz może dostarczać temperaturę łóżeczka zamiast odczytu z Tuya. #275
+- Wilgotność przy łóżeczku jest wyświetlana informacyjnie. Przy włączonym ostrzeganiu dostępny jest też stan baterii czujnika. #332
+
+### Bezpieczeństwo
+
+- Pierwsza własna zmiana uprawnień po przejściu na katalog przełącza instalację w tryb niestandardowy. Dotychczasowa operacja zmiany roli zwraca wtedy `409 legacy_role_changes_disabled`. #291
+- Gdy budżet wymaga nowszej sesji przeglądarkowej, komunikat wskazuje ponowne logowanie. #298
+- Logowanie nowego urządzenia hasłem osiąga limit przy pięciu aktywnych tokenach. Odnowienie tokenu pod tą samą nazwą pozostaje dostępne. #271
+- Właściciel może aktywować nowy format sesji oraz uprawnienia do własnego budżetu. #281
+- Katalog uprawnień umożliwia klientom sprawdzanie dostępnych funkcji i dostępu zalogowanego użytkownika. #288
+- Logowanie przez QR, wymiana sesji na token urządzenia i delegowany dostęp do paragonów korzystają z jawnie przyznanych uprawnień. #291
+- Odczyt udostępnionego budżetu domowego wymaga przyznanego dostępu. #239
+- Nadany dostęp domowy obejmuje uprawnionych obserwatorów i operatorów. #263
+- Parowanie jednorazowym kodem wydaje token ograniczony do operacji na paragonach i pozwala właścicielowi odwołać urządzenie. #262
+- Logowanie urządzenia hasłem i anulowanie kodu są dostępne obok parowania. #269
+- Parowanie kodem generuje wpis o nowym urządzeniu w prywatnej **Skrzynce** właściciela. #277
+- Zweryfikowane numery IBAN są maskowane w paragonach także wtedy, gdy kolejny wiersz zawiera inne dane. #315
+- Maskowanie IBAN korzysta ze wspólnych reguł podczas odczytu i zapisu. #328
+- Znaki sterujące z tekstu dostawcy są neutralizowane lub odrzucane, by zachować spójny odczyt danych. #232
+- Polityka prywatności i warunki opisują budżet, prognozę, paragony i opcjonalny import Gmail. #237
+
+### API contract
+
+#### Zgodność klientów
+
+- **Zmiana odpowiedzi w `0.33.0`** · Konflikt szacunku kategorii zwraca HTTP `200` i opcjonalne `summary.baseline_conflicts`. Klienci `0.31.0`–`0.32.0` obsługujący `budget_forecast_config_conflict` powinni czytać nowe pole. #252
+- **Zmiana synchronizacji Gmail w `0.42.0`** · Żądanie ręcznej synchronizacji jest kolejkowane i zwraca HTTP `202`. Postęp odczytuje się ze statusu importu. #267
+- **Zmiana limitu w `0.71.0`** · Szczegóły paragonu i wyszukiwanie transakcji współdzielą limit 30 żądań na minutę na token urządzenia. Ręczne powiązanie wymaga uprawnienia `budget.receipts.match`. #352
+
+#### Od `0.24.0` do `0.71.0`
+
+Wersje poniżej odpowiadają kontraktowi po scaleniu lub progowi negocjacji danej
+funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
+
+- `0.25.0` · Odczyt kwarantanny przez `GET /api/budget/analytics/quarantine`. #221
+- `0.26.0` · Odczyt prognozy przez `GET /api/budget/analytics/forecast`. #227
+- `0.27.0` · Odczyt budżetu miesiąca przez `GET /api/budget/analytics/monthly-budget`. #229
+- `0.28.0` · Opcjonalne okno dochodów w budżecie miesiąca. #233
+- `0.29.0` · Odczyt wykresów przez `GET /api/budget/analytics/monthly-budget/charts`. #236
+- `0.30.0` · Zbiorczy podgląd i zapis reguł przez `rule-batch-preview` i `rule-batch-save` w analityce budżetu. #242
+- `0.31.0` · Szacunek kategorii jako źródło prognozy `category_baseline`. #249
+- `0.32.0` · Klucze nierozstrzygniętych transakcji i selektywny odczyt przez `POST /api/budget/analytics/transactions-by-keys`. #247
+- `0.33.0` · Lista konfliktów szacunków kategorii w odpowiedzi prognozy. #252
+- `0.34.0` · Pole `parent_id` w odpowiedziach kategorii i opcjonalne pole w żądaniach zapisu. #248
+- `0.35.0` · Opcjonalna etykieta jednorazowa na adnotacji transakcji. #251
+- `0.36.0` · Operacje odczytu i edycji paragonów pod `/api/budget/receipts/`. #238
+- `0.37.0` · Odczyt udostępnionego budżetu pod `/api/budget/household/`. #239
+- `0.38.0` · Reguły rachunku kontrahenta i opcjonalny powód nieaktywności reguły. #259
+- `0.39.0` · Parowanie, odczyt i odwołanie tokenów paragonów oraz opcjonalne źródło wklejonego dokumentu. #262
+- `0.40.0` · Przyznanie dostępu, status, synchronizacja i odwołanie dostępu Gmail. #260
+- `0.41.0` · Zapis kolorów kategorii głównych i ponowne rozłożenie kolorów. #268
+- `0.42.0` · Kolejkowanie synchronizacji Gmail i informacja o ręcznym przekazaniu. #267
+- `0.44.0` · Logowanie urządzenia hasłem, anulowanie kodu i alerty o urządzeniach. #269
+- `0.45.0` · Preferencje językowe i tłumaczenia kategorii oraz etykiet. #265
+- `0.46.0` · Odpowiedź `409 device_token_limit_reached` przy limicie aktywnych urządzeń. #271
+- `0.47.0` · Powody błędów Gmail i opcjonalne ponowienie odczytu. #279
+- `0.48.0` · Odczyt wystąpień zdarzeń przez `GET /api/calendars/instances`. #282
+- `0.49.0` · Limit karty i pole `card_debt` w budżecie miesiąca. #286
+- `0.50.0` · Odczyt funkcji serwera przez `GET /api/auth/features` i uprawnień przez `GET /api/me/capabilities`. #288
+- `0.51.0` · Opcjonalne pola edycji przy zatwierdzaniu paragonu. #287
+- `0.52.0` · Pola dowodu płatności i filtr dowodów w paragonach. #295
+- `0.54.0` · Logowanie QR, wymiana tokenu, delegowanie paragonów, odczyty natywne i zarządzanie uprawnieniami. #291
+- `0.55.0` · Pole `match_strength` w propozycjach dopasowania. #294
+- `0.56.0` · Diagnostyka PDF bez tekstu lub z kilkoma dokumentami. #303
+- `0.57.0` · Dopasowanie po identyfikatorze, końcówka karty i wskaźnik braku historii bankowej w okresie. #300
+- `0.58.0` · Powiadomienia monitora terminów w odpowiedzi prywatnej skrzynki. #304
+- `0.59.0` · Operacje na grupach paragonów pod `/api/budget/receipts/group/`. #317
+- `0.60.0` · Podsumowanie powiązanego paragonu w transakcjach i powiązanej transakcji na liście paragonów. #323
+- `0.61.0` · Opcjonalna nazwa wyświetlana sprzedawcy rozpoznanego w OCR. #331
+- `0.62.0` · Pola wilgotności i baterii łóżeczka w odczycie stanu i zdarzeniach. #332
+- `0.63.0` · Operacje `quarantine-dismiss` i `quarantine-dismiss-batch` oraz metadane partii importu. #335
+- `0.64.0` · Referencje płatności w harmonogramie i informacje o dopasowaniu w prognozie. #334
+- `0.65.0` · Opcjonalny filtr wielu statusów na liście paragonów. #337
+- `0.66.0` · Diagnostyka awarii parsera Gmail i zbyt dużego PDF-u z automatycznego wyszukiwania. #338
+- `0.67.0` · Wyszukiwanie przez `POST /api/budget/receipts/transaction-search` i ręczny wybór przy zatwierdzaniu. #341
+- `0.68.0` · Propozycje dopasowań dla zaokrąglonych obciążeń kartowych i późnych płatności za faktury. #339
+- `0.69.0` · Propozycja i zatwierdzanie dołączenia dowodu przez `POST /api/budget/receipts/attach-evidence`. #344
+- `0.70.0` · Kandydaci dopasowania walutowego i zapis podstawy zaakceptowanego powiązania. #342
+- `0.71.0` · `POST /api/budget/receipts/device-token/transaction-search` oraz `link.transaction_id` przy zatwierdzaniu z tokenem urządzenia. #352
+
+## Przed UAT
+
+Próba aktualizacji obejmuje kopię SQLite ze schematem `0019` oraz migrację do
+`0037`. Procedura wdrożeniowa opisuje sprawdzanie integralności i wycofanie
+migracji z jawną ścieżką bazy i rewizją. [Procedura wdrożeniowa](DEPLOY.md)
+
+Scenariusze dla właściciela są zebrane w [liście kontrolnej UAT](uat/v2.0.0-checklist.md).
