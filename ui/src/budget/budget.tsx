@@ -430,13 +430,23 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       return result;
     };
     const fetchReceiptLinkGroupDetail = effectiveReceiptsApi.fetchReceiptLinkGroupDetail?.bind(effectiveReceiptsApi);
+    const searchReceiptTransactions = effectiveReceiptsApi.searchReceiptTransactions?.bind(effectiveReceiptsApi);
     const receiptGroupCandidates = effectiveReceiptsApi.receiptGroupCandidates?.bind(effectiveReceiptsApi);
     const linkReceiptGroup = effectiveReceiptsApi.linkReceiptGroup?.bind(effectiveReceiptsApi);
     const unlinkReceiptGroup = effectiveReceiptsApi.unlinkReceiptGroup?.bind(effectiveReceiptsApi);
+    const attachReceiptEvidence = effectiveReceiptsApi.attachReceiptEvidence?.bind(effectiveReceiptsApi);
     return {
       receiptsList: (request) => runWithGate(() => effectiveReceiptsApi.receiptsList(request), false, true),
       receiptsSearch: (request) => runWithGate(() => effectiveReceiptsApi.receiptsSearch(request), false, true),
       receiptDetail: (receiptId) => runWithGate(() => effectiveReceiptsApi.receiptDetail(receiptId), false, false),
+      ...(searchReceiptTransactions === undefined ? {} : {
+        searchReceiptTransactions: (request: Parameters<typeof searchReceiptTransactions>[0]) =>
+          runWithGate(() => searchReceiptTransactions(request), false),
+      }),
+      ...(attachReceiptEvidence === undefined ? {} : {
+        attachReceiptEvidence: (request: Parameters<typeof attachReceiptEvidence>[0]) =>
+          runWithGate(() => attachReceiptEvidence(request), true, false),
+      }),
       ...(fetchReceiptLinkGroupDetail === undefined ? {} : {
         fetchReceiptLinkGroupDetail: (groupId: string) => runWithGate(() => fetchReceiptLinkGroupDetail(groupId), false, false),
       }),
@@ -799,6 +809,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onAccessLoss={barrier} onOpenMortgages={() => { openAuthorizedView("mortgages"); }} />
       ) : shownView === "quarantine" ? (
         <QuarantineView api={api} accounts={accounts} connections={connections} revision={revision}
+          canDismiss={authorization?.own_budget?.permissions.includes("budget.edit") === true}
           onAccessLoss={barrier} />
       ) : shownView === "rules" ? (
         <CategoriesView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
@@ -806,6 +817,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       ) : shownView === "receipts" ? (
         <ReceiptsView key={`${principal ?? ""}:${String(sessionEpoch)}:${String(receiptEpoch)}`} receiptsApi={guardedReceiptsApi}
           pendingStore={pendingReceiptActions} actorKey={principal ?? ""} accounts={accounts}
+          transactionSearchSupported={capabilities?.receipt_transaction_search === true
+            && receiptPermissions?.includes("budget.receipts.match") === true}
           connections={connections} locale={locale} revision={revision} onAccessLoss={receiptViewBarrier} />
       ) : (
         <>

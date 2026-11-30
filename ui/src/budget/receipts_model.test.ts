@@ -68,7 +68,7 @@ import {
   validPolishNip,
   validReceiptDateRange,
 } from "./receipts_model";
-import type { ReceiptCandidate, ReceiptDetail, ReceiptSummary } from "./receipts_model";
+import type { ReceiptCandidate, ReceiptDetail, ReceiptFilter, ReceiptSummary } from "./receipts_model";
 
 function summary(overrides: Partial<ReceiptSummary> = {}): ReceiptSummary {
   return {
@@ -172,6 +172,27 @@ describe("receipts_model", () => {
     expect(isRedactedValue("Regular Shop")).toBe(false);
     expect(isRedactedValue(null)).toBe(false);
     expect(isRedactedValue(undefined)).toBe(false);
+  });
+
+  it("sends Needs action to list and applies the same statuses to search results", () => {
+    const filter: ReceiptFilter = { ...EMPTY_RECEIPT_FILTER, status: "needs_action" };
+    expect(buildReceiptListRequest(filter, "next-page", 100)).toEqual({
+      statuses: ["imported", "needs_review", "draft"],
+      cursor: "next-page",
+      limit: 100,
+    });
+
+    const search = { ...filter, query: "Synthetic Grocery" };
+    const rows = [
+      summary({ receipt_id: "search-imported", status: "imported" }),
+      summary({ receipt_id: "search-confirmed", status: "confirmed" }),
+      summary({ receipt_id: "search-review", status: "needs_review" }),
+      summary({ receipt_id: "search-draft", status: "draft" }),
+    ];
+    expect(hasClientSideFilter(filter)).toBe(false);
+    expect(hasClientSideFilter(search)).toBe(true);
+    expect(filterReceiptRows(rows, search, true).map((row) => row.receipt_id))
+      .toEqual(["search-imported", "search-review", "search-draft"]);
   });
 
   it("builds list request parameters, detects client-side filters & stale cursors, and filters rows cleanly", () => {
@@ -1166,7 +1187,7 @@ describe("receipts_model", () => {
     const builtAfterReopen = buildConfirmRequest(inv, sameReload.draft, [candARotated]);
     expect(builtAfterReopen.ok).toBe(true);
     if (builtAfterReopen.ok) {
-      expect(builtAfterReopen.request.link?.candidate_token).toBe("tok-rand-2");
+      expect(builtAfterReopen.request.link).toMatchObject({ candidate_token: "tok-rand-2" });
     }
 
     // Optional evidence_fingerprint participates in identity binding when present.
@@ -1245,7 +1266,7 @@ describe("receipts_model", () => {
     expect(keepBuilt.ok).toBe(true);
     if (keepBuilt.ok) {
       // Must submit reviewed_token ("tok-a"), NEVER swap in the fresh rotated token ("tok-rand-2").
-      expect(keepBuilt.request.link?.candidate_token).toBe("tok-a");
+      expect(keepBuilt.request.link).toMatchObject({ candidate_token: "tok-a" });
     }
 
     const candAChangedAmount: ReceiptCandidate = { ...candA, candidate_token: "tok-changed", amount: "43.00" };
@@ -1314,6 +1335,12 @@ describe("receipts_model", () => {
     });
     expect(preselectedCandidate(gatewayImported, [idCand], "card")).toEqual(idCand);
     expect(preselectedCandidate(gatewayImported, [idCand, weakCand], "card")).toBeNull();
+
+    for (const match_strength of ["generic", "none"] as const) {
+      const suggestion = { ...weakCand, match_strength };
+      expect(preselectedCandidate(gatewayImported, [suggestion], "unknown")).toBeNull();
+      expect(uniqueIdCandidate(gatewayImported, [suggestion])).toBeNull();
+    }
 
     // Unique "id" links even when an extra "none" coincidence candidate exists, while "nip" / "distinctive" / empty / 2-"id" confirm unlinked.
     expect(uniqueIdCandidate(gatewayImported, [idCand, weakCand])?.candidate).toEqual(idCand);

@@ -14,7 +14,8 @@ from tests.test_budget_store import configuration, prepare_selected, snapshot, t
 
 
 CAPABILITIES = {"stored_reads": True, "account_controls": True, "refresh": False,
-                "background_selection": True, "background_polling": False, "consent": False, "analytics": False}
+                "background_selection": True, "background_polling": False, "consent": False, "analytics": False,
+                "receipt_transaction_search": False}
 COMPONENT = {"last_attempt": None, "last_success": None, "last_error": None, "failures": 0,
              "next_attempt": 0, "state": "never", "retry_at": None, "suspended": False,
              "stale": True, "age_seconds": None, "stale_after_seconds": 86400}
@@ -273,7 +274,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                             "translation-import", "annotation", "rule-preview",
                             "rule-save", "rule-batch-preview", "rule-batch-save",
                             "transfer-decision", "spending-limit-save", "mortgage-save", "mortgage-payment-set",
-                            "inbox-mark"}
+                            "inbox-mark", "quarantine-dismiss", "quarantine-dismiss-batch"}
         self.assertEqual(set(analytics), {"/api/budget/analytics/" + name for name in analytics_reads | analytics_writes})
         for path, methods in analytics.items():
             method = "get" if path.removeprefix("/api/budget/analytics/") in analytics_reads else "post"
@@ -295,8 +296,8 @@ class BudgetOpenApiTests(unittest.TestCase):
                 self.assertEqual(names[0], "X-Budget-Grant")
                 self.assertTrue(methods["get"]["parameters"][0]["required"])
         self.assertEqual(set(receipts), {"/api/budget/receipts/" + name for name in
-                         ("parse-text", "confirm", "list", "search", "detail", "group/detail",
-                          "group/candidates", "group/link", "group/unlink", "image", "delete",
+                         ("parse-text", "confirm", "list", "search", "transaction-search", "detail", "group/detail",
+                          "group/candidates", "group/link", "group/unlink", "image", "delete", "attach-evidence",
                           "device-token/pair-code", "device-token/pair-code-cancel", "device-token/login",
                           "device-token/redeem", "device-token/list",
                           "device-token/revoke", "gmail-status", "gmail-grant", "gmail-sync", "gmail-revoke")})
@@ -387,7 +388,8 @@ class BudgetOpenApiTests(unittest.TestCase):
         self.assertIn("parse_failed_reasons", document["components"]["schemas"]["BudgetReceiptGmailStatus"]["required"])
         reasons_schema = document["components"]["schemas"]["BudgetReceiptGmailStatus"]["properties"]["parse_failed_reasons"]
         self.assertEqual(reasons_schema["propertyNames"]["enum"], list(PARSE_FAILED_REASONS))
-        self.assertIn("other", reasons_schema["propertyNames"]["enum"])
+        for reason in ("other", "worker_crash", "discovery_pdf_too_large"):
+            self.assertIn(reason, reasons_schema["propertyNames"]["enum"])
         base_gmail_status = {
             "enabled": True, "configured": True, "grant_status": "active", "grant_generation": 1, "version": 2,
             "sync_phase": "idle", "attention": None, "last_sync_at": 1.0, "next_sync_at": 2.0,
@@ -420,7 +422,10 @@ class BudgetOpenApiTests(unittest.TestCase):
         ts_text = ts_path.read_text(encoding="utf-8")
         status_block = ts_text.split("BudgetReceiptGmailStatus: {", 1)[1].split("\n        };", 1)[0]
         sync_req_block = ts_text.split("BudgetReceiptGmailSyncRequest: {", 1)[1].split("\n        };", 1)[0]
+        status_operation_block = ts_text.split("getBudgetReceiptGmailStatus: {", 1)[1].split("requestBody", 1)[0]
         self.assertIn("parse_failed_reasons:", status_block)
+        for term in ("0.66.0", "worker_crash", "discovery_pdf_too_large"):
+            self.assertIn(term, status_operation_block)
         self.assertIn("retry_parse_failed:", sync_req_block)
         batch = analytics["/api/budget/analytics/rule-batch-preview"]["post"]["description"]
         self.assertIn("1..100", batch)
@@ -768,14 +773,17 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "BudgetAnalyticsMortgageSaveRequest", "BudgetAnalyticsMortgagePaymentSetRequest",
                               "BudgetAnalyticsInboxKeyRequest", "BudgetAnalyticsInboxMarkRequest",
                               "BudgetAnalyticsTransactionsByKeysRequest",
+                              "BudgetAnalyticsQuarantineBatchRequest",
                               "BudgetCategoryTranslationSetRequest", "BudgetCategoryTranslationDeleteRequest",
                               "BudgetLabelTranslationSetRequest", "BudgetLabelTranslationDeleteRequest",
                               "BudgetCategoryTranslationImportEntry", "BudgetLabelTranslationImportEntry",
                               "BudgetTranslationImportRequest",
                               "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest", "BudgetReceiptLineInput",
                               "BudgetReceiptLinkRequest", "BudgetReceiptListRequest", "BudgetReceiptSearchRequest",
+                              "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",
                               "BudgetReceiptDeleteRequest", "BudgetReceiptGroupCandidatesRequest",
                               "BudgetReceiptGroupMemberInput", "BudgetReceiptGroupLinkRequest",
+                              "BudgetReceiptAttachEvidenceRequest",
                               "BudgetReceiptGroupUnlinkRequest", "BudgetReceiptDeviceBrowserRequest",
                               "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
                               "BudgetReceiptDeviceRedeemRequest", "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptGmailGrantRequest",
@@ -809,8 +817,10 @@ class BudgetOpenApiTests(unittest.TestCase):
         q_item_props = schemas["BudgetAnalyticsQuarantineItem"]["properties"]
         self.assertEqual(
             set(q_item_props),
-            {"bucket", "account_id", "selected", "entry_reference", "date", "status", "reason", "source", "observed_at"},
+            {"bucket", "account_id", "selected", "entry_reference", "date", "status", "reason", "source",
+             "observed_at", "import_key", "unresolved_count"},
         )
+        self.assertTrue({"import_key", "unresolved_count"}.isdisjoint(schemas["BudgetAnalyticsQuarantineItem"]["required"]))
         for forbidden in ("amount", "currency", "remittance_information", "description", "creditor_name",
                           "debtor_name", "credit_debit_indicator", "transaction_id", "identification_hash"):
             self.assertNotIn(forbidden, q_item_props)
@@ -866,10 +876,13 @@ class BudgetOpenApiTests(unittest.TestCase):
         document = contract.build_openapi()
         cand_schema = document["components"]["schemas"]["BudgetReceiptCandidate"]
         self.assertIn("match_strength", cand_schema["required"])
+        strengths = ["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak", "ambiguous"]
         self.assertEqual(
             cand_schema["properties"]["match_strength"]["enum"],
-            ["id", "nip", "distinctive", "generic", "none", "medium", "ambiguous"],
+            strengths,
         )
+        self.assertNotIn("match_rule", cand_schema["required"])
+        self.assertNotIn("rounding_delta", cand_schema["required"])
         base = {
             "account_id": "acc-1",
             "entry_reference": "a" * 64,
@@ -883,15 +896,15 @@ class BudgetOpenApiTests(unittest.TestCase):
             "merchant_token_hit": True,
             "candidate_token": "tok-1",
         }
-        for valid_strength in ("id", "nip", "distinctive", "generic", "none", "medium", "ambiguous"):
+        for valid_strength in strengths:
             model = contract.BudgetReceiptCandidate.model_validate({**base, "match_strength": valid_strength})
             self.assertEqual(model.match_strength, valid_strength)
-        for bad_strength in ("strong", "", None, 123):
+        for bad_strength in ("unknown", "", None, 123):
             with self.subTest(bad_strength=bad_strength), self.assertRaises(ValueError):
                 contract.BudgetReceiptCandidate.model_validate({**base, "match_strength": bad_strength})
         ts_path = Path(__file__).resolve().parent.parent / "ui" / "src" / "api" / "openapi.ts"
         cand_ts = ts_path.read_text(encoding="utf-8").split("BudgetReceiptCandidate: {", 1)[1].split("\n        };", 1)[0]
-        self.assertIn('match_strength: "id" | "nip" | "distinctive" | "generic" | "none" | "medium" | "ambiguous";', cand_ts)
+        self.assertIn("match_strength: " + " | ".join(f'"{strength}"' for strength in strengths) + ";", cand_ts)
 
 
 class BudgetProviderBindingTests(unittest.TestCase):

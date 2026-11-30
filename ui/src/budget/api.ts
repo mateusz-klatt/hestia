@@ -15,6 +15,7 @@ import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInb
   SpendingLimitSaveRequest, SpendingLimitSaved, TransactionFilter, TransferDecisionRequest, TransferDecisionResult,
   TransferList, TransferQueue } from "./analytics/model";
 import type {
+  ReceiptAttachEvidenceRequest,
   ReceiptConfirmRequest,
   ReceiptConfirmResult,
   ReceiptDeleteRequest,
@@ -29,6 +30,8 @@ import type {
   ReceiptListRequest,
   ReceiptListResult,
   ReceiptSearchRequest,
+  ReceiptTransactionSearchRequest,
+  ReceiptTransactionSearchResult,
 } from "./receipts_model";
 
 const RECEIPT_CONTRACT_HEADER = "X-Hestia-Contract-Version";
@@ -36,8 +39,13 @@ export const RECEIPT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.57.0" } 
 const RECEIPT_GROUP_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.59.0" } as const;
 const LINK_INDICATORS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.60.0" } as const;
 const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61.0" } as const;
-const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
+const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
+const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
+const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
+const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
+const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" } as const;
+const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -194,18 +202,27 @@ export function createBudgetApi(expectedActor: string | null = null) {
     return runGated<T>(target, init, mutation, request);
   }
 
-  function readReceipts<T>(target: URL, body?: object): Promise<BudgetResult<T>> {
+  function readReceipts<T>(
+    target: URL,
+    body?: object,
+    version: Record<string, string> = RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS,
+  ): Promise<BudgetResult<T>> {
     const init: RequestInit = body === undefined
-      ? { headers: RECEIPT_FX_CONTRACT_HEADERS }
+      ? { headers: version }
       : {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS },
+        headers: { "Content-Type": "application/json", ...version },
         body: JSON.stringify(body),
       };
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
       for (const fallback of [
-        ...(body === undefined ? [RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]] : []),
+        ...(version === RECEIPT_FX_CONTRACT_HEADERS
+          ? [
+            RECEIPT_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+            RECEIPT_MATCH_RULE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+            RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+          ] : []),
         LINK_INDICATORS_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
         RECEIPT_GROUP_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
         RECEIPT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
@@ -339,7 +356,13 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only recurring-charge hints computed by the server across selected eligible expenses. */
   recurring: (currency?: string) => call<AnalyticsRecurring>(url("analytics/recurring", { currency })),
   /** Exact quarantine counts and bounded safe metadata, optionally for one owned account. */
-  quarantine: (accountId?: string) => call<AnalyticsQuarantine>(url("analytics/quarantine", { account_id: accountId })),
+  quarantine: (accountId?: string) => call<AnalyticsQuarantine>(
+    url("analytics/quarantine", { account_id: accountId }), { headers: QUARANTINE_CONTRACT_HEADERS }),
+  dismissQuarantineItem: (key: components["schemas"]["BudgetAnalyticsQuarantineImportKey"]) =>
+    post<components["schemas"]["BudgetAnalyticsQuarantineDismissResult"]>(
+      "analytics/quarantine-dismiss", key, QUARANTINE_CONTRACT_HEADERS),
+  dismissQuarantineBatch: (batchId: string) => post<components["schemas"]["BudgetAnalyticsQuarantineDismissResult"]>(
+    "analytics/quarantine-dismiss-batch", { batch_id: batchId }, QUARANTINE_CONTRACT_HEADERS),
   /** Monthly category spending limits and server-evaluated statuses for one YYYY-MM period. */
   spendingLimits: (period: string, currency?: string) =>
     call<AnalyticsSpendingLimits>(url("analytics/spending-limits", { period, currency })),
@@ -381,13 +404,21 @@ export function createBudgetApi(expectedActor: string | null = null) {
     post<{ ok: true }>("receipts/device-token/revoke", { token_id: tokenId }),
   /** Keyset-paged owner receipts and documents (POST JSON). A 404 means the receipts flag is off. */
   receiptsList: (body: ReceiptListRequest = {}) =>
-    readReceipts<ReceiptListResult>(url("receipts/list"), body),
+    body.statuses === undefined
+      ? readReceipts<ReceiptListResult>(url("receipts/list"), body)
+      : post<ReceiptListResult>("receipts/list", body, RECEIPT_MULTI_STATUS_CONTRACT_HEADERS, false),
   /** Searches owner receipts and line items via POST JSON (never GET query strings). */
   receiptsSearch: (body: ReceiptSearchRequest) =>
     readReceipts<ReceiptListResult>(url("receipts/search"), body),
   /** Reads one owned receipt, its line items, and needs_review link candidates when available. */
   receiptDetail: (receiptId: string) =>
-    readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId })),
+    readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
+      undefined, RECEIPT_FX_CONTRACT_HEADERS),
+  attachReceiptEvidence: (body: ReceiptAttachEvidenceRequest) =>
+    post<ReceiptConfirmResult>("receipts/attach-evidence", body, RECEIPT_EVIDENCE_CONTRACT_HEADERS, true),
+  searchReceiptTransactions: (body: ReceiptTransactionSearchRequest) =>
+    post<ReceiptTransactionSearchResult>("receipts/transaction-search", body,
+      RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS, false),
   /** Reads the stored members and evidence of an owned receipt group. */
   fetchReceiptLinkGroupDetail: (groupId: string) =>
     call<ReceiptGroupDetailResult>(url("receipts/group/detail", { group_id: groupId }),
@@ -406,6 +437,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
   receiptImage: (receiptId: string) => callBinary(url("receipts/image", { receipt_id: receiptId }), "image/webp"),
   /** Confirms receipt metadata, line items, and optional transaction link with expected_version CAS. */
   confirmReceipt: async (body: ReceiptConfirmRequest) => {
+    if (body.link !== null && "transaction_id" in body.link) {
+      return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS, true);
+    }
     const result = await post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_FX_CONTRACT_HEADERS, true);
     // Unsupported contract versions are rejected before the server processes the write.
     if (!result.ok && result.status === 400 && result.error === "budget_receipt_contract_version_invalid") {
@@ -459,4 +493,6 @@ export interface ReceiptGroupWriteApi {
 
 export const budgetApi = createBudgetApi();
 export type BudgetGroupCapableApi = ReturnType<typeof createBudgetApi>;
-export type BudgetApi = Omit<BudgetGroupCapableApi, keyof ReceiptGroupWriteApi> & Partial<ReceiptGroupWriteApi>;
+type OptionalReceiptsApi = ReceiptGroupWriteApi
+  & Pick<BudgetGroupCapableApi, "searchReceiptTransactions" | "attachReceiptEvidence">;
+export type BudgetApi = Omit<BudgetGroupCapableApi, keyof OptionalReceiptsApi> & Partial<OptionalReceiptsApi>;

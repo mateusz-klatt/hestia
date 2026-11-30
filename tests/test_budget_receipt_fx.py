@@ -727,20 +727,20 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
             "receipt": {"receipt_id": receipt_id, "fx_link": fx},
             "candidates": [
                 {"match_strength": "medium", "fx": fx},
-                {"match_strength": "ambiguous"},
+                {"match_strength": "ambiguous", "fx": fx},
                 {"match_strength": "id", "fx": {"source": "bank_original"}},
                 {"match_strength": "distinctive", "fx": None},
                 {"match_strength": "nip"},
             ],
         }
         with mock.patch.object(receipt_api, "_run_read", side_effect=lambda *_a, **_kw: deepcopy(result)):
-            for version in ("0.64.0", "0.65.0", "0.68.0"):
+            for version in ("0.64.0", "0.65.0", "0.68.0", "0.69.0", "0.70.0"):
                 with self.subTest(version=version):
                     headers = {**self.headers("alice", origin=True), "X-Hestia-Contract-Version": version}
                     response = await self.client.get(receipt_api.PREFIX + "/detail",
                                                      params={"receipt_id": receipt_id}, headers=headers)
                     self.assertEqual(response.status, 200)
-                    if version == "0.68.0":
+                    if version == "0.70.0":
                         self.assertEqual(await response.json(), result)
                     else:
                         self.assertEqual(await response.json(), {
@@ -759,7 +759,7 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
         path = receipt_api.PREFIX + "/detail"
         with mock.patch.object(rates, "HTTPSConnection", side_effect=AssertionError("review called network")) as transport:
             versions = {}
-            for version in (None, "0.64.0", "0.65.0", "0.67.0", "0.68.0"):
+            for version in (None, "0.64.0", "0.65.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0"):
                 headers = self.headers("alice", origin=True)
                 if version is not None:
                     headers["X-Hestia-Contract-Version"] = version
@@ -768,8 +768,9 @@ class ReceiptFXHTTPTests(unittest.IsolatedAsyncioTestCase):
                 versions[version] = await response.json()
             self.assertEqual(versions["0.64.0"], versions["0.67.0"])
             self.assertEqual(versions[None]["candidates"], [])
-            self.assertEqual(versions["0.64.0"]["candidates"], [])
-            current = versions["0.68.0"]
+            for version in ("0.64.0", "0.68.0", "0.69.0"):
+                self.assertEqual(versions[version]["candidates"], [])
+            current = versions["0.70.0"]
             api_contract.BudgetReceiptDetailResult.model_validate(current)
             match, = current["candidates"]
             self.assertEqual(match["match_strength"], "medium")

@@ -129,9 +129,15 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.61.0: additive OCR issuer display name on receipt list, search and detail.
 # 0.62.0: additive crib_humidity (display-only %RH) and crib_battery_ok (opt-in 433 low-battery flag) on
 #         Globals and GlobalsPatch, negotiated via X-Hestia-Contract-Version (and contract_version query on SSE).
+# 0.63.0: owner dismissal of offline import quarantine items and batches, with import_key and unresolved_count.
 # 0.64.0: opt-in mortgage payment references and forecast matching audit (migration 0036).
-# 0.68.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
-CONTRACT_VERSION = "0.68.0"
+# 0.65.0: optional multi-status filter on receipt lists (zero migration).
+# 0.66.0: Gmail worker_crash and discovery_pdf_too_large parse diagnostics.
+# 0.67.0: owner-private receipt transaction search and a manual selection on receipt confirmation.
+# 0.68.0: late invoice-ID matches and unambiguous card round-up matches on receipts.
+# 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
+# 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
+CONTRACT_VERSION = "0.70.0"
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1564,6 +1570,7 @@ class BudgetCapabilities(BaseModel):
     background_polling: bool
     consent: bool
     analytics: Annotated[bool, Field(default=False, json_schema_extra=_OMIT)] = False
+    receipt_transaction_search: Annotated[bool, Field(default=False, json_schema_extra=_OMIT)] = False
 
 
 class BudgetConnections(BaseModel):
@@ -2832,6 +2839,26 @@ class BudgetAnalyticsQuarantineAccount(BaseModel):
     total_count: int
 
 
+class BudgetAnalyticsQuarantineBatchRequest(BaseModel):
+    model_config = _STRICT
+    batch_id: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class BudgetAnalyticsQuarantineImportKey(BudgetAnalyticsQuarantineBatchRequest):
+    ordinal: Annotated[int, Field(ge=0, le=2**53 - 1)]
+
+
+class BudgetAnalyticsQuarantineDismissal(BaseModel):
+    model_config = _READ
+    dismissed_count: Annotated[int, Field(ge=0)]
+
+
+class BudgetAnalyticsQuarantineDismissResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    dismissal: BudgetAnalyticsQuarantineDismissal
+
+
 class BudgetAnalyticsQuarantineItem(BaseModel):
     """Safe non-prose quarantine entry (ref, date, status and exclusion reason only; no descriptions or amounts)."""
     model_config = _READ
@@ -2844,6 +2871,16 @@ class BudgetAnalyticsQuarantineItem(BaseModel):
     reason: BudgetAnalyticsQuarantineReason
     source: str
     observed_at: float
+    import_key: Annotated[BudgetAnalyticsQuarantineImportKey | None, Field(
+        description="Local dismissal key on import_unresolved items only, starting at 0.63.0.",
+        json_schema_extra=_OMIT,
+    )] = None
+    unresolved_count: Annotated[int | None, Field(
+        ge=1,
+        description="Current total of unresolved items in the import batch, including items outside the list cap. "
+                    "Emitted on import_unresolved items only, starting at 0.63.0.",
+        json_schema_extra=_OMIT,
+    )] = None
 
 
 class BudgetAnalyticsQuarantine(BaseModel):
@@ -3158,6 +3195,13 @@ class BudgetReceiptLinkRequest(BaseModel):
         description="HMAC bound to the owner, transaction, three dates and merchant evidence shown at preview.")]
 
 
+class BudgetReceiptManualLinkRequest(BaseModel):
+    model_config = _STRICT
+    transaction_id: Annotated[str, Field(
+        pattern=r"^[1-9][0-9]{0,18}\.[0-9a-f]{64}$",
+        description="Receipt-scoped identifier from transaction-search. Requires contract 0.67.0.")]
+
+
 _ConfirmReceiptLines = Annotated[list[BudgetReceiptLineInput], Field(max_length=300)]
 
 
@@ -3196,18 +3240,89 @@ class BudgetReceiptConfirmRequest(BaseModel):
             json_schema_extra=_OMIT,
         ),
     ] = None
-    link: BudgetReceiptLinkRequest | None
+    link: BudgetReceiptLinkRequest | BudgetReceiptManualLinkRequest | None
+
+
+_ReceiptTransactionDay = Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                                               json_schema_extra={"format": "date"})]
+_ReceiptTransactionAmount = Annotated[str, Field(max_length=80, pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
+
+
+class BudgetReceiptTransactionSearchRequest(BaseModel):
+    model_config = _STRICT
+    receipt_id: BudgetReceiptId
+    receipt_date: Annotated[_ReceiptTransactionDay | None, Field(
+        description="Draft receipt date for the default date range and date-distance ranking. Defaults to the stored receipt date.",
+        json_schema_extra=_OMIT)] = None
+    total_amount: Annotated[_ReceiptTransactionAmount | None, Field(
+        description="Draft receipt total for the percentage filter and amount differences. Defaults to the stored receipt total.",
+        json_schema_extra=_OMIT)] = None
+    currency: Annotated[Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None, Field(
+        description="Draft currency for a receipt with no stored currency. Defaults to PLN for those receipts.",
+        json_schema_extra=_OMIT)] = None
+    amount_min: Annotated[_ReceiptTransactionAmount | None, Field(
+        description="Custom minimum. Any custom amount bound replaces the percentage range.", json_schema_extra=_OMIT)] = None
+    amount_max: Annotated[_ReceiptTransactionAmount | None, Field(
+        description="Custom maximum. Any custom amount bound replaces the percentage range.", json_schema_extra=_OMIT)] = None
+    date_from: Annotated[_ReceiptTransactionDay | None, Field(
+        description="Omit or send null for 30 days before the receipt date, or 90 days before today (UTC) when undated.",
+        json_schema_extra=_OMIT)] = None
+    date_to: Annotated[_ReceiptTransactionDay | None, Field(
+        description="Omit or send null for 60 days after the receipt date, or today (UTC) when undated.",
+        json_schema_extra=_OMIT)] = None
+    wide: Annotated[bool, Field(
+        description="Use ±20% of the total and allow any merchant. Defaults to ±5% and matches distinctive merchant tokens when available.",
+        json_schema_extra=_OMIT)] = False
+    query: Annotated[Annotated[str, Field(max_length=128)] | None, Field(json_schema_extra=_OMIT)] = None
+    account_id: Annotated[BudgetId | None, Field(json_schema_extra=_OMIT)] = None
+    limit: Annotated[int, Field(ge=1, le=50, json_schema_extra=_OMIT)] = 25
+    cursor: Annotated[BudgetReceiptCursor | None, Field(json_schema_extra=_OMIT)] = None
+
+
+class BudgetReceiptTransactionSearchItem(BaseModel):
+    model_config = _READ
+    id: str
+    date: _ReceiptTransactionDay | None
+    amount: _ReceiptTransactionAmount
+    amount_delta: Annotated[str | None, Field(description="Signed transaction amount minus the receipt total, if known.")]
+    includes_fee: Annotated[bool, Field(description="The transaction is closer to the receipt total plus the gateway fee.")]
+    currency: str
+    account_label: str
+    counterparty: str | None
+    title: str | None
+
+
+class BudgetReceiptTransactionSearchResult(BaseModel):
+    model_config = _READ
+    items: list[BudgetReceiptTransactionSearchItem]
+    next_cursor: str | None
 
 
 class BudgetReceiptListRequest(BaseModel):
     model_config = _STRICT
     month: Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$")] | None = None
     status: Literal["draft", "confirmed", "needs_review", "imported"] | None = None
+    statuses: Annotated[
+        list[Literal["draft", "confirmed", "needs_review", "imported"]],
+        Field(
+            default=None,
+            min_length=1,
+            description="Filter by any of these statuses (duplicates ignored). Available from 0.65.0. "
+                        "Omit status when using this field.",
+            json_schema_extra=_OMIT,
+        ),
+    ] = None
     document_kind: BudgetReceiptDocumentKind | None = None
     linked: bool | None = None
     evidence: Literal["exclude", "only", "include"] = "exclude"
     limit: Annotated[int, Field(ge=1, le=200)] = 50
     cursor: BudgetReceiptCursor | None = None
+
+    @model_validator(mode="after")
+    def _check_status_filters(self) -> "BudgetReceiptListRequest":
+        if {"status", "statuses"} <= self.model_fields_set:
+            raise ValueError("status and statuses are mutually exclusive")
+        return self
 
 
 class BudgetReceiptSearchRequest(BaseModel):
@@ -3378,8 +3493,11 @@ class BudgetReceiptFx(BaseModel):
 class BudgetReceiptDetail(BudgetReceiptSummary):
     lines: list[BudgetReceiptLine]
     payment_evidence: list[BudgetReceiptPaymentEvidence] = []
+    rounding_delta: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT, description="Confirmed card round-up in receipt currency, from 0.68.0.",
+    )] = None
     fx_link: Annotated[BudgetReceiptFx | None, Field(
-        default=None, json_schema_extra=_OMIT, description="Explicitly accepted FX link evidence from 0.68.0.",
+        default=None, json_schema_extra=_OMIT, description="Explicitly accepted FX link evidence from 0.70.0.",
     )] = None
 
 
@@ -3394,12 +3512,18 @@ class BudgetReceiptCandidate(BaseModel):
     booking_date: str | None
     value_date: str | None
     merchant_token_hit: bool
-    match_strength: Literal["id", "nip", "distinctive", "generic", "none", "medium", "ambiguous"]
+    match_strength: Literal["id", "nip", "distinctive", "generic", "none", "medium", "strong", "weak", "ambiguous"]
     date_distance: int
     candidate_token: Annotated[str, Field(min_length=1, max_length=4096)]
+    match_rule: Annotated[Literal["rounded_up"] | None, Field(
+        default=None, json_schema_extra=_OMIT, description="Card round-up candidate, from 0.68.0.",
+    )] = None
+    rounding_delta: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT, description="Bank amount minus receipt total, from 0.68.0.",
+    )] = None
     fx: Annotated[BudgetReceiptFx | None, Field(
         default=None, json_schema_extra=_OMIT,
-        description="FX candidate evidence from 0.68.0. Market estimates require explicit review.",
+        description="FX candidate evidence from 0.70.0. Market estimates require explicit review.",
     )] = None
 
 
@@ -3523,6 +3647,22 @@ class BudgetReceiptGroupUnlinkResult(BaseModel):
     evidence: BudgetReceiptSummary | None
 
 
+class BudgetReceiptAttachEvidenceRequest(BaseModel):
+    model_config = _STRICT
+    receipt_id: BudgetReceiptId
+    expected_version: BudgetVersion
+    target_receipt_id: BudgetReceiptId
+    target_expected_version: BudgetVersion
+
+
+class BudgetReceiptEvidenceTarget(BaseModel):
+    model_config = _READ
+    receipt_id: BudgetReceiptId
+    version: BudgetVersion
+    raw_shop_name: str | None
+    receipt_date: str
+
+
 class BudgetReceiptDetailResult(BaseModel):
     model_config = _READ
     receipt: BudgetReceiptDetail
@@ -3534,6 +3674,12 @@ class BudgetReceiptDetailResult(BaseModel):
         list[BudgetReceiptGroupCandidate] | None, Field(default=None, json_schema_extra=_OMIT),
     ] = None
     no_bank_data: Annotated[bool | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    evidence_target: Annotated[
+        BudgetReceiptEvidenceTarget | None, Field(
+            default=None, json_schema_extra=_OMIT,
+            description="Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible.",
+        ),
+    ] = None
 
 
 class BudgetReceiptGroupDetailResult(BaseModel):
@@ -3685,7 +3831,10 @@ _RECEIPT_MODELS = (
     BudgetReceiptParseResult, BudgetReceiptGroupTransactionCandidate, BudgetReceiptGroupCandidate,
     BudgetReceiptGroupCandidatesResult, BudgetReceiptDetailResult, BudgetReceiptGroupDetailResult,
     BudgetReceiptGroupLinkResult, BudgetReceiptGroupUnlinkResult, BudgetReceiptConfirmResult,
+    BudgetReceiptAttachEvidenceRequest, BudgetReceiptEvidenceTarget,
     BudgetReceiptListResult, BudgetReceiptDeleteResult,
+    BudgetReceiptManualLinkRequest, BudgetReceiptTransactionSearchRequest,
+    BudgetReceiptTransactionSearchItem, BudgetReceiptTransactionSearchResult,
     BudgetReceiptDeviceBrowserRequest, BudgetReceiptDevicePairResult, BudgetReceiptDeviceCancelRequest,
     BudgetReceiptDeviceLoginRequest, BudgetReceiptDeviceRedeemRequest,
     BudgetReceiptDeviceRedeemResult, BudgetReceiptDeviceToken, BudgetReceiptDeviceRevokeRequest,
@@ -4063,6 +4212,8 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsMortgages, BudgetAnalyticsMortgageScheduleResult, BudgetAnalyticsMortgageReferenceCandidates,
                      BudgetAnalyticsMortgagePaymentResult, BudgetAnalyticsInbox,
                      BudgetAnalyticsInboxMarkResult, BudgetAnalyticsQuarantine, BudgetAnalyticsForecast,
+                     BudgetAnalyticsQuarantineBatchRequest, BudgetAnalyticsQuarantineImportKey,
+                     BudgetAnalyticsQuarantineDismissResult,
                      BudgetAnalyticsMonthlyBudget, BudgetAnalyticsMonthlyBudgetDailyPoint,
                      BudgetAnalyticsMonthlyBudgetSeriesCategory, BudgetAnalyticsMonthlyBudgetSeriesMonth,
                      BudgetAnalyticsMonthlyBudgetCategoryLabel, BudgetAnalyticsMonthlyBudgetSeries,
@@ -4134,15 +4285,19 @@ _PATH_ROLES = {
     ("POST", "/api/budget/analytics/mortgage-save"): "admin",
     ("POST", "/api/budget/analytics/mortgage-payment-set"): "admin",
     ("POST", "/api/budget/analytics/inbox-mark"): "admin",
+    ("POST", "/api/budget/analytics/quarantine-dismiss"): "admin",
+    ("POST", "/api/budget/analytics/quarantine-dismiss-batch"): "admin",
     ("POST", "/api/budget/receipts/parse-text"): "admin",
     ("POST", "/api/budget/receipts/confirm"): "admin",
     ("POST", "/api/budget/receipts/list"): "admin",
     ("POST", "/api/budget/receipts/search"): "admin",
+    ("POST", "/api/budget/receipts/transaction-search"): "admin",
     ("GET", "/api/budget/receipts/detail"): "admin",
     ("GET", "/api/budget/receipts/group/detail"): "admin",
     ("POST", "/api/budget/receipts/group/candidates"): "admin",
     ("POST", "/api/budget/receipts/group/link"): "admin",
     ("POST", "/api/budget/receipts/group/unlink"): "admin",
+    ("POST", "/api/budget/receipts/attach-evidence"): "admin",
     ("GET", "/api/budget/receipts/image"): "admin",
     ("POST", "/api/budget/receipts/delete"): "admin",
     ("POST", "/api/budget/receipts/device-token/pair-code"): "admin",
@@ -5051,6 +5206,13 @@ def _receipt_paths():
          "Stale expected_version (budget_receipt_conflict). A missing SQLite users backend also returns 409 "
          "(budget_requires_sqlite_users).",
          "JSON body exceeds 16384 bytes."),
+        ("attach-evidence", "attachBudgetReceiptEvidence", "BudgetReceiptAttachEvidenceRequest",
+         "BudgetReceiptConfirmResult", "Attach an imported receipt as evidence for a confirmed bank-linked receipt.",
+         "Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. "
+         "Requires contract version 0.69.0 or later.",
+         "Stale receipt version (budget_receipt_conflict), changed or ambiguous target (budget_receipt_stale_source), "
+         "or missing SQLite users backend (budget_requires_sqlite_users).",
+         "JSON body exceeds 16384 bytes."),
     )
     paths = {}
     for name, operation, request, response, summary, access, conflict, too_large in writes:
@@ -5062,6 +5224,8 @@ def _receipt_paths():
         responses["415"] = _receipt_error("Content-Type must be application/json.")
         if name.startswith("group/"):
             responses["404"] = _receipt_error("Unknown, disabled or foreign resource, or contract version below 0.59.0.")
+        elif name == "attach-evidence":
+            responses["404"] = _receipt_error("Receipts disabled or contract version below 0.69.0.")
         paths[prefix + name] = {"post": {
             "operationId": operation, "summary": summary,
             "description": (
@@ -5082,8 +5246,32 @@ def _receipt_paths():
             paths[prefix + name]["post"]["parameters"] = [
                 {**contract_version, "required": True, "description": "Receipt groups are available from 0.59.0."}
             ]
+        elif name == "attach-evidence":
+            paths[prefix + name]["post"]["parameters"] = [
+                {**contract_version, "required": True, "description": "Evidence attachment is available from 0.69.0."}
+            ]
         elif name != "delete":
             paths[prefix + name]["post"]["parameters"] = [contract_version]
+    responses = _budget_responses("BudgetReceiptTransactionSearchResult")
+    responses.update({
+        "400": _receipt_error("Invalid filters or cursor. The effective date span must be between 0 and 400 days."),
+        "404": _receipt_error("Unknown, disabled or foreign receipt, or contract version below 0.67.0."),
+        "409": _receipt_error("SQLite users backend is required (budget_requires_sqlite_users)."),
+        "411": _receipt_error("Content-Length is required."),
+        "413": _receipt_error("JSON body exceeds 16384 bytes."),
+        "415": _receipt_error("Content-Type must be application/json."),
+    })
+    paths[prefix + "transaction-search"] = {"post": {
+        "operationId": "searchBudgetReceiptTransactions",
+        "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
+        "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. "
+                       "Percentage filters also consider the receipt total plus any positive gateway fee. "
+                       "Results sort by absolute amount difference, then by distance from the receipt date "
+                       "(most recent first without a receipt date). Confirm with link.transaction_id to link a result.",
+        "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
+        "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetReceiptTransactionSearchRequest")}}},
+        "responses": responses,
+    }}
     receipt_query = [_budget_query("receipt_id", required=True,
                                    schema={"type": "string",
                                            "pattern": r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
@@ -5282,7 +5470,9 @@ def _gmail_receipt_paths():
         "parameters": [{
             "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
             "description": "Request Gmail PDF diagnostics starting at 0.56.0. Earlier versions or an omitted header "
-                           "receive those counts under other.",
+                           "receive those counts under other. Starting at 0.66.0, worker_crash and "
+                           "discovery_pdf_too_large are reported separately. Earlier versions or an omitted header "
+                           "receive those counts under worker_rejected and other, respectively.",
             "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
         }],
         "responses": responses,
@@ -5416,6 +5606,11 @@ def _analytics_paths():
                        "Earlier versions or an omitted header omit the receipt key entirely.",
         "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
     }
+    quarantine_contract_version = {
+        **tx_contract_version,
+        "description": "Negotiate import_key and the batch's unresolved_count on offline import quarantine items "
+                       "starting at 0.63.0. Earlier versions or an omitted header omit these fields.",
+    }
     mortgage_contract_version = {
         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
         "description": "Opt in to mortgage match references and forecast matching audit fields from 0.64.0.",
@@ -5444,7 +5639,7 @@ def _analytics_paths():
             "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
         }]),
         ("quarantine", "getBudgetAnalyticsQuarantine", "BudgetAnalyticsQuarantine",
-         [_budget_query("account_id", description="Optional owned local account ID filter.")]),
+         [_budget_query("account_id", description="Optional owned local account ID filter."), quarantine_contract_version]),
         ("forecast", "getBudgetAnalyticsForecast", "BudgetAnalyticsForecast", [horizon, currency, mortgage_contract_version]),
         ("monthly-budget", "getBudgetAnalyticsMonthlyBudget", "BudgetAnalyticsMonthlyBudget",
          [month_optional, month_currency]),
@@ -5623,6 +5818,25 @@ def _analytics_paths():
         "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref("BudgetAnalyticsTransactionsByKeysRequest")}}},
         "responses": _analytics_responses("BudgetAnalyticsTransactions"),
     }}
+    for path, operation, request, target in (
+        ("quarantine-dismiss", "dismissBudgetAnalyticsQuarantineItem", "BudgetAnalyticsQuarantineImportKey",
+         "one unresolved offline import item"),
+        ("quarantine-dismiss-batch", "dismissBudgetAnalyticsQuarantineBatch", "BudgetAnalyticsQuarantineBatchRequest",
+         "all unresolved offline import items from one batch"),
+    ):
+        paths[prefix + path] = {"post": {
+            "operationId": operation,
+            "summary": "Dismiss " + target,
+            "description": "Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. "
+                           "Records an audit event when rows are removed. A repeat on the same owned batch returns a "
+                           "dismissed_count of zero. The original import report remains available to the operator.",
+            "parameters": [{
+                **quarantine_contract_version, "required": True,
+                "description": "Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404.",
+            }],
+            "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},
+            "responses": _analytics_responses("BudgetAnalyticsQuarantineDismissResult"),
+        }}
     return paths
 
 

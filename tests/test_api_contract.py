@@ -59,18 +59,86 @@ class OpenApiArtifactTests(unittest.TestCase):
         """Remove each additive surface before verifying earlier contract snapshots."""
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
-        self.assertEqual(document["info"]["version"], "0.68.0")
+        self.assertEqual(document["info"]["version"], "0.70.0")
         schemas["BudgetReceiptDetail"]["properties"].pop("fx_link")
         candidate = schemas["BudgetReceiptCandidate"]["properties"]
         candidate.pop("fx")
-        for strength in ("medium", "ambiguous"):
-            candidate["match_strength"]["enum"].remove(strength)
+        candidate["match_strength"]["enum"].remove("ambiguous")
         for schema in ("BudgetReceiptFx", "BudgetReceiptFxFee", "BudgetReceiptFxQuote", "BudgetReceiptFxStatedRate"):
             schemas.pop(schema)
+        document["info"]["version"] = "0.69.0"
+        canonical_0_69 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_69).hexdigest(), "9045c6c0f62525d1ef9514906458aa08942244aaae721811daa1036c0f422e1c")
+
+        # Unwind the evidence attachment surface to the previous contract.
+        attach = document["paths"].pop("/api/budget/receipts/attach-evidence")["post"]
+        self.assertEqual(attach["x-required-permission"], "legacy_receipts")
+        header, = attach["parameters"]
+        self.assertEqual((header["name"], header["in"], header["required"]),
+                         ("X-Hestia-Contract-Version", "header", True))
+        detail = schemas["BudgetReceiptDetailResult"]
+        self.assertNotIn("evidence_target", detail["required"])
+        self.assertNotIn("default", detail["properties"].pop("evidence_target"))
+        schemas.pop("BudgetReceiptAttachEvidenceRequest")
+        schemas.pop("BudgetReceiptEvidenceTarget")
+        document["info"]["version"] = "0.68.0"
+        canonical_0_68 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_68).hexdigest(),
+                         "2dca3ab95a3049a4c0fc69d5dd02d4ec8e6653441c2e3e77ebf19f4a4066f778")
+
+        # 0.68.0 additive receipt match rules.
+        schemas["BudgetReceiptDetail"]["properties"].pop("rounding_delta")
+        receipt_candidate = schemas["BudgetReceiptCandidate"]["properties"]
+        receipt_candidate.pop("match_rule")
+        receipt_candidate.pop("rounding_delta")
+        for strength in ("weak", "medium", "strong"):
+            receipt_candidate["match_strength"]["enum"].remove(strength)
+        document["info"]["version"] = "0.67.0"
+        canonical_0_67 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_67).hexdigest(),
+                         "4b7bdd193668cfcb8b83beb6c79cf32dcb2374cc194b182e83383fd9c69fac93")
+
+        # 0.67.0 additive manual receipt transaction picker.
+        picker = document["paths"].pop("/api/budget/receipts/transaction-search")["post"]
+        self.assertEqual(picker["x-required-permission"], "budget.receipts.match")
+        self.assertTrue(picker["parameters"][0]["required"])
+        schemas["BudgetCapabilities"]["properties"].pop("receipt_transaction_search")
+        schemas["BudgetReceiptConfirmRequest"]["properties"]["link"]["anyOf"].remove(
+            {"$ref": "#/components/schemas/BudgetReceiptManualLinkRequest"}
+        )
+        schemas["BudgetReceiptConfirmRequest"]["properties"]["link"].pop("title")
+        for schema in ("BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",
+                       "BudgetReceiptTransactionSearchItem", "BudgetReceiptTransactionSearchResult"):
+            schemas.pop(schema)
+        document["info"]["version"] = "0.66.0"
+        canonical_0_66 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_66).hexdigest(),
+                         "5026f79eb6a390f9aa7a1483c1868da0a678ff6feda03ed41247b86b2897cdbd")
+
+        # 0.66.0 additive Gmail parse failure reasons.
+        status = document["paths"]["/api/budget/receipts/gmail-status"]["get"]
+        gmail_header, = status["parameters"]
+        self.assertIn("0.66.0", gmail_header["description"])
+        gmail_header["description"] = (
+            "Request Gmail PDF diagnostics starting at 0.56.0. Earlier versions or an omitted header "
+            "receive those counts under other."
+        )
+        reasons = schemas["BudgetReceiptGmailStatus"]["properties"]["parse_failed_reasons"]["propertyNames"]["enum"]
+        reasons.remove("worker_crash")
+        reasons.remove("discovery_pdf_too_large")
+        document["info"]["version"] = "0.65.0"
+        canonical_0_65 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_65).hexdigest(),
+                         "cf7c389c9b7e16cf0c14e9c3289b96e9b8d10afe6f8e90fb6471353e30e0dab6")
+
+        # 0.65.0 additive multi-status receipt list filter.
+        schemas["BudgetReceiptListRequest"]["properties"].pop("statuses")
         document["info"]["version"] = "0.64.0"
         canonical_0_64 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_64).hexdigest(),
-                         "b2c98c2b1c780c0d6f2b8085d8d3b64eab23f7ac93eeef1fb03a3b1113b1ee98")
+                         "21dc7aa11934bd0a8c2e26c1730b10acbca7e050d9ff40240e5aac6eb8ba0517")
+
+        # 0.64.0 additive mortgage references and forecast matching audit.
         analytics = "/api/budget/analytics/"
         candidates = document["paths"].pop(analytics + "mortgage-reference-candidates")["get"]
         self.assertEqual(candidates["x-required-permission"], "budget.view")
@@ -87,10 +155,25 @@ class OpenApiArtifactTests(unittest.TestCase):
         for schema in ("BudgetAnalyticsMortgageMatchReference", "BudgetAnalyticsMortgageReferenceCandidate",
                        "BudgetAnalyticsMortgageReferenceCandidates"):
             schemas.pop(schema)
+        document["info"]["version"] = "0.63.0"
+        canonical_0_63 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_63).hexdigest(),
+                         "bad13c2c6189d7ed404ba6955cdeed4d6f1af7ab3b04daba23e383effbb39f77")
+
+        # 0.63.0 additive quarantine dismissals and per-batch dismissal metadata.
+        quarantine_path = analytics + "quarantine"
+        document["paths"][quarantine_path]["get"]["parameters"].pop()
+        for suffix in ("-dismiss", "-dismiss-batch"):
+            document["paths"].pop(quarantine_path + suffix)
+        for suffix in ("BatchRequest", "ImportKey", "Dismissal", "DismissResult"):
+            schemas.pop("BudgetAnalyticsQuarantine" + suffix)
+        for field in ("import_key", "unresolved_count"):
+            schemas["BudgetAnalyticsQuarantineItem"]["properties"].pop(field)
         document["info"]["version"] = "0.62.0"
         canonical_0_62 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_62).hexdigest(),
                          "c4c7ed9797ccee23330bcb69d89862c230d3a33dfabac6f2bb4b4b490ad966bc")
+
         # 0.62.0 additive crib_humidity and crib_battery_ok on Globals / GlobalsPatch with contract negotiation.
         disco_get = document["paths"]["/api/discovery"]["get"]
         disco_header, = disco_get.pop("parameters")
@@ -210,14 +293,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         ]
         document["info"]["version"] = "0.56.0"
         # 0.56.0 additive PDF diagnostics and compatibility header.
-        status = document["paths"]["/api/budget/receipts/gmail-status"]["get"]
         header, = status.pop("parameters")
         self.assertEqual((header["name"], header["in"], header["required"]),
                          ("X-Hestia-Contract-Version", "header", False))
         ts_path = Path(__file__).resolve().parent.parent / "ui" / "src" / "api" / "openapi.ts"
         status_ts = ts_path.read_text(encoding="utf-8").split("getBudgetReceiptGmailStatus: {", 1)[1]
         self.assertIn('"X-Hestia-Contract-Version"?: string;', status_ts.split("requestBody", 1)[0])
-        reasons = schemas["BudgetReceiptGmailStatus"]["properties"]["parse_failed_reasons"]["propertyNames"]["enum"]
         reasons.remove("pdf_no_text")
         reasons.remove("multiple_documents")
         document["info"]["version"] = "0.55.0"
@@ -1007,10 +1088,12 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetAnalyticsSpendingLimitSaveRequest", "BudgetAnalyticsMortgageSaveRequest",
         "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsInboxKeyRequest",
         "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsTransactionsByKeysRequest",
+        "BudgetAnalyticsQuarantineBatchRequest",
         "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest",
         "BudgetReceiptLineInput", "BudgetReceiptLinkRequest", "BudgetReceiptListRequest",
         "BudgetReceiptSearchRequest", "BudgetReceiptDeleteRequest",
-        "BudgetReceiptGroupCandidatesRequest", "BudgetReceiptGroupMemberInput",
+        "BudgetReceiptManualLinkRequest", "BudgetReceiptTransactionSearchRequest",
+        "BudgetReceiptGroupCandidatesRequest", "BudgetReceiptGroupMemberInput", "BudgetReceiptAttachEvidenceRequest",
         "BudgetReceiptGroupLinkRequest", "BudgetReceiptGroupUnlinkRequest",
         "BudgetReceiptDeviceBrowserRequest", "BudgetReceiptDeviceRedeemRequest",
         "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",

@@ -619,6 +619,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/analytics/quarantine-dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss one unresolved offline import item
+         * @description Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.
+         */
+        post: operations["dismissBudgetAnalyticsQuarantineItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/analytics/quarantine-dismiss-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss all unresolved offline import items from one batch
+         * @description Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.
+         */
+        post: operations["dismissBudgetAnalyticsQuarantineBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/analytics/recurring": {
         parameters: {
             query?: never;
@@ -1424,6 +1464,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/receipts/attach-evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach an imported receipt as evidence for a confirmed bank-linked receipt.
+         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.
+         */
+        post: operations["attachBudgetReceiptEvidence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/receipts/confirm": {
         parameters: {
             query?: never;
@@ -1838,6 +1898,26 @@ export interface paths {
          * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Requires budget.receipts.view. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.
          */
         post: operations["searchBudgetReceipts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/receipts/transaction-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find booked outflows in the owned receipt's currency for manual linking.
+         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). Confirm with link.transaction_id to link a result.
+         */
+        post: operations["searchBudgetReceiptTransactions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4219,6 +4299,32 @@ export interface components {
             /** Unresolved Count */
             unresolved_count: number;
         };
+        /** BudgetAnalyticsQuarantineBatchRequest */
+        BudgetAnalyticsQuarantineBatchRequest: {
+            /** Batch Id */
+            batch_id: string;
+        };
+        /** BudgetAnalyticsQuarantineDismissResult */
+        BudgetAnalyticsQuarantineDismissResult: {
+            dismissal: components["schemas"]["BudgetAnalyticsQuarantineDismissal"];
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
+        /** BudgetAnalyticsQuarantineDismissal */
+        BudgetAnalyticsQuarantineDismissal: {
+            /** Dismissed Count */
+            dismissed_count: number;
+        };
+        /** BudgetAnalyticsQuarantineImportKey */
+        BudgetAnalyticsQuarantineImportKey: {
+            /** Batch Id */
+            batch_id: string;
+            /** Ordinal */
+            ordinal: number;
+        };
         /**
          * BudgetAnalyticsQuarantineItem
          * @description Safe non-prose quarantine entry (ref, date, status and exclusion reason only; no descriptions or amounts).
@@ -4235,6 +4341,8 @@ export interface components {
             date: string | null;
             /** Entry Reference */
             entry_reference: string | null;
+            /** @description Local dismissal key on import_unresolved items only, starting at 0.63.0. */
+            import_key?: components["schemas"]["BudgetAnalyticsQuarantineImportKey"] | null;
             /** Observed At */
             observed_at: number;
             /**
@@ -4248,6 +4356,11 @@ export interface components {
             source: string;
             /** Status */
             status: string | null;
+            /**
+             * Unresolved Count
+             * @description Current total of unresolved items in the import batch, including items outside the list cap. Emitted on import_unresolved items only, starting at 0.63.0.
+             */
+            unresolved_count?: number | null;
         };
         /** BudgetAnalyticsQuarantineSummary */
         BudgetAnalyticsQuarantineSummary: {
@@ -4897,6 +5010,8 @@ export interface components {
             background_selection: boolean;
             /** Consent */
             consent: boolean;
+            /** Receipt Transaction Search */
+            receipt_transaction_search?: boolean;
             /** Refresh */
             refresh: boolean;
             /** Stored Reads */
@@ -6126,6 +6241,17 @@ export interface components {
             /** Currency */
             currency: string;
         };
+        /** BudgetReceiptAttachEvidenceRequest */
+        BudgetReceiptAttachEvidenceRequest: {
+            /** Expected Version */
+            expected_version: number;
+            /** Receipt Id */
+            receipt_id: string;
+            /** Target Expected Version */
+            target_expected_version: number;
+            /** Target Receipt Id */
+            target_receipt_id: string;
+        };
         /** BudgetReceiptCandidate */
         BudgetReceiptCandidate: {
             /** Account Id */
@@ -6147,15 +6273,25 @@ export interface components {
             date_distance: number;
             /** Entry Reference */
             entry_reference: string;
-            /** @description FX candidate evidence from 0.68.0. Market estimates require explicit review. */
+            /** @description FX candidate evidence from 0.70.0. Market estimates require explicit review. */
             fx?: components["schemas"]["BudgetReceiptFx"] | null;
+            /**
+             * Match Rule
+             * @description Card round-up candidate, from 0.68.0.
+             */
+            match_rule?: "rounded_up" | null;
             /**
              * Match Strength
              * @enum {string}
              */
-            match_strength: "id" | "nip" | "distinctive" | "generic" | "none" | "medium" | "ambiguous";
+            match_strength: "id" | "nip" | "distinctive" | "generic" | "none" | "medium" | "strong" | "weak" | "ambiguous";
             /** Merchant Token Hit */
             merchant_token_hit: boolean;
+            /**
+             * Rounding Delta
+             * @description Bank amount minus receipt total, from 0.68.0.
+             */
+            rounding_delta?: string | null;
             /** Transaction Date */
             transaction_date: string | null;
             /** Value Date */
@@ -6172,7 +6308,8 @@ export interface components {
              * @description Omit or send null to keep stored lines unchanged and re-validate totals against them.
              */
             lines?: components["schemas"]["BudgetReceiptLineInput"][] | null;
-            link: components["schemas"]["BudgetReceiptLinkRequest"] | null;
+            /** Link */
+            link: components["schemas"]["BudgetReceiptLinkRequest"] | components["schemas"]["BudgetReceiptManualLinkRequest"] | null;
             /**
              * Payment Method
              * @enum {string}
@@ -6292,7 +6429,7 @@ export interface components {
              * @default null
              */
             forwarded_sender_domain: string | null;
-            /** @description Explicitly accepted FX link evidence from 0.68.0. */
+            /** @description Explicitly accepted FX link evidence from 0.70.0. */
             fx_link?: components["schemas"]["BudgetReceiptFx"] | null;
             /**
              * Gateway
@@ -6364,6 +6501,11 @@ export interface components {
             receipt_kind: "purchase" | "refund";
             /** Receipt Time */
             receipt_time: string | null;
+            /**
+             * Rounding Delta
+             * @description Confirmed card round-up in receipt currency, from 0.68.0.
+             */
+            rounding_delta?: string | null;
             /** Shop Id */
             shop_id: string | null;
             /**
@@ -6387,6 +6529,8 @@ export interface components {
         BudgetReceiptDetailResult: {
             /** Candidates */
             candidates?: components["schemas"]["BudgetReceiptCandidate"][] | null;
+            /** @description Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible. */
+            evidence_target?: components["schemas"]["BudgetReceiptEvidenceTarget"] | null;
             /** Group Candidates */
             group_candidates?: components["schemas"]["BudgetReceiptGroupCandidate"][] | null;
             /** No Bank Data */
@@ -6481,6 +6625,17 @@ export interface components {
             last_used_at: number | null;
             /** Token Id */
             token_id: string;
+        };
+        /** BudgetReceiptEvidenceTarget */
+        BudgetReceiptEvidenceTarget: {
+            /** Raw Shop Name */
+            raw_shop_name: string | null;
+            /** Receipt Date */
+            receipt_date: string;
+            /** Receipt Id */
+            receipt_id: string;
+            /** Version */
+            version: number;
         };
         /** BudgetReceiptFx */
         BudgetReceiptFx: {
@@ -6975,6 +7130,11 @@ export interface components {
              * @default null
              */
             status: ("draft" | "confirmed" | "needs_review" | "imported") | null;
+            /**
+             * Statuses
+             * @description Filter by any of these statuses (duplicates ignored). Available from 0.65.0. Omit status when using this field.
+             */
+            statuses?: ("draft" | "confirmed" | "needs_review" | "imported")[];
         };
         /** BudgetReceiptListResult */
         BudgetReceiptListResult: {
@@ -6982,6 +7142,14 @@ export interface components {
             next_cursor: string | null;
             /** Receipts */
             receipts: components["schemas"]["BudgetReceiptSummary"][];
+        };
+        /** BudgetReceiptManualLinkRequest */
+        BudgetReceiptManualLinkRequest: {
+            /**
+             * Transaction Id
+             * @description Receipt-scoped identifier from transaction-search. Requires contract 0.67.0.
+             */
+            transaction_id: string;
         };
         /** BudgetReceiptParseResult */
         BudgetReceiptParseResult: {
@@ -7168,6 +7336,93 @@ export interface components {
             updated_at: number;
             /** Version */
             version: number;
+        };
+        /** BudgetReceiptTransactionSearchItem */
+        BudgetReceiptTransactionSearchItem: {
+            /** Account Label */
+            account_label: string;
+            /** Amount */
+            amount: string;
+            /**
+             * Amount Delta
+             * @description Signed transaction amount minus the receipt total, if known.
+             */
+            amount_delta: string | null;
+            /** Counterparty */
+            counterparty: string | null;
+            /** Currency */
+            currency: string;
+            /** Date */
+            date: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Includes Fee
+             * @description The transaction is closer to the receipt total plus the gateway fee.
+             */
+            includes_fee: boolean;
+            /** Title */
+            title: string | null;
+        };
+        /** BudgetReceiptTransactionSearchRequest */
+        BudgetReceiptTransactionSearchRequest: {
+            /** Account Id */
+            account_id?: string | null;
+            /**
+             * Amount Max
+             * @description Custom maximum. Any custom amount bound replaces the percentage range.
+             */
+            amount_max?: string | null;
+            /**
+             * Amount Min
+             * @description Custom minimum. Any custom amount bound replaces the percentage range.
+             */
+            amount_min?: string | null;
+            /**
+             * Currency
+             * @description Draft currency for a receipt with no stored currency. Defaults to PLN for those receipts.
+             */
+            currency?: string | null;
+            /** Cursor */
+            cursor?: string | null;
+            /**
+             * Date From
+             * @description Omit or send null for 30 days before the receipt date, or 90 days before today (UTC) when undated.
+             */
+            date_from?: string | null;
+            /**
+             * Date To
+             * @description Omit or send null for 60 days after the receipt date, or today (UTC) when undated.
+             */
+            date_to?: string | null;
+            /** Limit */
+            limit?: number;
+            /** Query */
+            query?: string | null;
+            /**
+             * Receipt Date
+             * @description Draft receipt date for the default date range and date-distance ranking. Defaults to the stored receipt date.
+             */
+            receipt_date?: string | null;
+            /** Receipt Id */
+            receipt_id: string;
+            /**
+             * Total Amount
+             * @description Draft receipt total for the percentage filter and amount differences. Defaults to the stored receipt total.
+             */
+            total_amount?: string | null;
+            /**
+             * Wide
+             * @description Use ±20% of the total and allow any merchant. Defaults to ±5% and matches distinctive merchant tokens when available.
+             */
+            wide?: boolean;
+        };
+        /** BudgetReceiptTransactionSearchResult */
+        BudgetReceiptTransactionSearchResult: {
+            /** Items */
+            items: components["schemas"]["BudgetReceiptTransactionSearchItem"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /** BudgetRefreshAccepted */
         BudgetRefreshAccepted: {
@@ -11299,7 +11554,10 @@ export interface operations {
                 /** @description Optional owned local account ID filter. */
                 account_id?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Negotiate import_key and the batch's unresolved_count on offline import quarantine items starting at 0.63.0. Earlier versions or an omitted header omit these fields. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11312,6 +11570,204 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetAnalyticsQuarantine"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Version, financial source, reserved transfer leg, preview or cursor changed; reload and review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Explicit analytics processing or owner configuration limit; no partial totals. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    dismissBudgetAnalyticsQuarantineItem: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetAnalyticsQuarantineImportKey"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAnalyticsQuarantineDismissResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Version, financial source, reserved transfer leg, preview or cursor changed; reload and review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Explicit analytics processing or owner configuration limit; no partial totals. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    dismissBudgetAnalyticsQuarantineBatch: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetAnalyticsQuarantineBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAnalyticsQuarantineDismissResult"];
                 };
             };
             /** @description invalid request */
@@ -15227,6 +15683,123 @@ export interface operations {
             };
         };
     };
+    attachBudgetReceiptEvidence: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Evidence attachment is available from 0.69.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetReceiptAttachEvidenceRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetReceiptConfirmResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description A missing or invalid credential, device_token_expired, or device_token_revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Receipts disabled or contract version below 0.69.0. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale receipt version (budget_receipt_conflict), changed or ambiguous target (budget_receipt_stale_source), or missing SQLite users backend (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
     confirmBudgetReceipt: {
         parameters: {
             query?: never;
@@ -16445,7 +17018,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request Gmail PDF diagnostics starting at 0.56.0. Earlier versions or an omitted header receive those counts under other. */
+                /** @description Request Gmail PDF diagnostics starting at 0.56.0. Earlier versions or an omitted header receive those counts under other. Starting at 0.66.0, worker_crash and discovery_pdf_too_large are reported separately. Earlier versions or an omitted header receive those counts under worker_rejected and other, respectively. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -17472,6 +18045,123 @@ export interface operations {
                 };
             };
             /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description SQLite users backend is required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    searchBudgetReceiptTransactions: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Available from 0.67.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetReceiptTransactionSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetReceiptTransactionSearchResult"];
+                };
+            };
+            /** @description Invalid filters or cursor. The effective date span must be between 0 and 400 days. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Unknown, disabled or foreign receipt, or contract version below 0.67.0. */
             404: {
                 headers: {
                     [name: string]: unknown;

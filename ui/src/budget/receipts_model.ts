@@ -10,6 +10,8 @@ type Schemas = components["schemas"];
 
 export type ReceiptSummary = Schemas["BudgetReceiptSummary"];
 export type ReceiptDetail = Schemas["BudgetReceiptDetail"];
+export type ReceiptEvidenceTarget = Schemas["BudgetReceiptEvidenceTarget"];
+export type ReceiptAttachEvidenceRequest = Schemas["BudgetReceiptAttachEvidenceRequest"];
 export type ReceiptLine = Schemas["BudgetReceiptLine"];
 export type ReceiptLineInput = Schemas["BudgetReceiptLineInput"];
 export type ReceiptCandidate = Schemas["BudgetReceiptCandidate"];
@@ -17,6 +19,9 @@ export type ReceiptFx = Schemas["BudgetReceiptFx"];
 export type ReceiptLinkRequest = Schemas["BudgetReceiptLinkRequest"];
 export type ReceiptConfirmRequest = Schemas["BudgetReceiptConfirmRequest"];
 export type ReceiptConfirmResult = Schemas["BudgetReceiptConfirmResult"];
+export type ReceiptTransactionSearchRequest = Schemas["BudgetReceiptTransactionSearchRequest"];
+export type ReceiptTransactionSearchResult = Schemas["BudgetReceiptTransactionSearchResult"];
+export type ReceiptTransactionSearchItem = Schemas["BudgetReceiptTransactionSearchItem"];
 export type ReceiptDetailResult = Omit<Schemas["BudgetReceiptDetailResult"], "group_candidates"> & {
   group_candidates?: ReceiptGroupCandidate[] | null;
 };
@@ -132,6 +137,7 @@ export function isReceiptGrouped(receipt: Pick<ReceiptSummary, "link_group">): b
 }
 
 export const RECEIPT_STATUSES: readonly ReceiptStatus[] = ["imported", "needs_review", "confirmed", "draft"];
+const RECEIPT_NEEDS_ACTION_STATUSES: readonly ReceiptStatus[] = ["imported", "needs_review", "draft"];
 export const RECEIPT_DOCUMENT_KINDS: readonly ReceiptDocumentKind[] = ["receipt", "invoice", "payment_confirmation"];
 export const RECEIPT_SOURCE_KINDS: readonly ReceiptSourceKind[] = [
   "local_ocr", "live_text", "email", "attachment", "cloud_ai", "paste", "photo",
@@ -191,9 +197,11 @@ export const RECEIPT_LINE_KIND_KEYS: Readonly<Record<string, MessageKey>> = {
   other: "budget.receipts.lineKinds.other",
 };
 
+export type ReceiptStatusFilter = "" | "needs_action" | ReceiptStatus;
+
 export interface ReceiptFilter {
   query: string;
-  status: "" | ReceiptStatus;
+  status: ReceiptStatusFilter;
   documentKind: "" | ReceiptDocumentKind;
   sourceKind: "" | ReceiptSourceKind;
   linked: "" | "linked" | "unlinked";
@@ -254,7 +262,11 @@ export function buildReceiptListRequest(
   const month = listMonthForFilter(filter);
   const request: ReceiptListRequest = { limit };
   if (month !== undefined) request.month = month;
-  if (filter.status !== "") request.status = filter.status;
+  if (filter.status === "needs_action") {
+    request.statuses = [...RECEIPT_NEEDS_ACTION_STATUSES];
+  } else if (filter.status !== "") {
+    request.status = filter.status;
+  }
   if (filter.documentKind !== "") request.document_kind = filter.documentKind;
   if (filter.linked !== "") request.linked = filter.linked === "linked";
   if (cursor !== null) request.cursor = cursor;
@@ -275,7 +287,11 @@ export function filterReceiptRows(
 ): ReceiptSummary[] {
   return rows.filter((row) => {
     if (searchMode) {
-      if (filter.status !== "" && row.status !== filter.status) return false;
+      if (filter.status === "needs_action") {
+        if (!receiptNeedsConfirmation(row)) return false;
+      } else if (filter.status !== "" && row.status !== filter.status) {
+        return false;
+      }
       if (filter.documentKind !== "" && row.document_kind !== filter.documentKind) return false;
       if (filter.linked !== "" && row.linked !== (filter.linked === "linked")) return false;
     }
@@ -395,7 +411,7 @@ export function receiptAccountLabel(
 
 // ---- Per-status link actions, confirm validation & exact decimal arithmetic ----
 
-export type ReceiptActionKind = "confirm" | "delete" | "group_link" | "group_unlink";
+export type ReceiptActionKind = "confirm" | "delete" | "group_link" | "group_unlink" | "attach_evidence";
 
 export interface ReceiptSettledEvent {
   receiptId: string;
@@ -472,10 +488,11 @@ export interface ReceiptConfirmDraft {
   currency: string;
   paymentMethod: ReceiptPaymentMethod;
   lines: ReceiptLineInput[];
-  /** "" (explicit choice required on linked receipt without keep token) | "keep" | "unlink" | "candidate:<index>" */
+  /** "" (explicit choice required) | "keep" | "unlink" | "manual" | "candidate:<index>" */
   linkChoice: string;
   selectedCandidate: SelectedCandidateBinding | null;
   keepBinding: KeepCandidateBinding | null;
+  manualTransaction?: ReceiptTransactionSearchItem;
   readonly candidateSetKey: string;
 }
 
@@ -500,6 +517,7 @@ export function candidateEvidenceDigest(candidate: ReceiptCandidate): string {
     candidate.merchant_token_hit ? "1" : "0",
     candidate.match_strength,
     String(candidate.date_distance),
+    candidate.rounding_delta ?? "",
     candidateEvidenceFingerprint(candidate) ?? "",
   ].join("\0");
 }
@@ -615,6 +633,17 @@ export interface ReceiptLinkOptions {
   currentCandidate: ReceiptCandidate | null;
 }
 
+export function canPickManualTransaction(
+  detail: Pick<ReceiptDetail, "currency" | "evidence_for_receipt_id" | "link_group">,
+  draft: Pick<ReceiptConfirmDraft, "currency" | "receiptKind" | "paymentMethod">,
+): boolean {
+  const currency = draft.currency.trim().toUpperCase();
+  return !isReceiptGrouped(detail) && detail.evidence_for_receipt_id === null
+    && draft.receiptKind === "purchase" && /^[A-Z]{3}$/.test(currency)
+    && (detail.currency === null || currency === detail.currency)
+    && draft.paymentMethod !== "cash" && draft.paymentMethod !== "mixed";
+}
+
 export function findCurrentLinkedCandidate(
   detail: Pick<ReceiptDetail, "linked" | "linked_account_id" | "linked_entry_ref">,
   candidates: readonly ReceiptCandidate[],
@@ -677,7 +706,7 @@ export function availableLinkOptions(
 }
 
 export function isStrongMatchStrength(strength: ReceiptCandidate["match_strength"]): boolean {
-  return strength === "id" || strength === "nip" || strength === "distinctive";
+  return strength === "id" || strength === "nip" || strength === "distinctive" || strength === "strong";
 }
 
 /**
@@ -965,6 +994,7 @@ function canonicalDraftSnapshot(draft: ReceiptConfirmDraft): string {
       net_line_total: line.net_line_total,
     })),
     linkChoice: draft.linkChoice,
+    manualTransactionId: draft.linkChoice === "manual" ? draft.manualTransaction?.id ?? null : null,
     selectedCandidate: draft.selectedCandidate === null
       ? null
       : {
@@ -1024,6 +1054,7 @@ export function reconcileLinkChoice(
   candidates: readonly ReceiptCandidate[],
 ): string {
   if (prevChoice === "unlink") return "unlink";
+  if (prevChoice === "manual") return canPickManualTransaction(detail, nextDraft) ? "manual" : "";
   const changed = hasMatchingFieldsChanged(detail, nextDraft);
   const nextOptions = availableLinkOptions(detail, candidates, nextDraft.paymentMethod, changed);
   if (prevChoice === "keep") {
@@ -1422,10 +1453,15 @@ export function buildConfirmRequest(
 
   const fieldsChanged = hasMatchingFieldsChanged(detail, draft);
   const options = availableLinkOptions(detail, candidates, draft.paymentMethod, fieldsChanged);
-  let link: ReceiptLinkRequest | null;
+  let link: ReceiptConfirmRequest["link"];
 
   if (draft.linkChoice === "unlink") {
     link = null;
+  } else if (draft.linkChoice === "manual") {
+    if (draft.manualTransaction?.currency !== currency || !canPickManualTransaction(detail, draft)) {
+      return { ok: false, errorKey: "budget.receipts.invalidForm" };
+    }
+    link = { transaction_id: draft.manualTransaction.id };
   } else if (draft.linkChoice === "keep") {
     if (!options.paymentAllowsLink || options.matchingFieldsChanged || detail.status === "confirmed") {
       return { ok: false, errorKey: "budget.receipts.invalidForm" };
@@ -1930,7 +1966,7 @@ export function sameReceiptFilter(a: ReceiptFilter, b: ReceiptFilter): boolean {
 export function receiptNeedsConfirmation(
   receipt: Pick<ReceiptSummary, "status">,
 ): boolean {
-  return receipt.status === "imported" || receipt.status === "draft" || receipt.status === "needs_review";
+  return RECEIPT_NEEDS_ACTION_STATUSES.includes(receipt.status);
 }
 
 export function findAdjacentReceiptId(

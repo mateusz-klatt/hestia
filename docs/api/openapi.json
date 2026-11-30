@@ -5203,6 +5203,76 @@
         "title": "BudgetAnalyticsQuarantineAccount",
         "type": "object"
       },
+      "BudgetAnalyticsQuarantineBatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Batch Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "batch_id"
+        ],
+        "title": "BudgetAnalyticsQuarantineBatchRequest",
+        "type": "object"
+      },
+      "BudgetAnalyticsQuarantineDismissResult": {
+        "properties": {
+          "dismissal": {
+            "$ref": "#/components/schemas/BudgetAnalyticsQuarantineDismissal"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "dismissal"
+        ],
+        "title": "BudgetAnalyticsQuarantineDismissResult",
+        "type": "object"
+      },
+      "BudgetAnalyticsQuarantineDismissal": {
+        "properties": {
+          "dismissed_count": {
+            "minimum": 0,
+            "title": "Dismissed Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dismissed_count"
+        ],
+        "title": "BudgetAnalyticsQuarantineDismissal",
+        "type": "object"
+      },
+      "BudgetAnalyticsQuarantineImportKey": {
+        "properties": {
+          "batch_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Batch Id",
+            "type": "string"
+          },
+          "ordinal": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Ordinal",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batch_id",
+          "ordinal"
+        ],
+        "title": "BudgetAnalyticsQuarantineImportKey",
+        "type": "object"
+      },
       "BudgetAnalyticsQuarantineItem": {
         "description": "Safe non-prose quarantine entry (ref, date, status and exclusion reason only; no descriptions or amounts).",
         "properties": {
@@ -5241,6 +5311,17 @@
             ],
             "title": "Entry Reference"
           },
+          "import_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsQuarantineImportKey"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Local dismissal key on import_unresolved items only, starting at 0.63.0."
+          },
           "observed_at": {
             "title": "Observed At",
             "type": "number"
@@ -5277,6 +5358,19 @@
               }
             ],
             "title": "Status"
+          },
+          "unresolved_count": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current total of unresolved items in the import batch, including items outside the list cap. Emitted on import_unresolved items only, starting at 0.63.0.",
+            "title": "Unresolved Count"
           }
         },
         "required": [
@@ -7126,6 +7220,10 @@
           },
           "consent": {
             "title": "Consent",
+            "type": "boolean"
+          },
+          "receipt_transaction_search": {
+            "title": "Receipt Transaction Search",
             "type": "boolean"
           },
           "refresh": {
@@ -11171,6 +11269,39 @@
         "title": "BudgetMoney",
         "type": "object"
       },
+      "BudgetReceiptAttachEvidenceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_version": {
+            "minimum": 1,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "receipt_id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "target_expected_version": {
+            "minimum": 1,
+            "title": "Target Expected Version",
+            "type": "integer"
+          },
+          "target_receipt_id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Target Receipt Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "expected_version",
+          "target_receipt_id",
+          "target_expected_version"
+        ],
+        "title": "BudgetReceiptAttachEvidenceRequest",
+        "type": "object"
+      },
       "BudgetReceiptCandidate": {
         "properties": {
           "account_id": {
@@ -11227,7 +11358,20 @@
                 "type": "null"
               }
             ],
-            "description": "FX candidate evidence from 0.68.0. Market estimates require explicit review."
+            "description": "FX candidate evidence from 0.70.0. Market estimates require explicit review."
+          },
+          "match_rule": {
+            "anyOf": [
+              {
+                "const": "rounded_up",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Card round-up candidate, from 0.68.0.",
+            "title": "Match Rule"
           },
           "match_strength": {
             "enum": [
@@ -11237,6 +11381,8 @@
               "generic",
               "none",
               "medium",
+              "strong",
+              "weak",
               "ambiguous"
             ],
             "title": "Match Strength",
@@ -11245,6 +11391,18 @@
           "merchant_token_hit": {
             "title": "Merchant Token Hit",
             "type": "boolean"
+          },
+          "rounding_delta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bank amount minus receipt total, from 0.68.0.",
+            "title": "Rounding Delta"
           },
           "transaction_date": {
             "anyOf": [
@@ -11321,9 +11479,13 @@
                 "$ref": "#/components/schemas/BudgetReceiptLinkRequest"
               },
               {
+                "$ref": "#/components/schemas/BudgetReceiptManualLinkRequest"
+              },
+              {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Link"
           },
           "payment_method": {
             "enum": [
@@ -11629,7 +11791,7 @@
                 "type": "null"
               }
             ],
-            "description": "Explicitly accepted FX link evidence from 0.68.0."
+            "description": "Explicitly accepted FX link evidence from 0.70.0."
           },
           "gateway": {
             "anyOf": [
@@ -11872,6 +12034,18 @@
             ],
             "title": "Receipt Time"
           },
+          "rounding_delta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirmed card round-up in receipt currency, from 0.68.0.",
+            "title": "Rounding Delta"
+          },
           "shop_id": {
             "anyOf": [
               {
@@ -11970,6 +12144,17 @@
               }
             ],
             "title": "Candidates"
+          },
+          "evidence_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetReceiptEvidenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unique eligible confirmed target. Omitted before contract 0.69.0 or when ineligible."
           },
           "group_candidates": {
             "anyOf": [
@@ -12216,6 +12401,43 @@
           "expires_at"
         ],
         "title": "BudgetReceiptDeviceToken",
+        "type": "object"
+      },
+      "BudgetReceiptEvidenceTarget": {
+        "properties": {
+          "raw_shop_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Shop Name"
+          },
+          "receipt_date": {
+            "title": "Receipt Date",
+            "type": "string"
+          },
+          "receipt_id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "version",
+          "raw_shop_name",
+          "receipt_date"
+        ],
+        "title": "BudgetReceiptEvidenceTarget",
         "type": "object"
       },
       "BudgetReceiptFx": {
@@ -12584,7 +12806,9 @@
                 "multiple_documents",
                 "recursion",
                 "unicode_error",
-                "worker_rejected"
+                "worker_rejected",
+                "worker_crash",
+                "discovery_pdf_too_large"
               ]
             },
             "title": "Parse Failed Reasons",
@@ -13756,6 +13980,21 @@
             ],
             "default": null,
             "title": "Status"
+          },
+          "statuses": {
+            "description": "Filter by any of these statuses (duplicates ignored). Available from 0.65.0. Omit status when using this field.",
+            "items": {
+              "enum": [
+                "draft",
+                "confirmed",
+                "needs_review",
+                "imported"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Statuses",
+            "type": "array"
           }
         },
         "title": "BudgetReceiptListRequest",
@@ -13787,6 +14026,22 @@
           "next_cursor"
         ],
         "title": "BudgetReceiptListResult",
+        "type": "object"
+      },
+      "BudgetReceiptManualLinkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "transaction_id": {
+            "description": "Receipt-scoped identifier from transaction-search. Requires contract 0.67.0.",
+            "pattern": "^[1-9][0-9]{0,18}\\.[0-9a-f]{64}$",
+            "title": "Transaction Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transaction_id"
+        ],
+        "title": "BudgetReceiptManualLinkRequest",
         "type": "object"
       },
       "BudgetReceiptParseResult": {
@@ -14406,6 +14661,282 @@
           "math_delta"
         ],
         "title": "BudgetReceiptSummary",
+        "type": "object"
+      },
+      "BudgetReceiptTransactionSearchItem": {
+        "properties": {
+          "account_label": {
+            "title": "Account Label",
+            "type": "string"
+          },
+          "amount": {
+            "maxLength": 80,
+            "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_delta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signed transaction amount minus the receipt total, if known.",
+            "title": "Amount Delta"
+          },
+          "counterparty": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Counterparty"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "includes_fee": {
+            "description": "The transaction is closer to the receipt total plus the gateway fee.",
+            "title": "Includes Fee",
+            "type": "boolean"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "date",
+          "amount",
+          "amount_delta",
+          "includes_fee",
+          "currency",
+          "account_label",
+          "counterparty",
+          "title"
+        ],
+        "title": "BudgetReceiptTransactionSearchItem",
+        "type": "object"
+      },
+      "BudgetReceiptTransactionSearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Id"
+          },
+          "amount_max": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Custom maximum. Any custom amount bound replaces the percentage range.",
+            "title": "Amount Max"
+          },
+          "amount_min": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Custom minimum. Any custom amount bound replaces the percentage range.",
+            "title": "Amount Min"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Draft currency for a receipt with no stored currency. Defaults to PLN for those receipts.",
+            "title": "Currency"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "date_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit or send null for 30 days before the receipt date, or 90 days before today (UTC) when undated.",
+            "title": "Date From"
+          },
+          "date_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit or send null for 60 days after the receipt date, or today (UTC) when undated.",
+            "title": "Date To"
+          },
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
+          },
+          "receipt_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Draft receipt date for the default date range and date-distance ranking. Defaults to the stored receipt date.",
+            "title": "Receipt Date"
+          },
+          "receipt_id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "total_amount": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Draft receipt total for the percentage filter and amount differences. Defaults to the stored receipt total.",
+            "title": "Total Amount"
+          },
+          "wide": {
+            "description": "Use \u00b120% of the total and allow any merchant. Defaults to \u00b15% and matches distinctive merchant tokens when available.",
+            "title": "Wide",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "receipt_id"
+        ],
+        "title": "BudgetReceiptTransactionSearchRequest",
+        "type": "object"
+      },
+      "BudgetReceiptTransactionSearchResult": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetReceiptTransactionSearchItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "BudgetReceiptTransactionSearchResult",
         "type": "object"
       },
       "BudgetRefreshAccepted": {
@@ -18498,7 +19029,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.68.0"
+    "version": "0.70.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -21697,6 +22228,16 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "description": "Negotiate import_key and the batch's unresolved_count on offline import quarantine items starting at 0.63.0. Earlier versions or an omitted header omit these fields.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21793,6 +22334,252 @@
         },
         "summary": "Read owner-private quarantine counts and safe entry metadata (read-only)",
         "x-required-permission": "budget.view",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/budget/analytics/quarantine-dismiss": {
+      "post": {
+        "description": "Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.",
+        "operationId": "dismissBudgetAnalyticsQuarantineItem",
+        "parameters": [
+          {
+            "description": "Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetAnalyticsQuarantineImportKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAnalyticsQuarantineDismissResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "unknown, disabled or foreign resource"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Version, financial source, reserved transfer leg, preview or cursor changed; reload and review."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Explicit analytics processing or owner configuration limit; no partial totals."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Dismiss one unresolved offline import item",
+        "x-required-permission": "budget.edit",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/budget/analytics/quarantine-dismiss-batch": {
+      "post": {
+        "description": "Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.",
+        "operationId": "dismissBudgetAnalyticsQuarantineBatch",
+        "parameters": [
+          {
+            "description": "Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetAnalyticsQuarantineBatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAnalyticsQuarantineDismissResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "unknown, disabled or foreign resource"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Version, financial source, reserved transfer leg, preview or cursor changed; reload and review."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Explicit analytics processing or owner configuration limit; no partial totals."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Dismiss all unresolved offline import items from one batch",
+        "x-required-permission": "budget.edit",
         "x-required-role": "admin"
       }
     },
@@ -26602,6 +27389,149 @@
         "x-required-role": "admin"
       }
     },
+    "/api/budget/receipts/attach-evidence": {
+      "post": {
+        "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. Ledger owner in a browser session with budget.receipts.edit and budget.receipts.match. Requires contract version 0.69.0 or later. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.",
+        "operationId": "attachBudgetReceiptEvidence",
+        "parameters": [
+          {
+            "description": "Evidence attachment is available from 0.69.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetReceiptAttachEvidenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetReceiptConfirmResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "A missing or invalid credential, device_token_expired, or device_token_revoked."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Receipts disabled or contract version below 0.69.0."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Stale receipt version (budget_receipt_conflict), changed or ambiguous target (budget_receipt_stale_source), or missing SQLite users backend (budget_requires_sqlite_users)."
+          },
+          "411": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Length is required."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "JSON body exceeds 16384 bytes."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Type must be application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Attach an imported receipt as evidence for a confirmed bank-linked receipt.",
+        "x-required-permission": "legacy_receipts",
+        "x-required-role": "admin"
+      }
+    },
     "/api/budget/receipts/confirm": {
       "post": {
         "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Requires a SQLite users backend and a browser cookie with exact Origin or a receipts-capable device token. Permissions apply to the target ledger and may be delegated. With budget.receipts.add, a caller can finalize their own draft. Other drafts and saved receipts require budget.receipts.edit. Changing a bank link requires budget.receipts.match. Cookie plus Authorization returns 400 budget_auth_ambiguous. 411 means Content-Length is required and 415 means Content-Type must be application/json.",
@@ -28028,7 +28958,7 @@
         "operationId": "getBudgetReceiptGmailStatus",
         "parameters": [
           {
-            "description": "Request Gmail PDF diagnostics starting at 0.56.0. Earlier versions or an omitted header receive those counts under other.",
+            "description": "Request Gmail PDF diagnostics starting at 0.56.0. Earlier versions or an omitted header receive those counts under other. Starting at 0.66.0, worker_crash and discovery_pdf_too_large are reported separately. Earlier versions or an omitted header receive those counts under worker_rejected and other, respectively.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -29348,6 +30278,149 @@
         },
         "summary": "Search receipts on the target ledger with the query in the JSON body.",
         "x-required-permission": "legacy_receipts",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/budget/receipts/transaction-search": {
+      "post": {
+        "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). Confirm with link.transaction_id to link a result.",
+        "operationId": "searchBudgetReceiptTransactions",
+        "parameters": [
+          {
+            "description": "Available from 0.67.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetReceiptTransactionSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetReceiptTransactionSearchResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Invalid filters or cursor. The effective date span must be between 0 and 400 days."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Unknown, disabled or foreign receipt, or contract version below 0.67.0."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "SQLite users backend is required (budget_requires_sqlite_users)."
+          },
+          "411": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Length is required."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "JSON body exceeds 16384 bytes."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Type must be application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
+        "x-required-permission": "budget.receipts.match",
         "x-required-role": "admin"
       }
     },

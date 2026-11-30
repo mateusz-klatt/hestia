@@ -18,17 +18,22 @@ from .config import BudgetConfigError
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
 from .receipt_store import BudgetReceiptStore
+from .receipt_transaction_search import MANUAL_LINK_VERSION, ReceiptTransactionSearch
 from .views import BudgetUsersBackendRequired
 
 PREFIX = "/api/budget/receipts"
 FLAG = "HESTIA_BUDGET_RECEIPTS_ENABLED"
 READS = ("detail", "image", "group/detail")
+_TX_SEARCH = "transaction-search"
+_ATTACH_EVIDENCE = "attach-evidence"
 WRITES = {
     "parse-text": (api_contract.BudgetReceiptParseTextRequest, 49152),
     "confirm": (api_contract.BudgetReceiptConfirmRequest, 131072),
     "list": (api_contract.BudgetReceiptListRequest, 16384),
     "search": (api_contract.BudgetReceiptSearchRequest, 16384),
+    _TX_SEARCH: (api_contract.BudgetReceiptTransactionSearchRequest, 16384),
     "delete": (api_contract.BudgetReceiptDeleteRequest, 16384),
+    _ATTACH_EVIDENCE: (api_contract.BudgetReceiptAttachEvidenceRequest, 16384),
     "group/candidates": (api_contract.BudgetReceiptGroupCandidatesRequest, 16384),
     "group/link": (api_contract.BudgetReceiptGroupLinkRequest, 16384),
     "group/unlink": (api_contract.BudgetReceiptGroupUnlinkRequest, 16384),
@@ -42,7 +47,10 @@ _ID_MATCH_VERSION = (0, 57, 0)
 _MANY_TO_ONE_VERSION = (0, 59, 0)
 _LINK_INDICATORS_VERSION = (0, 60, 0)
 _DISPLAY_SHOP_NAME_VERSION = (0, 61, 0)
-_FX_VERSION = (0, 68, 0)
+_MULTI_STATUS_VERSION = (0, 65, 0)
+_RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
+_EVIDENCE_TARGET_VERSION = (0, 69, 0)
+_FX_VERSION = (0, 70, 0)
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}
@@ -64,17 +72,18 @@ _log = logging.getLogger(__name__)
 _RETENTION_SECRET = b"hestia/budget/receipts/retention/v1"
 
 
-def _store(secret, device_id=None, actor=None):
+def _store(secret, device_id=None, actor=None, *, extended_matching=False, store_type=BudgetReceiptStore):
     engine, sessions = init_db()
     with sessions() as session:
         store_sql.auth_session_phase(session)
         authz.require_supported_policy_phase(session)
     if not store_sql.is_users_db_authoritative(engine):
         raise BudgetUsersBackendRequired()
-    return BudgetReceiptStore(
+    return store_type(
         sessions, clock=time.time, cursor_secret=secret, device_id=device_id, actor=actor,
         ref_hmac_secret=gmail_config.load_ref_hmac_secret(session_secret=secret),
         card_accounts=gmail_config.load_card_accounts(),
+        extended_matching=extended_matching,
     )
 
 
@@ -106,12 +115,18 @@ def _receipt_id(request, *, field="receipt_id"):
 
 
 def _run(owner, operation, values, secret, device_id, actor=None, *,
-         include_linked_transaction=False, include_display_shop_name=False, include_fx=False):
-    store = _store(secret, device_id, actor)
+         include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False):
+    if operation == _TX_SEARCH:
+        return _store(secret, actor=actor, store_type=ReceiptTransactionSearch).search_transactions(owner, values)
+    if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
+        return _store(secret, actor=actor, store_type=ReceiptTransactionSearch).confirm_manual(owner, values)
+    store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm")
     if operation == "parse-text":
         return store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx)
     if operation == "confirm":
         return store.confirm(owner, values, include_fx=include_fx)
+    if operation == _ATTACH_EVIDENCE:
+        return store.attach_evidence(owner, values)
     if operation in ("list", "search"):
         return getattr(store, operation)(
             owner, values, include_linked_transaction=include_linked_transaction,
@@ -134,7 +149,8 @@ _DEVICE_BROWSER_REQUESTS = {
 
 
 def _receipt_contract(request, operation):
-    if operation not in _RECEIPT_RESULT_KEY and operation != "gmail-status" and operation not in _GROUP_OPERATIONS:
+    if (operation not in _RECEIPT_RESULT_KEY and operation not in ("gmail-status", _TX_SEARCH, _ATTACH_EVIDENCE)
+            and operation not in _GROUP_OPERATIONS):
         return (0, 0, 0)
     values = request.headers.getall(_CONTRACT_HEADER, [])
     if not values:
@@ -148,6 +164,8 @@ def _receipt_contract(request, operation):
 
 
 def _response(operation, result, version):
+    if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
+        result["receipt"].pop("rounding_delta", None)
     if version < _FX_VERSION and operation in _RECEIPT_RESULT_KEY:
         key = _RECEIPT_RESULT_KEY[operation]
         receipts = result[key] if key == "receipts" else (result[key],)
@@ -156,7 +174,7 @@ def _response(operation, result, version):
         if "candidates" in result:
             result["candidates"] = [
                 candidate for candidate in result["candidates"]
-                if candidate.pop("fx", None) is None and candidate["match_strength"] not in ("medium", "ambiguous")
+                if candidate.pop("fx", None) is None
             ]
     if version < _DISPLAY_SHOP_NAME_VERSION and operation in _RECEIPT_RESULT_KEY:
         key = _RECEIPT_RESULT_KEY[operation]
@@ -225,6 +243,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                     lambda: _run_read(
                         owner, operation, identifier, secret, device_id, actor,
                         include_display_shop_name=version >= _DISPLAY_SHOP_NAME_VERSION,
+                        extended_matching=version >= _RECEIPT_MATCH_RULES_VERSION,
+                        include_evidence_target=version >= _EVIDENCE_TARGET_VERSION,
                         include_fx=version >= _FX_VERSION,
                     ),
                 )
@@ -236,13 +256,24 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 if retry is not None:
                     return _device_error(429, "device_token_rate_limited", retry)
             version = _receipt_contract(request, operation)
-            if operation in _GROUP_OPERATIONS and version < _MANY_TO_ONE_VERSION:
+            if ((operation in _GROUP_OPERATIONS and version < _MANY_TO_ONE_VERSION)
+                    or (operation == _ATTACH_EVIDENCE and version < _EVIDENCE_TARGET_VERSION)):
+                raise ReceiptError("budget_receipt_not_found", 404)
+            if operation == _TX_SEARCH and version < MANUAL_LINK_VERSION:
                 raise ReceiptError("budget_receipt_not_found", 404)
             body, error = await read_json_body(request, WRITES[operation][1], reject_duplicates=True)
             if error:
                 return body
+            if (operation == "list" and version < _MULTI_STATUS_VERSION
+                    and isinstance(body, dict) and "statuses" in body):
+                raise ReceiptError()
             validated = WRITES[operation][0].model_validate(body)
-            values = validated.model_dump(exclude_unset=True) if operation == "confirm" else validated.model_dump()
+            if operation == "confirm" and isinstance(validated.link, api_contract.BudgetReceiptManualLinkRequest):
+                if version < MANUAL_LINK_VERSION:
+                    raise ReceiptError()
+                if device_id is not None:
+                    raise api._Rejected(403, "budget_browser_session_required")
+            values = validated.model_dump(exclude_unset=operation in ("confirm", "list", _TX_SEARCH))
             owner = api._principal(request, auth_enabled)
             secret = api._secret(session_secret)
             if device_id is None:
@@ -257,7 +288,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         include_display_shop_name=version >= _DISPLAY_SHOP_NAME_VERSION,
                     ),
                 )
-            elif version >= _FX_VERSION and operation in ("parse-text", "confirm"):
+            elif operation == "parse-text" and version >= _RECEIPT_MATCH_RULES_VERSION:
+                result = await api._settled_thread(lambda: _run(
+                    owner, operation, values, secret, device_id, actor,
+                    extended_matching=True, include_fx=version >= _FX_VERSION,
+                ))
+            elif operation == "confirm" and version >= _FX_VERSION:
                 result = await api._settled_thread(
                     lambda: _run(owner, operation, values, secret, device_id, actor, include_fx=True),
                 )
@@ -453,10 +489,11 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
 
 
 def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, *,
-              include_display_shop_name=False, include_fx=False):
-    store = _store(secret, device_id, actor)
+              include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False):
+    store = _store(secret, device_id, actor, extended_matching=extended_matching)
     if operation == "detail":
-        return store.detail(owner, identifier, include_display_shop_name=include_display_shop_name, include_fx=include_fx)
+        return store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
+                            include_evidence_target=include_evidence_target, include_fx=include_fx)
     if operation == "group/detail":
         return store.group_detail(owner, identifier)
     store.image(owner, identifier)

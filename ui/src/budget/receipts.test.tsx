@@ -19,6 +19,7 @@ import type {
   ReceiptGroupLinkResult,
   ReceiptListResult,
   ReceiptSummary,
+  ReceiptTransactionSearchItem,
 } from "./receipts_model";
 
 function ok<T>(data: T): Promise<BudgetResult<T>> { return Promise.resolve({ ok: true, data }); }
@@ -196,8 +197,8 @@ function fakeClients(rows: ReceiptSummary[] = [receiptSummary()], detail?: Recei
           currency: req.currency,
           payment_method: req.payment_method,
           linked: req.link !== null,
-          linked_account_id: req.link === null ? null : req.link.account_id,
-          linked_entry_ref: req.link === null ? null : req.link.entry_reference,
+          linked_account_id: req.link !== null && "account_id" in req.link ? req.link.account_id : null,
+          linked_entry_ref: req.link !== null && "entry_reference" in req.link ? req.link.entry_reference : null,
           version: req.expected_version + 1,
         }),
       })),
@@ -208,11 +209,14 @@ function fakeClients(rows: ReceiptSummary[] = [receiptSummary()], detail?: Recei
 
 let host: HTMLElement;
 let root: Root;
+const STATUS_FILTER_KEY = "hestia.receipts.statusFilter";
+const NEEDS_ACTION_STATUSES: ReceiptSummary["status"][] = ["imported", "needs_review", "draft"];
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   try {
     localStorage.removeItem("hestia.receipts.autoAdvance");
+    localStorage.removeItem(STATUS_FILTER_KEY);
   } catch {
     // Ignore when localStorage is unavailable in this test environment.
   }
@@ -230,6 +234,7 @@ afterEach(async () => {
   host.remove();
   try {
     localStorage.removeItem("hestia.receipts.autoAdvance");
+    localStorage.removeItem(STATUS_FILTER_KEY);
   } catch {
     // Ignore when localStorage is unavailable in this test environment.
   }
@@ -248,6 +253,7 @@ interface RenderOpts {
   locale?: string;
   revision?: number;
   actorKey?: string;
+  transactionSearchSupported?: boolean;
   onAccessLoss?: (result: { ok: boolean; status?: number; error?: string }) => boolean;
 }
 
@@ -264,6 +270,7 @@ async function renderReceipts(
     root.render(
       <ReceiptsView
         receiptsApi={clients.rApi}
+        transactionSearchSupported={options.transactionSearchSupported}
         actorKey={options.actorKey ?? "owner"}
         accounts={accounts}
         connections={[connection]}
@@ -289,6 +296,171 @@ function dialog(scope: ParentNode = host): HTMLElement {
   if (found === null) throw new Error("dialog missing");
   return found;
 }
+
+describe("manual bank transaction picker", () => {
+  function picker(): HTMLElement {
+    const element = document.body.querySelector<HTMLElement>(".budget-receipt-picker");
+    if (element === null) throw new Error("transaction picker missing");
+    return element;
+  }
+
+  it("is hidden without server capability even when the client implements search", async () => {
+    const clients = fakeClients();
+    const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>();
+    clients.rApi.searchReceiptTransactions = search;
+    await renderReceipts(clients);
+    await click(openDetailButton(0));
+    expect(dialog().textContent).not.toContain("Choose transaction…");
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it("prefills filters, traps focus, debounces search, pages results, and saves a guarded draft choice", async () => {
+    const clients = fakeClients();
+    const item: ReceiptTransactionSearchItem = {
+      id: "7." + "a".repeat(64), amount: "41.73", currency: "PLN", date: "2026-11-13",
+      account_label: "Synthetic Checking ••1001", counterparty: "Synthetic market", title: "Purchase",
+      amount_delta: "-0.77", includes_fee: false,
+    };
+    const second: ReceiptTransactionSearchItem = {
+      ...item, id: "8." + "b".repeat(64), title: "Another purchase", amount: "49.39", amount_delta: "6.89", includes_fee: true,
+    };
+    const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>((request) =>
+      ok(request.cursor === "page-2"
+        ? { items: [second], next_cursor: null }
+        : { items: [item], next_cursor: "page-2" }));
+    clients.rApi.searchReceiptTransactions = search;
+    await renderReceipts(clients, { transactionSearchSupported: true });
+    await click(openDetailButton(0));
+    const trigger = button("Choose transaction…", dialog());
+    await click(trigger);
+    const searchBox = () => {
+      const element = picker().querySelector<HTMLInputElement>('input[type="search"]');
+      if (element === null) throw new Error("search field missing");
+      return element;
+    };
+    const initial = {
+      receipt_id: receiptSummary().receipt_id, receipt_date: "2026-11-14", total_amount: "42.50", currency: "PLN",
+      date_from: "2026-10-15", date_to: "2027-01-13", account_id: null, query: "", wide: false,
+    };
+    expect(search).toHaveBeenLastCalledWith(initial);
+    expect(picker().textContent).toContain("−0.77 PLN");
+    expect([...picker().querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]')]
+      .map((input) => input.placeholder)).toEqual(["40.375", "44.625"]);
+    expect(document.activeElement).toBe(searchBox());
+    expect(dialog().hasAttribute("inert")).toBe(true);
+    const trapFirst = button("Close", picker());
+    trapFirst.focus();
+    trapFirst.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, shiftKey: true }));
+    expect(document.activeElement).toBe(button("Load more", picker()));
+    await act(async () => {
+      searchBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector(".budget-receipt-picker")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(dialog().textContent).not.toContain("You have unsaved changes");
+
+    await click(trigger);
+    for (const key of ["date_from", "date_to"] as const) {
+      const input = inputByName(key, picker());
+      expect(input.value).toBe(initial[key]);
+      await typeInto(input, "2026-11-15");
+      expect(search).toHaveBeenLastCalledWith({ ...initial, [key]: "2026-11-15" });
+      await typeInto(input, "");
+      expect(input.value).toBe(initial[key]);
+      expect(search).toHaveBeenLastCalledWith(initial);
+    }
+    const wide = picker().querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (wide === null) throw new Error("wide toggle missing");
+    await click(wide);
+    expect(search).toHaveBeenLastCalledWith({ ...initial, wide: true });
+    expect([...picker().querySelectorAll<HTMLInputElement>('input[inputmode="decimal"]')]
+      .map((input) => input.placeholder)).toEqual(["34", "51"]);
+    await click(wide);
+    vi.useFakeTimers();
+    try {
+      const before = search.mock.calls.length;
+      await typeInto(searchBox(), "market");
+      await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+      expect(search).toHaveBeenCalledTimes(before);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(search).toHaveBeenLastCalledWith({ ...initial, query: "market" });
+    } finally {
+      vi.useRealTimers();
+    }
+    const account = picker().querySelector("select");
+    if (account === null) throw new Error("account filter missing");
+    await choose(account, "local-a");
+    expect(search).toHaveBeenLastCalledWith({ ...initial, query: "market", account_id: "local-a" });
+    await click(button("Load more", picker()));
+    expect(search).toHaveBeenLastCalledWith({ ...initial, query: "market", account_id: "local-a", cursor: "page-2" });
+    const result = [...picker().querySelectorAll("button")].find((candidate) =>
+      candidate.textContent.includes("Another purchase"));
+    if (result === undefined) throw new Error("next-page transaction missing");
+    expect(result.textContent).toContain("+6.89 PLN · with fee");
+    await click(result);
+    expect(linkRadio("manual", dialog()).checked).toBe(true);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    await click(button("Close", dialog()));
+    expect(dialog().textContent).toContain("You have unsaved changes");
+    await click(button("Save", dialog()));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledWith(expect.objectContaining({
+      receipt_id: receiptSummary().receipt_id, link: { transaction_id: second.id },
+    }));
+  });
+
+  it("uses the date and total typed on a partial forward and confirms through the same form", async () => {
+    const detail = receiptDetail({
+      document_kind: "invoice", source_kind: "email", forwarded_manually: true, raw_shop_name: "przekazane ręcznie",
+      receipt_date: null, receipt_time: null, total_amount: null, currency: null, payment_method: null,
+      math_delta: null, raw_nip: null, lines: [],
+    });
+    const item: ReceiptTransactionSearchItem = {
+      id: "1." + "f".repeat(64), amount: "28", amount_delta: "-0.77", includes_fee: false, currency: "PLN",
+      date: "2026-08-25", account_label: "Synthetic Checking ••1001", counterparty: "Test shop", title: null,
+    };
+    const clients = fakeClients([detail], detail);
+    const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>((request) =>
+      ok({ items: request.total_amount === undefined ? [] : [item], next_cursor: null }));
+    clients.rApi.searchReceiptTransactions = search;
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
+    try {
+      await renderReceipts(clients, { transactionSearchSupported: true, locale: "pl" });
+      await click(openDetailButton(0, "Szczegóły"));
+      const drawer = dialog();
+      const trigger = button("Wybierz transakcję…", drawer);
+      const date = inputByName("receipt_date", drawer);
+      const total = inputByName("total_amount", drawer);
+      expect(date.value).toBe("");
+      expect(total.value).toBe("");
+      await click(trigger);
+      const request = { receipt_id: detail.receipt_id, currency: "PLN", account_id: null, query: "", wide: false };
+      expect(search).toHaveBeenLastCalledWith({ ...request, date_from: "2026-09-04", date_to: "2026-12-03" });
+      expect(picker().textContent).toContain("Pokaż wszystkie kwoty i sprzedawców");
+      await click(button("Zamknij", picker()));
+
+      await typeInto(date, "2026-08-20");
+      await typeInto(total, "28,77");
+      await click(trigger);
+      expect(search).toHaveBeenLastCalledWith({
+        ...request, receipt_date: "2026-08-20", total_amount: "28.77", date_from: "2026-07-21", date_to: "2026-10-19",
+      });
+      const result = picker().querySelector<HTMLButtonElement>(".budget-receipt-picker-results button");
+      if (result === null) throw new Error("transaction result missing");
+      expect(result.textContent).toContain("−0,77 zł");
+      await click(result);
+      expect(linkRadio("manual", drawer).checked).toBe(true);
+      await click(button("Zatwierdź dokument", drawer));
+      expect(clients.rApi.confirmReceipt).toHaveBeenCalledWith(expect.objectContaining({
+        receipt_date: "2026-08-20", total_amount: "28.77", currency: "PLN", link: { transaction_id: item.id },
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 function alertBox(scope: ParentNode = host): HTMLElement {
   const found = scope.querySelector<HTMLElement>('[role="alertdialog"]');
@@ -359,6 +531,38 @@ async function submit(form: HTMLFormElement | null): Promise<void> {
 }
 
 describe("ReceiptsView", () => {
+  it("offers evidence attachment in Polish and submits only on explicit click", async () => {
+    const source = receiptSummary({
+      receipt_id: "evidence", status: "imported", raw_shop_name: "Fikcjusz Bistro", version: 3,
+    });
+    const initial = receiptDetail(source);
+    const target = { receipt_id: "target", version: 9, raw_shop_name: "Fikcjusz", receipt_date: "2026-04-15" };
+    const clients = fakeClients([source], initial);
+    vi.mocked(clients.rApi.receiptDetail).mockImplementationOnce(() => ok({
+      receipt: initial, candidates: [], evidence_target: target,
+    }));
+    const attach = vi.fn<NonNullable<ReceiptsApi["attachReceiptEvidence"]>>(() => ok({
+      ok: true,
+      receipt: receiptDetail({ ...source, status: "confirmed", version: 4, evidence_for_receipt_id: target.receipt_id }),
+    }));
+    clients.rApi.attachReceiptEvidence = attach;
+
+    await renderReceipts(clients, { locale: "pl" });
+    await click(openDetailById(source.receipt_id, "Szczegóły"));
+    const action = button("Dołącz jako dowód do paragonu Fikcjusz (2026-04-15)", dialog());
+    expect(action.disabled).toBe(false);
+    expect(attach).not.toHaveBeenCalled();
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+
+    await click(action);
+    expect(attach).toHaveBeenCalledExactlyOnceWith({
+      receipt_id: source.receipt_id, expected_version: source.version,
+      target_receipt_id: target.receipt_id, target_expected_version: target.version,
+    });
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it("shows grouped members and gateway evidence in the same drawer without legacy write actions", async () => {
     const groupDetail = receiptGroupDetail();
     const rows = [...groupDetail.members, ...(groupDetail.evidence === null ? [] : [groupDetail.evidence])];
@@ -444,6 +648,7 @@ describe("ReceiptsView", () => {
   });
 
   it("lists receipts and documents, labels actual searchable fields, and localizes in Polish", async () => {
+    localStorage.setItem(STATUS_FILTER_KEY, "");
     const clients = fakeClients([
       receiptSummary({
         receipt_id: "rec-1",
@@ -505,6 +710,98 @@ describe("ReceiptsView", () => {
     expect(host.textContent).toContain("Do przeglądu");
     expect(host.textContent).toContain("Potwierdzenie płatności");
     expect(host.textContent).toContain("Powiązany");
+  });
+
+  it("defaults to unconfirmed receipts and persists Show all across remounts", async () => {
+    const rows = [
+      receiptSummary({ receipt_id: "filter-imported", status: "imported" }),
+      receiptSummary({ receipt_id: "filter-confirmed", status: "confirmed" }),
+      receiptSummary({ receipt_id: "filter-review", status: "needs_review" }),
+      receiptSummary({ receipt_id: "filter-draft", status: "draft" }),
+    ];
+    const clients = fakeClients();
+    vi.mocked(clients.rApi.receiptsList).mockImplementation((req) => ok({
+      receipts: rows.filter((row) => req?.statuses?.includes(row.status) ?? true),
+      next_cursor: null,
+    }));
+
+    await renderReceipts(clients, { locale: "pl" });
+    const status = selectByName("status");
+    expect(status.value).toBe("needs_action");
+    expect(status.selectedOptions[0]?.textContent).toBe("Wymaga działania");
+    expect([...status.options].map((option) => option.value).sort()).toEqual(
+      ["", "confirmed", "draft", "imported", "needs_action", "needs_review"],
+    );
+    expect(clients.rApi.receiptsList).toHaveBeenCalledExactlyOnceWith({
+      limit: 50,
+      statuses: NEEDS_ACTION_STATUSES,
+    });
+    expect([...host.querySelectorAll<HTMLElement>("li[data-receipt-id]")].map((row) => row.dataset.receiptId))
+      .toEqual(["filter-imported", "filter-review", "filter-draft"]);
+    expect(host.textContent).toContain("Zatwierdzone są ukryte · Pokaż wszystkie");
+
+    await click(button("Pokaż wszystkie"));
+    expect(selectByName("status").selectedOptions[0]?.textContent).toBe("Wszystkie");
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50 });
+    expect(host.querySelector('[data-receipt-id="filter-confirmed"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Zatwierdzone są ukryte");
+    expect(localStorage.getItem(STATUS_FILTER_KEY)).toBe("");
+
+    await act(async () => {
+      root.unmount();
+      root = createRoot(host);
+      await Promise.resolve();
+    });
+    await renderReceipts(clients);
+    expect(selectByName("status").value).toBe("");
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50 });
+    expect(host.querySelector('[data-receipt-id="filter-confirmed"]')).not.toBeNull();
+  });
+
+  it("restores individual and needs-action status choices and ignores an invalid saved status", async () => {
+    localStorage.setItem(STATUS_FILTER_KEY, "obsolete-status");
+    const clients = fakeClients();
+
+    await renderReceipts(clients);
+    expect(selectByName("status").value).toBe("needs_action");
+    await choose(selectByName("status"), "draft");
+    expect(localStorage.getItem(STATUS_FILTER_KEY)).toBe("draft");
+
+    await act(async () => {
+      root.unmount();
+      root = createRoot(host);
+      await Promise.resolve();
+    });
+    await renderReceipts(clients);
+    expect(selectByName("status").value).toBe("draft");
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50, status: "draft" });
+    expect(host.textContent).toContain("Confirmed receipts are hidden");
+
+    await choose(selectByName("status"), "needs_action");
+    expect(localStorage.getItem(STATUS_FILTER_KEY)).toBe("needs_action");
+    await act(async () => {
+      root.unmount();
+      root = createRoot(host);
+      await Promise.resolve();
+    });
+    await renderReceipts(clients);
+    expect(selectByName("status").value).toBe("needs_action");
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50, statuses: NEEDS_ACTION_STATUSES });
+  });
+
+  it("still switches status filters when reading and writing localStorage throw", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked read"); });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked write"); });
+    const clients = fakeClients();
+
+    await renderReceipts(clients);
+    expect(selectByName("status").value).toBe("needs_action");
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50, statuses: NEEDS_ACTION_STATUSES });
+
+    await click(button("Show all"));
+    expect(selectByName("status").value).toBe("");
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50 });
+    expect(host.textContent).not.toContain("Confirmed receipts are hidden");
   });
 
   it("displays the OCR issuer from the server while keeping the raw name in the editor", async () => {
@@ -712,7 +1009,9 @@ describe("ReceiptsView", () => {
     expect(img?.getAttribute("src")).toBe("blob:synthetic-receipt");
     await click(button("Close", dialog()));
     expect(revokeUrlSpy).toHaveBeenCalledWith("blob:synthetic-receipt");
-    expect(storageGetSpy.mock.calls.every(([key]) => key === "hestia.receipts.autoAdvance")).toBe(true);
+    expect(new Set(storageGetSpy.mock.calls.map(([key]) => key))).toEqual(
+      new Set(["hestia.receipts.autoAdvance", STATUS_FILTER_KEY]),
+    );
     expect(storageSetSpy).not.toHaveBeenCalled();
   });
 
@@ -1053,7 +1352,7 @@ describe("ReceiptsView", () => {
     vi.mocked(clients.rApi.receiptsList).mockImplementationOnce(() => ok<ReceiptListResult>({ receipts: [], next_cursor: null }));
     await renderReceipts(clients, { revision: 3 });
     expect(inputByName("query").value).toBe("");
-    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50 });
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50, statuses: NEEDS_ACTION_STATUSES });
 
     const unmountedRead = deferred<ReceiptListResult>();
     const accessLossUnmount = vi.fn(() => true);
@@ -1811,6 +2110,34 @@ describe("ReceiptsView", () => {
     expect(linkRadio("unlink", dCash).checked).toBe(true);
     expect(button("Confirm receipt", dCash).disabled).toBe(false);
     await click(button("Close", dCash));
+  });
+
+  it.each(["weak", "medium", "strong"] as const)("shows a %s card round-up in the match and confirm rows", async (strength) => {
+    const candidate = receiptCandidate({
+      amount: "43",
+      date_distance: strength === "strong" ? 0 : 1,
+      transaction_date: strength === "strong" ? "2026-11-14" : "2026-11-15",
+      merchant_token_hit: strength !== "weak",
+      match_strength: strength,
+      match_rule: "rounded_up",
+      rounding_delta: "0.5",
+    });
+    const detail = receiptDetail({ status: "imported" });
+    const clients = fakeClients([detail]);
+    vi.mocked(clients.rApi.receiptDetail).mockImplementation(() => ok({ receipt: detail, candidates: [candidate] }));
+
+    await renderReceipts(clients, { locale: "pl" });
+    await click(openDetailButton(0, "Szczegóły"));
+
+    const drawer = dialog();
+    const radio = linkRadio("candidate:0", drawer);
+    const matchRow = drawer.querySelector(".budget-receipt-suggested .budget-entry-main");
+    expect(matchRow?.textContent ?? "").toContain("zaokrąglenie +0,50 zł");
+    expect(radio.closest("form.budget-receipt-confirm label")?.textContent ?? "").toContain("zaokrąglenie +0,50 zł");
+    const badge = drawer.querySelector(".budget-receipt-suggested [data-match-strength]");
+    expect(badge?.getAttribute("data-match-strength") ?? null).toBe(strength === "weak" ? null : strength);
+    expect(radio.checked).toBe(strength === "strong");
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
   });
 
   it("preselects the bank candidate and confirms a partially read receipt on one click", async () => {
@@ -2684,6 +3011,7 @@ describe("ReceiptsView", () => {
 
     await choose(selectByName("status"), "confirmed");
     expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50, status: "confirmed" });
+    expect(host.textContent).not.toContain("Confirmed receipts are hidden");
 
     await act(async () => {
       fastStatusResp.resolve({
@@ -2717,7 +3045,7 @@ describe("ReceiptsView", () => {
     try {
       const searchClients = fakeClients([receiptSummary({ receipt_id: "s0", raw_shop_name: "Base Store" })]);
       vi.mocked(searchClients.rApi.receiptsSearch).mockImplementation((req) => ok<ReceiptListResult>({
-        receipts: [receiptSummary({ receipt_id: `res-${req.query}`, raw_shop_name: `Found ${req.query}` })],
+        receipts: [receiptSummary({ receipt_id: `res-${req.query}`, raw_shop_name: `Found ${req.query}`, status: "confirmed" })],
         next_cursor: null,
       }));
       const onAccessLoss = vi.fn(() => false);
@@ -2769,6 +3097,7 @@ describe("ReceiptsView", () => {
   });
 
   it("quietly refreshes the loaded range after edit or delete, keeping loaded pages and scroll without full loading state", async () => {
+    localStorage.setItem(STATUS_FILTER_KEY, "");
     const singleLine = receiptDetail().lines.slice(0, 1);
     let page1Rows: ReceiptSummary[] = [
       receiptSummary({ receipt_id: "p1-a", status: "needs_review", raw_shop_name: "Page One Shop A", total_amount: "12.50", version: 1 }),
@@ -2926,6 +3255,7 @@ describe("ReceiptsView", () => {
   });
 
   it("ignores stale list/search/refresh generations and coalesces concurrent refreshes via dirty flag", async () => {
+    localStorage.setItem(STATUS_FILTER_KEY, "");
     const singleLine = receiptDetail().lines.slice(0, 1);
     const d1 = receiptSummary({ receipt_id: "d1", status: "needs_review", raw_shop_name: "Lidl First", total_amount: "12.50", version: 1 });
     const d2 = receiptSummary({ receipt_id: "d2", status: "needs_review", raw_shop_name: "Lidl Second", total_amount: "12.50", version: 1 });
@@ -3041,7 +3371,11 @@ describe("ReceiptsView", () => {
 
     // Reaching the end of page 1 with next_cursor present auto-loads page 2 and navigates to r3.
     await click(button("Next", dialog()));
-    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50, cursor: "nav-cursor-2" });
+    expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({
+      limit: 50,
+      statuses: NEEDS_ACTION_STATUSES,
+      cursor: "nav-cursor-2",
+    });
     expect(dialog().textContent).toContain("Third Page-2 Receipt");
     expect(button("Next", dialog()).disabled).toBe(true);
     expect(button("Previous", dialog()).disabled).toBe(false);
@@ -3073,8 +3407,78 @@ describe("ReceiptsView", () => {
     expect(host.querySelectorAll(".budget-receipt-row")).toHaveLength(0);
   });
 
+  it("quietly removes a confirmed row under Needs action, advances the drawer, and preserves the scroll anchor", async () => {
+    const earlier = receiptSummary({ receipt_id: "action-earlier", status: "draft", raw_shop_name: "Synthetic Earlier" });
+    const current = receiptSummary({ receipt_id: "action-current", status: "imported", raw_shop_name: "Synthetic Current" });
+    const next = receiptSummary({ receipt_id: "action-next", status: "needs_review", raw_shop_name: "Synthetic Next" });
+    const rows = [earlier, current, next];
+    const clients = fakeClients(rows);
+    vi.mocked(clients.rApi.receiptDetail).mockImplementation((id) => ok({
+      receipt: receiptDetail(rows.find((row) => row.receipt_id === id)),
+      candidates: [],
+    }));
+    vi.mocked(clients.rApi.confirmReceipt).mockImplementation(() => ok({
+      ok: true,
+      receipt: receiptDetail({ ...current, status: "confirmed", version: current.version + 1 }),
+    }));
+    const refresh = deferred<ReceiptListResult>();
+    let simulatedScrollY = 400;
+    let nextDocTop = 580;
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => simulatedScrollY });
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation((...args: unknown[]) => {
+      if (typeof args[1] === "number") simulatedScrollY = args[1];
+    });
+
+    try {
+      await renderReceipts(clients, { locale: "pl" });
+      const list = host.querySelector("ul.budget-entry-list");
+      const rowPositions = [
+        [earlier.receipt_id, () => 300],
+        [current.receipt_id, () => 520],
+        [next.receipt_id, () => nextDocTop],
+      ] as const;
+      for (const [id, docTop] of rowPositions) {
+        const row = openDetailById(id, "Szczegóły").closest("li");
+        if (row === null) throw new Error(`expected receipt row ${id}`);
+        vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+          () => new DOMRect(0, docTop() - simulatedScrollY, 200, 40),
+        );
+      }
+      const nextRow = openDetailById(next.receipt_id, "Szczegóły").closest("li");
+      await click(openDetailById(current.receipt_id, "Szczegóły"));
+      expect(inputByName("auto_advance_on_confirm", dialog()).checked).toBe(true);
+
+      vi.mocked(clients.rApi.receiptsList).mockImplementationOnce(() => refresh.promise);
+      await click(button("Zatwierdź dokument", dialog()));
+      expect(clients.rApi.confirmReceipt).toHaveBeenCalledWith(expect.objectContaining({ receipt_id: current.receipt_id }));
+      expect(clients.rApi.receiptsList).toHaveBeenNthCalledWith(2, { limit: 50, statuses: NEEDS_ACTION_STATUSES });
+      expect(host.querySelector("ul.budget-entry-list")).toBe(list);
+      expect(host.querySelector('[data-receipt-id="action-current"]')).not.toBeNull();
+      expect(dialog().textContent).toContain("Synthetic Current");
+
+      nextDocTop = 520;
+      simulatedScrollY = 100;
+      await act(async () => {
+        refresh.resolve({ ok: true, data: { receipts: [earlier, next], next_cursor: null } });
+        await refresh.promise;
+      });
+      await settle();
+
+      expect(host.querySelector("ul.budget-entry-list")).toBe(list);
+      expect(host.querySelector('[data-receipt-id="action-current"]')).toBeNull();
+      expect(dialog().textContent).toContain("Synthetic Next");
+      expect(clients.rApi.receiptDetail).toHaveBeenLastCalledWith(next.receipt_id);
+      expect(clients.rApi.receiptsList).toHaveBeenCalledTimes(2);
+      expect(scrollTo.mock.calls).toEqual([[0, 340]]);
+      expect(nextRow?.getBoundingClientRect().top).toBe(180);
+    } finally {
+      Object.defineProperty(window, "scrollY", originalScrollY ?? { configurable: true, value: 0 });
+    }
+  });
+
   it("auto-advances after refresh, persists the toggle, closes with All confirmed when none remain, and never loops on unchanged statuses", async () => {
-    const storeMap = new Map<string, string>();
+    const storeMap = new Map<string, string>([[STATUS_FILTER_KEY, ""]]);
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => storeMap.get(key) ?? null,
       setItem: (key: string, value: string) => { storeMap.set(key, value); },
@@ -3157,6 +3561,7 @@ describe("ReceiptsView", () => {
       await Promise.resolve();
     });
     await renderReceipts(clients, { locale: "en" });
+    await click(button("Show all"));
     await click(openDetailById("adv-1"));
     expect(inputByName("auto_advance_on_confirm", dialog()).checked).toBe(true);
     await click(button("Close", dialog()));

@@ -42,6 +42,30 @@ function sent(fetchMock: ReturnType<typeof respond>, index = 0): { url: URL; ini
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("receipts api", () => {
+  it("uses the 0.67 contract for picker search and for manual selections on the existing confirm endpoint", async () => {
+    const fetchMock = respond(200, { items: [], next_cursor: null });
+    const gate = createBudgetApi("owner");
+    await gate.capabilities();
+    const client = createReceiptsApi(gate);
+    const search = { receipt_id: "synthetic", query: "shop" };
+    await client.searchReceiptTransactions?.(search);
+    await client.confirmReceipt({
+      receipt_id: "synthetic", expected_version: 1, receipt_kind: "purchase", receipt_date: "2026-11-14",
+      receipt_time: null, total_amount: "10", currency: "PLN", payment_method: "card",
+      link: { transaction_id: "1." + "f".repeat(64) },
+    });
+    const picker = sent(fetchMock, 1);
+    expect(picker.url.pathname).toMatch(/\/api\/budget\/receipts\/transaction-search$/);
+    expect(picker.url.search).toBe("");
+    expect(picker.init.method).toBe("POST");
+    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.67.0");
+    expect(new Headers(picker.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+    expect(JSON.parse(picker.init.body as string)).toEqual(search);
+    const confirm = sent(fetchMock, 2);
+    expect(confirm.url.pathname).toMatch(/\/api\/budget\/receipts\/confirm$/);
+    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.67.0");
+  });
+
   it("lists receipts via POST JSON through the verified gate with X-Hestia-Expected-Actor and contract header", async () => {
     const fetchMock = respond(200, { receipts: [], next_cursor: null });
     const gate = createBudgetApi("owner");
@@ -64,6 +88,32 @@ describe("receipts api", () => {
       document_kind: "invoice",
       limit: 25,
     });
+  });
+
+  it("lists multiple receipt statuses at 0.65.0 without retrying at an unsupported contract version", async () => {
+    const payload = { receipts: [], next_cursor: "next-page" };
+    const fetchMock = respond(200, payload);
+    const gate = createBudgetApi("owner");
+    await gate.capabilities();
+    const client = createReceiptsApi(gate);
+
+    expect(await client.receiptsList({ statuses: ["imported", "needs_review", "draft"], limit: 50 }))
+      .toEqual({ ok: true, data: payload });
+    const { url, init } = sent(fetchMock, 1);
+    expect(url.pathname).toBe("/api/budget/receipts/list");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get(CONTRACT_HEADER)).toBe("0.65.0");
+    expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+    expect(JSON.parse(init.body as string)).toEqual({
+      statuses: ["imported", "needs_review", "draft"], limit: 50,
+    });
+
+    fetchMock.mockImplementationOnce(() => Promise.resolve(
+      new Response(JSON.stringify({ error: { code: VERSION_ERROR } }), { status: 400 }),
+    ));
+    expect(await client.receiptsList({ statuses: ["imported", "draft"], cursor: "next-page" }))
+      .toMatchObject({ ok: false, status: 400, error: VERSION_ERROR });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("searches receipts via POST JSON rather than query strings", async () => {
@@ -119,14 +169,14 @@ describe("receipts api", () => {
     const detail = sent(fetchMock, 1);
     expect(detail.url.pathname).toMatch(/\/api\/budget\/receipts\/detail$/);
     expect(Object.fromEntries(detail.url.searchParams)).toEqual({ receipt_id: "rec-42" });
-    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.68.0");
+    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
     expect(new Headers(detail.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(detail.init.credentials).toBe("same-origin");
 
     const confirm = sent(fetchMock, 2);
     expect(confirm.url.pathname).toMatch(/\/api\/budget\/receipts\/confirm$/);
     expect(new Headers(confirm.init.headers).get("Content-Type")).toBe("application/json");
-    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.68.0");
+    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
     expect(new Headers(confirm.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(JSON.parse(confirm.init.body as string)).toMatchObject({
       receipt_id: "rec-42",
@@ -177,9 +227,9 @@ describe("receipts api", () => {
     expect(retry.init.signal).toBe(first.init.signal);
     expect(retry.init.credentials).toBe("same-origin");
     expect(retry.init.cache).toBe("no-store");
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.68.0" : "0.61.0");
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.70.0" : "0.61.0");
     const headers = new Headers(first.init.headers);
-    headers.set(CONTRACT_HEADER, path === "detail" ? "0.61.0" : "0.60.0");
+    headers.set(CONTRACT_HEADER, path === "detail" ? "0.69.0" : "0.60.0");
     expect(Object.fromEntries(new Headers(retry.init.headers))).toEqual(Object.fromEntries(headers));
     expect(new Headers(retry.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
   });
@@ -200,9 +250,27 @@ describe("receipts api", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const first = sent(fetchMock, 1);
     const retry = sent(fetchMock, 2);
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe("0.68.0");
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe("0.70.0");
     expect(new Headers(retry.init.headers).get(CONTRACT_HEADER)).toBe("0.57.0");
     expect(retry.init.body).toBe(first.init.body);
+  });
+
+  it("posts evidence attachment once with both receipt versions and the expected actor", async () => {
+    const fetchMock = respond(409, { error: "budget_receipt_stale_source" });
+    const gate = createBudgetApi("owner");
+    await gate.capabilities();
+    const request = {
+      receipt_id: "evidence", expected_version: 3, target_receipt_id: "target", target_expected_version: 7,
+    };
+    expect(await createReceiptsApi(gate).attachReceiptEvidence?.(request))
+      .toEqual({ ok: false, status: 409, error: "budget_receipt_stale_source" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const { url, init } = sent(fetchMock, 1);
+    expect(url.pathname).toBe("/api/budget/receipts/attach-evidence");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get(CONTRACT_HEADER)).toBe("0.69.0");
+    expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+    expect(JSON.parse(init.body as string)).toEqual(request);
   });
 
   it("falls back through 0.60.0 and 0.59.0 when talking to a 0.57.0 server", async () => {

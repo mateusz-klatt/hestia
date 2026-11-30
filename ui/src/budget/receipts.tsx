@@ -5,13 +5,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { t } from "../i18n";
 import type { BudgetResult } from "./api";
 import { labelOf } from "./analytics/model";
-import { formatAmount, formatEstimate } from "./model";
+import { currencySymbol, formatAmount, formatEstimate } from "./model";
 import type { BudgetAccount, BudgetConnection } from "./model";
 import { receiptsApi as defaultReceiptsApi } from "./receipts_api";
 import type { ReceiptsApi } from "./receipts_api";
 import { ReceiptGroupController } from "./receipt_group_controller";
 import type { ReceiptGroupControllerTarget } from "./receipt_group_controller";
 import { LinkedTransactionIndicator } from "./receipt_link_indicator";
+import { ReceiptTransactionPicker, transactionPickerDescription } from "./receipt_transaction_picker";
 import {
   EMPTY_RECEIPT_FILTER,
   RECEIPT_DOCUMENT_KINDS,
@@ -36,6 +37,7 @@ import {
   buildReceiptListRequest,
   candidateDisplayDate,
   candidateSelectionBinding,
+  canPickManualTransaction,
   clearStaleCandidateSelection,
   computeLinesDelta,
   createPendingReceiptStore,
@@ -85,6 +87,7 @@ import type {
   ReceiptDetail,
   ReceiptDetailResult,
   ReceiptDocumentKind,
+  ReceiptEvidenceTarget,
   ReceiptFilter,
   ReceiptFx,
   ReceiptGroupCandidate,
@@ -99,6 +102,7 @@ import type {
   ReceiptSettledEvent,
   ReceiptSourceKind,
   ReceiptStatus,
+  ReceiptStatusFilter,
   ReceiptSummary,
 } from "./receipts_model";
 
@@ -122,6 +126,7 @@ export interface ReceiptsViewProps {
   receiptsApi?: ReceiptsApi | undefined;
   pendingStore?: PendingReceiptStore | undefined;
   actorKey?: string | undefined;
+  transactionSearchSupported?: boolean | undefined;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[] | undefined;
   locale: string;
@@ -150,6 +155,7 @@ type DetailState =
       detail: ReceiptDetail;
       candidates: ReceiptCandidate[];
       groupCandidates: ReceiptGroupCandidate[];
+      evidenceTarget?: ReceiptEvidenceTarget | null;
       noBankData: boolean;
       candidatesOnly?: boolean;
     }
@@ -281,6 +287,13 @@ function receiptTotalDisplay(receipt: Pick<ReceiptSummary, "total_amount" | "cur
   return formatAmount(receipt.total_amount, receipt.currency, locale);
 }
 
+function roundingNote(delta: string | null | undefined, currency: string | null, locale: string): string | null {
+  if (delta == null || currency === null) return null;
+  const symbol = new Intl.NumberFormat(locale, { style: "currency", currency })
+    .formatToParts(0).find((part) => part.type === "currency")?.value ?? currency;
+  return t("budget.receipts.roundingNote", { amount: `+${formatAmount(delta, symbol, locale)}` });
+}
+
 function gatewayChips(receipt: Pick<ReceiptSummary, "gateway_status" | "has_document" | "payee_host">) {
   return (
     <>
@@ -330,6 +343,7 @@ function pendingActionLabel(kind: ReceiptActionKind): string {
     case "delete": return t("budget.receipts.deleting");
     case "group_link": return t("budget.receipts.linkingGroup");
     case "group_unlink": return t("budget.receipts.unlinkingGroup");
+    case "attach_evidence": return t("budget.receipts.attachingEvidence");
   }
 }
 
@@ -386,6 +400,25 @@ function releaseGroupParticipantLocks(
 
 const SEARCH_DEBOUNCE_MS = 300;
 const AUTO_ADVANCE_STORAGE_KEY = "hestia.receipts.autoAdvance";
+const STATUS_FILTER_STORAGE_KEY = "hestia.receipts.statusFilter";
+
+function readStatusFilterPreference(): ReceiptStatusFilter {
+  try {
+    const value = localStorage.getItem(STATUS_FILTER_STORAGE_KEY);
+    if (value === "") return value;
+    return RECEIPT_STATUSES.find((status) => status === value) ?? "needs_action";
+  } catch {
+    return "needs_action";
+  }
+}
+
+function writeStatusFilterPreference(status: ReceiptStatusFilter): void {
+  try {
+    localStorage.setItem(STATUS_FILTER_STORAGE_KEY, status);
+  } catch {
+    // Keep the current filter in memory if storage is unavailable.
+  }
+}
 
 function readAutoAdvancePreference(): boolean {
   try {
@@ -447,6 +480,11 @@ interface ActiveRefreshState {
   reconcileOptionsById: Map<string, PendingDrawerReconcile>;
 }
 
+interface ReceiptScrollAnchor {
+  receiptId: string;
+  top: number;
+}
+
 function findRowElement(container: HTMLElement | null, receiptId: string): HTMLElement | null {
   if (container === null) return null;
   for (const el of container.querySelectorAll<HTMLElement>("li[data-receipt-id]")) {
@@ -459,6 +497,7 @@ export function ReceiptsView({
   receiptsApi = defaultReceiptsApi,
   pendingStore,
   actorKey = "",
+  transactionSearchSupported = false,
   accounts,
   connections = [],
   locale,
@@ -467,8 +506,11 @@ export function ReceiptsView({
 }: ReceiptsViewProps) {
   const store = pendingStore ?? getFallbackPendingStore(receiptsApi);
 
-  const [draft, setDraft] = useState<ReceiptFilter>(EMPTY_RECEIPT_FILTER);
-  const [filter, setFilter] = useState<ReceiptFilter>(EMPTY_RECEIPT_FILTER);
+  const [draft, setDraft] = useState<ReceiptFilter>(() => ({
+    ...EMPTY_RECEIPT_FILTER,
+    status: readStatusFilterPreference(),
+  }));
+  const [filter, setFilter] = useState<ReceiptFilter>(draft);
   const [listState, setListState] = useState<ListState>({ kind: "loading" });
   const [listRefresh, setListRefresh] = useState(0);
   const [disabledAtRevision, setDisabledAtRevision] = useState<number | null>(null);
@@ -539,8 +581,7 @@ export function ReceiptsView({
   const pendingScrollRestoreRef = useRef<{
     scrollX: number;
     scrollY: number;
-    anchorRowId: string | null;
-    anchorTop: number | null;
+    anchors: ReceiptScrollAnchor[];
   } | null>(null);
   const latestDetailVersionRef = useRef<{ receiptId: string; version: number } | null>(null);
   const openReceiptIndexRef = useRef<number>(0);
@@ -583,20 +624,19 @@ export function ReceiptsView({
     const pending = pendingScrollRestoreRef.current;
     if (pending === null || listState.kind !== "ready") return;
     pendingScrollRestoreRef.current = null;
-    if (pending.anchorRowId !== null && pending.anchorTop !== null) {
-      const anchorEl = findRowElement(listContainerRef.current, pending.anchorRowId);
-      if (anchorEl !== null) {
-        const delta = anchorEl.getBoundingClientRect().top - pending.anchorTop;
-        if (Math.abs(delta) >= 1) {
-          const targetY = Math.max(0, window.scrollY + delta);
-          try {
-            window.scrollTo(window.scrollX, targetY);
-          } catch {
-            // Scroll API unavailable in minimal DOM environments.
-          }
+    for (const anchor of pending.anchors) {
+      const anchorEl = findRowElement(listContainerRef.current, anchor.receiptId);
+      if (anchorEl === null) continue;
+      const delta = anchorEl.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) >= 1) {
+        const targetY = Math.max(0, window.scrollY + delta);
+        try {
+          window.scrollTo(window.scrollX, targetY);
+        } catch {
+          // Scroll API unavailable in minimal DOM environments.
         }
-        return;
       }
+      return;
     }
     if (window.scrollY !== pending.scrollY) {
       try {
@@ -717,11 +757,12 @@ export function ReceiptsView({
     setSelectedForBulk(new Set());
     setBulkConfirmPlan(null);
     setBulkProgress(null);
-    draftRef.current = EMPTY_RECEIPT_FILTER;
-    filterRef.current = EMPTY_RECEIPT_FILTER;
+    const resetFilter = { ...EMPTY_RECEIPT_FILTER, status: draftRef.current.status };
+    draftRef.current = resetFilter;
+    filterRef.current = resetFilter;
     searchModeRef.current = false;
-    setDraft(EMPTY_RECEIPT_FILTER);
-    setFilter(EMPTY_RECEIPT_FILTER);
+    setDraft(resetFilter);
+    setFilter((current) => (sameReceiptFilter(current, resetFilter) ? current : resetFilter));
     setNotice(null);
     setDisabledAtRevision(disabled ? disabledRevision : null);
     updateListState(() => (disabled ? { kind: "disabled" } : { kind: "error" }));
@@ -1112,18 +1153,24 @@ export function ReceiptsView({
 
         const savedScrollX = window.scrollX;
         const savedScrollY = window.scrollY;
-        let anchorRowId = openReceiptIdRef.current;
-        let anchorTop: number | null = null;
+        const openIdAtStart = openReceiptIdRef.current;
+        const anchors: ReceiptScrollAnchor[] = [];
         if (cur.kind === "ready") {
-          if (anchorRowId !== null) {
-            const anchorEl = findRowElement(listContainerRef.current, anchorRowId);
-            if (anchorEl !== null) anchorTop = anchorEl.getBoundingClientRect().top;
-          } else if (listContainerRef.current !== null) {
+          if (openIdAtStart !== null) {
+            const anchorEl = findRowElement(listContainerRef.current, openIdAtStart);
+            if (anchorEl !== null) {
+              anchors.push({ receiptId: openIdAtStart, top: anchorEl.getBoundingClientRect().top });
+            }
+          }
+          // Confirmation can remove the open receipt from the filtered list.
+          if (listContainerRef.current !== null
+            && (openIdAtStart === null || state.deferredReconcileIds.has(openIdAtStart))) {
             for (const el of listContainerRef.current.querySelectorAll<HTMLElement>("li[data-receipt-id]")) {
+              const receiptId = el.dataset.receiptId;
+              if (receiptId === undefined || receiptId === openIdAtStart) continue;
               const rect = el.getBoundingClientRect();
-              if (rect.bottom > 0 && el.dataset.receiptId !== undefined) {
-                anchorRowId = el.dataset.receiptId;
-                anchorTop = rect.top;
+              if (rect.bottom > 0) {
+                anchors.push({ receiptId, top: rect.top });
                 break;
               }
             }
@@ -1207,8 +1254,7 @@ export function ReceiptsView({
           pendingScrollRestoreRef.current = {
             scrollX: savedScrollX,
             scrollY: savedScrollY,
-            anchorRowId,
-            anchorTop,
+            anchors,
           };
         }
         updateListState(() => ({
@@ -1623,6 +1669,7 @@ export function ReceiptsView({
         detail: receipt,
         candidates,
         groupCandidates,
+        evidenceTarget: result.data.evidence_target ?? null,
         noBankData: result.data.no_bank_data === true,
       });
       if (receipt.image_available) {
@@ -1712,7 +1759,9 @@ export function ReceiptsView({
     if (!isSameDrawerSession()) return;
 
     const serverChanged = updated.status !== previous.status || updated.version !== previous.version;
-    const confirmNotice = serverChanged ? t("budget.receipts.confirmSuccess") : null;
+    const confirmNotice = serverChanged
+      ? t(updated.evidence_for_receipt_id === null ? "budget.receipts.confirmSuccess" : "budget.receipts.attachEvidenceSuccess")
+      : null;
     if (refreshOutcome.kind === "stale_or_aborted") return;
     if (refreshOutcome.kind === "error") {
       if (pendingNav !== null) {
@@ -1902,6 +1951,11 @@ export function ReceiptsView({
     commitFilter(nextDraft);
   }, [commitFilter]);
 
+  const updateStatusFilter = (status: ReceiptStatusFilter): void => {
+    writeStatusFilterPreference(status);
+    updateImmediateFilter({ status });
+  };
+
   const updateSearchQuery = useCallback((query: string) => {
     const nextDraft: ReceiptFilter = { ...draftRef.current, query };
     draftRef.current = nextDraft;
@@ -1931,6 +1985,7 @@ export function ReceiptsView({
     setDraft(EMPTY_RECEIPT_FILTER);
     setFilter(EMPTY_RECEIPT_FILTER);
     setNotice(null);
+    writeStatusFilterPreference(EMPTY_RECEIPT_FILTER.status);
   }, [cancelSearchDebounce]);
 
   const title = t("budget.receipts.title");
@@ -2035,8 +2090,9 @@ export function ReceiptsView({
           <select
             name="status"
             value={draft.status}
-            onChange={(event) => { updateImmediateFilter({ status: event.currentTarget.value as "" | ReceiptStatus }); }}
+            onChange={(event) => { updateStatusFilter(event.currentTarget.value as ReceiptStatusFilter); }}
           >
+            <option value="needs_action">{t("budget.receipts.statusFilter.needsAction")}</option>
             <option value="">{t("budget.receipts.all")}</option>
             {RECEIPT_STATUSES.map((item) => (
               <option key={item} value={item}>{labelOf(RECEIPT_STATUS_KEYS, item)}</option>
@@ -2112,6 +2168,14 @@ export function ReceiptsView({
         ) : null}
       </form>
 
+      {filter.status !== "" && filter.status !== "confirmed" ? (
+        <p className="budget-muted">
+          {t("budget.receipts.statusFilter.confirmedHidden")}{" · "}
+          <button type="button" className="budget-link" onClick={() => { updateStatusFilter(""); }}>
+            {t("budget.receipts.statusFilter.showAll")}
+          </button>
+        </p>
+      ) : null}
       {validReceiptDateRange(draft) ? null : <p className="budget-notice" role="alert">{t("budget.main.badRange")}</p>}
       {notice === null ? null : <p className="budget-notice" role="status">{notice}</p>}
 
@@ -2456,6 +2520,7 @@ export function ReceiptsView({
           <ReceiptDetailDrawer
             key={`${actorKey}:${selectedId}:${String(drawerOpenSession)}`}
             api={receiptsApi}
+            transactionSearchSupported={transactionSearchSupported}
             store={store}
             accounts={accounts}
             connections={connections}
@@ -2626,13 +2691,16 @@ interface DrawerProps {
   api: Pick<
     ReceiptsApi,
     | "confirmReceipt"
+    | "attachReceiptEvidence"
     | "deleteReceipt"
     | "fetchReceiptLinkGroupDetail"
     | "receiptGroupCandidates"
     | "linkReceiptGroup"
     | "unlinkReceiptGroup"
+    | "searchReceiptTransactions"
     | "isAuthorizationLocked"
   >;
+  transactionSearchSupported: boolean;
   store: PendingReceiptStore;
   accounts: readonly BudgetAccount[];
   connections: readonly BudgetConnection[];
@@ -2881,6 +2949,7 @@ function ReceiptGroupSection({
 
 function ReceiptDetailDrawer({
   api,
+  transactionSearchSupported,
   store,
   accounts,
   connections,
@@ -2919,6 +2988,7 @@ function ReceiptDetailDrawer({
   onMutationError,
 }: DrawerProps) {
   const [confirmDraft, setConfirmDraft] = useState<ReceiptConfirmDraft | null>(null);
+  const [manualPickerOpen, setManualPickerOpen] = useState(false);
   const confirmDraftRef = useRef<ReceiptConfirmDraft | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [conflictReloadPending, setConflictReloadPending] = useState(false);
@@ -2933,13 +3003,26 @@ function ReceiptDetailDrawer({
   const drawerMountedRef = useRef(true);
   const groupDetailRef = useRef<ReceiptGroupDetail | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const manualPickerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const linkChoicesRef = useRef<HTMLFieldSetElement | null>(null);
+  const searchTransactions = transactionSearchSupported ? api.searchReceiptTransactions : undefined;
+  const manualPickerVisible = manualPickerOpen && searchTransactions !== undefined
+    && detailState.kind === "ready" && confirmDraft !== null
+    && canPickManualTransaction(detailState.detail, confirmDraft);
+
+  const closeManualPicker = useCallback(() => { setManualPickerOpen(false); }, []);
 
   const handleGroupDetailLoaded = useCallback((loaded: ReceiptGroupDetail) => {
     groupDetailRef.current = loaded;
   }, []);
 
   useLayoutEffect(() => { closeButtonRef.current?.focus({ preventScroll: true }); }, []);
+  useLayoutEffect(() => {
+    if (manualPickerVisible || manualPickerTriggerRef.current === null) return;
+    manualPickerTriggerRef.current.focus({ preventScroll: true });
+    manualPickerTriggerRef.current = null;
+    closeManualPicker();
+  }, [closeManualPicker, manualPickerVisible]);
 
   useEffect(() => {
     drawerMountedRef.current = true;
@@ -2948,11 +3031,11 @@ function ReceiptDetailDrawer({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && actionBusy === null && !groupControllerOpen) onClose();
+      if (event.key === "Escape" && actionBusy === null && !groupControllerOpen && !manualPickerVisible) onClose();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => { document.removeEventListener("keydown", onKeyDown); };
-  }, [onClose, actionBusy, groupControllerOpen]);
+  }, [onClose, actionBusy, groupControllerOpen, manualPickerVisible]);
 
   useEffect(() => {
     const shouldKeepExistingError = (detail: ReceiptDetail): boolean => {
@@ -3274,6 +3357,41 @@ function ReceiptDetailDrawer({
     }
   };
 
+  const submitAttachEvidence = async (detail: ReceiptDetail, target: ReceiptEvidenceTarget) => {
+    if (api.attachReceiptEvidence === undefined || !isOpenReceipt(detail.receipt_id)) return;
+    const lock = store.tryAcquire(detail.receipt_id, "attach_evidence");
+    if (lock === null) return;
+    keepActionErrorRef.current = null;
+    setActionError(null);
+    let outcome: ReceiptSettledEvent["outcome"] | undefined;
+    try {
+      const result = await api.attachReceiptEvidence({
+        receipt_id: detail.receipt_id,
+        expected_version: detail.version,
+        target_receipt_id: target.receipt_id,
+        target_expected_version: target.version,
+      });
+      if (onAccessLoss(result, { explicitDisabledOnly: true })
+          || !drawerMountedRef.current || !isOpenReceipt(detail.receipt_id)) {
+        outcome = settledOutcome(result, "confirmed");
+        return;
+      }
+      if (result.ok) {
+        onConfirmed(result.data.receipt, detail);
+      } else if (isConflictOrStaleError(result)) {
+        setActionError(t("budget.receipts.attachEvidenceStale"));
+        keepActionErrorRef.current = { mode: "always" };
+        onConflictOrStale(detail.receipt_id);
+      } else {
+        setActionError(t("budget.receipts.attachEvidenceError"));
+        keepActionErrorRef.current = { mode: "always" };
+        onMutationError();
+      }
+    } finally {
+      store.release(detail.receipt_id, lock, outcome);
+    }
+  };
+
   const submitUnlinkGroup = async (detail: ReceiptDetail, groupVersion: number) => {
     const group = detail.link_group;
     if (group == null || api.unlinkReceiptGroup === undefined || !isOpenReceipt(detail.receipt_id)) return;
@@ -3465,10 +3583,11 @@ function ReceiptDetailDrawer({
     <div
       className="modal-overlay budget-receipt-overlay"
       onClick={(event) => {
-        if (event.target === event.currentTarget && actionBusy === null && !groupControllerOpen) onClose();
+        if (event.target === event.currentTarget && actionBusy === null && !groupControllerOpen && !manualPickerVisible) onClose();
       }}
     >
-      <div className="modal-card budget-receipt-drawer" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal-card budget-receipt-drawer" role="dialog" aria-modal="true" aria-label={title}
+        inert={manualPickerVisible}>
         <header className="budget-receipt-drawer-head">
           <h3>{title}</h3>
           <div className="budget-receipt-drawer-head-actions">
@@ -3500,13 +3619,16 @@ function ReceiptDetailDrawer({
             <button type="button" onClick={onRetryDetail}>{t("budget.receipts.retry")}</button>
           </div>
         ) : (() => {
-          const { detail, candidates, groupCandidates } = detailState;
+          const { detail, candidates, groupCandidates, evidenceTarget } = detailState;
           const group = detail.link_group;
+          const attachedTo = detail.evidence_for_receipt_id;
           const currentCandidateSetKey = buildCandidateSetKey(detail, candidates);
           const storedKeepCandidate = findCurrentLinkedCandidate(detail, candidates);
-          const activeDraft = group != null || confirmDraft === null
+          const activeDraft = group != null || attachedTo !== null || confirmDraft === null
             ? null
             : clearStaleCandidateSelection(confirmDraft, detail.receipt_id, currentCandidateSetKey, storedKeepCandidate);
+          const canPickManually = searchTransactions !== undefined && activeDraft !== null
+            && canPickManualTransaction(detail, activeDraft);
           const hasRedactedLines = receiptHasRedactedLines(detail.lines);
           const draftMethod: ReceiptPaymentMethod = activeDraft?.paymentMethod ?? "unknown";
           const matchingChanged = activeDraft !== null && hasMatchingFieldsChanged(detail, activeDraft);
@@ -3520,10 +3642,8 @@ function ReceiptDetailDrawer({
             ? null
             : computeLinesDelta(activeDraft.lines, activeDraft.totalAmount);
           const deltaCurrency = (activeDraft?.currency.trim() || detail.currency) ?? "PLN";
-          const adjustmentCurrency = lineAdjustment?.kind === "remainder" && /^[A-Z]{3}$/i.test(deltaCurrency)
-            ? new Intl.NumberFormat(locale, { style: "currency", currency: deltaCurrency })
-                .formatToParts(0).find((part) => part.type === "currency")?.value ?? deltaCurrency
-            : deltaCurrency;
+          const adjustmentCurrency = lineAdjustment?.kind === "remainder"
+            ? currencySymbol(deltaCurrency, locale) : deltaCurrency;
           const lineDeltaDisplay = lineDelta !== null && lineDelta !== "0"
             ? formatAmount(lineDelta, deltaCurrency, locale)
             : null;
@@ -3535,7 +3655,16 @@ function ReceiptDetailDrawer({
           const suggestedCandidate = activeDraft === null || suggestionDismissed || !linkOptions.canPickCandidates
             ? null
             : strongSingleCandidate;
-          const bannerCandidate = activeDraft?.linkChoice === "candidate:0" ? suggestedCandidate : null;
+          const roundedSuggestion = activeDraft !== null && activeDraft.linkChoice !== "unlink"
+            && !detail.linked && linkOptions.canPickCandidates
+            ? candidates.find((candidate) => candidate.match_rule === "rounded_up"
+              && (candidate.match_strength !== "strong" || !suggestionDismissed))
+            : undefined;
+          const bannerCandidate = roundedSuggestion
+            ?? (activeDraft?.linkChoice === "candidate:0" ? suggestedCandidate : null);
+          const linkedRoundingNote = roundingNote(
+            currentCandidate?.rounding_delta ?? detail.rounding_delta, detail.currency, locale,
+          );
           const canGroupWrites = api.receiptGroupCandidates !== undefined && api.linkReceiptGroup !== undefined;
           const canGroupReceipt = group == null && canGroupWrites && isGroupMemberEligible(detail);
           const groupProposal = canGroupReceipt && linkOptions.paymentAllowsLink && strongSingleCandidate === null
@@ -3576,6 +3705,28 @@ function ReceiptDetailDrawer({
                 </p>
               ) : null}
 
+              {evidenceTarget == null || api.attachReceiptEvidence === undefined || candidates.length > 0 ? null : (
+                <div className="budget-notice budget-entries-action">
+                  <button
+                    type="button"
+                    disabled={actionBusy !== null || groupControllerOpen
+                      || (activeDraft !== null && isReceiptDraftDirty(detail, activeDraft, candidates))}
+                    onClick={() => { void submitAttachEvidence(detail, evidenceTarget); }}
+                  >
+                    {t("budget.receipts.attachEvidenceAction", {
+                      merchant: evidenceTarget.raw_shop_name ?? t("budget.receipts.unknownMerchant"),
+                      date: evidenceTarget.receipt_date,
+                    })}
+                  </button>
+                </div>
+              )}
+
+              {attachedTo === null ? null : (
+                <button type="button" onClick={() => { onOpenReceipt(attachedTo); }}>
+                  {t("budget.receipts.openEvidenceTarget")}
+                </button>
+              )}
+
               {bannerCandidate === null ? null : ((candidate) => {
                 const accountText = receiptAccountLabel(
                   accounts,
@@ -3597,11 +3748,14 @@ function ReceiptDetailDrawer({
                   locale,
                   candidate.credit_debit_indicator,
                 );
-                const strengthBadge = candidate.match_strength === "id"
-                  ? t("budget.receipts.matchBadgeId")
-                  : candidate.match_strength === "nip"
-                    ? t("budget.receipts.matchBadgeNip")
-                    : t("budget.receipts.matchBadgeMerchant");
+                const strengthBadge = candidate.match_strength === "weak"
+                  ? null
+                  : candidate.match_strength === "id"
+                    ? t("budget.receipts.matchBadgeId")
+                    : candidate.match_strength === "nip"
+                      ? t("budget.receipts.matchBadgeNip")
+                      : t("budget.receipts.matchBadgeMerchant");
+                const candidateRoundingNote = roundingNote(candidate.rounding_delta, candidate.currency, locale);
                 return (
                   <section
                     className="budget-notice budget-receipt-suggested"
@@ -3609,58 +3763,63 @@ function ReceiptDetailDrawer({
                   >
                     <div className="budget-receipt-suggested-head">
                       <strong>{t("budget.receipts.suggestedMatchHeading")}</strong>
-                      <span
-                        className="budget-chip budget-receipt-match-badge"
-                        data-match-strength={candidate.match_strength}
-                      >
-                        {strengthBadge}
-                      </span>
+                      {strengthBadge === null ? null : (
+                        <span
+                          className="budget-chip budget-receipt-match-badge"
+                          data-match-strength={candidate.match_strength}
+                        >
+                          {strengthBadge}
+                        </span>
+                      )}
                     </div>
                     <div className="budget-entry-main">
                       <span className="budget-muted">{dateText}</span>
                       <span className="budget-entry-text">
                         {accountText}
                         {` (${daysText})`}
+                        {candidateRoundingNote === null ? "" : ` · ${candidateRoundingNote}`}
                       </span>
                       <strong className={candidate.credit_debit_indicator === "DBIT" ? "is-debit" : "is-credit"}>
                         {amountText}
                       </strong>
                     </div>
-                    <div className="budget-actions">
-                      <button
-                        type="button"
-                        className="budget-link"
-                        disabled={actionBusy !== null}
-                        onClick={() => {
-                          onLinkChoiceTouched(detail.receipt_id, { kind: "empty" });
-                          setSuggestionDismissed(true);
-                          const currentDraft = confirmDraftRef.current;
-                          if (currentDraft !== null) {
-                            commitDraft(detail, candidates, { ...currentDraft, linkChoice: "", selectedCandidate: null, keepBinding: null });
-                          }
-                          linkChoicesRef.current?.focus();
-                          const target: { scrollIntoView?: (options?: ScrollIntoViewOptions) => void } | null =
-                            linkChoicesRef.current;
-                          target?.scrollIntoView?.({ block: "nearest" });
-                        }}
-                      >
-                        {t("budget.receipts.suggestedMatchChange")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={actionBusy !== null}
-                        onClick={() => {
-                          onLinkChoiceTouched(detail.receipt_id, { kind: "unlink" });
-                          setSuggestionDismissed(true);
-                          const currentDraft = confirmDraftRef.current;
-                          if (currentDraft !== null) {
-                            commitDraft(detail, candidates, { ...currentDraft, linkChoice: "unlink", selectedCandidate: null, keepBinding: null });
-                          }
-                        }}
-                      >
-                        {t("budget.receipts.suggestedMatchUnlink")}
-                      </button>
-                    </div>
+                    {strengthBadge !== null && candidate.match_strength !== "medium" && activeDraft?.linkChoice === "candidate:0" ? (
+                      <div className="budget-actions">
+                        <button
+                          type="button"
+                          className="budget-link"
+                          disabled={actionBusy !== null}
+                          onClick={() => {
+                            onLinkChoiceTouched(detail.receipt_id, { kind: "empty" });
+                            setSuggestionDismissed(true);
+                            const currentDraft = confirmDraftRef.current;
+                            if (currentDraft !== null) {
+                              commitDraft(detail, candidates, { ...currentDraft, linkChoice: "", selectedCandidate: null, keepBinding: null });
+                            }
+                            linkChoicesRef.current?.focus();
+                            const target: { scrollIntoView?: (options?: ScrollIntoViewOptions) => void } | null =
+                              linkChoicesRef.current;
+                            target?.scrollIntoView?.({ block: "nearest" });
+                          }}
+                        >
+                          {t("budget.receipts.suggestedMatchChange")}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy !== null}
+                          onClick={() => {
+                            onLinkChoiceTouched(detail.receipt_id, { kind: "unlink" });
+                            setSuggestionDismissed(true);
+                            const currentDraft = confirmDraftRef.current;
+                            if (currentDraft !== null) {
+                              commitDraft(detail, candidates, { ...currentDraft, linkChoice: "unlink", selectedCandidate: null, keepBinding: null });
+                            }
+                          }}
+                        >
+                          {t("budget.receipts.suggestedMatchUnlink")}
+                        </button>
+                      </div>
+                    ) : null}
                   </section>
                 );
               })(bannerCandidate)}
@@ -3771,7 +3930,9 @@ function ReceiptDetailDrawer({
                     {detail.payment_evidence.map((evidence) => (
                       <li key={evidence.receipt_id}>
                         <span className="budget-muted">{evidence.receipt_date ?? t("budget.receipts.noDate")}</span>
-                        <span>{evidence.gateway ?? t("budget.receipts.unknownMerchant")}</span>
+                        <button type="button" onClick={() => { onOpenReceipt(evidence.receipt_id); }}>
+                          {evidence.gateway ?? t("budget.receipts.open")}
+                        </button>
                         {evidence.gateway_status === "registered" ? (
                           <span className="budget-chip budget-receipt-gateway" data-gateway-status="registered">
                             {t("budget.receipts.gateway.registered")}
@@ -3819,6 +3980,40 @@ function ReceiptDetailDrawer({
                 />
               ) : <section className="budget-receipt-section" aria-label={t("budget.receipts.linkSection")}>
                 <h5>{t("budget.receipts.linkSection")}</h5>
+                {canPickManually ? (
+                  <>
+                    <div className="budget-actions">
+                      <button type="button" disabled={actionBusy !== null || groupControllerOpen}
+                        onClick={(event) => {
+                          manualPickerTriggerRef.current = event.currentTarget;
+                          setManualPickerOpen(true);
+                        }}>
+                        {t("budget.receipts.transactionPicker")}
+                      </button>
+                    </div>
+                    {activeDraft.linkChoice === "manual" && activeDraft.manualTransaction !== undefined ? (
+                      <label className="budget-toggle budget-receipt-candidate">
+                        <input type="radio" name="link_choice" value="manual" checked readOnly />
+                        <span>{transactionPickerDescription(activeDraft.manualTransaction, locale)}</span>
+                      </label>
+                    ) : null}
+                    {manualPickerVisible ? (
+                      <ReceiptTransactionPicker receiptId={detail.receipt_id} receiptDate={activeDraft.receiptDate}
+                        receiptTotal={activeDraft.totalAmount} receiptFee={detail.gateway === null ? null : detail.fee_amount}
+                        currency={activeDraft.currency.trim().toUpperCase()}
+                        accounts={accounts} connections={connections} locale={locale}
+                        search={searchTransactions} onAccessLoss={onAccessLoss} onClose={closeManualPicker}
+                        onPick={(item) => {
+                          onLinkChoiceTouched(detail.receipt_id, { kind: "empty" });
+                          commitDraft(detail, candidates, {
+                            ...activeDraft, linkChoice: "manual", manualTransaction: item,
+                            selectedCandidate: null, keepBinding: null,
+                          });
+                          closeManualPicker();
+                        }} />
+                    ) : null}
+                  </>
+                ) : null}
                 {detail.linked ? (
                   <div className="budget-receipt-linked-tx">
                     <div className="budget-entry-facts">
@@ -3860,6 +4055,7 @@ function ReceiptDetailDrawer({
                         <strong>{receiptTotalDisplay(detail, locale)}</strong>
                       </div>
                     )}
+                    {linkedRoundingNote === null ? null : <p className="budget-muted">{linkedRoundingNote}</p>}
                   </div>
                 ) : (
                   <>
@@ -4165,6 +4361,7 @@ function ReceiptDetailDrawer({
 
                   <fieldset ref={linkChoicesRef} tabIndex={-1} className="budget-receipt-link-choices">
                     <legend>{t("budget.receipts.linkChoiceHeading")}</legend>
+                    {linkedRoundingNote === null ? null : <p className="budget-muted">{linkedRoundingNote}</p>}
                     {!linkOptions.paymentAllowsLink ? (
                       <p className="budget-muted">{t("budget.receipts.cashNoLinkNote")}</p>
                     ) : null}
@@ -4174,10 +4371,11 @@ function ReceiptDetailDrawer({
                         {t("budget.receipts.noBankDataPeriod")}
                       </p>
                     ) : null}
-                    {linkOptions.mustUnlinkToConfirm && detail.status === "confirmed" ? (
+                    {linkOptions.mustUnlinkToConfirm && detail.status === "confirmed" && !canPickManually ? (
                       <p className="budget-warn" role="note">{t("budget.receipts.confirmedUnlinkNote")}</p>
                     ) : null}
-                    {detail.status === "needs_review" && detail.linked && currentCandidate === null && !matchingChanged ? (
+                    {detail.status === "needs_review" && detail.linked && currentCandidate === null
+                      && !matchingChanged && !canPickManually ? (
                       <p className="budget-warn" role="note">{t("budget.receipts.needsReviewNoKeepNote")}</p>
                     ) : null}
                     {tokensDisabledByEdit ? (
@@ -4185,7 +4383,7 @@ function ReceiptDetailDrawer({
                     ) : null}
                     {activeDraft.linkChoice === "" && detail.linked ? (
                       <p className="budget-warn" role="note">
-                        {linkOptions.canKeep
+                        {linkOptions.canKeep || canPickManually
                           ? t("budget.receipts.reviewLinkChoiceRequired")
                           : t("budget.receipts.explicitUnlinkRequired")}
                       </p>
@@ -4246,6 +4444,7 @@ function ReceiptDetailDrawer({
                       const daysText = candidate.date_distance === 0
                         ? t("budget.receipts.candidateSameDay")
                         : t("budget.receipts.candidateDays", { days: candidate.date_distance });
+                      const candidateRoundingNote = roundingNote(candidate.rounding_delta, candidate.currency, locale);
                       return (
                         <label key={choiceValue} className="budget-toggle budget-receipt-candidate">
                           <input
@@ -4266,6 +4465,7 @@ function ReceiptDetailDrawer({
                             {accountText} · {dateText}{candidate.fx == null ? ` · ${amountText}` : ""}
                             {` (${daysText})`}
                             {candidate.merchant_token_hit ? ` · ${t("budget.receipts.candidateMerchantMatch")}` : ""}
+                            {candidateRoundingNote === null ? "" : ` · ${candidateRoundingNote}`}
                             {candidate.fx == null ? null : (
                               <ReceiptFxDetails fx={candidate.fx} ambiguous={candidate.match_strength === "ambiguous"} locale={locale} />
                             )}
