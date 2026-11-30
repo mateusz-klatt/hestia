@@ -138,7 +138,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.69.0: receipt evidence suggestions and owner-confirmed attachment.
 # 0.70.0: opt-in one-to-one receipt FX candidates and accepted FX link evidence.
 # 0.71.0: receipt device transaction search and manual linking.
-CONTRACT_VERSION = "0.71.0"
+# 0.72.0: opt-in groups of uncategorised transactions with category suggestions.
+CONTRACT_VERSION = "0.72.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
@@ -2254,6 +2255,31 @@ class BudgetAnalyticsTransactions(BudgetAnalyticsPeriod):
     next_cursor: str | None
 
 
+class BudgetAnalyticsUncategorisedAmount(BaseModel):
+    model_config = _READ
+    amount: str
+    currency: str
+
+
+class BudgetAnalyticsUncategorisedSuggestion(BaseModel):
+    model_config = _READ
+    category_id: str
+    source: Literal["receipt", "history", "rule"]
+
+
+class BudgetAnalyticsUncategorisedGroup(BaseModel):
+    model_config = _READ
+    counterparty_key: Annotated[str, Field(description="Folded analytics counterparty name, or folded description when unnamed.")]
+    counterparty_name: Annotated[str, Field(description="Counterparty display name. Empty for description-only groups.")]
+    amounts: list[BudgetAnalyticsUncategorisedAmount]
+    suggestion: BudgetAnalyticsUncategorisedSuggestion | None
+
+
+class BudgetAnalyticsUncategorisedGroups(BaseModel):
+    model_config = _READ
+    groups: list[BudgetAnalyticsUncategorisedGroup]
+
+
 class BudgetAnalyticsCurrency(BaseModel):
     """Exact decimal strings in one currency; net_spending is expenses minus refunds."""
     model_config = _READ
@@ -4214,6 +4240,8 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsBatchPreview, BudgetAnalyticsBatchPreviewResult,
                      BudgetAnalyticsRuleBatch, BudgetAnalyticsRuleBatchResult,
                      BudgetAnalyticsOverview, BudgetAnalyticsTransactions, BudgetAnalyticsTransfers,
+                     BudgetAnalyticsUncategorisedAmount, BudgetAnalyticsUncategorisedSuggestion,
+                     BudgetAnalyticsUncategorisedGroup, BudgetAnalyticsUncategorisedGroups,
                      BudgetAnalyticsDecisionResult, BudgetAnalyticsRecurring,
                      BudgetAnalyticsSpendingLimits, BudgetAnalyticsSpendingLimitResult,
                      BudgetAnalyticsMortgages, BudgetAnalyticsMortgageScheduleResult, BudgetAnalyticsMortgageReferenceCandidates,
@@ -4247,6 +4275,7 @@ def _ref(name: str) -> dict:
 _PATH_ROLES = {
     ("GET", "/api/budget/analytics/overview"): "admin",
     ("GET", "/api/budget/analytics/transactions"): "admin",
+    ("GET", "/api/budget/analytics/uncategorised"): "admin",
     ("POST", "/api/budget/analytics/transactions-by-keys"): "admin",
     ("GET", "/api/budget/analytics/categories"): "admin",
     ("GET", "/api/budget/analytics/rules"): "admin",
@@ -5671,6 +5700,12 @@ def _analytics_paths():
          [period, currency, _budget_query("category_id", description="Category ID, or uncategorised for no category."),
           _budget_query("kind"), _budget_query("query", schema={"type": "string", "minLength": 1, "maxLength": 256}),
           *page, tx_contract_version]),
+        ("uncategorised", "getBudgetAnalyticsUncategorised", "BudgetAnalyticsUncategorisedGroups", [
+            {**month, "required": False, "deprecated": True,
+             "description": "Optional YYYY-MM compatibility parameter. The result always covers the trailing 12 months."},
+            {**tx_contract_version, "required": True,
+             "description": "Requires contract 0.72.0 or later. Earlier versions and an omitted header receive 404."},
+        ]),
         ("categories", "getBudgetAnalyticsCategories", "BudgetAnalyticsCategories", []),
         ("rules", "getBudgetAnalyticsRules", "BudgetAnalyticsRules", []),
         ("transfers", "getBudgetAnalyticsTransfers", "BudgetAnalyticsTransfers",
@@ -5699,6 +5734,13 @@ def _analytics_paths():
               "parameters": parameters, "responses": _analytics_responses(model)}}
              for path, operation, model, parameters in reads}
     read_overrides = {
+        "uncategorised": ("List uncategorised transactions for the last 12 months", (
+            "Owner-private read of uncategorised transactions in the trailing 12 months ending today in Europe/Warsaw. "
+            "Transfers and excluded entries are omitted. Groups use the folded counterparty name or description "
+            "from rule matching and return exact decimal amounts by row and currency. Suggestions prefer the "
+            "majority category for the same key, then categorised transactions linked to confirmed receipts "
+            "from the same shop or chain, then the closest existing rule value. Makes no bank requests or stored changes."
+        )),
         "mortgage-reference-candidates": ("List masked recurring bank payment references", (
             "Returns up to 200 distinct reference digests and masked labels from the owner's recurring charges. "
             "Requires X-Hestia-Contract-Version 0.64.0 or later. Makes no bank requests or stored changes."
@@ -5749,6 +5791,13 @@ def _analytics_paths():
     }
     for path, (summary, description) in read_overrides.items():
         paths[prefix + path]["get"].update(summary=summary, description=description)
+    uncategorised_responses = paths["/api/budget/analytics/uncategorised"]["get"]["responses"]
+    uncategorised_responses["404"]["description"] = (
+        "Analytics disabled, contract version older than 0.72.0 or missing contract header."
+    )
+    uncategorised_responses["413"]["description"] = (
+        "Analytics processing limit or 4 MiB UTF-8 JSON response cap exceeded. No partial groups."
+    )
     forecast_responses = paths[prefix + "forecast"]["get"]["responses"]
     forecast_descriptions = {
         "200": "Owner-private upcoming commitments estimate and freshness from one local snapshot.",

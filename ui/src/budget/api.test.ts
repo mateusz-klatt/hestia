@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forecastOf, monthlyBudgetChartsOf, monthlyBudgetOf } from "./analytics/fixtures";
+import { ruleCandidate } from "./analytics/model";
 import { createBudgetApi } from "./api";
 import type { BudgetApi, BudgetResult } from "./api";
 import { account, connection } from "./fixtures";
@@ -199,6 +200,29 @@ describe("budget api", () => {
     expect(init.method).toBe("POST");
     expect(Object.keys(init.headers as Record<string, string>)).not.toContain("Authorization");
     expect(JSON.parse(init.body as string)).toEqual({ row_keys: ["acc-1/r1", "acc-2/r2"], currency: "PLN" });
+  });
+
+  it("requests uncategorised groups with contract opt-in and uses the existing rule batch operations", async () => {
+    const fetchMock = respond(200, { groups: [] });
+    expect(await budgetApi.uncategorised()).toEqual({ ok: true, data: { groups: [] } });
+    const read = sent(fetchMock);
+    expect(read.url.pathname).toBe("/api/budget/analytics/uncategorised");
+    expect(read.url.search).toBe("");
+    expect(new Headers(read.init.headers).get("X-Hestia-Contract-Version")).toBe("0.72.0");
+    expect(new Headers(read.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+
+    const candidate = { ...ruleCandidate(null), value: "synthetic shop", category_id: "synthetic-category" };
+    await budgetApi.previewRules([candidate]);
+    await budgetApi.saveRules("synthetic-preview");
+    for (const [index, operation, body] of [
+      [1, "rule-batch-preview", { rules: [candidate] }],
+      [2, "rule-batch-save", { preview_id: "synthetic-preview" }],
+    ] as const) {
+      const { url, init } = sent(fetchMock, index);
+      expect(url.pathname).toBe(`/api/budget/analytics/${operation}`);
+      expect(init).toMatchObject({ method: "POST", body: JSON.stringify(body) });
+      expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+    }
   });
 
   it("builds quarantine reads with and without an account filter", async () => {

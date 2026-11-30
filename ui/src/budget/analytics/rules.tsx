@@ -8,10 +8,11 @@ import { CategoryBadge, CategorySwatch } from "./category_badge";
 import { buildCategoryColors, categoryHueToHex } from "./category_colors";
 import { listCategoryTree, parentChoices } from "./category_tree";
 import type { ParentChoice } from "./category_tree";
-import { ANALYTICS_ERROR, CATEGORY_NAME_MAX, KIND_CHOICES, RELOAD_ERRORS, RULE_FIELDS, RULE_FIELD_KEYS,
+import { CATEGORY_NAME_MAX, KIND_CHOICES, RELOAD_ERRORS, RULE_FIELDS, RULE_FIELD_KEYS,
   RULE_KIND_KEYS, RULE_OPERATORS, RULE_OPERATOR_KEYS, RULE_PRIORITY_MAX, RULE_VALUE_MAX,
   accountName as nameOf, labelOf, ruleCandidate, validCandidate, validCategoryName } from "./model";
 import type { AnalyticsCategory, AnalyticsRule, KindChoice, RuleCandidate, RulePreview } from "./model";
+import { RulePreviewPanel, isPreviewGone, ruleFailure } from "./rule_preview";
 import "./categories.css";
 
 type Loss = (result: { ok: boolean; status?: number; error?: string }) => boolean;
@@ -74,18 +75,10 @@ export function CategoriesView({ api, accounts, connections = [], locale = "en",
 
 type Run = <T>(action: () => Promise<BudgetResult<T>>) => Promise<BudgetResult<T> | null>;
 
-const PREVIEW_GONE: ReadonlySet<string> = new Set([ANALYTICS_ERROR.previewExpired, ANALYTICS_ERROR.stalePreview]);
-
 function inactiveKeyNote(reason: string | null | undefined): string | null {
   if (reason === "rule_key_unavailable") return t("budget.rules.inactiveKeyMissing");
   if (reason === "rule_key_rotated") return t("budget.rules.inactiveKeyRotated");
   return null;
-}
-
-function failure(error: string): string {
-  if (RELOAD_ERRORS.has(error)) return t("budget.rules.conflict");
-  if (PREVIEW_GONE.has(error)) return t("budget.rules.expired");
-  return t("budget.rules.saveError");
 }
 
 interface CategoriesProps {
@@ -203,7 +196,7 @@ function CategoriesPanel({ categories, api, run, locale, onSaved, epoch }: Categ
     const result = await run(action);
     setBusy(false);
     if (result === null) return;
-    if (!result.ok) { setNotice(failure(result.error)); return; }
+    if (!result.ok) { setNotice(ruleFailure(result.error)); return; }
     done();
     onSaved();
   };
@@ -477,7 +470,7 @@ function RulesPanel({ rules, categories, accounts, connections, api, run, onSave
     setBusy(false);
     // Dropped: access was lost, the view reloaded, or the form changed since this preview was asked for.
     if (result === null || asked !== draft.current) return;
-    if (!result.ok) { setNotice(failure(result.error)); return; }
+    if (!result.ok) { setNotice(ruleFailure(result.error)); return; }
     setPreview(result.data.preview);
   };
   const commit = async () => {
@@ -489,8 +482,8 @@ function RulesPanel({ rules, categories, accounts, connections, api, run, onSave
     setBusy(false);
     if (result === null || asked !== draft.current) return;
     if (!result.ok) {
-      setNotice(failure(result.error));
-      if (PREVIEW_GONE.has(result.error)) setPreview(null);
+      setNotice(ruleFailure(result.error));
+      if (isPreviewGone(result.error)) setPreview(null);
       return;
     }
     close();
@@ -592,20 +585,8 @@ function RulesPanel({ rules, categories, accounts, connections, api, run, onSave
             <button type="button" disabled={busy} onClick={close}>{t("budget.rules.cancel")}</button>
           </div>
           {preview === null ? null : (
-            <div className="budget-preview" role="region" aria-label={previewText}>
-              <p>{t("budget.rules.affects", { count: preview.affected_count })}</p>
-              <ul>
-                {preview.examples.map((example) => (
-                  <li key={`${example.account_id}/${example.entry_reference}`}>
-                    {accountName(example.account_id)} · <span className="budget-muted">{t("budget.rules.reference")} {example.entry_reference}</span>
-                  </li>
-                ))}
-              </ul>
-              <div className="budget-actions">
-                <button type="button" className="budget-primary" disabled={busy} onClick={() => { void commit(); }}>{t("budget.rules.saveRule")}</button>
-                <button type="button" disabled={busy} onClick={() => { setPreview(null); }}>{t("budget.rules.back")}</button>
-              </div>
-            </div>
+            <RulePreviewPanel preview={preview} accountName={accountName} busy={busy}
+              onSave={() => { void commit(); }} onBack={() => { setPreview(null); }} />
           )}
         </form>
       )}

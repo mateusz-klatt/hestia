@@ -12,9 +12,10 @@ by hand. Authorization is checked before every lookup; writes always recompute.
 from __future__ import annotations
 
 import base64
+from calendar import monthrange
 from collections import OrderedDict, defaultdict
 from copy import deepcopy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -34,6 +35,7 @@ from . import forecast as forecast_mod
 from . import month_budget as month_budget_mod
 from . import owner_inbox as inbox_mod
 from . import quarantine as quarantine_mod
+from . import uncategorised as uncategorised_mod
 from .analytics_core import AnalyticsError
 from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
 from .client import _reject_constant, _unique_error_fields
@@ -1068,6 +1070,24 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             lambda snapshot: _period_rows(snapshot, start, end, currency),
             include_receipts=include_receipts, device_id=device_id,
         )
+
+    def uncategorised(self, owner, period=None):
+        # Older browser builds may send the month of their transaction view.
+        _monthly_budget_query(period)
+        try:
+            end, _ = month_budget_mod.warsaw_date(self._now())
+        except month_budget_mod.MonthDataError:
+            raise AnalyticsError(_DATA_ERROR, 500) from None
+        today = date.fromisoformat(end)
+        year = today.year - 1
+        anniversary_day = min(today.day, monthrange(year, today.month)[1])
+        start = (date(year, today.month, anniversary_day) + timedelta(days=1)).isoformat()
+        with _read_lock, self._read(owner) as session:
+            snapshot = self._projection(session, owner)
+            return {"groups": uncategorised_mod.groups(
+                session, snapshot, _period_rows(snapshot, start, end, None),
+                include_receipts=_can_view_receipt_links(session, owner),
+            )}
 
     def transactions_by_keys(self, owner, *, row_keys, currency=None, category_id=None, kind=None, query=None,
                              limit=50, cursor=None, include_receipts=False):

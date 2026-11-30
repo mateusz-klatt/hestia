@@ -343,6 +343,16 @@
 .budget-export-progress { display: inline-flex; align-items: center; gap: .5rem; }
 .budget-entries-action { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 
+.budget-uncategorised { display: grid; gap: .55rem; border: 1px solid var(--border); border-radius: .6rem; padding: .65rem .8rem; }
+.budget-uncategorised h5 { margin: 0; font-size: .95rem; }
+.budget-uncategorised summary { cursor: pointer; font-size: .9rem; }
+.budget-uncategorised details[open] summary { margin-block-end: .45rem; }
+.budget-uncategorised-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.budget-uncategorised-row > :first-child { flex: 1 1 10rem; min-width: 0; }
+.budget-uncategorised-row > button { margin-inline-start: auto; }
+.budget-uncategorised-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.budget-uncategorised-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+
 .budget-entry-list { list-style: none; margin: 0; padding: 0; display: grid; }
 .budget-entry { border-top: 1px solid var(--border); padding: .6rem 0; display: grid; gap: .38rem; }
 .budget-entry-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .6rem; align-items: baseline; font-size: .92rem; }

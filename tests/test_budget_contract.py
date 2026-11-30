@@ -266,7 +266,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                 self.assertEqual(entry["x-required-role"], "public" if path.endswith("callback") else "admin")
         for read_path in ("/api/budget/consent/renewal-reminders", "/api/budget/consent/reconcile"):
             self.assertIn("413", consent[read_path]["get"]["responses"])
-        analytics_reads = {"overview", "transactions", "categories", "rules", "transfers", "recurring",
+        analytics_reads = {"overview", "transactions", "uncategorised", "categories", "rules", "transfers", "recurring",
                            "spending-limits", "mortgages", "mortgage-reference-candidates", "inbox", "quarantine", "forecast",
                            "monthly-budget", "monthly-budget/charts"}
         analytics_writes = {"transactions-by-keys", "category-create", "category-update", "category-colors-spread", "category-translation-set",
