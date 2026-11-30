@@ -30,8 +30,10 @@ class ReceiptTransactionSearchTests(AnalyticsCase):
         self.change_transaction("a", "debit", remittance_information=["Biedronka"])
         self.change_transaction("d", "debit-2", remittance_information=["Biedronka"])
 
-    def _search(self, **filters):
-        return self.picker.search_transactions("owner", {"receipt_id": self.anchor["receipt_id"], **filters})
+    def _search(self, *, picker_details=False, **filters):
+        return self.picker.search_transactions(
+            "owner", {"receipt_id": self.anchor["receipt_id"], **filters}, include_picker_details=picker_details,
+        )
 
     def _confirm(self, receipt, item, **changes):
         values = confirm_values(receipt, link={"transaction_id": item["id"]}, **changes)
@@ -158,6 +160,8 @@ class ReceiptTransactionSearchTests(AnalyticsCase):
         draft = {"receipt_id": receipt_id, "receipt_date": "2026-08-20", "total_amount": "28.77", "currency": "EUR"}
         item, = self.picker.search_transactions("owner", draft)["items"]
         self.assertEqual((item["date"], item["amount_delta"], item["currency"]), ("2026-08-25", "-0.77", "EUR"))
+        dated, = self.picker.search_transactions("owner", draft, include_picker_details=True)["items"]
+        self.assertEqual(dated["date_delta_days"], 5)
         confirm = {
             **draft, "expected_version": 1, "receipt_kind": "purchase", "receipt_time": None,
             "payment_method": "unknown", "link": {"transaction_id": item["id"]},
@@ -199,8 +203,38 @@ class ReceiptTransactionSearchTests(AnalyticsCase):
                 self._search(**invalid)
             self.assertEqual(error.exception.status, 400)
 
+    def test_signed_day_deltas_and_keyset_order_for_each_sort(self):
+        for reference, amount, booking_date in (
+            ("same-day-a", "101", "2026-11-30"),
+            ("same-day-b", "99", "2026-11-30"),
+            ("plus-one", "100", "2026-12-01"),
+            ("farther", "100.5", "2026-12-03"),
+        ):
+            self.add_transaction("a", reference, amount=amount, booking_date=booking_date, creditor_name="Biedronka")
+        in_date_order = [(0, "100"), (0, "101"), (0, "99"), (-1, "100"), (1, "100"), (3, "100.5")]
+        in_amount_order = [(0, "100"), (-1, "100"), (1, "100"), (3, "100.5"), (0, "101"), (0, "99")]
+        self.assertEqual(self._search(picker_details=True), self._search(picker_details=True, sort="date"))
+        for sort, expected, other_sort in (("date", in_date_order, "amount"), ("amount", in_amount_order, "date")):
+            with self.subTest(sort=sort):
+                full = self._search(picker_details=True, sort=sort)["items"]
+                self.assertEqual([(item["date_delta_days"], item["amount"]) for item in full], expected)
+                first = self._search(picker_details=True, sort=sort, limit=1)
+                with self.assertRaises(ReceiptError) as error:
+                    self._search(picker_details=True, sort=other_sort, cursor=first["next_cursor"], limit=1)
+                self.assertEqual(error.exception.status, 400)
+                with self.assertRaises(ReceiptError) as error:
+                    self._search(picker_details=True, sort=sort, include_linked=True, cursor=first["next_cursor"], limit=1)
+                self.assertEqual(error.exception.status, 400)
+                cursor, collected = None, []
+                for _ in expected:
+                    page = self._search(picker_details=True, sort=sort, limit=1, cursor=cursor)
+                    collected.extend(page["items"])
+                    cursor = page["next_cursor"]
+                self.assertEqual(collected, full)
+                self.assertIsNone(cursor)
+
     def test_direct_and_group_reservations_rechecked_by_confirmation(self):
-        other = _receipt(self.picker, "owner")
+        other = self.picker.parse_text("owner", receipt_text(item="SYNTHETIC PRIVATE RECEIPT LINE"))
         member = _receipt(self.picker, "owner")
         self.picker.confirm("owner", confirm_values(member))
         evidence = _receipt(self.picker, "owner")
@@ -213,13 +247,31 @@ class ReceiptTransactionSearchTests(AnalyticsCase):
         self.assertTrue(saved["linked"])
         self.assertEqual(self._search()["items"], [second])
         self.assertEqual(self.picker.search_transactions("owner", {"receipt_id": other["receipt_id"]})["items"][0], same_first)
+        default = self._search(picker_details=True)
+        self.assertEqual(default, self._search(picker_details=True, include_linked=False))
+        self.assertEqual([item["id"] for item in default["items"]], [second["id"]])
+        self.assertIsNone(default["items"][0].get("linked_to"))
         self._reserve("d", "debit-2", member["receipt_id"], evidence["receipt_id"])
         self.assertEqual(self._search()["items"], [])
+        self.assertEqual(self._search(picker_details=True)["items"], [])
+        with self.sessions.begin() as session:
+            owner_receipt = session.get(db.BudgetReceipt, other["receipt_id"])
+            owner_receipt.raw_shop_name = "SYNTHETIC SHOP 001122334455"
+            owner_receipt.total_amount = "123.45"
+            owner_receipt.receipt_date = "2026-11-28"
+        occupied_rows = self._search(picker_details=True, include_linked=True)["items"]
+        self.assertEqual([item["id"] for item in occupied_rows], [first["id"], second["id"]])
+        self.assertEqual([item["linked_to"] for item in occupied_rows], [
+            {"kind": "receipt", "raw_shop_name": "[usunięto]", "receipt_date": "2026-11-28"}, {"kind": "group"},
+        ])
+        encoded = json.dumps(occupied_rows)
+        for private in ("001122334455", "123.45", "SYNTHETIC PRIVATE RECEIPT LINE", other["receipt_id"]):
+            self.assertNotIn(private, encoded)
         for own in (member, evidence):
             rows = self.picker.search_transactions("owner", {"receipt_id": own["receipt_id"]})["items"]
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["date"], second["date"])
-        for occupied in (first, second):
+        for occupied in occupied_rows:
             with self.assertRaises(ReceiptError) as error:
                 self._confirm(self.anchor, occupied)
             self.assertEqual((error.exception.status, error.exception.code), (409, "budget_receipt_tx_already_linked"))
@@ -236,8 +288,13 @@ class ReceiptTransactionSearchTests(AnalyticsCase):
         first, second = self._search()["items"]
         self.decide()
         self.assertEqual(self._search()["items"], [second])
+        occupied, available = self._search(picker_details=True, include_linked=True)["items"]
+        self.assertEqual(occupied["id"], first["id"])
+        self.assertEqual(occupied["linked_to"], {"kind": "transfer"})
+        self.assertEqual(available["id"], second["id"])
+        self.assertIsNone(available.get("linked_to"))
         with self.assertRaises(ReceiptError) as error:
-            self._confirm(self.anchor, first)
+            self._confirm(self.anchor, occupied)
         self.assertEqual((error.exception.status, error.exception.code), (409, "budget_receipt_tx_already_linked"))
 
     def test_changed_or_invalid_transaction_returns_conflict(self):
@@ -377,16 +434,16 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertEqual(token["scope"], "receipts")
         return token
 
-    def _device_headers(self, device):
+    def _device_headers(self, device, version=api_contract.CONTRACT_VERSION):
         return {"Authorization": "Bearer " + device["token"],
-                "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
+                "X-Hestia-Contract-Version": version}
 
     def _filters(self, **changes):
         return {"receipt_id": self.anchor["receipt_id"], "wide": True, "amount_min": "0", **changes}
 
-    async def _device_search(self, device, **changes):
+    async def _device_search(self, device, *, version=api_contract.CONTRACT_VERSION, **changes):
         return await self.client.post(device_token.TRANSACTION_SEARCH_PATH, json=self._filters(**changes),
-                                      headers=self._device_headers(device))
+                                      headers=self._device_headers(device, version))
 
     @staticmethod
     def _add_transaction(session, account, reference, **changes):
@@ -419,11 +476,122 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertEqual([item.title for item in result.items], ["Alice private description"])
         current = await self._post("transaction-search", body, version="0.68.0")
         self.assertEqual(current.status, 200, await current.text())
-        self.assertEqual(await current.json(), result.model_dump())
+        self.assertEqual(await current.json(), result.model_dump(exclude_unset=True))
         result = await self.get("connections")
         self.assertTrue((await result.json())["capabilities"]["receipt_transaction_search"])
         with mock.patch.dict(os.environ, {receipt_api.FLAG: "0"}):
             self.assertEqual((await self._post("transaction-search", body)).status, 404)
+
+    async def test_picker_contract_gates_requests_fields_and_preserves_legacy_order(self):
+        with self.sessions.begin() as session:
+            self._add_transaction(session, self.alice_id, "exact-but-farther", booking_date="2026-12-03")
+            self._add_transaction(session, self.alice_id, "closer", amount="102")
+        body = self._filters(amount_max="102")
+        original = await self._post("transaction-search", body)
+        legacy = await self._post("transaction-search", body, version="0.75.0")
+        self.assertEqual(legacy.status, 200, await legacy.text())
+        self.assertEqual(await legacy.read(), await original.read())
+        legacy_items = (await legacy.json())["items"]
+        self.assertEqual([item["amount"] for item in legacy_items], ["100", "102"])
+        for item in legacy_items:
+            self.assertNotIn("date_delta_days", item)
+            self.assertNotIn("linked_to", item)
+        for extra in ({"sort": "date"}, {"include_linked": True}):
+            rejected = await self._post("transaction-search", {**body, **extra}, version="0.75.0")
+            self.assertEqual((rejected.status, (await rejected.json())["error"]), (400, "budget_receipt_invalid_request"))
+
+        current = await self._post("transaction-search", body, version="0.76.0")
+        self.assertEqual(current.status, 200, await current.text())
+        result = await current.json()
+        api_contract.BudgetReceiptTransactionSearchResult.model_validate(result)
+        self.assertEqual([(item["amount"], item["date_delta_days"]) for item in result["items"]], [("102", 0), ("100", 3)])
+        amount = await self._post("transaction-search", {**body, "sort": "amount"}, version="0.76.0")
+        self.assertEqual(amount.status, 200, await amount.text())
+        self.assertEqual([item["id"] for item in (await amount.json())["items"]], [item["id"] for item in legacy_items])
+        malformed = await self._post("transaction-search", {**body, "sort": "invalid"}, version="0.76.0")
+        self.assertEqual((malformed.status, (await malformed.json())["error"]), (400, "budget_receipt_invalid_request"))
+
+        device = await self._device()
+        legacy_device = await self._device_search(device, version="0.75.0", amount_max="102")
+        self.assertEqual(legacy_device.status, 200, await legacy_device.text())
+        self.assertEqual(await legacy_device.read(), await legacy.read())
+        current_device = await self._device_search(device, version="0.76.0", amount_max="102")
+        self.assertEqual(current_device.status, 200, await current_device.text())
+        self.assertEqual(await current_device.json(), result)
+
+    async def test_linked_picker_offers_evidence_only_when_attachment_would_be_eligible(self):
+        target = await self._draft(text=receipt_text(item="SYNTHETIC PRIVATE RECEIPT LINE"))
+        foreign = await self._draft("bob")
+        with self.sessions.begin() as session:
+            self._add_transaction(session, self.alice_id, "target-row",
+                                  remittance_information=["Synthetic bank 112233445566778899"])
+            self._add_transaction(session, self.bob_id, "foreign-target-row")
+        for owner, draft in (("alice", target), ("bob", foreign)):
+            response = await self._post("transaction-search", self._filters(
+                receipt_id=draft["receipt_id"], amount_max="101",
+            ), user=owner)
+            row, = (await response.json())["items"]
+            response = await self._post("confirm", confirm_values(draft, link={"transaction_id": row["id"]}), user=owner)
+            self.assertEqual(response.status, 200, await response.text())
+        with self.sessions.begin() as session:
+            owner_receipt = session.get(db.BudgetReceipt, target["receipt_id"])
+            owner_receipt.raw_shop_name = "BIEDRONKA 001122334455"
+            owner_receipt.total_amount = "123.45"
+            session.get(db.BudgetReceipt, foreign["receipt_id"]).raw_shop_name = "PRIVATE FOREIGN STALL"
+
+        filters = self._filters(amount_max="101", include_linked=True)
+        minimal = {"kind": "receipt", "raw_shop_name": "[usunięto]", "receipt_date": "2026-11-30"}
+
+        async def linked_item():
+            response = await self._post("transaction-search", filters, version="0.76.0")
+            self.assertEqual(response.status, 200, await response.text())
+            result = await response.json()
+            api_contract.BudgetReceiptTransactionSearchResult.model_validate(result)
+            encoded = await response.text()
+            for value in ("001122334455", "112233445566778899", "123.45", "SYNTHETIC PRIVATE RECEIPT LINE",
+                          "PRIVATE FOREIGN STALL", foreign["receipt_id"]):
+                self.assertNotIn(value, encoded)
+            row, = result["items"]
+            return row
+
+        occupied = await linked_item()
+        self.assertEqual(occupied["linked_to"], minimal)
+        denied = await self._post("confirm", confirm_values(self.anchor, link={"transaction_id": occupied["id"]}),
+                                  version="0.76.0")
+        self.assertEqual((denied.status, (await denied.json())["error"]), (409, "budget_receipt_tx_already_linked"))
+
+        with self.sessions.begin() as session:
+            source = session.get(db.BudgetReceipt, self.anchor["receipt_id"])
+            source.status, source.source_kind, source.import_expires_at = "imported", "email", 2_900_000_000
+        offer = {"target_receipt_id": target["receipt_id"], "target_expected_version": 2}
+        self.assertEqual((await linked_item())["linked_to"], {**minimal, "evidence": offer})
+
+        device = await self._device()
+        old_device = await self._device_search(device, version="0.75.0", amount_max="101")
+        self.assertEqual(old_device.status, 200, await old_device.text())
+        self.assertEqual((await old_device.json())["items"], [])
+        denied = await self._device_search(device, version="0.75.0", include_linked=True)
+        self.assertEqual((denied.status, (await denied.json())["error"]), (400, "budget_receipt_invalid_request"))
+        current_device = await self._device_search(device, version="0.76.0", amount_max="101", include_linked=True)
+        self.assertEqual(current_device.status, 200, await current_device.text())
+        device_row, = (await current_device.json())["items"]
+        self.assertEqual(device_row, {**occupied, "linked_to": {**minimal, "evidence": offer}})
+
+        body = {"receipt_id": self.anchor["receipt_id"], "expected_version": self.anchor["version"], **offer}
+        with self.sessions.begin() as session:
+            owner_receipt = session.get(db.BudgetReceipt, target["receipt_id"])
+            owner_receipt.version = 3
+            owner_receipt.raw_shop_name, owner_receipt.raw_nip = "Unrelated Synthetic Stall", None
+        denied = await self._post("attach-evidence", body, version="0.76.0")
+        self.assertEqual((denied.status, (await denied.json())["error"]), (409, "budget_receipt_stale_source"))
+        self.assertEqual((await linked_item())["linked_to"], {**minimal, "raw_shop_name": "Unrelated Synthetic Stall"})
+        body["target_expected_version"] = 3
+        self.assertEqual((await self._post("attach-evidence", body, version="0.76.0")).status, 409)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, target["receipt_id"]).raw_shop_name = "BIEDRONKA 001122334455"
+        result = await self._post("attach-evidence", body, version="0.76.0")
+        self.assertEqual(result.status, 200, await result.text())
+        self.assertEqual((await result.json())["receipt"]["evidence_for_receipt_id"], target["receipt_id"])
 
     async def test_existing_confirm_route_with_manual_choice_and_standard_candidate_shape(self):
         body = {"receipt_id": self.anchor["receipt_id"], "wide": True, "amount_min": "0"}
@@ -522,13 +690,16 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
             session.get(db.BudgetReceiptDeviceToken, wrong_scope["token_id"]).issued_permissions = json.dumps([
                 "budget.view",
             ])
-        response = await self._device_search(allowed)
+        picker_filters = {"version": "0.76.0", "sort": "date", "include_linked": True}
+        response = await self._device_search(allowed, **picker_filters)
         self.assertEqual(response.status, 200, await response.text())
         item, = (await response.json())["items"]
+        self.assertEqual(item["date_delta_days"], -10)
+        self.assertIsNone(item.get("linked_to"))
         confirm = confirm_values(self.anchor, link={"transaction_id": item["id"]})
         for unauthorized in (view_only, wrong_scope):
             with self.subTest(device=unauthorized["token_id"]):
-                denied = await self._device_search(unauthorized)
+                denied = await self._device_search(unauthorized, **picker_filters)
                 self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
                 denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm,
                                                 headers=self._device_headers(unauthorized))
@@ -539,7 +710,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
                 db.PermissionGrant.permission_id == "budget.receipts.match",
             ))
             session.add(db.PermissionGrant(username="alice", permission_id="budget.receipts.match", target_owner="bob"))
-        denied = await self._device_search(allowed)
+        denied = await self._device_search(allowed, **picker_filters)
         self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
         denied = await self.client.post(device_token.CONFIRM_PATH, json=confirm, headers=self._device_headers(allowed))
         self.assertEqual((denied.status, (await denied.json())["error"]), (403, "budget_forbidden"))
@@ -591,7 +762,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         response = await self._post("transaction-search", self._filters(limit=50))
         self.assertEqual(response.status, 200, await response.text())
         browser = await response.json()
-        response = await self._device_search(device, limit=50)
+        response = await self._device_search(device, version="0.71.0", limit=50)
         self.assertEqual(response.status, 200, await response.text())
         api_fixture.BudgetAPITests.assert_private_headers(self, response)
         page = await response.json()
@@ -601,12 +772,12 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertEqual(page["items"][1]["title"], "Extra owned account")
         self.assertNotIn("Disabled owned account", json.dumps(page))
         for account, items in ((extra, [page["items"][1]]), (disabled, [])):
-            response = await self._device_search(device, account_id=account)
+            response = await self._device_search(device, version="0.71.0", account_id=account)
             self.assertEqual(response.status, 200, await response.text())
             self.assertEqual(await response.json(), {"items": items, "next_cursor": None})
         cursor = page["next_cursor"]
         self.assertIsNotNone(cursor)
-        response = await self._device_search(device, limit=50, cursor=cursor)
+        response = await self._device_search(device, version="0.71.0", limit=50, cursor=cursor)
         self.assertEqual(response.status, 200, await response.text())
         final = await response.json()
         self.assertEqual([item["amount_delta"] for item in final["items"]], ["49", "50", "12345678901234567790.12345"])
@@ -615,7 +786,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         tampered = ("A" if cursor[0] != "A" else "B") + cursor[1:]
         for invalid in ({"limit": 51}, {"cursor": tampered}, {"cursor": cursor, "query": "changed filter"}):
             with self.subTest(changes=tuple(invalid)):
-                self.assertEqual((await self._device_search(device, **invalid)).status, 400)
+                self.assertEqual((await self._device_search(device, version="0.71.0", **invalid)).status, 400)
 
     async def test_device_picker_shares_per_device_detail_quota(self):
         device, second = await self._device(), await self._device(name="Synthetic second picker")

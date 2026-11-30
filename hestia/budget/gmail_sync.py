@@ -300,7 +300,8 @@ class GmailSync:
                     failed = held.failed_message
                     pending.append(failed)
                     progress.held_worker_failure = None
-                    log.warning("gmail parse_failed reason=%s after parser resumed", failed.parse_failed_reason)
+                    log.warning("gmail parse_failed reason=%s subcode=%s after parser resumed",
+                                failed.parse_failed_reason, failed.parse_failed_subcode)
                     if seen is not None:
                         seen += 1
                 pending.append(item)
@@ -446,7 +447,8 @@ class GmailSync:
                                       "attention": attention, "last_http_status": error.http_status,
                                       "last_error": error.code}, pending, parser_abort=parser_abort)
         if pending:
-            log.warning("gmail parse_failed reason=%s after consecutive parser aborts", pending[0].parse_failed_reason)
+            log.warning("gmail parse_failed reason=%s subcode=%s after consecutive parser aborts",
+                        pending[0].parse_failed_reason, pending[0].parse_failed_subcode)
 
     def sync(self, owner, *, force_full_resync=False, poll=False):
         self._require_owner(owner)

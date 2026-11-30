@@ -1,0 +1,60 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: Fwd: Example forward invoice
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test;
+ dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <invoice-rfc822-pdf@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="synthetic-invoice-rfc822-pdf-0"
+
+--synthetic-invoice-rfc822-pdf-0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Example cover note.
+
+--synthetic-invoice-rfc822-pdf-0
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+Content-Disposition: attachment; filename="synthetic-original.eml"
+MIME-Version: 1.0
+
+From: Fixture Supplies <accounts@vendor.example.test>
+To: owner@example.test
+Subject: Example forward invoice
+Date: Fri, 20 Nov 2026 15:27:00 +0100
+Message-ID: <original-invoice@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="synthetic-invoice-rfc822-pdf-3"
+
+--synthetic-invoice-rfc822-pdf-3
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+The example invoice is attached.
+
+--synthetic-invoice-rfc822-pdf-3
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="synthetic-invoice.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgKHB5cGRmKQo+PgplbmRvYmoKMiAw
+IG9iago8PAovVHlwZSAvUGFnZXMKL0NvdW50IDEKL0tpZHMgWyA0IDAgUiBdCj4+CmVuZG9iagoz
+IDAgb2JqCjw8Ci9UeXBlIC9DYXRhbG9nCi9QYWdlcyAyIDAgUgo+PgplbmRvYmoKNCAwIG9iago8
+PAovVHlwZSAvUGFnZQovUmVzb3VyY2VzIDw8Ci9Gb250IDw8Ci9GMSA8PAovVHlwZSAvRm9udAov
+U3VidHlwZSAvVHlwZTEKL0Jhc2VGb250IC9IZWx2ZXRpY2EKPj4KPj4KPj4KL01lZGlhQm94IFsg
+MC4wIDAuMCA2MTIgNzkyIF0KL1BhcmVudCAyIDAgUgovQ29udGVudHMgNSAwIFIKPj4KZW5kb2Jq
+CjUgMCBvYmoKPDwKL0xlbmd0aCAxOTYKPj4Kc3RyZWFtCkJUIC9GMSAxMiBUZiAxNCBUTCA3MiA3
+MjAgVGQgKEludm9pY2UgbnVtYmVyOiBTWU4tUERGLTIwMjYtMTcpIFRqIFQqIChTZWxsZXI6IEZp
+eHR1cmUgU3VwcGxpZXMpIFRqIFQqIChEYXRlIG9mIGlzc3VlOiAyMDI2LTExLTIwKSBUaiBUKiAo
+RGF0ZSBkdWU6IDIwMjYtMTItMDQpIFRqIFQqIChUb3RhbCBhbW91bnQ6IDE5LjI3IFBMTikgVGog
+RVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAw
+MTUgMDAwMDAgbiAKMDAwMDAwMDA1NCAwMDAwMCBuIAowMDAwMDAwMTEzIDAwMDAwIG4gCjAwMDAw
+MDAxNjIgMDAwMDAgbiAKMDAwMDAwMDM0MyAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9TaXplIDYKL1Jv
+b3QgMyAwIFIKL0luZm8gMSAwIFIKPj4Kc3RhcnR4cmVmCjU5MAolJUVPRgo=
+
+--synthetic-invoice-rfc822-pdf-3--
+
+--synthetic-invoice-rfc822-pdf-0--

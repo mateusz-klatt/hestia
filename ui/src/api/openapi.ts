@@ -1715,7 +1715,7 @@ export interface paths {
         put?: never;
         /**
          * Find booked outflows for manual receipt linking with a receipt-review device token.
-         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result.
+         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner.
          */
         post: operations["searchBudgetReceiptDeviceTransactions"];
         delete?: never;
@@ -1975,7 +1975,7 @@ export interface paths {
         put?: never;
         /**
          * Find booked outflows in the owned receipt's currency for manual linking.
-         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). Confirm with link.transaction_id to link a result.
+         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result.
          */
         post: operations["searchBudgetReceiptTransactions"];
         delete?: never;
@@ -7477,6 +7477,38 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** BudgetReceiptTransactionEvidenceAction */
+        BudgetReceiptTransactionEvidenceAction: {
+            /** Target Expected Version */
+            target_expected_version: number;
+            /** Target Receipt Id */
+            target_receipt_id: string;
+        };
+        /** BudgetReceiptTransactionReceiptLink */
+        BudgetReceiptTransactionReceiptLink: {
+            /** @description Parameters for attach-evidence, present only for an eligible ledger owner with budget.receipts.match and budget.receipts.edit. */
+            evidence?: components["schemas"]["BudgetReceiptTransactionEvidenceAction"];
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "receipt";
+            /**
+             * Raw Shop Name
+             * @description Digit-redacted shop name.
+             */
+            raw_shop_name: string | null;
+            /** Receipt Date */
+            receipt_date: string | null;
+        };
+        /** BudgetReceiptTransactionReservation */
+        BudgetReceiptTransactionReservation: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "group" | "transfer";
+        };
         /** BudgetReceiptTransactionSearchItem */
         BudgetReceiptTransactionSearchItem: {
             /** Account Label */
@@ -7494,6 +7526,11 @@ export interface components {
             currency: string;
             /** Date */
             date: string | null;
+            /**
+             * Date Delta Days
+             * @description From 0.76.0. Booking date minus the receipt reference date in days. For an undated receipt, the search end date is the reference.
+             */
+            date_delta_days?: number;
             /** Id */
             id: string;
             /**
@@ -7501,6 +7538,11 @@ export interface components {
              * @description The transaction is closer to the receipt total plus the gateway fee.
              */
             includes_fee: boolean;
+            /**
+             * Linked To
+             * @description From 0.76.0. Occupied rows cannot be selected for manual linking. Null for available rows.
+             */
+            linked_to?: components["schemas"]["BudgetReceiptTransactionReceiptLink"] | components["schemas"]["BudgetReceiptTransactionReservation"] | null;
             /** Title */
             title: string | null;
         };
@@ -7535,6 +7577,11 @@ export interface components {
              * @description Omit or send null for 60 days after the receipt date, or today (UTC) when undated.
              */
             date_to?: string | null;
+            /**
+             * Include Linked
+             * @description From 0.76.0, include occupied transactions as informational rows. Defaults to false.
+             */
+            include_linked?: boolean;
             /** Limit */
             limit?: number;
             /** Query */
@@ -7546,6 +7593,12 @@ export interface components {
             receipt_date?: string | null;
             /** Receipt Id */
             receipt_id: string;
+            /**
+             * Sort
+             * @description From 0.76.0. Defaults to date, then amount; amount sorts by amount, then date. Both orders compare absolute differences and break remaining ties by row ID. Reuse the same sort and filters with the cursor.
+             * @enum {string}
+             */
+            sort?: "date" | "amount";
             /**
              * Total Amount
              * @description Draft receipt total for the percentage filter and amount differences. Defaults to the stored receipt total.

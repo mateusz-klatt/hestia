@@ -7,7 +7,8 @@ import { currencySymbol, formatAmount } from "./model";
 import type { BudgetAccount, BudgetConnection } from "./model";
 import { addDecimals, receiptAccountLabel } from "./receipts_model";
 import type {
-  ReceiptTransactionSearchItem, ReceiptTransactionSearchRequest, ReceiptTransactionSearchResult,
+  ReceiptAttachEvidenceRequest, ReceiptTransactionSearchItem, ReceiptTransactionSearchRequest,
+  ReceiptTransactionSearchResult,
 } from "./receipts_model";
 
 type Search = (body: ReceiptTransactionSearchRequest) => Promise<BudgetResult<ReceiptTransactionSearchResult>>;
@@ -25,6 +26,9 @@ interface Props {
   onAccessLoss: (result: BudgetResult<ReceiptTransactionSearchResult>) => boolean;
   onClose: () => void;
   onPick: (item: ReceiptTransactionSearchItem) => void;
+  onAttachEvidence?: ((target: Pick<ReceiptAttachEvidenceRequest, "target_receipt_id" | "target_expected_version">) => void)
+    | undefined;
+  evidenceActionDisabled: boolean;
 }
 
 function offsetDate(value: string, offset: number): string {
@@ -60,6 +64,26 @@ function transactionAmountDelta(item: ReceiptTransactionSearchItem, locale: stri
   return sign + formatAmount(item.amount_delta, currency, locale);
 }
 
+function transactionDateDelta(days: number, locale: string): string {
+  const sign = days > 0 ? "+" : days < 0 ? "−" : "";
+  const value = new Intl.NumberFormat(locale).format(Math.abs(days));
+  return t("budget.receipts.transactionPickerDayDelta", { days: sign + value });
+}
+
+function linkedTransactionLabel(link: NonNullable<ReceiptTransactionSearchItem["linked_to"]>): string {
+  switch (link.kind) {
+    case "receipt": {
+      const merchant = link.raw_shop_name ?? t("budget.receipts.unknownMerchant");
+      const date = link.receipt_date ?? t("budget.receipts.noDate");
+      return t("budget.transactions.linkedReceipt", { details: `${merchant} (${date})` });
+    }
+    case "group":
+      return t("budget.receipts.transactionPickerGroupReservation");
+    case "transfer":
+      return t("budget.receipts.transactionPickerTransferLeg");
+  }
+}
+
 interface Page {
   request: ReceiptTransactionSearchRequest;
   items: ReceiptTransactionSearchItem[];
@@ -70,6 +94,7 @@ interface Page {
 
 export function ReceiptTransactionPicker({
   receiptId, receiptDate, receiptTotal, receiptFee, currency, accounts, connections, locale, search, onAccessLoss, onClose, onPick,
+  onAttachEvidence, evidenceActionDisabled,
 }: Props) {
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -84,6 +109,8 @@ export function ReceiptTransactionPicker({
   const [amountTo, setAmountTo] = useState("");
   const [wide, setWide] = useState(false);
   const [accountId, setAccountId] = useState("");
+  const [sort, setSort] = useState<NonNullable<ReceiptTransactionSearchRequest["sort"]>>("date");
+  const [includeLinked, setIncludeLinked] = useState(false);
   const [page, setPage] = useState<Page | null>(null);
   const [retry, setRetry] = useState(0);
   const waitingForQuery = query !== debouncedQuery;
@@ -110,7 +137,9 @@ export function ReceiptTransactionPicker({
     wide,
     account_id: accountId || null,
     query: debouncedQuery.trim(),
-  }), [receiptId, day, total, currency, min, max, from, to, wide, accountId, debouncedQuery]);
+    sort,
+    include_linked: includeLinked,
+  }), [receiptId, day, total, currency, min, max, from, to, wide, accountId, debouncedQuery, sort, includeLinked]);
   const visiblePage = page?.request === request && !waitingForQuery ? page : null;
   const validFilters = !badDates && !badAmounts;
 
@@ -196,6 +225,15 @@ export function ReceiptTransactionPicker({
               ))}
             </select>
           </label>
+          <label>
+            {t("budget.transactions.sort")}
+            <select name="sort" value={sort} onChange={(event) => {
+              setSort(event.currentTarget.value === "amount" ? "amount" : "date");
+            }}>
+              <option value="date">{t("budget.receipts.transactionPickerSortDate")}</option>
+              <option value="amount">{t("budget.receipts.transactionPickerSortAmount")}</option>
+            </select>
+          </label>
           <fieldset className="budget-receipt-picker-range">
             <legend id={`${id}-amount`}>{t("budget.transactions.amount")}</legend>
             <label>
@@ -235,6 +273,11 @@ export function ReceiptTransactionPicker({
           }} />
           {t("budget.receipts.transactionPickerWide")}
         </label>
+        <label className="budget-toggle">
+          <input type="checkbox" name="include_linked" checked={includeLinked}
+            onChange={(event) => { setIncludeLinked(event.currentTarget.checked); }} />
+          {t("budget.receipts.transactionPickerIncludeLinked")}
+        </label>
         {badDates ? <p role="alert">{t("budget.main.badRange")}</p> : null}
         {badAmounts ? <p role="alert">{t("budget.transactions.error")}</p> : null}
         {validFilters && (visiblePage === null || visiblePage.loading) ? (
@@ -253,14 +296,31 @@ export function ReceiptTransactionPicker({
           && visiblePage.items.length === 0 ? <p role="status">{t("budget.transactions.empty")}</p> : null}
         {validFilters && visiblePage !== null && visiblePage.items.length > 0 ? (
           <ul className="budget-receipt-picker-results">
-            {visiblePage.items.map((item) => (
-              <li key={item.id}>
-                <button type="button" onClick={() => { onPick(item); }}>
-                  {transactionPickerDescription(item, locale)} · {transactionAmountDelta(item, locale)}
-                  {item.includes_fee ? ` · ${t("budget.receipts.transactionWithFee")}` : null}
-                </button>
-              </li>
-            ))}
+            {visiblePage.items.map((item) => {
+              const link = item.linked_to;
+              const evidence = link?.kind === "receipt" ? link.evidence : undefined;
+              const dateDelta = item.date_delta_days;
+              return (
+                <li key={item.id}>
+                  <button type="button" disabled={link != null} onClick={() => { onPick(item); }}>
+                    {transactionPickerDescription(item, locale)} · {transactionAmountDelta(item, locale)}
+                    {dateDelta == null ? null : ` · ${transactionDateDelta(dateDelta, locale)}`}
+                    {item.includes_fee ? ` · ${t("budget.receipts.transactionWithFee")}` : null}
+                  </button>
+                  {link == null ? null : (
+                    <div className="budget-entry-facts">
+                      <span className="budget-chip">{linkedTransactionLabel(link)}</span>
+                      {evidence == null || onAttachEvidence === undefined ? null : (
+                        <button type="button" disabled={evidenceActionDisabled}
+                          onClick={() => { onAttachEvidence(evidence); }}>
+                          {t("budget.receipts.transactionPickerAttachEvidence")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ) : null}
         {validFilters && visiblePage !== null && visiblePage.cursor !== null && (

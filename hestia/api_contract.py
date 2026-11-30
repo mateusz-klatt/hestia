@@ -142,7 +142,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.73.0: bounded owner-private preview for explicit bulk receipt matching and corrected device-token docs.
 # 0.74.0: owner-scoped receipt device evidence suggestions and attachment.
 # 0.75.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
-CONTRACT_VERSION = "0.75.0"
+# 0.76.0: receipt transaction picker date ordering, signed day deltas and optional linked rows.
+CONTRACT_VERSION = "0.76.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -3319,6 +3320,36 @@ class BudgetReceiptTransactionSearchRequest(BaseModel):
     account_id: Annotated[BudgetId | None, Field(json_schema_extra=_OMIT)] = None
     limit: Annotated[int, Field(ge=1, le=50, json_schema_extra=_OMIT)] = 25
     cursor: Annotated[BudgetReceiptCursor | None, Field(json_schema_extra=_OMIT)] = None
+    include_linked: Annotated[bool, Field(
+        description="From 0.76.0, include occupied transactions as informational rows. Defaults to false.",
+        json_schema_extra=_OMIT)] = False
+    sort: Annotated[Literal["date", "amount"], Field(
+        description="From 0.76.0. Defaults to date, then amount; amount sorts by amount, then date. "
+                    "Both orders compare absolute differences and break remaining ties by row ID. "
+                    "Reuse the same sort and filters with the cursor.",
+        json_schema_extra=_OMIT)] = "date"
+
+
+class BudgetReceiptTransactionEvidenceAction(BaseModel):
+    model_config = _READ
+    target_receipt_id: BudgetReceiptId
+    target_expected_version: BudgetVersion
+
+
+class BudgetReceiptTransactionReceiptLink(BaseModel):
+    model_config = _READ
+    kind: Literal["receipt"]
+    raw_shop_name: Annotated[str | None, Field(description="Digit-redacted shop name.")]
+    receipt_date: _ReceiptTransactionDay | None
+    evidence: Annotated[BudgetReceiptTransactionEvidenceAction, Field(
+        description="Parameters for attach-evidence, present only for an eligible ledger owner "
+                    "with budget.receipts.match and budget.receipts.edit.",
+        json_schema_extra=_OMIT)] = None
+
+
+class BudgetReceiptTransactionReservation(BaseModel):
+    model_config = _READ
+    kind: Literal["group", "transfer"]
 
 
 class BudgetReceiptTransactionSearchItem(BaseModel):
@@ -3332,6 +3363,13 @@ class BudgetReceiptTransactionSearchItem(BaseModel):
     account_label: str
     counterparty: str | None
     title: str | None
+    date_delta_days: Annotated[int, Field(
+        description="From 0.76.0. Booking date minus the receipt reference date in days. "
+                    "For an undated receipt, the search end date is the reference.",
+        json_schema_extra=_OMIT)] = None
+    linked_to: Annotated[BudgetReceiptTransactionReceiptLink | BudgetReceiptTransactionReservation | None, Field(
+        description="From 0.76.0. Occupied rows cannot be selected for manual linking. Null for available rows.",
+        json_schema_extra=_OMIT)] = None
 
 
 class BudgetReceiptTransactionSearchResult(BaseModel):
@@ -3905,6 +3943,8 @@ _RECEIPT_MODELS = (
     BudgetReceiptListResult, BudgetReceiptDeleteResult,
     BudgetReceiptManualLinkRequest, BudgetReceiptTransactionSearchRequest,
     BudgetReceiptTransactionSearchItem, BudgetReceiptTransactionSearchResult,
+    BudgetReceiptTransactionEvidenceAction, BudgetReceiptTransactionReceiptLink,
+    BudgetReceiptTransactionReservation,
     BudgetReceiptDeviceBrowserRequest, BudgetReceiptDevicePairResult, BudgetReceiptDeviceCancelRequest,
     BudgetReceiptDeviceLoginRequest, BudgetReceiptDeviceRedeemRequest,
     BudgetReceiptDeviceRedeemResult, BudgetReceiptDeviceToken, BudgetReceiptDeviceRevokeRequest,
@@ -5395,8 +5435,9 @@ def _receipt_paths():
         "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
         "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. "
                        "Percentage filters also consider the receipt total plus any positive gateway fee. "
-                       "Results sort by absolute amount difference, then by distance from the receipt date "
-                       "(most recent first without a receipt date). Confirm with link.transaction_id to link a result.",
+                       "Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date "
+                       "(most recent first without a receipt date). From 0.76.0, the sort defaults to date distance "
+                       "and can be changed to amount. Confirm with link.transaction_id to link an available result.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
         "requestBody": search_request,
         "responses": responses,
@@ -5406,7 +5447,9 @@ def _receipt_paths():
         "summary": "Find booked outflows for manual receipt linking with a receipt-review device token.",
         "description": "Send the receipt-review device token as an Authorization bearer. Requires the owner's "
                        "budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. "
-                       "Confirm with link.transaction_id to link a result.",
+                       "Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and "
+                       "include_linked options are available. Evidence offers also require budget.receipts.edit "
+                       "and a device token issued to the ledger owner.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.71.0."}],
         "requestBody": search_request,
         "responses": {

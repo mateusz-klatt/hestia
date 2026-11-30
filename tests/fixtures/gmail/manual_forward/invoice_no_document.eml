@@ -1,0 +1,34 @@
+From: Example Owner <owner@example.test>
+To: owner@example.test
+Subject: Fwd: Example forward invoice
+Authentication-Results: mx.google.com; dkim=pass header.d=example.test;
+ dmarc=pass header.from=example.test
+Date: Wed, 25 Nov 2026 10:00:00 +0100
+Message-ID: <invoice-no-document@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="synthetic-no-document"
+
+--synthetic-no-document
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Example cover note.
+
+--synthetic-no-document
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+Content-Disposition: attachment; filename="synthetic-original.eml"
+MIME-Version: 1.0
+
+From: Fixture Supplies <accounts@vendor.example.test>
+To: owner@example.test
+Subject: Example forward invoice
+Date: Fri, 20 Nov 2026 15:27:00 +0100
+Message-ID: <original-invoice@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+
+
+--synthetic-no-document--
