@@ -111,18 +111,30 @@ def _peer_date_clause(payload, accepted):
     )
 
 
-def _exact_peer_claims(store, session, owner, peer, transaction, payload):
-    from .receipt_store import _date_distance, _receipt_bank_distance
+def _exact_peer_claims(store, session, owner, peer, transaction, match, total):
+    from .receipt_store import _date_distance, _exact_claimable, _receipt_bank_distance
 
-    if _receipt_bank_distance(payload, peer) is None and _date_distance(
+    payload, amount, *_ = match
+    distance = _receipt_bank_distance(payload, peer)
+    if distance is None and _date_distance(
         payload, peer.receipt_date, document_kind=peer.document_kind, due_date=peer.due_date, invoice_id=True,
     ) is None:
         return False
-    reference = entry_reference_digest(transaction.entry_reference)
-    return any(
-        candidate["account_id"] == transaction.account_id and candidate["entry_reference"] == reference
-        for candidate in store._candidates(session, owner, peer, parsed=None, include_receipt_id=peer.id)
+    scope_accounts, _ = store._scope_accounts(session, owner, peer)
+    if transaction.account_id not in scope_accounts:
+        return False
+    tx_key = (transaction.account_id, transaction.entry_reference)
+    invoice_pattern = store._invoice_match_pattern(peer)
+    late_id_hit = (
+        amount == total and distance is None and invoice_pattern is not None
+        and tx_key in store._unique_id_matches(session, owner, peer, invoice_window=True)
     )
+    # The caller has established that a different amount matches the fee-adjusted total.
+    id_fee_total = amount if amount != total and tx_key in store._unique_id_matches(session, owner, peer) else None
+    return _exact_claimable(
+        payload, peer, amount, total, id_fee_total=id_fee_total,
+        invoice_pattern=invoice_pattern, late_id_hit=late_id_hit,
+    ) is not None
 
 
 def _uses_card(store, row, transaction, account_kind, lines):
@@ -167,13 +179,19 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
     row_id = getattr(row, "id", None)
     if row_id is not None:
         peers = peers.where(Receipt.id != row_id)
+    held_by_row = (
+        transaction.account_id == getattr(row, "linked_account_id", None)
+        and transaction.entry_reference == getattr(row, "linked_entry_ref", None)
+    )
     for peer in session.scalars(peers):
         try:
             peer_total = canonical_money(peer.total_amount)
             fee_adjusted = _fee_adjusted_total(peer_total, peer.fee_amount)
         except AnalyticsError:
             continue
-        if amount in (peer_total, fee_adjusted) and _exact_peer_claims(store, session, owner, peer, transaction, payload):
+        if not held_by_row and amount in (peer_total, fee_adjusted) and _exact_peer_claims(
+            store, session, owner, peer, transaction, match, peer_total,
+        ):
             return True
         rounds = False
         if peer_total != amount and rounding_delta(peer_total, amount) is not None:

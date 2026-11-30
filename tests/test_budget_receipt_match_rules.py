@@ -11,8 +11,9 @@ from uuid import uuid4
 from sqlalchemy import event
 
 from hestia import api_contract, db
-from hestia.budget import receipt_api
+from hestia.budget import receipt_api, receipt_match_rules
 from hestia.budget.analytics_core import AnalyticsError, financial_fingerprint
+from hestia.budget.gmail_card_match import _payment_matches
 from hestia.budget.gmail_store import GATEWAY_REF_DOMAIN, digest
 from hestia.budget.receipt_match_rules import (
     invoice_number_pattern, remittance_has_invoice_number, rounding_delta, stored_rounding_delta,
@@ -20,6 +21,7 @@ from hestia.budget.receipt_match_rules import (
 from hestia.budget.receipt_parser import ReceiptError
 from hestia.budget.receipt_reconcile import reconcile_receipt_links
 from hestia.budget.receipt_store import BudgetReceiptStore
+from hestia.budget.receipt_transaction_search import ReceiptTransactionSearch
 from tests import test_budget_receipts as fixtures
 from tests.test_budget_analytics_core import payload
 
@@ -662,6 +664,62 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
                                      (409, "budget_receipt_tx_already_linked"))
                 self.assertEqual(self.candidates(rounded), [])
 
+    def test_undisplayed_exact_peer_blocks_round_up_in_both_confirmation_orders(self):
+        self.use_card_account()
+        picker = ReceiptTransactionSearch(self.sessions, clock=lambda: self.now, cursor_secret=b"synthetic-picker")
+        for document_kind, distance, month in (("receipt", 3, 9), ("receipt", 4, 10), ("invoice", 31, 11)):
+            for first, day in (("round-up", 7), ("exact", 21)):
+                with self.subTest(document_kind=document_kind, distance=distance, first=first):
+                    bank_day = date(2026, month, day)
+                    booked = bank_day.isoformat()
+                    ride = self.add_ride(day=booked)
+                    reference = f"undisplayed-exact-{booked}"
+                    self.add_ride_debit(reference, "13.00", transaction_date=None, booking_date=booked,
+                                        remittance_information=["Płatność kartą Obcy Sprzedawca"])
+                    rounded, = self.candidates(ride)
+                    self.assertEqual(rounded["match_rule"], "rounded_up")
+                    round_request = self.confirmation(ride, rounded)
+
+                    exact = self.add_receipt(
+                        total_amount="13", document_kind=document_kind,
+                        receipt_date=(bank_day - timedelta(days=distance)).isoformat(),
+                        due_date=(bank_day - timedelta(days=14)).isoformat() if document_kind == "invoice" else None,
+                    )
+                    self.assertEqual(self.candidates(exact), [])
+                    self.assertEqual(self.candidates(ride), [])
+                    detail = self.receipts.detail("owner", exact)["receipt"]
+                    debit, = picker.search_transactions("owner", {
+                        "receipt_id": exact, "date_from": booked, "date_to": booked, "wide": True,
+                    })["items"]
+                    exact_request = fixtures.confirm_values(
+                        {"draft": detail, "receipt_id": exact, "version": detail["version"]},
+                        link={"transaction_id": debit["id"]},
+                    )
+                    if first == "exact":
+                        self.assertTrue(picker.confirm_manual("owner", exact_request)["receipt"]["linked"])
+                    with self.assertRaises(ReceiptError) as rejected:
+                        self.receipts.confirm("owner", round_request)
+                    error_code = ("budget_receipt_tx_already_linked" if first == "exact"
+                                  else "budget_receipt_stale_source")
+                    self.assertEqual((rejected.exception.status, rejected.exception.code), (409, error_code))
+                    if first == "round-up":
+                        self.assertTrue(picker.confirm_manual("owner", exact_request)["receipt"]["linked"])
+                    self.assertFalse(self.receipts.detail("owner", ride)["receipt"]["linked"])
+
+    def test_exact_peer_cannot_claim_a_debit_already_linked_to_the_round_up(self):
+        self.use_card_account()
+        ride = self.add_ride()
+        self.add_ride_debit("held-ceil", "13.00", transaction_date=_RIDE_DATE, booking_date=_RIDE_DATE)
+        rounded, = self.candidates(ride)
+        self.assertTrue(self.receipts.confirm("owner", self.confirmation(ride, rounded))["receipt"]["linked"])
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, ride).status = "needs_review"
+        exact = self.add_receipt(total_amount="13", receipt_date=_RIDE_DATE)
+        self.assertEqual(self.candidates(exact), [])
+        refreshed, = self.candidates(ride)
+        self.assertEqual((refreshed["match_rule"], refreshed["entry_reference"]),
+                         ("rounded_up", rounded["entry_reference"]))
+
     def test_null_payment_round_up_confirms_and_cash_is_rejected(self):
         self.use_card_account()
         ride = self.add_ride()
@@ -725,6 +783,55 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         with self.assertRaises(ReceiptError) as missing_error:
             self.receipts.confirm("owner", missing_request)
         self.assertEqual(missing_error.exception.status, 400)
+
+    def test_blik_round_up_token_cannot_confirm_as_card_or_unknown(self):
+        def match_stored_method(store, row, transaction, account_kind, lines):
+            return _payment_matches(row, transaction, account_kind, lines, store._card_accounts.get(row.card_last4))
+
+        for submitted, day in ((None, _CARD_DATE), ("card", "2026-12-19")):
+            with self.subTest(payment_method=submitted):
+                identifier = self.add_receipt(payment_method="blik", receipt_date=day)
+                self.add_card(f"blik-{day}", day=day, title=f"Płatność BLIK {_SHOP}")
+                self.assertEqual(self.candidates(identifier), [])
+                # Exercise confirmation if discovery used the stored BLIK method and issued a token.
+                with mock.patch.object(receipt_match_rules, "_uses_card", side_effect=match_stored_method):
+                    candidate, = self.candidates(identifier)
+                    self.assertEqual(candidate["match_rule"], "rounded_up")
+                    request = self.confirmation(identifier, candidate)
+                    request["payment_method"] = submitted
+                    with self.assertRaises(ReceiptError) as error:
+                        self.receipts.confirm("owner", request)
+                    self.assertEqual((error.exception.code, error.exception.status),
+                                     ("budget_receipt_stale_source", 409))
+                    receipt = self.receipts.detail("owner", identifier)["receipt"]
+                    self.assertEqual((receipt["version"], receipt["payment_method"], receipt["linked"]),
+                                     (1, "blik", False))
+
+    def test_round_up_confirmation_checks_current_card_remittance(self):
+        self.use_card_account()
+        identifier = self.add_receipt()
+        self.add_card(day=_CARD_DATE)
+        for descriptor in ("Bank transfer", "Cash withdrawal"):
+            with self.subTest(descriptor=descriptor):
+                self.change_transaction("a", "card-charge", remittance_information=[descriptor])
+                with mock.patch.object(receipt_match_rules, "_uses_card", return_value=True):
+                    candidate, = self.candidates(identifier)
+                    with self.assertRaises(ReceiptError) as error:
+                        self.receipts.confirm("owner", self.confirmation(identifier, candidate))
+                    self.assertEqual(error.exception.code, "budget_receipt_stale_source")
+
+        with self.sessions.begin() as session:
+            transaction = session.get(db.BudgetTransaction, (self.accounts["a"], "card-charge"))
+            bank_payload = json.loads(transaction.payload_json)
+            del bank_payload["remittance_information"]
+            transaction.payload_json = json.dumps(bank_payload)
+        candidate, = self.candidates(identifier)
+        request = self.confirmation(identifier, candidate)
+        # Absent and malformed remittance have the same evidence digest.
+        self.change_transaction("a", "card-charge", remittance_information="invalid")
+        with self.assertRaises(ReceiptError) as error:
+            self.receipts.confirm("owner", request)
+        self.assertEqual(error.exception.code, "budget_receipt_stale_source")
 
     def test_invoice_id_peer_blocks_a_round_up(self):
         self.use_card_account()

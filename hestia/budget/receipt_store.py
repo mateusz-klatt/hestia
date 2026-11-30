@@ -221,6 +221,24 @@ def _receipt_bank_distance(payload, row):
                           due_date=getattr(row, "due_date", None))
 
 
+def _exact_claimable(payload, row, amount, total, *, id_fee_total=None, invoice_pattern=None, late_id_hit=False):
+    """Return the regular distance, effective distance and invoice-ID flag for an eligible match."""
+    if amount != total and amount != id_fee_total:
+        return None
+    distance = _receipt_bank_distance(payload, row)
+    if amount == total and (
+        (invoice_pattern is not None and remittance_has_invoice_number(invoice_pattern, payload))
+        or (distance is None and late_id_hit)
+    ):
+        wide_distance = _date_distance(
+            payload, row.receipt_date, document_kind=getattr(row, "document_kind", None),
+            due_date=getattr(row, "due_date", None), invoice_id=True,
+        )
+        if wide_distance is not None:
+            return distance, wide_distance, True
+    return (distance, distance, False) if distance is not None else None
+
+
 _TX_DIGIT_RUN_RE = re.compile(r"[0-9]+(?:[\s/.\-\u2010-\u2015]+[0-9]+)*")
 _TOKEN_SPAN_RE = re.compile(r"[A-Za-z0-9]+")
 _IBAN_PREFIX_RE = re.compile(r"[A-Za-z]{2}[0-9]{2}")
@@ -1416,6 +1434,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 return True
         return False
 
+    def _invoice_match_pattern(self, row):
+        if self._extended_matching and getattr(row, "document_kind", None) == "invoice":
+            return invoice_number_pattern(getattr(row, "invoice_number", None))
+        return None
+
     def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None):
         if (row.total_amount is None or row.currency is None or not _valid_date(row.receipt_date)
                 or row.payment_method in ("cash", "mixed")
@@ -1435,8 +1458,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         unique_id_txs = self._unique_id_matches(session, owner, row)
         doc_kind = getattr(row, "document_kind", None)
         due = getattr(row, "due_date", None)
-        invoice_matching = self._extended_matching and doc_kind == "invoice"
-        invoice_pattern = invoice_number_pattern(getattr(row, "invoice_number", None)) if invoice_matching else None
+        invoice_pattern = self._invoice_match_pattern(row)
         late_id_txs = set()
         target = date.fromisoformat(row.receipt_date)
         bounds = [_match_date_bounds(target, document_kind=doc_kind, due_date=due)]
@@ -1468,8 +1490,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
                         or payload.get("currency") != row.currency):
                     continue
                 tx_amount = canonical_money(payload.get("amount"))
-                if tx_amount != total and not (id_hit and fee_adjusted is not None and tx_amount == fee_adjusted):
+                claim = _exact_claimable(
+                    payload, row, tx_amount, total, id_fee_total=fee_adjusted if id_hit else None,
+                    invoice_pattern=invoice_pattern, late_id_hit=tx_key in late_id_txs,
+                )
+                if claim is None:
                     continue
+                bank_distance, distance, invoice_id_hit = claim
             except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError):
                 continue
             try:
@@ -1477,25 +1504,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             except AnalyticsError:
                 continue
             exact_debit = direction == "DBIT" and tx_amount == total and tx_key != linked_key
-            distance = _receipt_bank_distance(payload, row)
-            if exact_debit and distance is not None and distance <= _SUGGESTION_WINDOW_DAYS:
+            if exact_debit and bank_distance is not None and bank_distance <= _SUGGESTION_WINDOW_DAYS:
                 nearby_exact_count += 1
             if exact_debit and debit_in_round_up_window(payload, target):
                 exact_in_round_up_window = True
             try:
-                invoice_id_hit = False
-                if tx_amount == total and (
-                    (invoice_pattern is not None and remittance_has_invoice_number(invoice_pattern, payload))
-                    or (distance is None and tx_key in late_id_txs)
-                ):
-                    wide_distance = _date_distance(
-                        payload, row.receipt_date, document_kind=doc_kind, due_date=due, invoice_id=True,
-                    )
-                    if wide_distance is not None:
-                        invoice_id_hit = True
-                        distance = wide_distance
-                if distance is None:
-                    continue
                 creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
                 evidence = link_evidence(
                     owner, transaction.account_id, transaction.entry_reference, payload,
@@ -1551,9 +1564,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
             nearby_exact_count = max(1, nearby_exact_count)
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
         ranked.sort(key=lambda item: item[:7])
-        if parsed is None and not ranked:
-            # An exact peer lookup has no parsed receipt and cannot fall back to a round-up.
-            return []
         # Ambiguous exact debits still take priority even when no suggestion is shown.
         if not ranked and self._extended_matching and nearby_exact_count == 0:
             return rounded_up_candidates(self, session, owner, row, total, scope_accounts)
@@ -1572,7 +1582,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         return account
 
     def _verify_link(self, session, owner, cleaned, link, receipt_id, *, row=None, issued_as_id=False, rule=None):
-        self._owned_account(session, owner, link["account_id"])
+        account = self._owned_account(session, owner, link["account_id"])
         transaction = session.get(Transaction, (link["account_id"], link["entry_reference"]))
         if transaction is None:
             raise ReceiptError("budget_receipt_stale_source", 409)
@@ -1607,11 +1617,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 if tx_amount != cleaned["total_amount"] and (fee_adjusted is None or tx_amount != fee_adjusted):
                     raise ReceiptError()
             elif rule == "rounded_up":
+                from .gmail_card_match import _payment_matches
+
                 assert row is not None
                 if (canonical_money(row.total_amount) != cleaned["total_amount"]
                         or any(cleaned[key] != getattr(row, key) for key in (
                             "receipt_date", "receipt_kind", "currency",
                         ))):
+                    raise ReceiptError("budget_receipt_stale_source", 409)
+                # Both card and unknown confirmations require the ledger debit to be a card purchase.
+                lines = payload.get("remittance_information", [])
+                if not isinstance(lines, list) or not _payment_matches(
+                    SimpleNamespace(payment_method="card"), transaction, account.kind, lines, None,
+                ):
                     raise ReceiptError("budget_receipt_stale_source", 409)
                 candidates = self._candidates(session, owner, row, {}, include_receipt_id=row.id)
                 if not any(
