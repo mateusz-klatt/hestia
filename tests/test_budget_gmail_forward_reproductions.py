@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import replace
 from email import policy
 from email.parser import BytesParser
+from html import escape
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -163,3 +164,61 @@ class GmailForwardReproductionTests(TestCase):
                 self.assertEqual((result.outcome, result.source_kind, result.invoice.invoice_number),
                                  ("imported", "email", f"SYN-{prefix}-2026-17"))
                 self.assertEqual([request[:1].upper() for request in requests], kinds)
+
+    def test_tnef_without_inline_marker_is_reported_as_unsupported(self):
+        def remove_inline_marker(outer):
+            outer.get_body().set_content("Example note accompanying an opaque Outlook attachment.")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            result, requests = self.process("invoice_outlook_tnef", transform=remove_inline_marker)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode),
+                         ("parse_failed", "other", "unsupported_tnef"))
+        self.assertEqual(requests, [])
+
+    def test_empty_declared_pdf_is_diagnosed_without_a_worker_call_for_the_pdf(self):
+        def empty_pdf(outer):
+            next(outer.iter_attachments()).set_payload("")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            result, requests = self.process("invoice_pdf_attachment", transform=empty_pdf)
+        self.assertEqual((result.outcome, result.parse_failed_subcode, result.invoice), ("parse_failed", "empty", None))
+        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+
+    def test_mismatched_inline_alternatives_cannot_attribute_the_pdf_to_an_original_sender(self):
+        def add_conflicting_html(outer):
+            plain = outer.get_body()
+            conflicting = plain.get_content().replace("accounts@vendor.example.test", "accounts@other.example.test")
+            plain.add_alternative(f"<pre>{escape(conflicting)}</pre>", subtype="html")
+
+        skipped, requests = self.process("invoice_pdf_attachment", transform=add_conflicting_html)
+        self.assertEqual((skipped.outcome, skipped.parse_failed_subcode, skipped.invoice, skipped.sender_domain),
+                         ("skipped_non_receipt", "invalid_forward", None, None))
+        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+
+        relaxed = replace(_SETTINGS, require_sender_authentication=False)
+        review, requests = self.process("invoice_pdf_attachment", transform=add_conflicting_html, settings=relaxed)
+        self.assert_pdf_import(review, requests)
+        self.assertIsNone(review.sender_domain)
+
+    def test_optional_text_rejection_without_a_pdf_keeps_the_worker_subcode(self):
+        def reject_text(request):
+            return b"-text_lines" if request[:1].upper() == b"T" else _render(request)
+
+        with self.assertLogs(_LOG, "WARNING") as logs:
+            result, requests = self.process("invoice_html_without_fields", render=reject_text)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode, result.invoice),
+                         ("parse_failed", "worker_rejected", "text_lines", None))
+        self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=worker_rejected subcode=text_lines"])
+        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))
+
+    def test_relaxed_forward_pdf_precedence_respects_discovery_limit(self):
+        settings = replace(_SETTINGS, payment_senders=(PaymentSender("@vendor.example.test", "Fixture Supplies"),))
+        relaxed = replace(settings, require_sender_authentication=False)
+
+        with patch("hestia.budget.gmail_discovery._MAX_DISCOVERY_PDF_BYTES", 1):
+            self.assert_pdf_import(*self.process("invoice_pdf_attachment", settings=settings))
+            with self.assertLogs(_LOG, "WARNING"):
+                result, requests = self.process("invoice_pdf_attachment", settings=relaxed)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode),
+                         ("parse_failed", "discovery_pdf_too_large", "size"))
+        self.assertFalse(any(request[:1].upper() == b"P" for request in requests))

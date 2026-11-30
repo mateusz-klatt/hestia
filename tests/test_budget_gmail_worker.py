@@ -119,6 +119,10 @@ serve(sys.argv[1])
                             self.assertTrue(has_provider_invoice_number(parsed))
                             self.assertFalse(has_provider_invoice_number(parsed.replace(expected.invoice_number,
                                                                                         "unexpected-format")))
+                    with self.assertRaises(worker.WorkerRejected) as rejection:
+                        client.parse("html", b"\xff")
+                    self.assertEqual(rejection.exception.subcode, "encoding")
+                    self.assertEqual(client._exchange(b"H\xff", deadline=time.monotonic() + 1), b"-")
                     writer = _pdf_writer(_pdf_text(
                         b"Orange", b"Numer dokumentu: FV/2026/042", b"Kwota: 12,19 EUR", b"Termin platnosci: 05.02.2026",
                     ), flate=True)
@@ -135,9 +139,6 @@ serve(sys.argv[1])
                     with self.assertRaises(worker.WorkerRejected) as rejection:
                         client.parse("pdf", b"%PDF-synthetic")
                     self.assertEqual(rejection.exception.subcode, "invalid_pdf")
-                    with self.assertRaises(worker.WorkerRejected) as rejection:
-                        client.parse("html", b"\xff")
-                    self.assertEqual(rejection.exception.subcode, "encoding")
                 finally:
                     sidecar.terminate()
 
@@ -307,7 +308,7 @@ class TestGmailWorker(unittest.TestCase):
 
         brackets = worker.MAX_PDF_RECURSION + 1
         nested = b"BT /F1 12 Tf " + b"[" * brackets + b"(Hidden)" + b"]" * brackets + b" TJ ET"
-        self.assertTrue(worker._render(b"P" + _write_pdf(_pdf_writer(nested))).startswith(b"-"))
+        self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(nested))), b"-invalid_pdf")
 
     def test_pdf_rejects_malformed_input_and_text_overflow(self):
         truncated = _write_pdf(_pdf_writer(_pdf_text(b"Synthetic invoice"))).removesuffix(b"%%EOF\n")
@@ -440,6 +441,7 @@ worker.serve(sys.argv[1])
         ):
             with self.subTest(value=value[:10]):
                 self.assertEqual(worker._render(b"T" + value.encode()), expected)
+        self.assertEqual(worker._render(b"H\xff"), b"-encoding")
         with self.assertRaises(worker.WorkerRejected):
             worker.ReceiptParserWorker().parse("unknown", b"invalid")
         with self.assertRaises(worker.PDFUnsupported) as unsupported:
