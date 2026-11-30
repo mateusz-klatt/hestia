@@ -5,9 +5,9 @@ matching always precedes period filtering; only current, accepted pairs affect
 totals. No configuration, provider, file, credential-loading or acquisition operation runs here.
 Counterparty digests use only the dedicated rule key loaded by the store.
 
-Reads memoise the projection in process memory under a digest of every source row it
-can depend on, so any committed change yields a new key and nothing is ever invalidated
-by hand. Authorization is checked before every lookup; writes always recompute.
+Reads memoise the projection in process memory under a digest of its source rows.
+An unchanged SQLite revision skips the digest scan on the same connection. Authorization
+is checked before every lookup; writes always recompute.
 """
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from . import quarantine as quarantine_mod
 from . import uncategorised as uncategorised_mod
 from .analytics_core import AnalyticsError
 from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
+from .bank_metadata import exchange_evidence
 from .client import _reject_constant, _unique_error_fields
 from .loan_references import loan_reference_candidates
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
@@ -59,7 +60,9 @@ _LIMIT_ERROR = "budget_analytics_limit"
 _DOMAIN = b"hestia/budget/analytics/cursor/v1"
 _PAYLOAD_FIELDS = ("amount", "currency", "credit_debit_indicator", "status", "booking_date", "value_date",
                    "transaction_date", "remittance_information")
+_METADATA_FIELDS = frozenset({"creditor_name", "debtor_name", "creditor_accounts", "debtor_accounts", "mcc"})
 _KINDS = frozenset({"expense", "income", "refund", "excluded", "unclassified_credit", "transfer"})
+_RULE_MATCH_MEMO_ENTRIES = 2048
 CACHE_ENTRIES = 4
 _cache = OrderedDict()
 _cache_lock = threading.Lock()
@@ -94,9 +97,11 @@ def _payload(raw):
     descriptions = value.get("remittance_information")
     if not isinstance(descriptions, list) or any(not isinstance(line, str) for line in descriptions):
         raise AnalyticsError()
+    # The financial fingerprint has already validated the effective date.
+    effective = value.get("booking_date") or value.get("value_date")
     for name in ("booking_date", "value_date", "transaction_date"):
         stamp = value.get(name)
-        if stamp is not None:
+        if stamp is not None and stamp != effective:
             try:
                 if not isinstance(stamp, str) or date.fromisoformat(stamp).isoformat() != stamp:
                     raise ValueError
@@ -118,13 +123,13 @@ def _identity_pairs(values):
 
 
 def _metadata(value):
-    raw = _json(value)
-    from .bank_metadata import exchange_evidence
-    exchange = raw.pop("exchange_rate", {})
-    if exchange is not None and exchange_evidence(exchange) != exchange:
-        raise AnalyticsError()
-    allowed = {"creditor_name", "debtor_name", "creditor_accounts", "debtor_accounts", "mcc"}
-    if raw.keys() - allowed:
+    raw = value if isinstance(value, dict) else _json(value)
+    if "exchange_rate" in raw:
+        exchange = raw["exchange_rate"]
+        if exchange is not None and exchange_evidence(exchange) != exchange:
+            raise AnalyticsError()
+        raw = {key: item for key, item in raw.items() if key != "exchange_rate"}
+    if raw.keys() - _METADATA_FIELDS:
         raise AnalyticsError()
     for field in ("creditor_name", "debtor_name", "mcc"):
         if raw.get(field) is not None and not isinstance(raw[field], str):
@@ -139,7 +144,7 @@ def _selected_query(model, owner):
         db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled, model.owner == owner)
 
 
-def _auxiliary(session, owner, accounts):
+def _auxiliary(session, owner, accounts, metadata_rows):
     identities = {account.id: [] for account in accounts}
     identity_state = []
     query = select(db.BudgetAccountIdentity).join(db.BudgetAccount).join(db.BudgetConnection).where(
@@ -149,8 +154,9 @@ def _auxiliary(session, owner, accounts):
         _identity_pairs(values)
         identities[row.account_id] = values
         identity_state.append([row.account_id, values, row.version])
-    metadata = { (row.account_id, row.entry_reference): row for row in session.scalars(
-        _selected_query(db.BudgetTransactionMetadata, owner)) }
+    if metadata_rows is None:
+        metadata_rows = session.scalars(_selected_query(db.BudgetTransactionMetadata, owner))
+    metadata = {(row.account_id, row.entry_reference): (row, _json(row.payload_json)) for row in metadata_rows}
     annotations = { (row.account_id, row.entry_reference): row for row in session.scalars(
         _selected_query(db.BudgetAnnotation, owner)) }
     return identities, identity_state, metadata, annotations
@@ -172,8 +178,20 @@ def _annotation(row, financial_fp):
             "label": core.stored_one_off_label(row.label)}
 
 
+def _memoized_rule_match(compiled, payload, texts, default_kind, memo):
+    key = (payload["credit_debit_indicator"], default_kind, texts["description"], texts["counterparty_name"],
+           texts["mcc"], texts["counterparty_account"])
+    match = memo.get(key)
+    if match is None:
+        match = core.match_rule(compiled, payload, texts, default_kind=default_kind)
+        if len(memo) < _RULE_MATCH_MEMO_ENTRIES:
+            memo[key] = match
+    return match
+
+
 def _effective(payload, metadata, annotation, categories, rules, *, texts=None, compiled=None,
-               account_secret=None, account_key_id=None, owner=None, allow_bank_transfer=True, default_kind=None):
+               account_secret=None, account_key_id=None, owner=None, allow_bank_transfer=True, default_kind=None,
+               rule_match_memo=None):
     default = (core.default_effective_kind(payload, metadata, allow_bank_transfer=allow_bank_transfer)
                if default_kind is None else default_kind)
     result = {"kind": default, "category_id": None, "source": "default", "rule_id": None}
@@ -190,7 +208,8 @@ def _effective(payload, metadata, annotation, categories, rules, *, texts=None, 
         compiled, _ = core.compile_rules(rules)
     if texts is None:
         texts = core.match_texts(payload, metadata, account_secret=account_secret, account_key_id=account_key_id, owner=owner)
-    rule, kind = core.match_rule(compiled, payload, texts, default_kind=default)
+    rule, kind = (core.match_rule(compiled, payload, texts, default_kind=default) if rule_match_memo is None else
+                  _memoized_rule_match(compiled, payload, texts, default, rule_match_memo))
     if rule is not None:
         result.update(kind=kind, category_id=_category(rule["category_id"], categories), source="rule", rule_id=rule["id"])
     return result
@@ -201,25 +220,32 @@ def _records(ledger, identities, metadata, annotations, categories, rules, *, ac
     result = []
     owned = core.owned_identities(identities) if ledger else None
     account_identities = {} if owned is None else {acct: frozenset(pairs) for acct, pairs in owned.items()}
+    counterparty_cache = {}
+    rule_match_memo = {} if rules else None
     compiled, _ = core.compile_rules(rules)
     for row in ledger:
         payload, financial_fp = _payload(row.payload_json)
         key = (row.account_id, row.entry_reference)
-        sidecar = metadata.get(key)
-        evidence = _metadata(sidecar.payload_json) if sidecar is not None and sidecar.ledger_fingerprint == financial_fp else None
+        sidecar, metadata_payload = metadata.get(key, (None, None))
+        evidence = _metadata(metadata_payload) if sidecar is not None and sidecar.ledger_fingerprint == financial_fp else None
         annotation = _annotation(annotations.get(key), financial_fp)
-        allow_bank_transfer = core.bank_card_transfer_allowed(
-            row.account_id, evidence, selected_accounts=selected_accounts, account_identities=account_identities,
-            selected_card_accounts=selected_card_accounts, deselected_card_accounts=deselected_card_accounts,
+        allow_bank_transfer = (
+            bool(selected_card_accounts) and payload["credit_debit_indicator"] == "DBIT"
+            and core.bank_card_transfer_allowed(
+                row.account_id, evidence, selected_accounts=selected_accounts, account_identities=account_identities,
+                selected_card_accounts=selected_card_accounts, deselected_card_accounts=deselected_card_accounts,
+            )
         )
         default_kind = core.default_effective_kind(payload, evidence, allow_bank_transfer=allow_bank_transfer)
-        account_evidence = (None if account_secret is None else
-                            core.counterparty_account_evidence(payload, evidence, account_secret, owner=owner))
+        account_evidence = (core.counterparty_account_evidence(payload, evidence, account_secret, owner=owner,
+                                                                 account_cache=counterparty_cache)
+                            if account_secret is not None and evidence else ())
         texts = core.match_texts(payload, evidence, account_secret=account_secret, account_key_id=account_key_id,
                                  account_evidence=account_evidence, owner=owner)
         effective = _effective(payload, evidence, annotation, categories, rules, texts=texts, compiled=compiled,
                                account_secret=account_secret, account_key_id=account_key_id, owner=owner,
-                               allow_bank_transfer=allow_bank_transfer, default_kind=default_kind)
+                               allow_bank_transfer=allow_bank_transfer, default_kind=default_kind,
+                               rule_match_memo=rule_match_memo)
         result.append({"account_id": row.account_id, "entry_reference": row.entry_reference, "payload": payload,
                        "financial_fp": financial_fp,
                        "transfer_fp": core.pair_fingerprint(row.account_id, row.entry_reference, payload, evidence, identities,
@@ -228,7 +254,8 @@ def _records(ledger, identities, metadata, annotations, categories, rules, *, ac
                        "base_effective": dict(effective), "_default_kind": default_kind, "_match_texts": texts,
                        "_counterparty_accounts": account_evidence or (), "source": row.source,
                        "observed_at": row.observed_at, "api_observed_at": row.api_observed_at, "uncertain": row.uncertain,
-                       "eligible": not row.uncertain and payload["status"] == "BOOK" and core.effective_date(payload) is not None,
+                       "eligible": not row.uncertain and payload["status"] == "BOOK"
+                       and (payload.get("booking_date") or payload.get("value_date")) is not None,
                        "transfer": {"status": "none", "decision_id": None, "candidate_count": 0, "ambiguous": False}})
     return result
 
@@ -254,7 +281,7 @@ def _scope_counts(session, owner, accounts):
             "excluded_accounts": sum(not account.enabled for account in accounts), **_owner_counts(session, owner)}
 
 
-def projection_snapshot(session, owner, *, classify=True, account_secret=None, account_key_id=None):
+def projection_snapshot(session, owner, *, classify=True, account_secret=None, account_key_id=None, source_rows=None):
     """Shared read/preview snapshot; caller owns the existing SQLite transaction.
 
     ``classify=False`` still parses the ledger and builds the same digest, but skips rule
@@ -264,9 +291,14 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
     BudgetHTTPStore._owner(session, owner)
     accounts = list(session.scalars(select(db.BudgetAccount).join(db.BudgetConnection).where(
         db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner).order_by(db.BudgetAccount.id)))
-    ledger = list(session.scalars(select(db.BudgetTransaction).join(db.BudgetAccount).join(db.BudgetConnection).where(
-        db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(
-        db.BudgetTransaction.account_id, db.BudgetTransaction.entry_reference).limit(MAX_ROWS + 1)))
+    if source_rows is None:
+        ledger = list(session.scalars(select(db.BudgetTransaction).join(db.BudgetAccount).join(db.BudgetConnection).where(
+            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(
+            db.BudgetTransaction.account_id, db.BudgetTransaction.entry_reference).limit(MAX_ROWS + 1)))
+        metadata_rows = None
+    else:
+        ledger = source_rows[db.BudgetTransaction]
+        metadata_rows = source_rows[db.BudgetTransactionMetadata]
     if len(ledger) > MAX_ROWS:
         raise AnalyticsError("budget_analytics_limit", 413)
     categories = [_entity(row) for row in session.scalars(select(db.BudgetCategory).where(
@@ -275,7 +307,7 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
         db.BudgetRule.owner == owner).order_by(db.BudgetRule.priority, db.BudgetRule.id))]
     decisions = [_entity(row) for row in session.scalars(select(db.BudgetTransferDecision).where(
         db.BudgetTransferDecision.owner == owner).order_by(db.BudgetTransferDecision.id))]
-    identities, identity_state, metadata, annotations = _auxiliary(session, owner, accounts)
+    identities, identity_state, metadata, annotations = _auxiliary(session, owner, accounts, metadata_rows)
     selected_accounts = frozenset(row.id for row in accounts if row.enabled)
     selected_card_accounts = frozenset(
         row.id for row in accounts if row.enabled and row.kind == "credit_card" and row.kind_confirmed_at is not None
@@ -303,7 +335,7 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
                 "ledger": [[row.account_id, row.entry_reference, record["payload"], row.uncertain, row.source]
                            for row, record in zip(ledger, records, strict=True)],
                 "metadata": sorted([[row.account_id, row.entry_reference, row.ledger_fingerprint,
-                                     _json(row.payload_json), row.version] for row in metadata.values()]),
+                                     payload, row.version] for row, payload in metadata.values()]),
                 "annotations": sorted([_semantic(_entity(row)) for row in annotations.values()], key=lambda item: (item["account_id"], item["entry_reference"])),
                 "categories": [_semantic(row) for row in categories], "rules": [_semantic(row) for row in rules],
                 "decisions": [_semantic(row) for row in decisions]}
@@ -371,9 +403,12 @@ def _candidates(snapshot, blocked, reserved):
     for row in snapshot["transactions"]:
         payload, metadata = row["payload"], row["metadata"] or {}
         field = "creditor_accounts" if payload["credit_debit_indicator"] == "DBIT" else "debtor_accounts"
+        # The projection has validated amounts, dates and identity shape. Transfer matching
+        # canonicalises unsigned amounts itself, so only remove the sign on valid negative zero.
         entries.append(TransferEntry(snapshot["owner"], row["account_id"], row["entry_reference"],
-                      core.canonical_money(payload["amount"]), payload["currency"], payload["credit_debit_indicator"],
-                      core.effective_date(payload), row["transfer_fp"], _identity_pairs(metadata.get(field, [])),
+                      payload["amount"].lstrip("-"), payload["currency"], payload["credit_debit_indicator"],
+                      payload.get("booking_date") or payload.get("value_date"), row["transfer_fp"],
+                      tuple(core.identity_pair_set(metadata.get(field, []))),
                       eligible=row["effective"]["kind"] != "excluded"))
     selected = {row["id"] for row in snapshot["accounts"] if row["enabled"]}
     own = {key: _identity_pairs(value) for key, value in snapshot["identities"].items() if key in selected}
@@ -854,7 +889,7 @@ def _monthly_budget_charts_query(period=None, currency=None, history=None):
         raise AnalyticsError() from None
 
 
-def _source_digest(session, owner, *, account_key_id=None):
+def _source_digest(session, owner, *, account_key_id=None, source_rows=None):
     """Digest of everything the projection reads for ``owner``: all columns of the rows it loads
     (equal to or a superset of its own filters) and the owner-wide counts it reports.
 
@@ -862,6 +897,7 @@ def _source_digest(session, owner, *, account_key_id=None):
     from the table definition, so a column added later enters the key without a code change.
     Excluded accounts contribute only their account rows and the counts, never their ledger.
     The selected ledger is bounded by MAX_ROWS before anything else is read, as in the projection.
+    Keep the large selected row sets available to build the projection from this scan on a miss.
     """
     selected = (db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled)
     owned = (db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner)
@@ -878,10 +914,11 @@ def _source_digest(session, owner, *, account_key_id=None):
         (db.BudgetRule, (db.BudgetRule.owner == owner,), False),
         (db.BudgetTransferDecision, (db.BudgetTransferDecision.owner == owner,), False),
     )
-    digest = hashlib.sha256(b"hestia/budget/analytics/source/v2")
+    digest = hashlib.sha256(b"hestia/budget/analytics/source/v3")
 
     def put(value):
-        data = (type(value).__name__ + ":" + repr(value)).encode("utf-8", "surrogatepass")
+        representation = value if type(value) is str else repr(value)
+        data = (type(value).__name__ + ":" + representation).encode("utf-8", "surrogatepass")
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
 
@@ -899,10 +936,19 @@ def _source_digest(session, owner, *, account_key_id=None):
         rows = session.execute(query).all()
         if model is db.BudgetTransaction and len(rows) > MAX_ROWS:
             raise AnalyticsError("budget_analytics_limit", 413)
+        if source_rows is not None and model in (db.BudgetTransaction, db.BudgetTransactionMetadata):
+            source_rows[model] = rows
         put(table.name)
         put([column.name for column in table.columns])
-        for row in rows:
-            put(tuple(row))
+        if "payload_json" in table.c:
+            payload_index = table.columns.keys().index("payload_json")
+            for row in rows:
+                values = tuple(row)
+                put(values[:payload_index] + values[payload_index + 1:])
+                put(values[payload_index])
+        else:
+            for row in rows:
+                put(tuple(row))
     put(sorted(_owner_counts(session, owner).items()))
     return digest.hexdigest()
 
@@ -933,17 +979,33 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
     def _projection(self, session, owner):
         """Shared, read-only projection for this transaction's committed state; callers never mutate it."""
         BudgetHTTPStore._owner(session, owner)
-        context = self._rule_key_context(required=False)
-        _secret, key_id = context if context is not None else (None, None)
-        key = (str(session.get_bind().url), owner, MAX_ROWS, MAX_EDGES, key_id,
-               _source_digest(session, owner, account_key_id=key_id))
+        context = self._rule_key_context(required=False) or (None, None)
+        _secret, key_id = context
+        connection = session.connection()
+        scope = (str(connection.engine.url), owner, MAX_ROWS, MAX_EDGES, key_id, core.CLASSIFICATION_VERSION)
+        # Auth has pinned the SQLite snapshot. data_version covers other connections, total_changes
+        # covers DML on this connection and schema_version covers DDL. The hint follows the
+        # physical connection, since SQLite's data_version values cannot be compared across connections.
+        version = connection.exec_driver_sql(
+            "SELECT data_version, schema_version, total_changes() "
+            "FROM pragma_data_version(), pragma_schema_version()"
+        ).one()
+        revision = (scope, *version)
+        previous, key = connection.info.get("budget_projection", (None, None))
+        if previous == revision:
+            value = _cached(key)
+            if value is not None:
+                return value
+        source_rows = {}
+        key = (*scope, _source_digest(session, owner, account_key_id=key_id, source_rows=source_rows))
         value = _cached(key)
         if value is None:
             # Callers hold _read_lock, so concurrent readers of one state find this result instead of repeating it.
-            value = self._account_projection(session, owner)
+            value = self._account_projection(session, owner, rule_key_context=context, source_rows=source_rows)
             _transfer_projection(value)
             del value["_accounts"]  # ORM rows never outlive their session
             _remember(key, value)
+        connection.info["budget_projection"] = revision, key
         return value
 
     def _freshness(self, session, snapshot, now):
