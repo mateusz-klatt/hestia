@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from itertools import groupby
+from itertools import chain, groupby, pairwise
 import re
 import unicodedata
 
@@ -215,6 +215,9 @@ _TIME = re.compile(r"(?<![0-9])((?:[01][0-9]|2[0-3]):[0-5][0-9])(?![0-9])", re.A
 _ARITHMETIC_AMOUNT = r"[0-9]{1,9}(?:[.,][0-9]{1,4})?"
 _SHORT_AMOUNT = rf"[+-]?{_ARITHMETIC_AMOUNT}"
 _BOUNDED_ARITHMETIC_AMOUNT = re.compile(_ARITHMETIC_AMOUNT, re.ASCII)
+_PRINTED_GROSS = re.compile(
+    rf"\+?(?P<gross>{_ARITHMETIC_AMOUNT})\s*(?:PLN\s*)?(?P<ptu>[A-G])?\Z", re.IGNORECASE | re.ASCII,
+)
 _COLUMN_TOLERANCE = Decimal("0.01")
 _COLUMN_CALCULATION = re.compile(
     rf"(?P<quantity>{_SHORT_AMOUNT}){_MULTIPLICATION}"
@@ -248,7 +251,7 @@ _SPLIT_DEPOSIT_SECTION = re.compile(
 )
 _SPLIT_DEPOSIT_ROW = re.compile(
     r"^ *(?P<name>(?:DRS +)?KAUCJA\b[^\n]*)\n *(?P<calculation>[^ \n][^\n]*)$",
-    re.IGNORECASE | re.MULTILINE,
+    re.IGNORECASE,
 )
 _FISCAL_CALCULATION = re.compile(
     rf"(?P<quantity>{_ARITHMETIC_AMOUNT})\s*(?P<unit>{_UNITS})\s*[x×*]\s*"
@@ -1186,12 +1189,23 @@ def _named_unit_match(value):
     return _tail_match(value, (_NAMED_UNIT_TAIL,))
 
 
-def _price_with_gross(match, name=None):
-    quantity = Decimal(match["quantity"].replace(",", "."))
-    unit_price = Decimal(match["unit_price"].replace(",", "."))
-    gross = (quantity * unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+def _printed_gross(value):
+    match = _PRINTED_GROSS.fullmatch(value)
+    if match is None or Decimal(match["gross"].replace(",", ".")) <= 0:
+        return None
+    return match
+
+
+def _price_with_gross(match, name=None, *, printed=None):
     fields = {key: match[key] for key in ("quantity", "unit", "unit_price", "ptu")}
-    return _FieldMatch(fields | {"name": name, "gross": format(gross, "f")})
+    if printed is not None:
+        fields["ptu"] = printed["ptu"] or fields["ptu"]
+        gross = printed["gross"]
+    else:
+        quantity = Decimal(match["quantity"].replace(",", "."))
+        unit_price = Decimal(match["unit_price"].replace(",", "."))
+        gross = format((quantity * unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+    return _FieldMatch(fields | {"name": name, "gross": gross})
 
 
 def _format_calculation(match):
@@ -1199,13 +1213,13 @@ def _format_calculation(match):
             f"{match['gross']} {match['ptu'] or ''}").rstrip()
 
 
-def _item_match(value):
+def _item_match(value, following=""):
     match = _tail_match(value, (_ITEM_QTY_TAIL, _ITEM_GROSS_TAIL))
     if match is not None and match["quantity"] is not None:
         return match
     price = _tail_match(value, (_PRICE_ONLY_CALCULATION,))
     if price is not None and (price["unit"] or _SPACED_MULTIPLICATION.search(value[len(price["name"]):])):
-        return _price_with_gross(price, price["name"])
+        return _price_with_gross(price, price["name"], printed=_printed_gross(following))
     ocr = _tail_match(value, (_OCR_ITEM_TAIL,))
     if ocr is None:
         return match
@@ -1241,10 +1255,15 @@ def _verified_bare_calculation(value):
     return match if _reconciled_gross(match) is not None else None
 
 
-def _bare_item(calculation, price, pending):
-    # An abbreviated calculation needs a product label before it can become an item.
+def _bare_item(calculation, price, pending, *, following, spans_fragment):
     if price is not None:
+        printed = _printed_gross(following)
+        if printed is not None and (pending or printed["ptu"] or price["ptu"]):
+            return _price_with_gross(price, printed=printed), pending or _UNNAMED_ITEM
         return (_price_with_gross(price), pending) if pending else (None, None)
+    if pending and spans_fragment:
+        # The retained label belongs to the row even when its printed gross differs from the product.
+        return calculation, pending
     if _reconciled_gross(calculation) is not None and (pending or calculation["ptu"]):
         return calculation, pending or _UNNAMED_ITEM
     if calculation["ptu"] is None:
@@ -1298,8 +1317,10 @@ def _item_rows(lines):
 
 
 def _parse_lines(lines, shop_header_index):
-    result, pending, pending_index = [], None, -2
-    for index, value in enumerate(_item_rows(lines)):
+    result, pending = [], None
+    pending_index = pending_end = -2
+    rows = chain(_item_rows(lines), ("",))
+    for index, (value, following) in enumerate(pairwise(rows)):
         if not value or value == _REMOVED or _RECEIPT_METADATA.match(value):
             continue
         if _DISCOUNT_AMOUNT.fullmatch(value):
@@ -1320,20 +1341,20 @@ def _parse_lines(lines, shop_header_index):
         calculation = _ITEM_QTY_TAIL.fullmatch(value)
         price = _PRICE_ONLY_CALCULATION.fullmatch(value)
         if calculation is not None or price is not None:
-            adjacent = pending if pending_index == index - 1 else None
-            if pending_index == shop_header_index and (calculation is None or calculation["unit"]):
-                adjacent = None
+            adjacent = pending if pending_end == index - 1 and pending_index != shop_header_index else None
             if adjacent and "kaucja" in fold_text(adjacent):
                 adjacent = None  # Split deposits have their own subtotal or payment check.
-            match, name = _bare_item(calculation, price, adjacent)
+            match, name = _bare_item(calculation, price, adjacent, following=following,
+                                     spans_fragment=pending_end != pending_index)
             if match is None:
                 pending = None
                 continue
         else:
             if _PRICE_FRAGMENT.fullmatch(value):
-                pending = None
+                if pending is not None and pending_end == index - 1:
+                    pending_end = index
                 continue
-            match = _named_unit_match(value) or _BARE_UNIT.fullmatch(value) or _item_match(value)
+            match = _named_unit_match(value) or _BARE_UNIT.fullmatch(value) or _item_match(value, following)
             name = (match["name"] or match["unit"]) if match is not None else None
         if match is None:
             key = fold_text(value)
@@ -1341,12 +1362,14 @@ def _parse_lines(lines, shop_header_index):
                     and not any(marker in key for marker in (
                         "suma", "sprzedaz", "ptu", "karta", "gotowka", "blik", "paragon", "nip", "zwrot",
                     ))):
-                pending, pending_index = value, index
+                pending = value
+                pending_index = pending_end = index
             continue
         if match["ptu"] is None and match["quantity"] is None:
             key = fold_text(name)
             if "kaucja" not in key and not any(token in key for token in ("kupon", "bon ", "rabat cal", "rabat na ")):
-                pending, pending_index = value, index
+                pending = value
+                pending_index = pending_end = index
                 continue
         if len(result) >= MAX_RECEIPT_LINES:
             raise ReceiptError()
@@ -1445,8 +1468,9 @@ def _join_split_deposit(section, subtotal=None):
             calculation = _price_with_gross(price)
             gross = Decimal(calculation["gross"])
             value = _format_calculation(calculation)
-        elif amount := _ITEM_GROSS_TAIL.fullmatch(value):
-            gross = Decimal(_decimal(amount["gross"]))
+        elif ((amount := _ITEM_GROSS_TAIL.fullmatch(value))
+              and _BOUNDED_ARITHMETIC_AMOUNT.fullmatch(amount["gross"].removeprefix("-"))):
+            gross = Decimal(amount["gross"].replace(",", "."))
     if gross != subtotal:
         return section[0]
     name_start = section.start("name") - section.start()
@@ -1458,12 +1482,18 @@ def _restore_deposit_rows(lines, subtotal, total):
     section = "\n".join(lines)
     if _SPLIT_DEPOSIT_SECTION.search(section):
         return _SPLIT_DEPOSIT_SECTION.sub(_join_split_deposit, section).split("\n")
-    for index, row in enumerate(lines):
+    for payment_index, row in enumerate(lines):
         if fold_text(row).strip().startswith("do zaplaty"):
-            deposit = Decimal(total) - Decimal(subtotal)
-            restored = _SPLIT_DEPOSIT_ROW.sub(lambda match: _join_split_deposit(match, deposit),
-                                             "\n".join(lines[:index]), count=1)
-            return restored.split("\n") + lines[index:]
+            break
+    else:
+        return lines
+    deposit = Decimal(total) - Decimal(subtotal)
+    for index, (label, amount) in enumerate(pairwise(lines[:payment_index])):
+        candidate = f"{label}\n{amount}"
+        if match := _SPLIT_DEPOSIT_ROW.fullmatch(candidate):
+            restored = _join_split_deposit(match, deposit)
+            if restored != candidate:
+                return lines[:index] + [restored] + lines[index + 2:]
     return lines
 
 

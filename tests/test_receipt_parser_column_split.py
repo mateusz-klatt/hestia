@@ -62,6 +62,15 @@ class ReceiptColumnSplitTests(TestCase):
                     self.assertEqual(parsed["math_delta"], "0")
                     self.assertEqual([line["raw_name"] for line in parsed["lines"]], ["PALIWO 95", "Pozycja bez nazwy"])
 
+    def test_does_not_use_shop_header_as_unitless_item_name(self):
+        for fragment in ("", "2 x 1,5\n"):
+            with self.subTest(fragment=fragment):
+                parsed = parse_receipt(f"SKLEP FIKCYJNY\n{fragment}2 * 2,00 4,00 A\nSUMA PLN 4,00")
+                self.assertEqual((parsed["raw_shop_name"], parsed["math_delta"]), ("SKLEP FIKCYJNY", "0"))
+                [line] = parsed["lines"]
+                self.assertEqual((line["raw_name"], line["quantity"], line["raw_unit"], line["gross_line_total"]),
+                                 ("Pozycja bez nazwy", "2", None, "4"))
+
     def test_keeps_drs_deposit_between_totals_in_both_layouts(self):
         item_layouts = _item_layouts((("NAPOJ 0,5L", "2szt * 4,00 8,00 A"),))
         for amount, quantity in (("2 * 0,50 1,00", "2"), ("2 * 0,50", "2"), ("1,00", "1")):
@@ -75,6 +84,20 @@ class ReceiptColumnSplitTests(TestCase):
                          for line in parsed["lines"]],
                         [("NAPOJ 0,5L", "item", "2", "8"), ("DRS KAUCJA PUSZKA", "deposit", quantity, "1")],
                     )
+
+    def test_recovers_matching_deposit_after_unrelated_kaucja_pair(self):
+        for earlier in ("KAUCJA INFORMACJA\n0,20\n", "KAUCJA INFORMACJA\n", "KAUCJA INFORMACJA\n1000000000 A\n",
+                        "KAUCJA INFORMACJA\n2 * 0,10\n0,20\n"):
+            with self.subTest(earlier=earlier):
+                parsed = parse_receipt(
+                    f"{_HEADER}NAPOJ 0,5L 2szt * 4,00 8,00 A\nSUMA PLN 8,00\n"
+                    f"{earlier}DRS KAUCJA PUSZKA\n2 * 0,50 1,00\nDO ZAPŁATY 9,00"
+                )
+                self.assertEqual((parsed["total_amount"], parsed["math_delta"]), ("9", "0"))
+                self.assertEqual(
+                    [(line["raw_name"], line["line_kind"], line["net_line_total"]) for line in parsed["lines"]],
+                    [("NAPOJ 0,5L", "item", "8"), ("DRS KAUCJA PUSZKA", "deposit", "1")],
+                )
 
     def test_attaches_quantity_price_fragments_in_both_layouts(self):
         rows = (("PLYN SPRYSK.", "1szt. x70,00"), ("NAPOJ 0,5L", "2 szt x 3,49"), ("KUBEK", "1 x 12,99"))
@@ -115,6 +138,24 @@ class ReceiptColumnSplitTests(TestCase):
                     [(line["raw_name"], line["quantity"]) for line in parsed["lines"]],
                     [("Kabel 2x1,5", "2"), ("KUBEK", "1")],
                 )
+
+    def test_keeps_product_name_across_dropped_dimension_fragment(self):
+        parsed = parse_receipt(f"{_HEADER}Kabel\n2 x 1,5\n1szt * 3,00 6,00 A\nSUMA PLN 6,00")
+        self.assertEqual(parsed["math_delta"], "0")
+        [line] = parsed["lines"]
+        self.assertEqual((line["raw_name"], line["quantity"], line["unit_price_raw"], line["gross_line_total"]),
+                         ("Kabel", "1", "3", "6"))
+
+    def test_prefers_printed_gross_after_weight_calculation(self):
+        for body in ("ORZECHY 0,535 kg x 12,99 6,94 B", "ORZECHY 0,535 kg x 12,99\n6,94 B",
+                     "ORZECHY\n0,535 kg x 12,99\n6,94 B", "ORZECHY\n0,535 kg x 12,99 B\n+6,94"):
+            with self.subTest(body=body):
+                parsed = parse_receipt(f"{_HEADER}{body}\nOPUST ORZECHY -0,50 B\nSUMA PLN 6,44")
+                self.assertEqual(parsed["math_delta"], "0")
+                [line] = parsed["lines"]
+                self.assertEqual((line["raw_name"], line["quantity"], line["raw_unit"], line["unit_price_raw"],
+                                  line["gross_line_total"], line["ptu_code"], line["discount_amount"], line["net_line_total"]),
+                                 ("ORZECHY", "0.535", "kg", "12.99", "6.94", "B", "0.5", "6.44"))
 
     def test_short_item_columns_reconcile_with_an_opust_and_deposit(self):
         drink = ("NAPOJ 0,5L", "2 szt x 3,49")
