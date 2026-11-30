@@ -1,7 +1,10 @@
 """Synthetic proof that memoised analytics reads always equal a fresh projection of the current state."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
+import os
+import sqlite3
 import threading
 import time
 import unittest
@@ -16,6 +19,7 @@ from hestia.budget.analytics_core import AnalyticsError, financial_fingerprint
 from hestia.budget.views import BudgetAccessDenied
 from tests.test_budget_analytics_core import identity
 from tests.test_budget_analytics_views import ProjectionCase
+from tools import profile_budget_analytics as synthetic
 
 
 class CacheCase(ProjectionCase):
@@ -71,6 +75,27 @@ class MemoTests(CacheCase):
         self.reads()
         self.assertEqual(self.computed, 1)
         self.assertEqual(len(views._cache), 1)
+
+    def test_unchanged_revision_skips_the_ledger_digest_for_shared_reads(self):
+        self.now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc).timestamp()
+        expected = self.store.uncategorised("owner")
+        self.assertTrue(expected["groups"])
+        with mock.patch.object(views, "_source_digest", side_effect=AssertionError("scanned unchanged ledger")):
+            self.assertEqual(self.store.uncategorised("owner"), expected)
+            self.reads()
+        self.assertEqual(self.computed, 1)
+
+    def test_revision_detects_a_write_on_the_same_pooled_connection(self):
+        def physical_connection():
+            with self.engine.connect() as connection:
+                return connection.connection.driver_connection
+
+        connection = physical_connection()
+        self.assertEqual(self.output("shop")["amount"], "12.30")
+        self.change_transaction("c", "shop", amount="14.00")
+        self.assertIs(physical_connection(), connection)
+        self.assertEqual(self.output("shop")["amount"], "14.00")
+        self.assertEqual(self.computed, 2)
 
     def test_every_source_change_yields_a_new_projection_equal_to_a_fresh_one(self):
         def metadata():
@@ -394,6 +419,23 @@ class SnapshotAndClockTests(CacheCase):
         self.assertNotEqual(self.digest(), before)
         self.assertEqual(self.output("shop")["amount"], "99")
 
+    def test_worker_commit_preserves_open_snapshot_and_refreshes_next_read(self):
+        self.assertEqual(self.output("shop")["amount"], "12.30")
+        with self.store._read("owner") as session:
+            # An independent SQLite connection has no access to this worker's cache or SQLAlchemy pool.
+            writer = sqlite3.connect(self.path)
+            try:
+                with writer:
+                    writer.execute("UPDATE budget_transactions SET payload_json = json_set(payload_json, '$.amount', ?) "
+                                   "WHERE account_id = ? AND entry_reference = ?", ("99", self.accounts["c"], "shop"))
+            finally:
+                writer.close()
+            snapshot = self.store._projection(session, "owner")
+            shop = next(row for row in snapshot["transactions"] if row["entry_reference"] == "shop")
+            self.assertEqual(shop["payload"]["amount"], "12.30")
+        self.assertEqual(self.output("shop")["amount"], "99")
+        self.assertEqual(self.computed, 2)
+
     def test_clock_dependent_fields_are_evaluated_per_request(self):
         with self.sessions.begin() as session:
             for operation in ("transactions", "balances"):
@@ -471,6 +513,30 @@ class SnapshotAndClockTests(CacheCase):
 
         self.assertEqual(categories(results["read"]), {None})  # its own snapshot, taken before the writes
         self.assertEqual(categories(self.store.overview("owner", "2026")), {None, category["id"]})
+
+
+class ProductionShapeTests(ProjectionCase):
+    def test_panel_and_projection_match_master_on_the_profile_fixture(self):
+        views.clear_projection_cache()
+        self.addCleanup(views.clear_projection_cache)
+        with self.sessions.begin() as session:
+            session.add(db.User(username=synthetic.OWNER, password_hash="unused", role="admin"))
+        synthetic.seed_ledger(self.sessions)
+        rule_key = self.rule_key_file.with_name("profile.key")
+        rule_key.write_bytes(synthetic.RULE_SECRET)
+        rule_key.chmod(0o400)
+        self.now = synthetic.AS_OF.timestamp()
+        store = views.BudgetAnalyticsViews(self.sessions, clock=lambda: self.now, cursor_secret=synthetic.SESSION_SECRET)
+        environment = {"HESTIA_BUDGET_RULE_KEY_FILE": str(rule_key), "HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}
+        with mock.patch.dict(os.environ, environment):
+            # Captured using the identical synthetic fixture on 4c48100. The projection hash
+            # covers rule priority, effective kinds, fingerprints, exclusions and transfer state.
+            self.assertEqual(synthetic._projection_digest(self.sessions),
+                             "c7a1beb0c20b1b2c82c19fcf45b438c98f965010b738969efa3766375e30f754")
+            with mock.patch.object(views, "_source_digest", side_effect=AssertionError("scanned unchanged ledger")):
+                panel = store.uncategorised(synthetic.OWNER)
+            self.assertEqual(synthetic._digest(panel),
+                             "310e81650792168e5afe9b1717f63c1533e1ba1d45d1cb838e577252db56f258")
 
 
 if __name__ == "__main__":
