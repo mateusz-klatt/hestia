@@ -14987,6 +14987,12 @@
             "title": "Date Delta Days",
             "type": "integer"
           },
+          "delta_pct": {
+            "description": "From 0.77.0, the signed percentage difference between the debit and the PLN estimate. Present on FX search rows.",
+            "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+            "title": "Delta Pct",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -15010,6 +15016,12 @@
             ],
             "description": "From 0.76.0. Occupied rows cannot be selected for manual linking. Null for available rows.",
             "title": "Linked To"
+          },
+          "pln_estimate": {
+            "description": "From 0.77.0, the receipt total converted to PLN at the receipt-date NBP rate. Present on FX search rows.",
+            "pattern": "^[0-9]+(?:\\.[0-9]+)?$",
+            "title": "Pln Estimate",
+            "type": "string"
           },
           "title": {
             "anyOf": [
@@ -15064,7 +15076,7 @@
                 "type": "null"
               }
             ],
-            "description": "Custom maximum. Any custom amount bound replaces the percentage range.",
+            "description": "Custom maximum. Any custom amount bound replaces the percentage range. From 0.77.0, applies to PLN amounts in FX searches.",
             "title": "Amount Max"
           },
           "amount_min": {
@@ -15078,7 +15090,7 @@
                 "type": "null"
               }
             ],
-            "description": "Custom minimum. Any custom amount bound replaces the percentage range.",
+            "description": "Custom minimum. Any custom amount bound replaces the percentage range. From 0.77.0, applies to PLN amounts in FX searches.",
             "title": "Amount Min"
           },
           "currency": {
@@ -15134,6 +15146,11 @@
             ],
             "description": "Omit or send null for 60 days after the receipt date, or today (UTC) when undated.",
             "title": "Date To"
+          },
+          "fx": {
+            "description": "From 0.77.0, also search PLN debits for foreign-currency receipts with an NBP quote. Defaults to true. Set false to use the amount bounds in the receipt currency.",
+            "title": "Fx",
+            "type": "boolean"
           },
           "include_linked": {
             "description": "From 0.76.0, include occupied transactions as informational rows. Defaults to false.",
@@ -19330,7 +19347,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.76.0"
+    "version": "0.77.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -29298,7 +29315,7 @@
     },
     "/api/budget/receipts/device-token/transaction-search": {
       "post": {
-        "description": "Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner.",
+        "description": "Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner. From 0.77.0, the browser picker's FX search and manual linking are also available.",
         "operationId": "searchBudgetReceiptDeviceTransactions",
         "parameters": [
           {
@@ -31070,7 +31087,7 @@
     },
     "/api/budget/receipts/transaction-search": {
       "post": {
-        "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result.",
+        "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result. From 0.77.0, FX searches also include PLN debits from 95% to 115% of the receipt total converted at the receipt-date NBP rate, with optional PLN amount overrides.",
         "operationId": "searchBudgetReceiptTransactions",
         "parameters": [
           {
@@ -31206,7 +31223,7 @@
             "description": "budget configuration unavailable"
           }
         },
-        "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
+        "summary": "Find booked outflows for manual linking to an owned receipt.",
         "x-required-permission": "budget.receipts.match",
         "x-required-role": "admin"
       }

@@ -515,6 +515,8 @@ const pl: Partial<Messages> = {
   "budget.receipts.transactionPickerSortAmount": "Najbliższa kwota",
   "budget.receipts.transactionPickerIncludeLinked": "Pokaż powiązane",
   "budget.receipts.transactionPickerDayDelta": "{days} d",
+  "budget.receipts.transactionPickerPlnAmount": "Kwota w PLN",
+  "budget.receipts.transactionPickerNbpEstimate": "≈ {amount} wg NBP",
   "budget.receipts.transactionPickerGroupReservation": "Zarezerwowana dla grupy paragonów",
   "budget.receipts.transactionPickerTransferLeg": "Część przelewu",
   "budget.receipts.transactionPickerAttachEvidence": "Dołącz jako dowód do paragonu",

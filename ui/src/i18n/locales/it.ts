@@ -510,6 +510,8 @@ const messages: Partial<Messages> = {
   "budget.receipts.transactionPickerSortAmount": "Closest amount",
   "budget.receipts.transactionPickerIncludeLinked": "Show linked transactions",
   "budget.receipts.transactionPickerDayDelta": "{days} d",
+  "budget.receipts.transactionPickerPlnAmount": "Amount in PLN",
+  "budget.receipts.transactionPickerNbpEstimate": "≈ {amount} at the NBP rate",
   "budget.receipts.transactionPickerGroupReservation": "Reserved for a receipt group",
   "budget.receipts.transactionPickerTransferLeg": "Part of a transfer",
   "budget.receipts.transactionPickerAttachEvidence": "Attach as evidence to receipt",

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { t } from "../i18n";
 import { formatScaledBigInt, parseScaledInt, validIsoDate } from "./analytics/model";
 import type { BudgetResult } from "./api";
-import { currencySymbol, formatAmount } from "./model";
+import { currencySymbol, formatAmount, formatEstimate } from "./model";
 import type { BudgetAccount, BudgetConnection } from "./model";
 import { addDecimals, receiptAccountLabel } from "./receipts_model";
 import type {
@@ -58,6 +58,15 @@ export function transactionPickerDescription(item: ReceiptTransactionSearchItem,
 }
 
 function transactionAmountDelta(item: ReceiptTransactionSearchItem, locale: string): string {
+  if (item.pln_estimate != null && item.delta_pct != null) {
+    const estimate = t("budget.receipts.transactionPickerNbpEstimate", {
+      amount: formatEstimate(item.pln_estimate, item.currency, locale),
+    });
+    const delta = new Intl.NumberFormat(locale, {
+      style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 2,
+    }).format(Number(item.delta_pct) / 100);
+    return `${estimate} · Δ ${delta}`;
+  }
   if (item.amount_delta === null) return "Δ —";
   const currency = currencySymbol(item.currency, locale);
   const sign = item.amount_delta === "0" || item.amount_delta.startsWith("-") ? "" : "+";
@@ -122,7 +131,8 @@ export function ReceiptTransactionPicker({
   const min = normalizeAmount(amountFrom);
   const max = normalizeAmount(amountTo);
   const badAmounts = (amountFrom.trim() !== "" && min === null) || (amountTo.trim() !== "" && max === null);
-  const defaultAmounts = amountFrom.trim() === "" && amountTo.trim() === "" && total !== null;
+  const fx = /^[A-Z]{3}$/.test(currency) && currency !== "PLN";
+  const defaultAmounts = !fx && amountFrom.trim() === "" && amountTo.trim() === "" && total !== null;
   const fee = receiptFee === null ? null : normalizeAmount(receiptFee);
   const upperTotal = total !== null && fee !== null ? addDecimals([total, fee]) : total;
   const request = useMemo<ReceiptTransactionSearchRequest>(() => ({
@@ -131,6 +141,7 @@ export function ReceiptTransactionPicker({
     ...(total === null ? {} : { total_amount: total }),
     ...(min === null ? {} : { amount_min: min }),
     ...(max === null ? {} : { amount_max: max }),
+    ...(fx ? { fx: true } : {}),
     currency,
     date_from: from,
     date_to: to,
@@ -139,7 +150,7 @@ export function ReceiptTransactionPicker({
     query: debouncedQuery.trim(),
     sort,
     include_linked: includeLinked,
-  }), [receiptId, day, total, currency, min, max, from, to, wide, accountId, debouncedQuery, sort, includeLinked]);
+  }), [receiptId, day, total, currency, min, max, fx, from, to, wide, accountId, debouncedQuery, sort, includeLinked]);
   const visiblePage = page?.request === request && !waitingForQuery ? page : null;
   const validFilters = !badDates && !badAmounts;
 
@@ -235,17 +246,19 @@ export function ReceiptTransactionPicker({
             </select>
           </label>
           <fieldset className="budget-receipt-picker-range">
-            <legend id={`${id}-amount`}>{t("budget.transactions.amount")}</legend>
+            <legend id={`${id}-amount`}>{fx
+              ? t("budget.receipts.transactionPickerPlnAmount")
+              : t("budget.transactions.amount")}</legend>
             <label>
               <span id={`${id}-amount-from`}>{t("budget.main.from")}</span>
-              <input type="text" inputMode="decimal" maxLength={80} value={amountFrom}
+              <input type="text" name="amount_min" inputMode="decimal" maxLength={80} value={amountFrom}
                 placeholder={defaultAmounts ? amountBound(total, wide ? 80n : 95n) : undefined}
                 aria-labelledby={`${id}-amount ${id}-amount-from`}
                 onChange={(event) => { setAmountFrom(event.currentTarget.value); }} />
             </label>
             <label>
               <span id={`${id}-amount-to`}>{t("budget.main.to")}</span>
-              <input type="text" inputMode="decimal" maxLength={80} value={amountTo}
+              <input type="text" name="amount_max" inputMode="decimal" maxLength={80} value={amountTo}
                 placeholder={defaultAmounts && upperTotal !== null ? amountBound(upperTotal, wide ? 120n : 105n) : undefined}
                 aria-labelledby={`${id}-amount ${id}-amount-to`}
                 onChange={(event) => { setAmountTo(event.currentTarget.value); }} />
