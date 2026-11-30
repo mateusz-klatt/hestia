@@ -410,7 +410,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
                       {item.match_type === "inferred" ? <span className="budget-chip">{t("budget.forecast.inferredMatch")}</span> : null}
                       {item.account_stale ? <span className="budget-chip">{t("budget.forecast.accountStale")}</span> : null}
                     </div>
-                    {item.match_type !== "linked" ? scheduleLink(`audit/${String(index)}`, item, item.schedule_id) : null}
+                    {item.match_type !== "linked" ? scheduleLink(String(index), item, item.schedule_id) : null}
                   </li>
                 ))}
               </ul>
