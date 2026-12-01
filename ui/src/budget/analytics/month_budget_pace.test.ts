@@ -414,6 +414,56 @@ describe("buildMonthPaceProjection", () => {
     expect(finalInstalmentProj?.scheduledItems).toEqual([]);
     expect(finalInstalmentProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // 1b. A linked 50 PLN service fee on a marked-paid 2,000 PLN schedule must NOT displace the 2,000 PLN
+    // instalment (nor may a linked "MORTGAGE SERVICE FEE" with matching last4 and no full hash replace it).
+    const linkedFeeOnPaidProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "2550", remaining: "7450" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-paid-fee", recurring_label: "LOAN SERVICE FEE ••••8877", amount: "50",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+            match_type: "linked", amount_delta: "-1950", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-paid-fee", label: "Home Loan", amount: "2000", due_day: 15, paid_months: ["2026-11"],
+          match_references: [{ hash: "hash-loan-8877", last4: "8877" }],
+        })],
+        hints: [recurringHint({
+          label: "LOAN SERVICE FEE LOAN998877", label_source: "description", amount: "50",
+          occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    // Both 2000 marked instalment AND 50 fee are subtracted once -> discretionary = 500.
+    expect(linkedFeeOnPaidProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
+    const last4FeeFallbackProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "2550", remaining: "7450" },
+      }),
+      scheduleData({
+        forecast: { months: [{ month: "2026-11", currencies: [], items: [] }] },
+        schedules: [mortgageSchedule({
+          id: "mtg-last4-fee", label: "Home Loan", amount: "2000", due_day: 15, paid_months: ["2026-11"],
+          match_references: [{ hash: "hash-loan-8877", last4: "8877" }],
+        })],
+        hints: [recurringHint({
+          label: "MORTGAGE SERVICE FEE LOAN998877", label_source: "description", amount: "50",
+          occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(last4FeeFallbackProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     // 2. Rule-excluded (matching_only) instalment is recognized as paid (step removed) without subtracting
     // an amount that Month Budget never counted in summary.spent; paired expense instalment + excluded
     // insurance subtracts only the verified expense instalment.
