@@ -1284,17 +1284,33 @@ class RecurringProjectionTests(ProjectionCase):
             link_receipt(ref, receipt_id=f"rcpt-excl-{idx}", status=status,
                          raw_name="Excluded Merchant", evidence_for=evidence_for)
 
+        # Three bank-creditor debits (100, 110, 120) already qualify independently; linking a 4th
+        # blank-creditor invoice debit (190, >1.5x spread) must NOT drop the established bank hint.
+        for month, day, amount in (
+            ("07", "2026-07-25", "100.00"),
+            ("08", "2026-08-25", "110.00"),
+            ("09", "2026-09-25", "120.00"),
+        ):
+            ref = f"est-bank-{month}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=[f"INV/EST/{month}"])
+            self.metadata("a", ref, {"creditor_name": "Established Bank Utility"})
+        self.add_transaction("a", "est-bank-10", amount="190.00", booking_date="2026-10-25",
+                             remittance_information=["INV/EST/10"])
+
         # Warm the cached projection BEFORE linking the utility receipts.
         before = self.store.recurring("owner", currency="PLN")
-        self.assertEqual([h["label"] for h in before["hints"]], ["Bank Provided Utility", "Synthetic Bank"])
+        self.assertEqual([h["label"] for h in before["hints"]],
+                         ["Bank Provided Utility", "Established Bank Utility", "Synthetic Bank"])
         fc_before = self.store.forecast("owner", months="1", currency="PLN")
         self.assertEqual([item["label"] for item in fc_before["months"][0]["items"]],
-                         ["RATA KREDYTU NR ••••3456", "Bank Provided Utility"])
+                         ["RATA KREDYTU NR ••••3456", "Bank Provided Utility", "Established Bank Utility"])
 
         # Linking primary confirmed receipts refreshes recurring & forecast without rebuilding projection_snapshot.
         link_receipt("util-08", receipt_id="rcpt-util-08", shop_id="shop-gridpower")
         link_receipt("util-09", receipt_id="rcpt-util-09", shop_id="shop-gridpower")
         link_receipt("util-10", receipt_id="rcpt-util-10", raw_name="GridPower Utility")
+        link_receipt("est-bank-10", receipt_id="rcpt-est-10", raw_name="Established Bank Utility")
 
         with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
             after = self.store.recurring("owner", currency="PLN")
@@ -1304,6 +1320,9 @@ class RecurringProjectionTests(ProjectionCase):
         grid_hint = next(h for h in after["hints"] if h["label"] == "GridPower Utility")
         self.assertEqual((grid_hint["label_source"], grid_hint["amount"], grid_hint["occurrence_count"],
                           grid_hint["distinct_months"]), ("counterparty_name", "395.2", 3, 3))
+        est_hint = next(h for h in after["hints"] if h["label"] == "Established Bank Utility")
+        self.assertEqual((est_hint["amount"], est_hint["occurrence_count"], est_hint["distinct_months"]),
+                         ("190", 4, 4))
         self.assertNotIn("Northside Market", [h["label"] for h in after["hints"]])
         self.assertNotIn("Twice Monthly Supply", [h["label"] for h in after["hints"]])
         self.assertNotIn("Wide Spread Retail", [h["label"] for h in after["hints"]])

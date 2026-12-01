@@ -1,6 +1,7 @@
 import { canonicalAmount, daysBetween, formatScaledBigInt, isScheduledForecastItem, parseScaledInt } from "./model";
-import type { AnalyticsForecast, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace, AnalyticsMonthlyBudgetRatio,
-  AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring, AnalyticsRecurringHint } from "./model";
+import type { AnalyticsForecast, AnalyticsForecastDeduplication, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace,
+  AnalyticsMonthlyBudgetRatio, AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring,
+  AnalyticsRecurringHint } from "./model";
 
 export interface MonthPaceScheduleData {
   forecast: AnalyticsForecast;
@@ -38,6 +39,19 @@ export interface MonthPaceProjection {
 
 function isMortgageMatchCandidate(hint: AnalyticsRecurringHint): boolean {
   return hint.occurrence_count >= 6 && hint.max_gap_days - hint.min_gap_days <= 7;
+}
+
+function isLinkedScheduleDeduplication(
+  hint: AnalyticsRecurringHint,
+  scheduleId: string,
+  deduplications: readonly AnalyticsForecastDeduplication[],
+): boolean {
+  return deduplications.some((dedup) => dedup.schedule_id === scheduleId
+    && dedup.match_type === "linked"
+    && dedup.currency === hint.currency
+    && dedup.recurring_label === hint.label
+    && dedup.last_observed_date === hint.last_date
+    && sameAmount(dedup.amount, hint.amount));
 }
 
 function sameAmount(left: string, right: string): boolean {
@@ -115,9 +129,11 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   // pair it 1:1 with a same-amount unmatched hint in this period so it is not subtracted twice.
   const latePaidEdges: Edge[] = [];
   hints.forEach((hint, hintIndex) => {
-    if (matchedHints.has(hintIndex) || !isMortgageMatchCandidate(hint)) return;
+    if (matchedHints.has(hintIndex)) return;
+    const candidate = isMortgageMatchCandidate(hint);
     for (const { schedule, due } of schedules) {
       if (!paidScheduleIds.has(schedule.id) || matchedSchedules.has(schedule.id)) continue;
+      if (!candidate && !isLinkedScheduleDeduplication(hint, schedule.id, data.forecast.deduplications)) continue;
       if (!sameAmount(hint.amount, schedule.amount)) continue;
       latePaidEdges.push({
         distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id,

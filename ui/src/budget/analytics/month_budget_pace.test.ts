@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { forecastItem, forecastOf, monthlyBudgetOf, monthlyBudgetPace, mortgageSchedule, mortgagesOf,
-  recurringHint, recurringOf } from "./fixtures";
+import { forecastDeduplication, forecastItem, forecastOf, monthlyBudgetOf, monthlyBudgetPace, mortgageSchedule,
+  mortgagesOf, recurringHint, recurringOf } from "./fixtures";
 import type { AnalyticsForecastItem, AnalyticsMonthlyBudget } from "./model";
 import { buildMonthPaceProjection } from "./month_budget_pace";
 import type { MonthPaceScheduleData } from "./month_budget_pace";
@@ -275,6 +275,42 @@ describe("buildMonthPaceProjection", () => {
     );
     // spent = 200 (paid mortgage) + 200 (Synthetic Cloud) + 500 (discretionary) -> discretionary = 500.
     expect(paidMortgageLateCollision?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
+    // A 3-occurrence hint explicitly linked (match_type: "linked") in forecast.deduplications pairs
+    // cleanly in latePaidEdges against its paid_months mortgage so it is deducted once, not twice.
+    const linkedMediumPaidMortgage = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-linked-3x",
+            recurring_label: "Synthetic Bank Mortgage",
+            amount: "2000",
+            currency: "PLN",
+            matched_due_date: "2026-11-05",
+            last_observed_date: "2026-11-12",
+            day_distance: 7,
+            match_type: "linked",
+            amount_delta: "0",
+            account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-linked-3x", label: "Home Loan", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+        })],
+        hints: [recurringHint({
+          label: "Synthetic Bank Mortgage", amount: "2000", occurrence_count: 3, distinct_months: 3,
+          first_date: "2026-09-12", last_date: "2026-11-12", min_gap_days: 23, max_gap_days: 35,
+        })],
+      }),
+    );
+    // spent = 2000 (linked mortgage deducted once) + 500 (discretionary) -> discretionary = 500.
+    expect(linkedMediumPaidMortgage?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {

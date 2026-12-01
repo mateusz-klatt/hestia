@@ -509,7 +509,8 @@ def _filter_invoice_backed_hints(hints, receipt_seeded):
     lane_counts = Counter((hint.account_ids, hint.currency, hint.normalized_label) for hint in hints)
     filtered = []
     for hint in hints:
-        if any((item.account_id, item.entry_reference) in receipt_seeded for item in hint.evidence):
+        bank_count = sum(1 for item in hint.evidence if (item.account_id, item.entry_reference) not in receipt_seeded)
+        if bank_count < 3:
             if lane_counts[(hint.account_ids, hint.currency, hint.normalized_label)] > 1:
                 continue
             if not _invoice_hint_amounts_bounded(hint.observed_amounts):
