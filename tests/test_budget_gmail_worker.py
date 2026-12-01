@@ -352,8 +352,12 @@ class TestGmailWorker(unittest.TestCase):
                 invoice = extract_document(parsed, merchant="example.test", pdf=True)
                 self.assertEqual((invoice.invoice_number, invoice.amount, invoice.issue_date),
                                  ("EXAMPLE-2026-17", "19.27", "2026-11-20"))
-                for legacy_kind in (b"p", b"P"):
-                    self.assertEqual(worker._render(legacy_kind + payload), b"+" + response[1:])
+
+    def test_legacy_pdf_requests_reject_truncated_text(self):
+        payload = _write_pdf(_pdf_writer(_pdf_text(b"An item", b"a" * worker.MAX_TEXT_BYTES), flate=True))
+        for kind in (b"p", b"P"):
+            with self.subTest(kind=kind):
+                self.assertEqual(worker._render(kind + payload), b"-text_size")
 
     def test_pdf_text_byte_limit_drops_whole_lines(self):
         first = b"a" * (worker.MAX_TEXT_BYTES - 1)

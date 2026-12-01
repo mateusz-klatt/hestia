@@ -26,7 +26,7 @@ from .gmail_store import (DOCUMENT_NUMBER_DOMAIN, DOCUMENT_RECEIPT_DOMAIN, ENCRY
 from .gmail_trust import (FORWARD_TRUST_PATHS, PaymentSender, _INVALID_FORWARD, _MAX_FORWARD_DEPTH, _forward_sender, _forwarded_original, _inline_forward,
                           _is_forward_marker, classify_sender, domain_matches, forward_sender_domain, inline_forward_body,
                           mime_parts, payment_sender_for, sender_address)
-from .gmail_worker import MAX_HTML_BYTES, MAX_PDF_BYTES, PDFUnsupported, WorkerRejected, WorkerUnavailable
+from .gmail_worker import MAX_HTML_BYTES, MAX_PDF_BYTES, ParsedText, PDFUnsupported, WorkerRejected, WorkerUnavailable
 from .receipt_fx import merge_receipt_conversion, receipt_conversion_fields
 
 
@@ -358,7 +358,13 @@ class GmailMessageProcessor:
                 return None
         return original
 
-    def _respect_items(self, message, invoice, kind, text):
+    def _parse_document_text(self, kind, payload, pending):
+        text = self.worker.parse(kind, payload)
+        if isinstance(text, ParsedText) and text.truncated and not pending.review_only:
+            raise WorkerRejected(subcode="text_size")
+        return text
+
+    def _respect_items(self, message, invoice, kind, text, pending):
         if (invoice.issuer != "Respect Energy" or invoice.currency != "PLN"
                 or not invoice.invoice_number.isdecimal()):
             return ()
@@ -369,7 +375,7 @@ class GmailMessageProcessor:
             if attachment is None or next(pdfs, None) is not None:
                 return ()
             try:
-                text = self.worker.parse("pdf", _document_payload("pdf", attachment))
+                text = self._parse_document_text("pdf", _document_payload("pdf", attachment), pending)
             except (WorkerRejected, WorkerUnavailable):
                 return ()
         return settlement_items(_normalized_invoice_lines(text), invoice.issuer, invoice.invoice_number, invoice.amount)
@@ -383,7 +389,7 @@ class GmailMessageProcessor:
                 payload = _document_payload(kind, part)
                 if not payload:
                     continue
-                text = self.worker.parse(kind, payload)
+                text = self._parse_document_text(kind, payload, pending)
             except _PartOversized:
                 failure = replace(pending, outcome="skipped_oversized", parse_failed_reason=None,
                                   parse_failed_subcode=None)
@@ -395,7 +401,7 @@ class GmailMessageProcessor:
             if invoice is not None and any(
                 domain_matches(sender_domain, domain) for domain in _ISSUER_SENDER_DOMAINS.get(invoice.issuer, ())
             ):
-                if items := self._respect_items(message, invoice, kind, text):
+                if items := self._respect_items(message, invoice, kind, text, pending):
                     invoice = replace(invoice, items=items)
                 return replace(pending, outcome="imported", invoice=invoice,
                                rfc_message_id_hmac=_rfc_message_hmac(message, pending, self.settings.hmac_secret),
@@ -418,7 +424,7 @@ class GmailMessageProcessor:
                 payload = _document_payload("pdf", part)
                 if not payload:
                     continue
-                text = self.worker.parse("pdf", payload)
+                text = self._parse_document_text("pdf", payload, pending)
             except _PartOversized:
                 failure = replace(pending, outcome="skipped_oversized", parse_failed_reason=None)
                 continue
@@ -439,7 +445,7 @@ class GmailMessageProcessor:
                     continue
                 document = ImportedDocument(invoice.issuer, invoice.nip, invoice.invoice_number, invoice.amount,
                                             invoice.currency, invoice.issue_date, invoice.due_date, "invoice", False, None,
-                                            self._respect_items(message, invoice, "pdf", text))
+                                            self._respect_items(message, invoice, "pdf", text, pending))
             else:
                 document = extract_document(text, merchant=sender.merchant, pdf=True, review_invoice=pending.review_only)
             if document is None:

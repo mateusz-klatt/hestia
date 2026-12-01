@@ -498,7 +498,9 @@ def _render(request: bytes) -> bytes:
         _validate_request(kind, payload)
         if kind == b"P":
             text, truncated = _pdf_text(payload)
-            return (b"~" if truncated and code == _TRUNCATED_PDF_KIND else b"+") + text
+            if truncated:
+                return b"~" + text if code == _TRUNCATED_PDF_KIND else b"-text_size"
+            return b"+" + text
         text = payload.decode("utf-8")
         if kind == b"H":
             parser = _InvoiceHTML()

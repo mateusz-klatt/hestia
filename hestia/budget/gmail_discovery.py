@@ -122,7 +122,7 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
                 if kind == "pdf" and review_merchant is not None:
                     return _parse_failed(pending, "pdf_no_text")
                 continue
-            text = processor.worker.parse(kind, payload)
+            text = processor._parse_document_text(kind, payload, pending)
         except WorkerRejected as error:
             failure = _worker_failure(pending, error)
             if failure.review_reason is not None:
