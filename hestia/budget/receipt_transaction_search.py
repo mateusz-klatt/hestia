@@ -29,7 +29,7 @@ from .views import BudgetHTTPStore, BudgetQueryError, _date_filter
 
 MANUAL_LINK_VERSION = (0, 67, 0)
 PICKER_DETAILS_VERSION = (0, 76, 0)
-PICKER_FX_VERSION = (0, 78, 0)
+PICKER_FX_VERSION = (0, 77, 0)
 _BOOKING_DATE = literal_column("""CASE WHEN json_valid(budget_transactions.payload_json) THEN coalesce(
     json_extract(budget_transactions.payload_json, '$.booking_date'),
     json_extract(budget_transactions.payload_json, '$.value_date'),

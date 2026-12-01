@@ -65,7 +65,7 @@ describe("receipts api", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("uses contract 0.78 for picker search and foreign-currency manual confirmation", async () => {
+  it("uses contract 0.77 for picker search and foreign-currency manual confirmation", async () => {
     const fetchMock = respond(200, { items: [], next_cursor: null });
     const gate = createBudgetApi("owner");
     await gate.capabilities();
@@ -86,12 +86,12 @@ describe("receipts api", () => {
     expect(picker.url.pathname).toMatch(/\/api\/budget\/receipts\/transaction-search$/);
     expect(picker.url.search).toBe("");
     expect(picker.init.method).toBe("POST");
-    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.78.0");
+    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.77.0");
     expect(new Headers(picker.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(JSON.parse(picker.init.body as string)).toEqual(search);
     const confirm = sent(fetchMock, 2);
     expect(confirm.url.pathname).toMatch(/\/api\/budget\/receipts\/confirm$/);
-    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.78.0");
+    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.77.0");
     expect(new Headers(sent(fetchMock, 3).init.headers).get(CONTRACT_HEADER)).toBe("0.67.0");
   });
 

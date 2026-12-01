@@ -60,27 +60,27 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.78.0")
+        self.assertEqual(document["info"]["version"], "0.77.0")
         picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
         self.assertNotIn("fx", picker_request["required"])
-        self.assertIn("0.78.0", picker_request["properties"].pop("fx")["description"])
+        self.assertIn("0.77.0", picker_request["properties"].pop("fx")["description"])
         for field in ("amount_min", "amount_max"):
             bound = picker_request["properties"][field]
-            self.assertIn("0.78.0", bound["description"])
-            bound["description"] = bound["description"].partition(" From 0.78.0")[0]
+            self.assertIn("0.77.0", bound["description"])
+            bound["description"] = bound["description"].partition(" From 0.77.0")[0]
         picker_item = schemas["BudgetReceiptTransactionSearchItem"]
         for field in ("pln_estimate", "delta_pct"):
             self.assertNotIn(field, picker_item["required"])
-            self.assertIn("0.78.0", picker_item["properties"].pop(field)["description"])
+            self.assertIn("0.77.0", picker_item["properties"].pop(field)["description"])
         picker_result = schemas["BudgetReceiptTransactionSearchResult"]
         self.assertNotIn("fx_unavailable", picker_result["required"])
-        self.assertIn("0.78.0", picker_result["properties"].pop("fx_unavailable")["description"])
+        self.assertIn("0.77.0", picker_result["properties"].pop("fx_unavailable")["description"])
         browser_picker = paths["/api/budget/receipts/transaction-search"]["post"]
         browser_picker["summary"] = "Find booked outflows in the owned receipt's currency for manual linking."
         device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
         for picker in (browser_picker, device_picker):
-            self.assertIn("From 0.78.0", picker["description"])
-            picker["description"] = picker["description"].partition(" From 0.78.0")[0]
+            self.assertIn("From 0.77.0", picker["description"])
+            picker["description"] = picker["description"].partition(" From 0.77.0")[0]
         document["info"]["version"] = "0.76.0"
         canonical_0_76 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_76).hexdigest(),
