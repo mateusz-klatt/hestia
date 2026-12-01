@@ -612,9 +612,17 @@ Zapłacono: 12,30 zł
             "Invoice number: X1\nDate of issue: 2026-11-20\nTotal (incl. VAT): 10.00 EUR", merchant="Vendor"))
 
     def test_review_invoice_rejects_ambiguous_inline_razem_invalid_dates_and_excluded_vat(self):
+        multiword_city = extract_document(
+            "Faktura nr FV/CITY/1\nData wystawienia: Nowy Sącz 21.11.2026\nDo zapłaty: 15,00 PLN\n",
+            merchant="vendor.example.test", review_invoice=True,
+        )
+        self.assertIsNotNone(multiword_city)
+        self.assertEqual(multiword_city.issue_date, "2026-11-21")
+
         for label, snippet in (
             ("dot_us_date", "Data wystawienia: 11.25.2026\nDo zapłaty: 10,00 PLN"),
             ("invalid_us_month", "Data wystawienia: 13/25/2026\nDo zapłaty: 10,00 PLN"),
+            ("hyphenated_date_suffix", "Data wystawienia: 2026-11-20-99\nDo zapłaty: 10,00 PLN"),
             ("digit_city_prefix", "Data wystawienia: 2026-99-99 20.11.2026\nDo zapłaty: 10,00 PLN"),
             ("paren_number_trailing", "Data wystawienia: 20.11.2026\nDo zapłaty: 10,00 PLN (100)"),
             ("netto_z_vat", "Data wystawienia: 20.11.2026\nNetto z VAT: 100,00 PLN"),
@@ -653,6 +661,7 @@ Zapłacono: 12,30 zł
             ("footer_heading", "Recepta\n" + base, "rejected"),
             ("late_footer_heading", base + "\n\n\n\nRecepta nr 1", "rejected"),
             ("footer_before_heading", "Zapisz się na nasz newsletter.\n" + base, "rejected"),
+            ("footer_between_fields", "Faktura VAT nr FV/1\nSkierowanie na badanie\nData wystawienia: 2026-11-20\nDo zapłaty: 180,00 PLN", "rejected"),
             ("unnumbered_footer", "Receipt\nDate of issue: 2026-11-20\nTotal: 10,00 PLN\nNewsletter footer", "rejected"),
             ("out_of_scope", "Bilet kolejowy\n" + base, "rejected"),
             ("missing_heading", "Hello from vendor", "heading"),

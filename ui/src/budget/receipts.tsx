@@ -1879,7 +1879,10 @@ export function ReceiptsView({
     gmailStatusRef.current = result.data;
     setGmailNow(now);
     setGmailStatus(result.data);
-    if (result.data.sync_phase !== "idle") {
+    const blocked = result.data.backoff_until * 1000 > now || result.data.attention !== null;
+    if (blocked) {
+      setGmailAwaitCompletion(false);
+    } else if (result.data.sync_phase !== "idle") {
       gmailSyncBaselineRef.current.sawActive = true;
       setGmailAwaitCompletion(true);
     } else if (gmailAwaitCompletionRef.current) {
@@ -1892,11 +1895,7 @@ export function ReceiptsView({
         gmailSyncBaselineRef.current = { lastSyncAt: result.data.last_sync_at, sawActive: false, startedAt: 0 };
         setGmailNotice((current) => (current?.key === "budget.receipts.gmailRetryQueued" ? null : current));
         void quietRefetchLoadedRange();
-      } else if (
-        result.data.backoff_until * 1000 > now
-        || result.data.attention !== null
-        || (baseline.startedAt > 0 && now - baseline.startedAt >= 300_000)
-      ) {
+      } else if (baseline.startedAt > 0 && now - baseline.startedAt >= 300_000) {
         setGmailAwaitCompletion(false);
       }
     }
@@ -1919,28 +1918,49 @@ export function ReceiptsView({
   const effectiveGmailCooldownUntil = Math.max(gmailCooldownUntil, (gmailStatus?.backoff_until ?? 0) * 1000);
   const gmailCooldownActive = effectiveGmailCooldownUntil > gmailNow;
   const gmailEligible = gmailRetrySupported && !receiptsDisabled && isGmailRetryEligible(gmailStatus);
-  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle";
+  const gmailSyncBlocked = gmailStatus !== null && (
+    gmailStatus.backoff_until * 1000 > gmailNow || gmailStatus.attention !== null
+  );
+  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle" && !gmailSyncBlocked;
 
   useEffect(() => {
     if (!gmailCooldownActive) return undefined;
     const delay = Math.max(50, effectiveGmailCooldownUntil - gmailNow);
     const timer = setTimeout(() => {
-      if (!mounted.current) return;
-      setGmailNow(Date.now());
-      if (gmailAwaitCompletionRef.current) {
-        void loadGmailStatus();
-      }
+      if (mounted.current) setGmailNow(Date.now());
     }, delay);
     return () => { clearTimeout(timer); };
-  }, [effectiveGmailCooldownUntil, gmailCooldownActive, gmailNow, loadGmailStatus]);
+  }, [effectiveGmailCooldownUntil, gmailCooldownActive, gmailNow]);
 
   useEffect(() => {
     if (!gmailEligible || (!gmailSyncActive && !gmailAwaitCompletion)) return undefined;
-    const timer = setInterval(() => {
-      if (mounted.current) void loadGmailStatus();
-    }, 15_000);
-    return () => { clearInterval(timer); };
-  }, [gmailAwaitCompletion, gmailEligible, gmailSyncActive, loadGmailStatus]);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = () => {
+      if (cancelled || !mounted.current) return;
+      const baseline = gmailSyncBaselineRef.current;
+      if (gmailAwaitCompletionRef.current && !gmailSyncActive && baseline.startedAt > 0) {
+        const remaining = baseline.startedAt + 300_000 - Date.now();
+        if (remaining <= 0) {
+          setGmailAwaitCompletion(false);
+          return;
+        }
+        timer = setTimeout(() => { void pollOnce(); }, Math.min(15_000, remaining));
+        return;
+      }
+      timer = setTimeout(() => { void pollOnce(); }, 15_000);
+    };
+    const pollOnce = async () => {
+      if (cancelled || !mounted.current) return;
+      await loadGmailStatus();
+      scheduleNext();
+    };
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [gmailAwaitCompletion, gmailEligible, gmailSyncActive, loadGmailStatus, setGmailAwaitCompletion]);
 
   const triggerGmailRetry = useCallback(async () => {
     const syncFn = receiptsApi.receiptsGmailSync;
@@ -2036,6 +2056,7 @@ export function ReceiptsView({
   );
   const gmailRetryDisabled = gmailRetryBusy
     || gmailSyncActive
+    || gmailAwaitCompletion
     || gmailCooldownActive
     || gmailStatus?.attention === "identity_mismatch"
     || bulkControlsDisabled

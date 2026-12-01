@@ -5390,7 +5390,7 @@ describe("ReceiptsView", () => {
     await renderReceipts(unconfigured, { locale: "pl" });
     expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Ponów parsowanie")).toBe(false);
 
-    // Shown for unparsed manual-forward stub; clicking queues retry_parse_failed and arms 60s cooldown.
+    // Shown for unparsed manual-forward stub; clicking queues retry_parse_failed, keeps disabled while queued past 60s, and re-enables once completed.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       vi.setSystemTime(new Date("2026-12-01T18:00:00Z"));
@@ -5404,7 +5404,13 @@ describe("ReceiptsView", () => {
         currency: null,
       });
       const clients = fakeClients([stub]);
-      clients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus()));
+      clients.rApi.receiptsGmailStatus = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ version: 1 }) })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ version: 2 }) })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ version: 2 }) })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ version: 2 }) })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ version: 2 }) })
+        .mockResolvedValue({ ok: true as const, data: gmailStatus({ version: 3, last_sync_at: 1_700_000_500 }) });
       const syncMock = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
       clients.rApi.receiptsGmailSync = syncMock;
       await renderReceipts(clients, { locale: "pl" });
@@ -5414,7 +5420,13 @@ describe("ReceiptsView", () => {
       expect(syncMock).toHaveBeenCalledExactlyOnceWith({ retry_parse_failed: true });
       expect(document.body.textContent).toContain("Ponowne parsowanie zostało zlecone");
       expect(retryBtn.disabled).toBe(true);
-      await act(async () => { vi.advanceTimersByTime(60_000); await Promise.resolve(); });
+      // Even after 60s cooldown, button stays disabled while queued retry is still pending.
+      for (let i = 0; i < 4; i++) {
+        await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      }
+      expect(retryBtn.disabled).toBe(true);
+      // Once the next poll observes completion (last_sync_at updated), button re-enables.
+      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
       expect(retryBtn.disabled).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -5422,7 +5434,7 @@ describe("ReceiptsView", () => {
 
     // Handles 403 budget_receipt_gmail_mailbox_mismatch without access loss and 429 cooldown.
     const errClients = fakeClients([receiptSummary()]);
-    errClients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ parse_failed_reasons: { other: 1 } })));
+    errClients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ grant_generation: 2, parse_failed_reasons: { other: 1 } })));
     errClients.rApi.receiptsGmailSync = vi.fn()
       .mockResolvedValueOnce({ ok: false as const, status: 403, error: "budget_receipt_gmail_mailbox_mismatch" })
       .mockResolvedValueOnce({ ok: false as const, status: 429, error: "budget_receipt_gmail_cooldown" });
@@ -5472,6 +5484,32 @@ describe("ReceiptsView", () => {
       await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
       expect((queuedSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(listCallsBefore);
       expect(document.body.textContent).not.toContain("Re-parsing queued.");
+
+      // Slow in-flight poll is not discarded by a second overlapping poll, and backoff on non-idle phase stops polling.
+      const backoffClients = fakeClients([receiptSummary()]);
+      let resolveSlow!: (value: import("./api").BudgetResult<import("./receipts_model").ReceiptGmailStatus>) => void;
+      const slowPoll = new Promise<import("./api").BudgetResult<import("./receipts_model").ReceiptGmailStatus>>((resolve) => {
+        resolveSlow = resolve;
+      });
+      const slowStatusMock = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ grant_generation: 2, sync_phase: "full_resync", version: 1 }) })
+        .mockImplementationOnce(() => slowPoll);
+      backoffClients.rApi.receiptsGmailStatus = slowStatusMock;
+      backoffClients.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "full_resync" as const, version: 1 }));
+      await renderReceipts(backoffClients, { locale: "en" });
+      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      expect(slowStatusMock).toHaveBeenCalledTimes(2);
+      // Advancing another 30s while poll 2 is still in-flight does not start a 3rd overlapping poll.
+      await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
+      expect(slowStatusMock).toHaveBeenCalledTimes(2);
+      // Resolving poll 2 with backoff on a non-idle phase applies cleanly and halts polling while backed off.
+      const backoffUntilSec = Math.floor(Date.now() / 1000) + 120;
+      await act(async () => {
+        resolveSlow({ ok: true as const, data: gmailStatus({ grant_generation: 2, sync_phase: "full_resync", version: 2, backoff_until: backoffUntilSec }) });
+        await Promise.resolve();
+      });
+      await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
+      expect(slowStatusMock).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

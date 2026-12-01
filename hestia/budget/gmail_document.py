@@ -117,7 +117,7 @@ _KNOWN_HEADER = re.compile(r"^(?:identyfikator płatności|tax|vat id|nr vat|nip
 _CURRENCY_LABEL = re.compile(r"^w\s+(PLN|EUR|USD|GBP)\b\s*:?\s*(.*)$", re.I)
 _SETTLEMENT = re.compile(r"\bfaktura rozliczeniowa\b", re.I)
 _SETTLEMENT_NUMBER = re.compile(r"^nr\.\s*(\S+)\s+z\s+dnia\s*:\s*(.*)$", re.I)
-_LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./-])[0-9]{1,2}\1[0-9]{4})(?![0-9])")
+_LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./-])[0-9]{1,2}\1[0-9]{4})(?![0-9./-])")
 _CITY_PREFIX = re.compile(r"^[^\W\d_][^\d,;:]{0,40}$")
 _DECIMAL_MONEY_NUMBER = (
     r"(?:[1-9][0-9]{0,2}(?: ++[0-9]{3})++[.,][0-9]{2}"
@@ -148,36 +148,35 @@ def _parse_date_token(value: str, *, review_invoice: bool = False):
     return _parse_date(match.group() if match else value, allow_us=review_invoice)
 
 
-def _city_date_candidate(value: str) -> str | None:
+def _city_date_candidates(value: str) -> Iterable[str]:
     city, sep, rest = value.partition(",")
-    if not sep:
-        city, sep, rest = value.partition(" ")
-    city, rest = city.strip(), rest.strip()
-    return rest if sep and rest and _CITY_PREFIX.fullmatch(city) else None
+    if sep and rest.strip() and _CITY_PREFIX.fullmatch(city.strip()):
+        yield rest.strip()
+    words = value.split()
+    for split_at in range(1, min(len(words), 4)):
+        prefix = " ".join(words[:split_at])
+        if _CITY_PREFIX.fullmatch(prefix):
+            yield " ".join(words[split_at:])
 
 
 def _document_date(value: str, *, review_invoice: bool = False):
     parsed = _parse_date_token(value, review_invoice=review_invoice)
-    if parsed is None and review_invoice and (candidate := _city_date_candidate(value)):
-        parsed = _parse_date_token(candidate, review_invoice=True)
+    if parsed is None and review_invoice:
+        for candidate in _city_date_candidates(value):
+            if (parsed := _parse_date_token(candidate, review_invoice=True)) is not None:
+                break
     return parsed
 
 
-def _review_rejected(lines: list[str], joined: str) -> tuple[bool, bool]:
-    """Return (hard_rejected, has_footer_term) for review-mode document extraction."""
+def _review_rejected(lines: list[str], joined: str) -> tuple[bool, tuple[int, ...]]:
+    """Return (hard_rejected, footer_line_indices) for review-mode document extraction."""
     if _HARD_REJECT.search(joined):
-        return True, False
+        return True, ()
     if any(_CORRECTION_REJECT.search(line) and not _CONDITIONAL_LINE.match(line) for line in lines if line):
-        return True, False
+        return True, ()
     if any(_FOOTER_HEADING.match(line) for line in lines if line):
-        return True, False
-    footer_match = _FOOTER_REJECT.search(joined)
-    if footer_match is None:
-        return False, False
-    heading_match = _REVIEW_DOCUMENT.search(joined)
-    if heading_match is None or footer_match.start() < heading_match.start():
-        return True, False
-    return False, True
+        return True, ()
+    return False, tuple(index for index, line in enumerate(lines) if _FOOTER_REJECT.search(line))
 
 
 def _is_excluded_total(line: str, value: str, *, review_invoice: bool) -> bool:
@@ -356,13 +355,13 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         return fail("heading")
     joined = "\n".join(lines)
     if review_invoice:
-        hard_rejected, has_footer_term = _review_rejected(lines, joined)
+        hard_rejected, footer_lines = _review_rejected(lines, joined)
         if hard_rejected or _OUT_OF_SCOPE.search(joined):
             return fail("rejected")
         if not _REVIEW_DOCUMENT.search(joined):
             return fail("heading")
     else:
-        has_footer_term = False
+        footer_lines = ()
         if _REJECT.search(joined) or _OUT_OF_SCOPE.search(joined):
             return fail("rejected")
         if not _DOCUMENT.search(joined):
@@ -371,6 +370,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     label = _REVIEW_LABEL if review_invoice else _LABEL
     fields: dict[str, list[str]] = {}
     table_headers = _table_fields(lines, fields, label)
+    last_field_index = max(table_headers, default=-1)
     vat_totals, vat_headers = _vat_totals(lines, allow_ascii_zl=review_invoice)
     seller_block = False
     buyer_seen = False
@@ -394,6 +394,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         if _SETTLEMENT.search(prior) and (settlement := _SETTLEMENT_NUMBER.fullmatch(line)):
             fields.setdefault("invoice", []).append(settlement[1])
             fields.setdefault("issue", []).append(settlement[2])
+            last_field_index = max(last_field_index, index)
             continue
         if _SELLER_BUYER.fullmatch(line):
             seller_block = False
@@ -401,6 +402,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             if not following or label.match(following):
                 return fail("seller")
             fields.setdefault("seller", []).append(following)
+            last_field_index = max(last_field_index, index)
             seller_index = next(i for i in range(index + 1, len(lines)) if lines[i])
             for nip_index in range(seller_index + 1, len(lines)):
                 nip_line = lines[nip_index]
@@ -469,6 +471,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         if key.startswith("total") and (currency := _CURRENCY_LABEL.fullmatch(value)):
             value = f"{currency[1]} {currency[2] or following}"
         fields.setdefault(key, []).append(value)
+        last_field_index = max(last_field_index, index)
 
     def one_number(key):
         values = [value.removeprefix("#").strip() for value in fields.get(key, [])]
@@ -487,7 +490,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     number = one_number("invoice")
     receipt_number = one_number("receipt")
     paragon_number = one_number("paragon")
-    if has_footer_term and number is None:
+    if footer_lines and (number is None or min(footer_lines) <= last_field_index):
         return fail("rejected")
     if ((fields.get("invoice") and number is None) or (fields.get("receipt") and receipt_number is None)
             or (fields.get("paragon") and paragon_number is None)

@@ -414,6 +414,31 @@ class GmailForwardReproductionTests(TestCase):
         self.assertEqual((inline_ok.outcome, inline_ok.invoice.invoice_number, inline_ok.invoice.amount),
                          ("imported", "INLINE-2", "15"))
 
+        # A cancellation or shipping notice confined to the alternate inline HTML Subject still vetoes the forward.
+        for alt_subject in ("Potwierdzenie anulowania zamówienia", "Wysłaliśmy Twoje zamówienie"):
+            def inline_html_rejected_subject(outer, subject=alt_subject):
+                plain = outer.get_body()
+                body = (
+                    "Faktura\nNr faktury: INLINE-SUBJ-1\nWystawca: Fixture Vendor\n"
+                    "Data wystawienia: 2026-11-20\nRazem brutto: 15,00 PLN\n"
+                )
+                plain_header = (
+                    "---------- Forwarded message ---------\n"
+                    "From: Billing <billing@vendor.example.test>\n"
+                    "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                    "Subject: Dokument\n\n"
+                )
+                html_header = plain_header.replace("Subject: Dokument", f"Subject: {subject}")
+                plain.set_content(plain_header + body)
+                plain.add_alternative(f"<pre>{escape(html_header + body)}</pre>", subtype="html")
+
+            with self.subTest(alt_subject=alt_subject):
+                vetoed, _ = self.process(
+                    "invoice_html_without_fields", transform=inline_html_rejected_subject,
+                    settings=replace(_SETTINGS, require_sender_authentication=False),
+                )
+                self.assertEqual((vetoed.outcome, vetoed.invoice), ("skipped_non_receipt", None))
+
     def test_no_fields_logs_highest_priority_fixed_stage_for_pdfs_and_bodies(self):
         from tests.test_budget_gmail_worker import _pdf_text, _pdf_writer, _write_pdf
 

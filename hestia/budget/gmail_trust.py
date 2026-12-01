@@ -437,6 +437,8 @@ def _inline_original(message, render_html):
             original = candidate
         elif any(original.get(name) != candidate.get(name) for name in ("From", "Message-ID")):
             return _INVALID_FORWARD
+        elif (alt_subject := candidate.get("Subject")) and alt_subject not in original.get_all("Subject", ()):
+            original.set_raw("Subject", alt_subject)
     return original
 
 
