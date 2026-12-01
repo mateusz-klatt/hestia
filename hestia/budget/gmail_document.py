@@ -1,14 +1,18 @@
 """Extract labelled purchase documents from trusted senders' rendered PDFs."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from itertools import islice
 import re
 
 from .analytics_core import canonical_money
 from .gmail_invoice import _normalized_invoice_lines, _parse_nip, _safe_field
 from .gmail_respect import settlement_items
-from .gmail_payment import _following_values, _parse_amount, _parse_date, _RejectedPayment, purchase_payment_scope
+from .gmail_payment import (
+    _AMOUNT, _following_values, _parse_amount, _parse_date, _RejectedPayment, _strip_emphasis, purchase_payment_scope,
+)
 from .receipt_parser import BUYER_PARTY_LABELS, MAX_TEXT_BYTES, ReceiptError
 
 
@@ -132,6 +136,21 @@ def _table_fields(lines: list[str], fields: dict[str, list[str]], label: re.Patt
     return headers
 
 
+def _amount_run(values: Iterable[str], *, amount_only: bool = False) -> list[str]:
+    candidates = []
+    for value in values:
+        if _EXCLUDED.search(value) or (amount_only and not _AMOUNT.fullmatch(_strip_emphasis(value))):
+            break
+        try:
+            parsed = _parse_amount(value)
+        except _RejectedPayment:
+            break
+        if parsed is None:
+            break
+        candidates.append(value)
+    return candidates
+
+
 def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
     """Select the gross column of a vertical VAT summary, never its net column."""
     nonempty = [(index, line) for index, line in enumerate(lines) if line]
@@ -151,17 +170,7 @@ def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
             candidates = [value for _, value in following[:len(columns)]]
             selected = gross[0]
         else:
-            candidates = []
-            for _, value in following:
-                if _EXCLUDED.search(value):
-                    break
-                try:
-                    parsed = _parse_amount(value)
-                except _RejectedPayment:
-                    break
-                if parsed is None:
-                    break
-                candidates.append(value)
+            candidates = _amount_run(value for _, value in following)
             if len(candidates) < 2:
                 continue
             selected = len(candidates) - 1
@@ -254,12 +263,18 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             seller_block = True
         if key == "nip" and not seller_block and " " not in match.group("nip"):
             continue
-        if not match.group("value") and index not in vat_totals and (
+        value = match.group("value")
+        if key == "total_summary" and not value:
+            amounts = _amount_run(filter(None, islice(lines, index + 1, None)), amount_only=True)
+            if not amounts:
+                continue
+            value = amounts[-1]
+        if not value and index not in vat_totals and (
             not following or label.match(following) or _KNOWN_HEADER.match(following)
             or _VAT_COLUMN.fullmatch(following)
         ):
             continue
-        value = (vat_totals.get(index) or match.group("value") or following).strip()
+        value = (vat_totals.get(index) or value or following).strip()
         if key == "seller":
             # A buyer label on the same line terminates the seller block.
             buyer = buyer_inline.search(value)

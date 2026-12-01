@@ -88,6 +88,20 @@ Razem w EUR:
         self.assertEqual((document.invoice_number, document.issue_date, document.due_date, document.amount,
                           document.currency), ("PL-2026/14", "2026-11-03", "2026-11-04", "1234.56", "EUR"))
 
+    def test_generic_razem_uses_inline_amount_or_last_consecutive_amount(self):
+        base = "Nr faktury: SYN-42\nData wystawienia: 20.11.2026\n"
+        amounts = "1 000,00 zł\n230,00 zł\n1 230,00 zł"
+        for summary, expected in (
+            (f"Razem\n{amounts}", "1230"),
+            (f"Razem: 1 250,00 zł\n{amounts}", "1250"),
+            (f"Razem\n{amounts}\n2 345,00 zł przykładowa opłata\n8 765,00 zł", "1230"),
+        ):
+            with self.subTest(summary=summary):
+                document = extract_document(base + summary, merchant="vendor.example.test", review_invoice=True)
+                self.assertEqual((document.amount, document.currency), (expected, "PLN"))
+        self.assertIsNone(extract_document(base + f"Razem\nExample notes\n{amounts}",
+                                           merchant="vendor.example.test", review_invoice=True))
+
     def test_registered_supplier_template_does_not_use_review_aliases(self):
         text = """Respect Energy
 Numer faktury: RE/2026/42
