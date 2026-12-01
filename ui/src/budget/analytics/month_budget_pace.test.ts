@@ -1243,6 +1243,52 @@ describe("buildMonthPaceProjection", () => {
     // spent = 6287 (Home nominal) + 0 (1600 Rental covered) + 500 (discretionary) -> discretionary = 500.
     expect(pass1GuardedPassThroughProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // Category-wide pass_through debits from a second mortgage (3600 total debits = 1600 verified + 2000
+    // nominal fallback, with 1600 rent -> 2000 uncovered) must NOT reinstate the 400 guarded gap.
+    const pass1CategoryWidePassThroughProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "20000", spent: "2500", remaining: "17500" },
+        pass_through: {
+          rent_category_id: "cat-rent",
+          mortgage_category_id: "cat-mortgage",
+          rent_received: "1600",
+          mortgage_debits: "3600",
+          mortgage_refunds: "0",
+          unapplied_mortgage_refunds: "0",
+          matched: "1600",
+          unapplied_rent: "0",
+          uncovered_mortgage: "2000",
+        },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-cat-var", recurring_label: "RATA KREDYTU NR ••••8877", amount: "1600",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
+            match_type: "linked", amount_delta: "-400", account_stale: false,
+          })],
+        },
+        schedules: [
+          mortgageSchedule({
+            id: "mtg-cat-var", label: "Rental Loan", amount: "2000", due_day: 15, paid_months: ["2026-11"],
+            match_references: [{ hash: "hash-loan-8877", last4: "8877" }],
+          }),
+          mortgageSchedule({
+            id: "mtg-cat-nom", label: "Second Loan", amount: "2000", due_day: 6, paid_months: ["2026-11"],
+          }),
+        ],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR LOAN998877", label_source: "description", amount: "1600",
+          occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    // spent = 2000 (uncovered_mortgage) + 500 (discretionary) -> deducts 2000 (not 2400) -> discretionary = 500.
+    expect(pass1CategoryWidePassThroughProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     const pass1GuardedUpProj = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-16",
@@ -1270,11 +1316,13 @@ describe("buildMonthPaceProjection", () => {
     );
     expect(pass1GuardedUpProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // A small same-loan debit without an explicit instalment title ("KREDYT NR ••••8877 ANEKS", 50 PLN)
+    // stays separate in recurring deductions alongside the 2000 nominal instalment -> 2050 total.
     const pass1UnlabelledSmallProj = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-16",
         evaluation_date: "2026-11-16",
-        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+        summary: { start_budget: "10000", spent: "2550", remaining: "7450" },
       }),
       scheduleData({
         forecast: {
@@ -1432,6 +1480,29 @@ describe("buildMonthPaceProjection", () => {
     );
     expect(earlyPaidVariableProj?.dailyRate).toEqual({ numerator: "2500", denominator: 10 });
     expect(earlyPaidVariableProj?.scheduledItems).toEqual([]);
+
+    // A small same-loan debit on October 31 ("KREDYT NR ••••8877 ANEKS", 50 PLN) without an explicit
+    // instalment title must NOT suppress November's 2000 nominal fallback when the real payment occurred in November.
+    const earlySmallSameLoanProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-first-aneks", recurring_label: "KREDYT NR ••••8877 ANEKS", amount: "50",
+            matched_due_date: "2026-11-01", last_observed_date: "2026-10-31", day_distance: 1,
+            match_type: "linked", amount_delta: "-1950", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-first-aneks", amount: "2000", due_day: 1, paid_months: ["2026-11"] })],
+      }),
+    );
+    // 2000 nominal fallback still subtracted from 2500 November spend -> discretionary = 500.
+    expect(earlySmallSameLoanProj?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
 
     // Late-booked out-of-tolerance prior-month instalment (1600 on 2000 schedule, due 2026-10-31,
     // observed 2026-11-02) nets cleanly via pass_through without hiding November's 2026-11-30 step.

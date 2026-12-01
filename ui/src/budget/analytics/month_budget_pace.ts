@@ -59,6 +59,10 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
 const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
 const FEE_OR_CHARGE_RE = /\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*|FEES?|CHARGES?)\b/;
 const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
+const EXPLICIT_INSTALMENT_AUDIT_RE = new RegExp(
+  "\\b(?:RATA|SPLATA)\\s+(?:KREDYTU|POZYCZKI)\\b"
+  + "|\\b(?:MORTGAGE|LOAN)\\s+(?:INSTALMENTS?|INSTALLMENTS?|REPAYMENTS?|PAYMENTS?)\\b",
+);
 const EXPLICIT_PAID_LOAN_RE = /\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING|MORTGAGE)\b/;
 const MAX_UNLINKED_LATE_DAYS = 10;
 
@@ -82,6 +86,12 @@ function isInsuranceLabel(label: string): boolean {
   if (BANK_LOAN_INSURANCE_RE.test(normalized)) return true;
   if (BANK_INSTALMENT_RE.test(normalized)) return false;
   return OTHER_INSURANCE_RE.test(normalized);
+}
+
+function isExplicitInstalmentAuditLabel(label: string): boolean {
+  const normalized = normalizeLoanText(label);
+  if (FEE_OR_CHARGE_RE.test(normalized) || BANK_LOAN_INSURANCE_RE.test(normalized)) return false;
+  return EXPLICIT_INSTALMENT_AUDIT_RE.test(normalized);
 }
 
 function withinInferredAmount(observedAmounts: readonly string[], scheduleAmount: string): boolean {
@@ -273,6 +283,7 @@ interface LoanDedupGroup {
   amounts: string[];
   allInferred: boolean;
   hasInstalmentLeg: boolean;
+  hasExplicitInstalmentLeg: boolean;
   allObservedInPeriod: boolean;
 }
 
@@ -288,11 +299,13 @@ function groupLoanDedups(
       amounts: [],
       allInferred: true,
       hasInstalmentLeg: false,
+      hasExplicitInstalmentLeg: false,
       allObservedInPeriod: true,
     };
     group.amounts.push(dedup.amount);
     if (dedup.match_type !== "inferred") group.allInferred = false;
     if (!isInsuranceLabel(dedup.recurring_label)) group.hasInstalmentLeg = true;
+    if (isExplicitInstalmentAuditLabel(dedup.recurring_label)) group.hasExplicitInstalmentLeg = true;
     if (!dedup.last_observed_date.startsWith(`${period}-`)) group.allObservedInPeriod = false;
     groups.set(key, group);
   }
@@ -307,7 +320,8 @@ function classifyLoanGroups(
   // Validate linked and inferred legs together per (schedule_id, matched_due_date): require at
   // least one non-insurance leg so standalone premiums never displace an instalment, keep
   // linked+inferred pairs within 10% together under pass_through, and route out-of-tolerance
-  // linked groups to guarded reconciliation so observed and nominal amounts are not both subtracted.
+  // groups to guarded reconciliation only when the audit explicitly identifies an instalment
+  // (preventing small same-loan auxiliary debits from suppressing the nominal fallback).
   const validGroups = new Set<string>();
   const guardedGroups = new Map<string, boolean>();
   for (const [key, group] of groupLoanDedups(dedups, period)) {
@@ -316,7 +330,7 @@ function classifyLoanGroups(
     if (expected === undefined) continue;
     if (group.allInferred || withinInferredAmount(group.amounts, expected)) {
       validGroups.add(key);
-    } else {
+    } else if (group.hasExplicitInstalmentLeg) {
       guardedGroups.set(key, group.allObservedInPeriod);
     }
   }
@@ -596,10 +610,13 @@ function applyScheduleHashGroup(
   const amounts = scheduleEdges.map((edge) => ctx.hints[edge.hintIndex]?.amount ?? "0");
   const inRange = withinInferredAmount(amounts, expected);
   const isExplicitPaid = ctx.explicitPaidIds.has(scheduleId);
-  // Keep the 10% guard via a separate shortfall gap so small unlabelled debits do not undercut the
-  // nominal instalment when pass_through is inactive, while netting verified observed amounts cleanly
-  // under pass_through and never subtracting both observed and nominal.
-  if (!inRange && !isExplicitPaid) return;
+  const hasExplicitInstalmentLeg = scheduleEdges.some((edge) => {
+    const label = ctx.hints[edge.hintIndex]?.label;
+    return label !== undefined && isExplicitInstalmentAuditLabel(label);
+  });
+  // Require an explicit instalment label outside 10% so small same-loan auxiliary debits stay
+  // separate, while guarded variable instalments never double-subtract observed + nominal.
+  if (!inRange && (!isExplicitPaid || !hasExplicitInstalmentLeg)) return;
   ctx.pairedSchedules.add(scheduleId);
   for (const edge of scheduleEdges) {
     ctx.claimedHints.add(edge.hintIndex);
@@ -839,19 +856,16 @@ function computePaidScheduledSubtraction(
   const verifiedUnits = sumDecimalUnits(paid.verifiedMortgageAmounts, scale);
   const nominalUnits = sumDecimalUnits(paid.nominalMortgageAmounts, scale);
   const guardedGapUnits = sumDecimalUnits(paid.guardedGapAmounts, scale);
-  const fullMortgageUnits = verifiedUnits + nominalUnits + guardedGapUnits;
-  if (passThrough === null) return fullMortgageUnits;
+  const baseUnits = verifiedUnits + nominalUnits;
+  if (passThrough === null) return baseUnits + guardedGapUnits;
   const rawDebits = decimalUnits(passThrough.mortgage_debits, scale);
   const rawUncovered = decimalUnits(passThrough.uncovered_mortgage, scale);
-  if (rawDebits <= 0n && rawUncovered <= 0n) return fullMortgageUnits;
-  // Net pass-through against verified debits and pure nominal fallbacks; only let excess
-  // pass-through debits absorb guarded shortfall gaps so a rent-covered variable debit
-  // (e.g. 1,600 on a 2,000 schedule) never deducts the 400 nominal gap from discretionary spend.
-  const absorbedGap = rawDebits > verifiedUnits ? clampBigInt(rawDebits - verifiedUnits, 0n, guardedGapUnits) : 0n;
-  const netBaseUnits = verifiedUnits + nominalUnits + absorbedGap;
-  const debitsUnits = clampBigInt(rawDebits, 0n, netBaseUnits);
-  const uncoveredUnits = clampBigInt(rawUncovered, 0n, netBaseUnits);
-  return clampBigInt(netBaseUnits - debitsUnits + uncoveredUnits, 0n, netBaseUnits);
+  if (rawDebits <= 0n && rawUncovered <= 0n) return baseUnits + guardedGapUnits;
+  // Net pass-through strictly against verified debits and pure nominal fallbacks — never use
+  // aggregate category-wide debits to substantiate a schedule-specific guarded shortfall gap.
+  const debitsUnits = clampBigInt(rawDebits, 0n, baseUnits);
+  const uncoveredUnits = clampBigInt(rawUncovered, 0n, baseUnits);
+  return clampBigInt(baseUnits - debitsUnits + uncoveredUnits, 0n, baseUnits);
 }
 
 export function buildMonthPaceProjection(
