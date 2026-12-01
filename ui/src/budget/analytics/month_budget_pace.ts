@@ -56,7 +56,8 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
   "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b.{0,24}\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b"
   + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
 );
-const NON_INSTALMENT_AUX_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY|PROWIZJ\w*|OPLAT\w*|FEE|CHARGE)\b/;
+const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
+const FEE_OR_CHARGE_RE = /\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*|FEES?|CHARGES?)\b/;
 const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
 const EXPLICIT_PAID_LOAN_RE = /\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING|MORTGAGE)\b/;
 const MAX_UNLINKED_LATE_DAYS = 10;
@@ -72,10 +73,15 @@ function normalizeLoanChars(value: string): string {
   return normalizeLoanText(value).replace(/[^A-Z0-9]/g, "");
 }
 
-function isExplicitPaidInstalmentLabel(label: string): boolean {
+function isFeeOrChargeLabel(label: string): boolean {
+  return FEE_OR_CHARGE_RE.test(normalizeLoanText(label));
+}
+
+function isInsuranceLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (BANK_LOAN_INSURANCE_RE.test(normalized) || NON_INSTALMENT_AUX_RE.test(normalized)) return false;
-  return BANK_INSTALMENT_RE.test(normalized) || EXPLICIT_PAID_LOAN_RE.test(normalized);
+  if (BANK_LOAN_INSURANCE_RE.test(normalized)) return true;
+  if (BANK_INSTALMENT_RE.test(normalized)) return false;
+  return OTHER_INSURANCE_RE.test(normalized);
 }
 
 function withinInferredAmount(observedAmounts: readonly string[], scheduleAmount: string): boolean {
@@ -85,6 +91,21 @@ function withinInferredAmount(observedAmounts: readonly string[], scheduleAmount
   const total = observedAmounts.reduce((acc, value) => acc + decimalUnits(value, scale), 0n);
   const diff = total >= expected ? total - expected : expected - total;
   return diff * 10n <= expected;
+}
+
+function maxScheduledAmounts(observedAmounts: readonly string[], scheduleAmount: string): string[] {
+  const scale = decimalScale([...observedAmounts, scheduleAmount]);
+  const expected = decimalUnits(scheduleAmount, scale);
+  const total = observedAmounts.reduce((acc, value) => acc + decimalUnits(value, scale), 0n);
+  return total >= expected ? [...observedAmounts] : [scheduleAmount];
+}
+
+function isExplicitPaidInstalmentLabel(label: string): boolean {
+  const normalized = normalizeLoanText(label);
+  if (FEE_OR_CHARGE_RE.test(normalized) || BANK_LOAN_INSURANCE_RE.test(normalized)) return false;
+  if (BANK_INSTALMENT_RE.test(normalized)) return true;
+  if (OTHER_INSURANCE_RE.test(normalized)) return false;
+  return EXPLICIT_PAID_LOAN_RE.test(normalized);
 }
 
 function gapMatchesTail(gap: string, tail: string | null): boolean {
@@ -247,26 +268,116 @@ function collectDedupEdges(
   return edges;
 }
 
-function eligibleLinkedGroups(
+interface LoanDedupGroup {
+  scheduleId: string;
+  amounts: string[];
+  allInferred: boolean;
+  hasInstalmentLeg: boolean;
+}
+
+function groupLoanDedups(
+  dedups: readonly AnalyticsForecastDeduplication[],
+): Map<string, LoanDedupGroup> {
+  const groups = new Map<string, LoanDedupGroup>();
+  for (const dedup of dedups) {
+    const key = `${dedup.schedule_id}|${dedup.matched_due_date}`;
+    const group = groups.get(key) ?? {
+      scheduleId: dedup.schedule_id,
+      amounts: [],
+      allInferred: true,
+      hasInstalmentLeg: false,
+    };
+    group.amounts.push(dedup.amount);
+    if (dedup.match_type !== "inferred") group.allInferred = false;
+    if (!isInsuranceLabel(dedup.recurring_label)) group.hasInstalmentLeg = true;
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+function classifyLoanGroups(
   dedups: readonly AnalyticsForecastDeduplication[],
   scheduleAmounts: ReadonlyMap<string, string>,
-): Set<string> {
-  const linkedByInstallment = new Map<string, { scheduleId: string; amounts: string[] }>();
-  for (const dedup of dedups) {
-    if (dedup.match_type !== "linked") continue;
-    const key = `${dedup.schedule_id}|${dedup.matched_due_date}`;
-    const group = linkedByInstallment.get(key) ?? { scheduleId: dedup.schedule_id, amounts: [] };
-    group.amounts.push(dedup.amount);
-    linkedByInstallment.set(key, group);
-  }
-  const eligible = new Set<string>();
-  for (const [key, group] of linkedByInstallment) {
+): { validGroups: Set<string>; guardedGroups: Set<string> } {
+  // Validate linked and inferred legs together per (schedule_id, matched_due_date): require at
+  // least one non-insurance leg so standalone premiums never displace an instalment, keep
+  // linked+inferred pairs within 10% together under pass_through, and route out-of-tolerance
+  // linked groups to guarded reconciliation so observed and nominal amounts are not both subtracted.
+  const validGroups = new Set<string>();
+  const guardedGroups = new Set<string>();
+  for (const [key, group] of groupLoanDedups(dedups)) {
+    if (!group.hasInstalmentLeg) continue;
     const expected = scheduleAmounts.get(group.scheduleId);
-    if (expected !== undefined && withinInferredAmount(group.amounts, expected)) {
-      eligible.add(key);
+    if (expected === undefined) continue;
+    if (group.allInferred || withinInferredAmount(group.amounts, expected)) {
+      validGroups.add(key);
+    } else {
+      guardedGroups.add(key);
     }
   }
-  return eligible;
+  return { validGroups, guardedGroups };
+}
+
+function partitionLoanDedups(
+  loanDedups: readonly AnalyticsForecastDeduplication[],
+  validGroups: ReadonlySet<string>,
+  guardedGroups: ReadonlySet<string>,
+  period: string,
+  activeScheduleIds: ReadonlySet<string>,
+  explicitPaidIds: ReadonlySet<string>,
+): {
+  dedupCoveredSchedules: Set<string>;
+  validPeriodDedups: AnalyticsForecastDeduplication[];
+  guardedPeriodDedups: AnalyticsForecastDeduplication[];
+} {
+  const dedupCoveredSchedules = new Set<string>();
+  const validPeriodDedups: AnalyticsForecastDeduplication[] = [];
+  const guardedPeriodDedups: AnalyticsForecastDeduplication[] = [];
+  for (const dedup of loanDedups) {
+    const key = `${dedup.schedule_id}|${dedup.matched_due_date}`;
+    const inPeriodDue = dedup.matched_due_date.startsWith(`${period}-`);
+    const inPeriodObserved = dedup.last_observed_date.startsWith(`${period}-`);
+    if (validGroups.has(key)) {
+      if (inPeriodDue && activeScheduleIds.has(dedup.schedule_id)) dedupCoveredSchedules.add(dedup.schedule_id);
+      if (inPeriodObserved) validPeriodDedups.push(dedup);
+    } else if (guardedGroups.has(key) && inPeriodDue && inPeriodObserved && explicitPaidIds.has(dedup.schedule_id)) {
+      guardedPeriodDedups.push(dedup);
+    }
+  }
+  return { dedupCoveredSchedules, validPeriodDedups, guardedPeriodDedups };
+}
+
+function reconcileGuardedDedups(
+  guardedDedups: readonly AnalyticsForecastDeduplication[],
+  scheduleAmounts: ReadonlyMap<string, string>,
+  dedupCoveredSchedules: Set<string>,
+  hints: readonly AnalyticsRecurringHint[],
+  matchedHints: Set<number>,
+  mortgageAmounts: string[],
+  currency: string,
+  futureMonths: readonly AnalyticsForecastMonth[],
+): void {
+  const eligible = guardedDedups.filter((dedup) => !dedupCoveredSchedules.has(dedup.schedule_id));
+  if (eligible.length === 0) return;
+  const matchedDedups = new Set<number>();
+  const observedBySchedule = new Map<string, string[]>();
+  for (const edge of collectDedupEdges(eligible, hints, currency, futureMonths)) {
+    if (matchedDedups.has(edge.dedupIndex) || matchedHints.has(edge.hintIndex)) continue;
+    const dedup = eligible[edge.dedupIndex];
+    const hint = hints[edge.hintIndex];
+    if (dedup === undefined || hint === undefined) continue;
+    matchedDedups.add(edge.dedupIndex);
+    matchedHints.add(edge.hintIndex);
+    const list = observedBySchedule.get(dedup.schedule_id) ?? [];
+    list.push(hint.amount);
+    observedBySchedule.set(dedup.schedule_id, list);
+  }
+  for (const [scheduleId, amounts] of observedBySchedule) {
+    const expected = scheduleAmounts.get(scheduleId);
+    if (expected === undefined) continue;
+    dedupCoveredSchedules.add(scheduleId);
+    mortgageAmounts.push(...maxScheduledAmounts(amounts, expected));
+  }
 }
 
 function reconcileForecastDeduplications(
@@ -274,6 +385,7 @@ function reconcileForecastDeduplications(
   data: MonthPaceScheduleData,
   scheduleAmounts: ReadonlyMap<string, string>,
   activeScheduleIds: ReadonlySet<string>,
+  explicitPaidIds: ReadonlySet<string>,
   hints: readonly AnalyticsRecurringHint[],
   futureMonths: readonly AnalyticsForecastMonth[],
 ): {
@@ -282,39 +394,34 @@ function reconcileForecastDeduplications(
   dedupCoveredSchedules: Set<string>;
 } {
   const { period, currency } = budget;
-  // Reconcile only loan-specific backend deduplications (inferred matches, or linked groups whose
-  // summed amount is within 10% of the scheduled instalment) so auxiliary linked fees/insurance
-  // cannot displace a marked-paid instalment or leave generic utility matches merged into mortgages.
+  // Reconcile loan-specific backend deduplications (linked and inferred) excluding fee/charge
+  // rows and insurance-only groups, validating combined linked+inferred legs together per due date.
   const loanDedups = data.forecast.deduplications.filter((dedup) => dedup.currency === currency
     && scheduleAmounts.has(dedup.schedule_id)
     && isLoanDedup(dedup)
+    && !isFeeOrChargeLabel(dedup.recurring_label)
     && dedup.last_observed_date <= budget.evaluation_date);
-  const fullLinkedGroups = eligibleLinkedGroups(loanDedups, scheduleAmounts);
-  const dedups = loanDedups.filter((dedup) => dedup.match_type === "inferred"
-    || fullLinkedGroups.has(`${dedup.schedule_id}|${dedup.matched_due_date}`));
-  const dedupCoveredSchedules = new Set<string>();
-  const periodDedups: AnalyticsForecastDeduplication[] = [];
-  for (const dedup of dedups) {
-    if (dedup.matched_due_date.startsWith(`${period}-`) && activeScheduleIds.has(dedup.schedule_id)) {
-      dedupCoveredSchedules.add(dedup.schedule_id);
-    }
-    if (dedup.last_observed_date.startsWith(`${period}-`)) {
-      periodDedups.push(dedup);
-    }
-  }
+  const { validGroups, guardedGroups } = classifyLoanGroups(loanDedups, scheduleAmounts);
+  const { dedupCoveredSchedules, validPeriodDedups, guardedPeriodDedups } = partitionLoanDedups(
+    loanDedups, validGroups, guardedGroups, period, activeScheduleIds, explicitPaidIds,
+  );
   // Forecast deduplications also match rule-excluded (matching_only) debits that Month Budget
   // never counted in summary.spent, so subtract only debits corroborated by an expense hint in
   // /recurring.
   const matchedHints = new Set<number>();
   const matchedDedups = new Set<number>();
   const mortgageAmounts: string[] = [];
-  for (const edge of collectDedupEdges(periodDedups, hints, currency, futureMonths)) {
+  for (const edge of collectDedupEdges(validPeriodDedups, hints, currency, futureMonths)) {
     if (matchedDedups.has(edge.dedupIndex) || matchedHints.has(edge.hintIndex)) continue;
     matchedDedups.add(edge.dedupIndex);
     matchedHints.add(edge.hintIndex);
     const hint = hints[edge.hintIndex];
     if (hint !== undefined) mortgageAmounts.push(hint.amount);
   }
+  reconcileGuardedDedups(
+    guardedPeriodDedups, scheduleAmounts, dedupCoveredSchedules, hints, matchedHints,
+    mortgageAmounts, currency, futureMonths,
+  );
   return { mortgageAmounts, matchedHints, dedupCoveredSchedules };
 }
 
@@ -402,7 +509,7 @@ function explicitPaidIdentityTier(
 ): number | null {
   const refs = schedule.match_references ?? [];
   if (refs.length > 0) {
-    if (attribution.ambiguous || attribution.hashes.length === 0) return null;
+    if (attribution.ambiguous || attribution.hashes.length === 0 || isFeeOrChargeLabel(hint.label)) return null;
     const refHashes = new Set(refs.map((ref) => ref.hash));
     return attribution.hashes.some((hash) => refHashes.has(hash)) ? 0 : null;
   }
@@ -425,7 +532,7 @@ interface PairingContext {
   hints: readonly AnalyticsRecurringHint[];
 }
 
-function applyHashTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingContext): void {
+function blockCrossClaimedHashEdges(edges: readonly PaidIdentityEdge[], ctx: PairingContext): void {
   const hintClaims = new Map<number, Set<string>>();
   for (const edge of edges) {
     const schedules = hintClaims.get(edge.hintIndex) ?? new Set<string>();
@@ -433,12 +540,43 @@ function applyHashTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingCont
     hintClaims.set(edge.hintIndex, schedules);
   }
   for (const [hintIndex, schedules] of hintClaims) {
-    if (schedules.size > 1) {
-      // Block cross-claimed hints and all competing schedules from falling through to weaker tiers.
-      ctx.claimedHints.add(hintIndex);
-      for (const scheduleId of schedules) ctx.pairedSchedules.add(scheduleId);
-    }
+    if (schedules.size <= 1) continue;
+    // Block cross-claimed hints and all competing schedules from falling through to weaker tiers.
+    ctx.claimedHints.add(hintIndex);
+    for (const scheduleId of schedules) ctx.pairedSchedules.add(scheduleId);
   }
+}
+
+function applyScheduleHashGroup(
+  scheduleId: string,
+  scheduleEdges: readonly PaidIdentityEdge[],
+  ctx: PairingContext,
+): void {
+  const expected = ctx.scheduleAmounts.get(scheduleId);
+  const hasInstalmentLeg = scheduleEdges.some((edge) => {
+    const label = ctx.hints[edge.hintIndex]?.label;
+    return label !== undefined && !isInsuranceLabel(label);
+  });
+  if (expected === undefined || !hasInstalmentLeg) return;
+  const amounts = scheduleEdges.map((edge) => ctx.hints[edge.hintIndex]?.amount ?? "0");
+  const inRange = withinInferredAmount(amounts, expected);
+  const isExplicitPaid = ctx.explicitPaidIds.has(scheduleId);
+  // Keep the 10% guard so small unlabelled debits do not undercut the nominal instalment, while
+  // consuming out-of-range non-fee full-hash debits on marked-paid schedules so observed and
+  // nominal amounts are never both subtracted.
+  if (!inRange && !isExplicitPaid) return;
+  ctx.pairedSchedules.add(scheduleId);
+  for (const edge of scheduleEdges) {
+    ctx.claimedHints.add(edge.hintIndex);
+    if (isExplicitPaid) ctx.matchedHints.add(edge.hintIndex);
+  }
+  if (isExplicitPaid) {
+    ctx.pairedAmounts.set(scheduleId, inRange ? amounts : maxScheduledAmounts(amounts, expected));
+  }
+}
+
+function applyHashTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingContext): void {
+  blockCrossClaimedHashEdges(edges, ctx);
   const bySchedule = new Map<string, PaidIdentityEdge[]>();
   for (const edge of edges) {
     if (ctx.claimedHints.has(edge.hintIndex)) continue;
@@ -447,15 +585,7 @@ function applyHashTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingCont
     bySchedule.set(edge.scheduleId, list);
   }
   for (const [scheduleId, scheduleEdges] of bySchedule) {
-    const expected = ctx.scheduleAmounts.get(scheduleId);
-    const amounts = scheduleEdges.map((edge) => ctx.hints[edge.hintIndex]?.amount ?? "0");
-    if (expected === undefined || !withinInferredAmount(amounts, expected)) continue;
-    ctx.pairedSchedules.add(scheduleId);
-    for (const edge of scheduleEdges) {
-      ctx.claimedHints.add(edge.hintIndex);
-      if (ctx.explicitPaidIds.has(scheduleId)) ctx.matchedHints.add(edge.hintIndex);
-    }
-    if (ctx.explicitPaidIds.has(scheduleId)) ctx.pairedAmounts.set(scheduleId, amounts);
+    applyScheduleHashGroup(scheduleId, scheduleEdges, ctx);
   }
 }
 
@@ -560,20 +690,19 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     && hint.last_date <= budget.evaluation_date);
   const futureMonths = data.forecast.months.filter((month) => month.month > period);
 
-  // Pass 1: reconcile loan-specific backend mortgage deduplications against verified expense hints.
-  const { mortgageAmounts, matchedHints, dedupCoveredSchedules } = reconcileForecastDeduplications(
-    budget, data, scheduleAmounts, activeScheduleIds, hints, futureMonths,
-  );
-
   // Payment status is governed strictly by schedule.paid_months (matching forecast.py), so
   // unmarked mortgages are never silently suppressed by heuristics on bank titles.
-  const paidScheduleIds = new Set<string>();
+  const paidScheduleIds = new Set(
+    schedules.filter(({ schedule }) => schedule.paid_months.includes(period)).map(({ schedule }) => schedule.id),
+  );
+
+  // Pass 1: reconcile loan-specific backend mortgage deduplications against verified expense hints.
+  const { mortgageAmounts, matchedHints, dedupCoveredSchedules } = reconcileForecastDeduplications(
+    budget, data, scheduleAmounts, activeScheduleIds, paidScheduleIds, hints, futureMonths,
+  );
+
   const candidateSchedules = schedules.filter((entry) => !dedupCoveredSchedules.has(entry.schedule.id));
-  const explicitPaidSchedules = schedules.filter((entry) => entry.schedule.paid_months.includes(period))
-    .filter((entry) => {
-      paidScheduleIds.add(entry.schedule.id);
-      return !dedupCoveredSchedules.has(entry.schedule.id);
-    });
+  const explicitPaidSchedules = candidateSchedules.filter((entry) => paidScheduleIds.has(entry.schedule.id));
   const explicitPaidIds = new Set(explicitPaidSchedules.map(({ schedule }) => schedule.id));
 
   // Pass 2: pair explicit paid_months schedules by unambiguous debit/loan identity across ALL
