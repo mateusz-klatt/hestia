@@ -651,6 +651,54 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("evidence_target", await self.detail(fwd_source, version="0.73.0"))
         self.assertEqual((await self.attach(fwd_source, fwd_target, version="0.73.0")).status, 409)
 
+    async def test_reverse_non_platform_host_rejects_second_unlinked_same_amount_confirmation(self):
+        payu = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        target = self.target(
+            "reverse-quenvale-single", shop_name="Quenvale",
+            receipt_date="2026-04-15", total_amount="37.42",
+            tx={"booking_date": "2026-04-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.change(target, document_kind="invoice")
+        self.assertEqual((await self.detail(payu, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # Non-competing unlinked confirmations do not reserve the host match.
+        for overrides in (
+            {"owner": "bob", "submitted_by": "bob"},
+            {"receipt_date": "2026-04-19"},
+            {"total_amount": "37.4300"},
+            {"payee_host": "www.mistberry.pl"},
+            {"payee_host": None},
+        ):
+            self.source(
+                shop_name="P24", document_kind="payment_confirmation", gateway="P24",
+                **({"receipt_date": "2026-04-15", "payee_host": "www.quenvale.pl"} | overrides),
+            )
+        self.assertEqual((await self.detail(payu, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # A second same-day confirmation naming quenvale.pl makes the target ambiguous for both.
+        p24 = self.source(
+            shop_name="P24", document_kind="payment_confirmation", gateway="P24",
+            payee_host="www.quenvale.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        for receipt_id in (payu, p24):
+            with self.subTest(receipt_id=receipt_id):
+                preview = await self.detail(receipt_id, version="0.73.0")
+                self.assertEqual(preview["candidates"], [])
+                self.assertNotIn("evidence_target", preview)
+                self.assertEqual((await self.attach(receipt_id, target, version="0.73.0")).status, 409)
+
+        # Clearing the P24 confirmation restores the match; an unlinked same-amount Quenvale invoice blocks it again.
+        self.change(p24, total_amount="38.4200")
+        self.assertEqual((await self.detail(payu, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+        self.source(
+            shop_name="Quenvale", document_kind="invoice", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        self.assertNotIn("evidence_target", await self.detail(payu, version="0.73.0"))
+        self.assertEqual((await self.attach(payu, target, version="0.73.0")).status, 409)
+
     async def test_no_bank_data_only_counts_valid_dates(self):
         source = self.source()
         self.bank("invalid-date", "alice", amount="1.00", booking_date="2026-02-30")

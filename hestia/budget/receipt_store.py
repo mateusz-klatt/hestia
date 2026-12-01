@@ -987,25 +987,26 @@ def _shared_platform_payment_reference(session, source, target, source_order, ta
     )) == 2
 
 
-def _matches_platform_peer(peer, label):
-    """Return whether an unlinked peer belongs to the given order platform label."""
+def _matches_host_peer(peer, label):
+    """Return whether an unlinked peer belongs to the given payee host label."""
     if peer.gateway is None:
         return _receipt_matches_merchant_label(peer, label)
     return _merchant_domain_label(peer.payee_host) == label
 
 
-def _platform_evidence_matches(session, owner, source, target, label, source_order, target_order):
+def _host_evidence_matches(session, owner, source, target, label, source_order, target_order, *, platform):
     if not _valid_date(target.receipt_date):
         return False
     if source_order and target_order and source_order != target_order:
         return False
     source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
     amount = canonical_money(source.total_amount)
-    close_exact = abs((source_day - target_day).days) <= 1 and amount == _positive_money(target.total_amount)
-    if not close_exact and not _shared_platform_payment_reference(session, source, target, source_order, target_order):
-        return False
+    if platform:
+        close_exact = abs((source_day - target_day).days) <= 1 and amount == _positive_money(target.total_amount)
+        if not close_exact and not _shared_platform_payment_reference(session, source, target, source_order, target_order):
+            return False
 
-    # Reserve the platform match against competing orders near either document.
+    # Reserve the host match against competing unlinked orders or confirmations near either document.
     first = _shift_clamped(min(source_day, target_day), -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
     last = _shift_clamped(max(source_day, target_day), _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
     filters = [
@@ -1017,7 +1018,7 @@ def _platform_evidence_matches(session, owner, source, target, label, source_ord
     if source.gateway is None:
         filters.append(Receipt.gateway.is_(None))
     peers = session.scalars(select(Receipt).where(*filters))
-    return not any(_positive_money(peer.total_amount) == amount and _matches_platform_peer(peer, label)
+    return not any(_positive_money(peer.total_amount) == amount and _matches_host_peer(peer, label)
                    for peer in peers)
 
 
@@ -1529,8 +1530,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
     def _related_payment_evidence(self, session, owner, source, target, payload, source_order, target_order,
                                   source_payee, target_payee, *, within_legacy_window=True, target_is_linked=True):
         label = _gateway_merchant_label(source, target)
-        if label in _EVIDENCE_ORDER_PLATFORM_LABELS:
-            return _platform_evidence_matches(session, owner, source, target, label, source_order, target_order)
+        platform = label in _EVIDENCE_ORDER_PLATFORM_LABELS
+        if platform or (label is not None and source.gateway is not None):
+            return _host_evidence_matches(
+                session, owner, source, target, label, source_order, target_order, platform=platform,
+            )
         return label is not None or (within_legacy_window and _related_evidence(
             source, target, payload, source_order, target_order, source_payee, target_payee, self._ref_hmac_secret,
             target_is_linked=target_is_linked,
