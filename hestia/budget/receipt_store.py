@@ -1058,6 +1058,20 @@ def _related_evidence(source, target, payload, source_order, target_order, sourc
     return False
 
 
+def _exact_debit_payload(raw_payload, currency, total):
+    try:
+        payload = _json(raw_payload)
+        if (not isinstance(payload, dict) or payload.get("status") != "BOOK"
+                or payload.get("currency") != currency
+                or payload.get("credit_debit_indicator") != "DBIT"
+                or canonical_money(payload.get("amount")) != total):
+            return None
+        financial_fingerprint(payload)
+    except (AnalyticsError, ValueError, TypeError, RecursionError):
+        return None
+    return payload
+
+
 class BudgetReceiptStore(BudgetHTTPStore):
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
                  ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
@@ -1515,17 +1529,22 @@ class BudgetReceiptStore(BudgetHTTPStore):
             tx_key = (tx.account_id, tx.entry_reference)
             if tx_key in (debit_key, linked_key):
                 continue
-            try:
-                payload = _json(tx.payload_json)
-                if (payload.get("status") != "BOOK" or payload.get("currency") != row.currency
-                        or payload.get("credit_debit_indicator") != "DBIT"
-                        or canonical_money(payload.get("amount")) != total):
-                    continue
-                financial_fingerprint(payload)
-            except (AnalyticsError, ValueError, TypeError, RecursionError):
-                continue
-            exact_debits[tx_key] = payload
+            payload = _exact_debit_payload(tx.payload_json, row.currency, total)
+            if payload is not None:
+                exact_debits[tx_key] = payload
         return exact_debits
+
+    def _has_unlinked_exact_debit(self, session, owner, scoped, currency, total, start, end):
+        for tx, _ in self._candidate_rows(
+            session, owner, date_probe=_indexed_date_probe(scoped, [(start, end)]),
+        ):
+            payload = _exact_debit_payload(tx.payload_json, currency, total)
+            if payload is not None and any(
+                _valid_date(val) and start <= date.fromisoformat(val) <= end
+                for val in map(payload.get, _BANK_DATE_FIELDS)
+            ):
+                return True
+        return False
 
     def _related_payment_evidence(self, session, owner, source, target, payload, source_order, target_order,
                                   source_payee, target_payee, *, within_legacy_window=True, target_is_linked=True):
@@ -2493,10 +2512,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return None
         scoped, _ = self._scope_accounts(session, owner, source)
         day = date.fromisoformat(source.receipt_date)
-        first = _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS).isoformat()
-        last = _shift_clamped(day, _SUGGESTION_WINDOW_DAYS).isoformat()
-        host_first = _shift_clamped(day, -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
-        host_last = _shift_clamped(day, _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+        first_day = _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS)
+        last_day = _shift_clamped(day, _SUGGESTION_WINDOW_DAYS)
+        host_first_day = _shift_clamped(day, -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS)
+        host_last_day = _shift_clamped(day, _EVIDENCE_PAYEE_HOST_WINDOW_DAYS)
+        first, last = first_day.isoformat(), last_day.isoformat()
+        host_first, host_last = host_first_day.isoformat(), host_last_day.isoformat()
         amount = canonical_money(source.total_amount)
         source_order, target_order, source_payee, target_payee = (aliased(AppMeta) for _ in range(4))
         tx_account = func.coalesce(Receipt.linked_account_id, ReceiptLinkGroup.account_id)
@@ -2566,6 +2587,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if match is not None:
                 return None
             match = target
+        if match is not None and source.gateway is not None:
+            start, end = (host_first_day, host_last_day) if source.payee_host is not None else (first_day, last_day)
+            if self._has_unlinked_exact_debit(session, owner, scoped, source.currency, amount, start, end):
+                return None
         return match
 
     def attach_evidence(self, owner, values):

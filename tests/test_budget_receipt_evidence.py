@@ -748,6 +748,92 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.detail(fwd_source, version="0.73.0"))["evidence_target"]["receipt_id"], fwd_target)
 
+    @mock.patch.object(receipt_store, "_EVIDENCE_ORDER_PLATFORM_LABELS", frozenset({"example-food"}))
+    async def test_reverse_gateway_confirmation_rejects_when_unlinked_exact_debit_is_in_window(self):
+        source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.example-food.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        target = self.target(
+            "reverse-platform-linked-d0", shop_name="Fern Room Bistro",
+            forwarded_sender_domain="fern-room.example-food.pl", receipt_date="2026-04-15", total_amount="37.42",
+            tx={"booking_date": "2026-04-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # Non-matching or out-of-window unlinked transactions do not make the match ambiguous.
+        for ref, owner, tx_overrides in (
+            ("unlinked-diff-amount", "alice", {"amount": "37.43", "booking_date": "2026-04-18"}),
+            ("unlinked-credit", "alice", {"credit_debit_indicator": "CRDT", "booking_date": "2026-04-18"}),
+            ("unlinked-pending", "alice", {"status": "PDNG", "booking_date": "2026-04-18"}),
+            ("unlinked-eur", "alice", {"currency": "EUR", "booking_date": "2026-04-18"}),
+            ("unlinked-foreign-owner", "bob", {"booking_date": "2026-04-18"}),
+            ("unlinked-d4", "alice", {"booking_date": "2026-04-19", "transaction_date": "2026-04-19"}),
+        ):
+            self.bank(ref, owner, **({"amount": "37.42", "remittance_information": ["Płatność kartą"]} | tx_overrides))
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # An unlinked exact-amount debit at D+3 (inside +/-3 window, outside +/-2 candidate window) makes it ambiguous.
+        account, payload = self.bank(
+            "unlinked-exact-d3", "alice", amount="37.42", booking_date="2026-04-18",
+            transaction_date="2026-04-18", remittance_information=["Płatność kartą"],
+        )
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertNotIn("evidence_target", preview)
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
+
+        # Linking that D+3 debit to an unrelated confirmed receipt resolves the ambiguity.
+        unrelated = self._add_receipt(
+            shop_name="Mistberry", receipt_date="2026-04-18", total_amount="37.42", forwarded_sender_domain=None,
+        )
+        self.change(
+            unrelated, linked_account_id=account, linked_entry_ref="unlinked-exact-d3",
+            linked_fingerprint=financial_fingerprint(payload), linked_evidence="{}",
+        )
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # Non-platform reverse host matches also reject when an unlinked exact-amount debit sits inside the window.
+        np_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-06-15", total_amount="37.4200",
+        )
+        np_target = self.target(
+            "reverse-np-linked-d0", shop_name="Quenvale", receipt_date="2026-06-15", total_amount="37.42",
+            tx={"booking_date": "2026-06-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(np_source, version="0.73.0"))["evidence_target"]["receipt_id"], np_target)
+        self.bank(
+            "np-unlinked-d3", "alice", amount="37.42", booking_date="2026-06-18",
+            transaction_date="2026-06-18", remittance_information=["Płatność kartą"],
+        )
+        np_preview = await self.detail(np_source, version="0.73.0")
+        self.assertEqual(np_preview["candidates"], [])
+        self.assertNotIn("evidence_target", np_preview)
+        self.assertEqual((await self.attach(np_source, np_target, version="0.73.0")).status, 409)
+
+        # Without payee_host on the confirmation, the reverse path checks the narrower +/-2 legacy window.
+        legacy_source = self.source(
+            shop_name="Quenvale", document_kind="payment_confirmation", gateway="PayU",
+            payee_host=None, receipt_date="2026-08-15", total_amount="37.4200",
+        )
+        legacy_target = self.target(
+            "reverse-legacy-linked-d0", shop_name="Quenvale", receipt_date="2026-08-15", total_amount="37.42",
+            tx={"booking_date": "2026-08-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.bank(
+            "legacy-unlinked-d3", "alice", amount="37.42", booking_date="2026-08-18",
+            transaction_date="2026-08-18", remittance_information=["Płatność kartą"],
+        )
+        self.assertEqual((await self.detail(legacy_source, version="0.73.0"))["evidence_target"]["receipt_id"],
+                         legacy_target)
+        self.bank(
+            "legacy-unlinked-d2", "alice", amount="37.42", booking_date="2026-08-17",
+            transaction_date="2026-08-17", remittance_information=["Płatność kartą"],
+        )
+        self.assertNotIn("evidence_target", await self.detail(legacy_source, version="0.73.0"))
+        self.assertEqual((await self.attach(legacy_source, legacy_target, version="0.73.0")).status, 409)
+
     async def test_no_bank_data_only_counts_valid_dates(self):
         source = self.source()
         self.bank("invalid-date", "alice", amount="1.00", booking_date="2026-02-30")
