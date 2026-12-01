@@ -235,10 +235,15 @@ class GmailForwardReproductionTests(TestCase):
                 "Data i miejsce wystawienia: Warszawa, 20.11.2026\nRazem brutto: 45,00 PLN\n"
             )
 
-        result, _ = self.process("invoice_html_without_fields", transform=review_body_only)
-        self.assertEqual((result.outcome, result.source_kind, result.invoice.invoice_number,
-                          result.invoice.issuer, result.invoice.amount),
-                         ("imported", "email", "BODY-2026-1", "Fixture Body Vendor", "45"))
+        for require_auth in (True, False):
+            with self.subTest(body_only_require_auth=require_auth):
+                result, _ = self.process(
+                    "invoice_html_without_fields", transform=review_body_only,
+                    settings=replace(_SETTINGS, require_sender_authentication=require_auth),
+                )
+                self.assertEqual((result.outcome, result.source_kind, result.invoice.invoice_number,
+                                  result.invoice.issuer, result.invoice.amount),
+                                 ("imported", "email", "BODY-2026-1", "Fixture Body Vendor", "45"))
 
         # When both a looser review-body summary and a richer PDF invoice exist, the PDF wins without conflict.
         def add_summary_body(outer):
@@ -315,7 +320,7 @@ class GmailForwardReproductionTests(TestCase):
         self.assertEqual((hinted_pdf.outcome, hinted_pdf.source_kind, hinted_pdf.invoice.invoice_number),
                          ("imported", "attachment", "PDF-REAL-1"))
 
-        # Strict vs relaxed body conflicts and inline HTML alternative conflicts fail closed as multiple_documents.
+        # Strict vs relaxed body conflicts and inline HTML alternative conflicts fail closed in both auth and discovery modes.
         def strict_vs_relaxed_bodies(outer):
             inner = next(outer.iter_attachments()).get_payload(0)
             strict_plain = (
@@ -323,17 +328,21 @@ class GmailForwardReproductionTests(TestCase):
                 "Date of issue: 2026-11-20\nTotal amount: 10.00 PLN\n"
             )
             relaxed_html = (
-                "<p>Faktura</p><p>Nr faktury: RELAX-1</p><p>Wystawca: Fixture Vendor</p>"
+                "<p>Faktura</p><p>Nr faktury: RELAX-1</p>"
                 "<p>Data wystawienia: 2026-11-20</p><p>Razem brutto: 20,00 PLN</p>"
             )
             inner.clear_content()
             inner.set_content(strict_plain)
             inner.add_alternative(relaxed_html, subtype="html")
 
-        with self.assertLogs(_LOG, "WARNING"):
-            strict_relaxed, _ = self.process("invoice_rfc822_pdf", transform=strict_vs_relaxed_bodies)
-        self.assertEqual((strict_relaxed.outcome, strict_relaxed.parse_failed_reason),
-                         ("parse_failed", "multiple_documents"))
+        for require_auth in (True, False):
+            with self.subTest(strict_vs_relaxed_require_auth=require_auth), self.assertLogs(_LOG, "WARNING"):
+                strict_relaxed, _ = self.process(
+                    "invoice_rfc822_pdf", transform=strict_vs_relaxed_bodies,
+                    settings=replace(_SETTINGS, require_sender_authentication=require_auth),
+                )
+                self.assertEqual((strict_relaxed.outcome, strict_relaxed.parse_failed_reason),
+                                 ("parse_failed", "multiple_documents"))
 
         def relaxed_then_strict_bodies(outer):
             inner = next(outer.iter_attachments()).get_payload(0)
@@ -349,10 +358,14 @@ class GmailForwardReproductionTests(TestCase):
             inner.set_content(relaxed_plain)
             inner.add_alternative(strict_html, subtype="html")
 
-        with self.assertLogs(_LOG, "WARNING"):
-            relaxed_strict, _ = self.process("invoice_rfc822_pdf", transform=relaxed_then_strict_bodies)
-        self.assertEqual((relaxed_strict.outcome, relaxed_strict.parse_failed_reason),
-                         ("parse_failed", "multiple_documents"))
+        for require_auth in (True, False):
+            with self.subTest(relaxed_then_strict_require_auth=require_auth), self.assertLogs(_LOG, "WARNING"):
+                relaxed_strict, _ = self.process(
+                    "invoice_rfc822_pdf", transform=relaxed_then_strict_bodies,
+                    settings=replace(_SETTINGS, require_sender_authentication=require_auth),
+                )
+                self.assertEqual((relaxed_strict.outcome, relaxed_strict.parse_failed_reason),
+                                 ("parse_failed", "multiple_documents"))
 
         def inline_html_conflict(outer):
             plain = outer.get_body()
@@ -363,17 +376,24 @@ class GmailForwardReproductionTests(TestCase):
                 "Subject: Dokument\n\n"
             )
             plain_body = (
-                "Faktura\nNr faktury: INLINE-1\nWystawca: Fixture Vendor\n"
-                "Data wystawienia: 2026-11-20\nRazem brutto: 10,00 PLN\n"
+                "Invoice number: INLINE-1\nSeller: Fixture Vendor\n"
+                "Date of issue: 2026-11-20\nTotal amount: 10.00 PLN\n"
             )
-            html_body = plain_body.replace("10,00 PLN", "25,00 PLN")
+            html_body = (
+                "Faktura\nNr faktury: INLINE-1\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 25,00 PLN\n"
+            )
             plain.set_content(header + plain_body)
             plain.add_alternative(f"<pre>{escape(header + html_body)}</pre>", subtype="html")
 
-        with self.assertLogs(_LOG, "WARNING"):
-            inline_conflict, _ = self.process("invoice_html_without_fields", transform=inline_html_conflict)
-        self.assertEqual((inline_conflict.outcome, inline_conflict.parse_failed_reason),
-                         ("parse_failed", "multiple_documents"))
+        for require_auth in (True, False):
+            with self.subTest(inline_html_conflict_require_auth=require_auth), self.assertLogs(_LOG, "WARNING"):
+                inline_conflict, _ = self.process(
+                    "invoice_html_without_fields", transform=inline_html_conflict,
+                    settings=replace(_SETTINGS, require_sender_authentication=require_auth),
+                )
+                self.assertEqual((inline_conflict.outcome, inline_conflict.parse_failed_reason),
+                                 ("parse_failed", "multiple_documents"))
 
         def inline_html_without_marker(outer):
             plain = outer.get_body()

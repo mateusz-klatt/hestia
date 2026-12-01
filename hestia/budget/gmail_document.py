@@ -75,10 +75,8 @@ def _label_pattern(labels):
 
 
 _LABEL = _label_pattern(_LABELS)
-_INVOICE_COPY_SUFFIX = re.compile(
-    r"\s+\(?(?:oryginał|duplikat|kopia|original|copy|duplicate)\)?$", re.I,
-)
-_INVOICE_Z_DNIA = re.compile(r"\s+z\s+dnia\s*:?\s*(.+)$", re.I)
+_COPY_WORD = re.compile(r"\(?(?:oryginał|duplikat|kopia|original|copy|duplicate)\)?", re.I)
+_INVOICE_Z_DNIA = re.compile(r"\bz\s+dnia\b\s*:?", re.I)
 _INCLUSIVE_VAT = re.compile(r"\b(?:z\s+vat|incl(?:uding)?\.?\s+vat)\b", re.I)
 # These aliases apply only to worker-rendered review documents with no supplier template.
 _REVIEW_LABELS = {
@@ -120,7 +118,7 @@ _CURRENCY_LABEL = re.compile(r"^w\s+(PLN|EUR|USD|GBP)\b\s*:?\s*(.*)$", re.I)
 _SETTLEMENT = re.compile(r"\bfaktura rozliczeniowa\b", re.I)
 _SETTLEMENT_NUMBER = re.compile(r"^nr\.\s*(\S+)\s+z\s+dnia\s*:\s*(.*)$", re.I)
 _LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./-])[0-9]{1,2}\1[0-9]{4})(?![0-9])")
-_CITY_DATE = re.compile(r"^[^\W\d_][^\d,;:]{0,40},?\s+(.+)$")
+_CITY_PREFIX = re.compile(r"^[^\W\d_][^\d,;:]{0,40}$")
 _DECIMAL_MONEY_NUMBER = (
     r"(?:[1-9][0-9]{0,2}(?: ++[0-9]{3})++[.,][0-9]{2}"
     r"|[1-9][0-9]{0,2}(?:,[0-9]{3})++\.[0-9]{2}"
@@ -150,10 +148,18 @@ def _parse_date_token(value: str, *, review_invoice: bool = False):
     return _parse_date(match.group() if match else value, allow_us=review_invoice)
 
 
+def _city_date_candidate(value: str) -> str | None:
+    city, sep, rest = value.partition(",")
+    if not sep:
+        city, sep, rest = value.partition(" ")
+    city, rest = city.strip(), rest.strip()
+    return rest if sep and rest and _CITY_PREFIX.fullmatch(city) else None
+
+
 def _document_date(value: str, *, review_invoice: bool = False):
     parsed = _parse_date_token(value, review_invoice=review_invoice)
-    if parsed is None and review_invoice and (city := _CITY_DATE.fullmatch(value)):
-        parsed = _parse_date_token(city[1], review_invoice=True)
+    if parsed is None and review_invoice and (candidate := _city_date_candidate(value)):
+        parsed = _parse_date_token(candidate, review_invoice=True)
     return parsed
 
 
@@ -181,13 +187,20 @@ def _is_excluded_total(line: str, value: str, *, review_invoice: bool) -> bool:
     return bool(_EXCLUDED.search(line) or _EXCLUDED.search(value))
 
 
+def _strip_copy_suffix(value: str) -> str:
+    parts = value.rsplit(None, 1)
+    if len(parts) == 2 and _COPY_WORD.fullmatch(parts[1]):
+        return parts[0]
+    return value
+
+
 def _clean_review_invoice(value: str, fields: dict[str, list[str]]) -> str:
-    cleaned = _INVOICE_COPY_SUFFIX.sub("", value).strip()
-    if z_dnia := _INVOICE_Z_DNIA.search(cleaned):
-        date_part = z_dnia[1].strip()
+    cleaned = _strip_copy_suffix(value.strip())
+    if (z_dnia := _INVOICE_Z_DNIA.search(cleaned)) and z_dnia.start() > 0 and cleaned[z_dnia.start() - 1].isspace():
+        date_part = cleaned[z_dnia.end():].strip()
         if _document_date(date_part, review_invoice=True) is not None:
             fields.setdefault("issue", []).append(date_part)
-        cleaned = _INVOICE_COPY_SUFFIX.sub("", cleaned[:z_dnia.start()]).strip()
+        cleaned = _strip_copy_suffix(cleaned[:z_dnia.start()].strip())
     return cleaned
 
 

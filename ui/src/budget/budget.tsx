@@ -376,8 +376,10 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     listing = false,
     expectedReceiptEpoch = receiptEpochRef.current,
   ): boolean => {
-    if (!result.ok && result.status === 403
-        && result.error !== "budget_disabled" && result.error !== "budget_receipt_gmail_mailbox_mismatch") {
+    if (!result.ok && result.status === 403 && result.error === "budget_receipt_gmail_mailbox_mismatch") {
+      return false;
+    }
+    if (!result.ok && result.status === 403 && result.error !== "budget_disabled") {
       if (expectedReceiptEpoch !== receiptEpochRef.current) return false;
       if (listing) {
         receiptUnavailableRef.current = true;
@@ -391,8 +393,11 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
     return barrier(result);
   }, [barrier, refreshAuthorization, bumpReceiptEpoch]);
-  const receiptViewBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean =>
-    isAccessLoss(result) || (!result.ok && result.error === "budget_actor_changed"), []);
+  const receiptViewBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean => (
+    (!result.ok && result.status === 403 && result.error === "budget_receipt_gmail_mailbox_mismatch")
+      ? false
+      : isAccessLoss(result) || (!result.ok && result.error === "budget_actor_changed")
+  ), []);
 
   /** Routes every receipt request through master's verified-snapshot gate and parent epoch barrier (never /whoami). */
   const guardedReceiptsApi = useMemo<ReceiptsApi>(() => {
@@ -418,6 +423,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
       if (!isMutation && !result.ok && result.status === 403 && result.error !== "budget_disabled"
+          && result.error !== "budget_receipt_gmail_mailbox_mismatch"
           && startedReceiptEpoch !== receiptEpochRef.current) {
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
@@ -425,7 +431,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       if (!activeEpoch()) {
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
-      if (!isMutation && startedReceiptEpoch !== receiptEpochRef.current && !(!result.ok && result.status === 403)) {
+      if (!isMutation && startedReceiptEpoch !== receiptEpochRef.current
+          && !(!result.ok && result.status === 403 && result.error !== "budget_receipt_gmail_mailbox_mismatch")) {
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
       return result;

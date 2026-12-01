@@ -5420,27 +5420,7 @@ describe("ReceiptsView", () => {
       vi.useRealTimers();
     }
 
-    // Disabled with running notice when sync_phase !== "idle", and refreshes list when worker finishes.
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const activeSync = fakeClients([receiptSummary()]);
-      const statusMock = vi.fn()
-        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "full_resync", version: 2, parse_failed_reasons: { other: 1 } }) })
-        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 3, last_sync_at: 1_700_000_500, parse_failed_reasons: { other: 1 } }) });
-      activeSync.rApi.receiptsGmailStatus = statusMock;
-      activeSync.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "full_resync" as const, version: 2 }));
-      await renderReceipts(activeSync, { locale: "en" });
-      expect(button("Re-parsing…").disabled).toBe(true);
-      expect(document.body.textContent).toContain("Gmail sync is already in progress.");
-      const listCallsBefore = (activeSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length;
-      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
-      expect(button("Retry parsing").disabled).toBe(false);
-      expect((activeSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(listCallsBefore);
-    } finally {
-      vi.useRealTimers();
-    }
-
-    // Handles 403 budget_receipt_gmail_mailbox_mismatch without access loss, 429 cooldown, and silent 404 hide.
+    // Handles 403 budget_receipt_gmail_mailbox_mismatch without access loss and 429 cooldown.
     const errClients = fakeClients([receiptSummary()]);
     errClients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ parse_failed_reasons: { other: 1 } })));
     errClients.rApi.receiptsGmailSync = vi.fn()
@@ -5455,6 +5435,46 @@ describe("ReceiptsView", () => {
     await click(button("Retry parsing"));
     expect(document.body.textContent).toContain("Please wait before retrying Gmail parsing again.");
     expect(button("Retry parsing").disabled).toBe(true);
+  });
+
+  it("tracks queued Gmail retry across transient poll failures and refreshes receipts on completion", async () => {
+    const gmailStatus = (overrides: Partial<import("./receipts_model").ReceiptGmailStatus> = {}): import("./receipts_model").ReceiptGmailStatus => ({
+      enabled: true, configured: true, grant_status: "active", grant_generation: 1, version: 1,
+      sync_phase: "idle", attention: null, last_sync_at: 1_700_000_000, next_sync_at: 1_700_003_600,
+      backoff_until: 0, failures: 0, last_http_status: null, last_error: null, pending_imported_count: 1,
+      batch_processed_count: 0, parse_failed_reasons: { other: 1 },
+      google_revoke_url: "https://myaccount.google.com/linkedapps",
+      google_revoke_affects_calendar_sync: true,
+      ...overrides,
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date("2026-12-01T18:00:00Z"));
+      const queuedSync = fakeClients([receiptSummary()]);
+      const statusMock = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 1 }) })
+        .mockResolvedValueOnce({ ok: false as const, status: 500, error: "budget_http_500" })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "full_resync", version: 2 }) })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 3, last_sync_at: 1_700_000_500 }) });
+      queuedSync.rApi.receiptsGmailStatus = statusMock;
+      queuedSync.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
+      await renderReceipts(queuedSync, { locale: "en" });
+      await click(button("Retry parsing"));
+      expect(document.body.textContent).toContain("Re-parsing queued.");
+      const listCallsBefore = (queuedSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length;
+      // Poll 1: transient 500 does not stop polling.
+      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      // Poll 2: worker enters full_resync.
+      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      expect(button("Re-parsing…").disabled).toBe(true);
+      expect(document.body.textContent).toContain("Gmail sync is already in progress.");
+      // Poll 3: worker finishes back to idle and refreshes list.
+      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      expect((queuedSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(listCallsBefore);
+      expect(document.body.textContent).not.toContain("Re-parsing queued.");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hides Gmail retry parsing silently on sync 404 without leaving an alert", async () => {

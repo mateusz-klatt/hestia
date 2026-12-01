@@ -8,7 +8,7 @@ from itertools import chain, islice
 from .gmail_document import ImportedDocument, extract_document
 from .gmail_invoice import _FORWARDED_INVOICE_NUMBERS, extract_invoice
 from .gmail_payment import _CURRENCY, _body_marker, _subject_rejected, confirms_order_cancellation, purchase_payment_scope
-from .gmail_trust import _is_forward_marker, classify_sender, inline_forward_body
+from .gmail_trust import _is_forward_marker, classify_sender, forward_sender_domain, inline_forward_body
 from .gmail_worker import WorkerRejected
 from .receipt_parser import fold_text
 
@@ -208,9 +208,12 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         document = _extract_purchase(
             text, pdf=pdf, merchant=review_merchant or "", review_pdf=pdf and pending.review_only, stage_out=stages,
         )
-        if document is None and pending.review_only and review_merchant is not None and not pdf and not pdf_payloads:
+        if document is None and pending.review_only and not pdf and not pdf_payloads:
+            body_merchant = (
+                review_merchant if review_merchant is not None else (forward_sender_domain(message) or "")[:128]
+            )
             review_body_selected, review_body_conflict, body_stage = _record_body_review(
-                text, merchant=review_merchant, selected=selected,
+                text, merchant=body_merchant, selected=selected,
                 review_body=review_body_selected, conflict=review_body_conflict, body_stage=body_stage,
             )
             continue
@@ -221,7 +224,7 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
                 body_stage = _better_stage(body_stage, stages[-1])
             continue
         if review_body_selected is not None and document != review_body_selected:
-            return _parse_failed(pending, "multiple_documents")
+            return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
         if selected is not None and document != selected:
             return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
         if selected is None or pdf and source_kind != "attachment":
@@ -231,8 +234,8 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         if pdf:
             source_kind = "attachment"
     if review_body_conflict:
-        return _parse_failed(pending, "multiple_documents")
-    if selected is None and review_body_selected is not None:
+        return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
+    if review_merchant is not None and selected is None and review_body_selected is not None:
         selected = review_body_selected
     if selected is None:
         if encrypted is not None:
