@@ -143,7 +143,7 @@ serve(sys.argv[1])
                     self.assertTrue(parsed.truncated)
                     self.assertTrue(parsed.endswith("Total: 10 PLN"))
                     self.assertEqual(client._exchange(b"p" + payload, deadline=time.monotonic() + 1),
-                                     b"+" + parsed.encode())
+                                     b"-text_size")
                     with self.assertRaises(worker.WorkerRejected) as rejection:
                         client.parse("pdf", b"%PDF-synthetic")
                     self.assertEqual(rejection.exception.subcode, "invalid_pdf")
