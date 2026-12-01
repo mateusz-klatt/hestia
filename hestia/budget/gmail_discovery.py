@@ -75,6 +75,25 @@ def _extract_purchase(text, *, pdf=False, merchant="", review_pdf=False):
                             invoice.issue_date, invoice.due_date, "invoice", False, None)
 
 
+def _subject_rejection(subjects, *, review_only: bool) -> tuple[bool, bool]:
+    """Return (rejected, shipping_only) for a message's Subject headers."""
+    if any(confirms_order_cancellation(str(subject)) or _subject_rejected(str(subject), None, allow_shipping=True)
+           or _NOTICE.search(str(subject)) or _REVERSAL_SUBJECT.search(fold_text(str(subject)))
+           or _body_reversal(str(subject))
+           for subject in subjects):
+        return True, False
+    shipping = any(_subject_rejected(str(subject), None) for subject in subjects)
+    return shipping and not review_only, shipping
+
+
+def _lines_rejection(lines, *, allow_shipping: bool) -> tuple[bool, bool]:
+    """Return (rejected, shipping_only) for one rendered MIME part."""
+    if any(_body_marker(line, None, allow_shipping=allow_shipping) or _NOTICE.match(line)
+           or confirms_order_cancellation(line) or _body_reversal(line) for line in lines):
+        return True, False
+    return False, allow_shipping and any(_body_marker(line, None) for line in lines)
+
+
 def discover_document(processor, message, pending, *, attachment_envelopes=(), attachments_only=False,
                       review_merchant=None):
     """Extract a purchase for manual review or for corroboration against a unique bank match."""
@@ -83,11 +102,8 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         _worker_failure,
     )
 
-    subjects = message.get_all("Subject", ())
-    if any(confirms_order_cancellation(str(subject)) or _subject_rejected(str(subject), None)
-           or _NOTICE.search(str(subject)) or _REVERSAL_SUBJECT.search(fold_text(str(subject)))
-           or _body_reversal(str(subject))
-           for subject in subjects):
+    rejected, shipping_notice = _subject_rejection(message.get_all("Subject", ()), review_only=pending.review_only)
+    if rejected:
         return replace(pending, outcome="skipped_non_receipt")
     parts = ((kind, part, message) for kind, part in _document_parts(message))
     parts = chain(parts, (("pdf", part, outer) for outer in attachment_envelopes for part in _pdf_parts(outer)))
@@ -96,6 +112,8 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         return None if review_merchant is None else _parse_failed(pending, "other", "part_limit")
     # Check the decoded PDFs before sending any part of an untrusted discovery hit to the worker.
     pdf_payloads = {part: part.get_payload(decode=True) or b"" for kind, part, _ in parts if kind == "pdf"}
+    if shipping_notice and not pdf_payloads:
+        return replace(pending, outcome="skipped_non_receipt")
     if attachments_only and not pdf_payloads:
         return None
     oversized_envelopes = {envelope for kind, part, envelope in parts
@@ -137,32 +155,39 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
                 return failure
             body_failure = failure
             continue
-        if kind == "pdf" and not text.strip():
+        pdf = kind == "pdf"
+        if pdf and not text.strip():
             return None if review_merchant is None else _parse_failed(pending, "pdf_no_text")
         lines = [line.strip() for line in text.splitlines()]
-        if any(_body_marker(line, None) or _NOTICE.match(line) or confirms_order_cancellation(line)
-               or _body_reversal(line) for line in lines):
+        rejected, body_shipping = _lines_rejection(
+            lines, allow_shipping=pending.review_only and bool(pdf_payloads) and not pdf,
+        )
+        if rejected:
             return replace(pending, outcome="skipped_non_receipt")
+        if body_shipping:
+            shipping_notice = True
+            selected = None
         payment_lines.extend(lines)
-        if attachments_only and kind != "pdf":
+        if (attachments_only or shipping_notice) and not pdf:
             continue
-        pdf = kind == "pdf"
         document = _extract_purchase(text, pdf=pdf, merchant=review_merchant or "", review_pdf=pdf and pending.review_only)
         if document is None:
             continue
         if selected is not None and document != selected:
             return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
-        if selected is None or kind == "pdf" and source_kind != "attachment":
+        if selected is None or pdf and source_kind != "attachment":
             selected = document
-        elif kind == "pdf" and selected.items != document.items:
+        elif pdf and selected.items != document.items:
             selected = replace(selected, items=())
-        if kind == "pdf":
+        if pdf:
             source_kind = "attachment"
     if selected is None:
         if encrypted is not None:
             return encrypted
         if review_merchant is None:
             return None
+        if shipping_notice:
+            return replace(pending, outcome="skipped_non_receipt")
         if body_failure is not None:
             return body_failure
         if _has_tnef_attachment(message, *attachment_envelopes):

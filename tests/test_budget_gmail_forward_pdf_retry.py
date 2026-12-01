@@ -77,18 +77,20 @@ def _generic_en(number):
     )
 
 
-def _forward(message_id, payload, *, cover="Example forwarding note.", original="Example invoice attached."):
+def _forward(message_id, payload=None, *, cover="Example forwarding note.", original="Example invoice attached.",
+             original_subject="Example invoice", outer_subject="Fwd: Example invoice"):
     message = _email(
         _OWNER_MAILBOX,
         f"{cover}\n\n---------- Forwarded message ---------\n"
         "From: Example Studio <billing@studio.example.test>\n"
         "Date: Fri, 20 Nov 2026 15:27:00 +0100\n"
-        "Subject: Example invoice\n\n"
+        f"Subject: {original_subject}\n\n"
         f"{original}",
         rfc_id=f"<{message_id}@example.test>",
     )
-    message["Subject"] = "Fwd: Example invoice"
-    message.add_attachment(payload, maintype="application", subtype="pdf", filename="example-invoice.pdf")
+    message["Subject"] = outer_subject
+    if payload is not None:
+        message.add_attachment(payload, maintype="application", subtype="pdf", filename="example-invoice.pdf")
     return message
 
 
@@ -236,3 +238,70 @@ class GmailForwardPdfRetryTests(TestCase):
                                  ("parse_failed", "no_fields", None, "owner_forward"))
                 review_texts = [call.args[0] for call in extract.call_args_list if call.kwargs.get("review_invoice")]
                 self.assertEqual(set(review_texts), {"Document without invoice fields"})
+
+    def test_forwarded_shipping_notice_still_imports_attached_pdf_and_fails_closed_otherwise(self):
+        invoice_with_seller = _pdf(_generic_pl("SYN-SHIP-1"))
+        invoice_domain_fallback = _pdf((
+            "Faktura VAT SYN-SHIP-2", "Issue date: 20 November 2026", "Do zapłaty: 123,45 PLN",
+        ))
+        packing_slip = _pdf(("Packing list", "Quantity: 1"))
+        shipping_label_pdf = _pdf((*_generic_pl("SYN-SHIP-LABEL"), "Paczka została wysłana"))
+        body_invoice = (
+            "Faktura nr SYN-BODY-1\nSprzedawca: Example Studio\n"
+            "Data wystawienia: 20.11.2026\nDo zapłaty: 50,00 PLN"
+        )
+        rfc822_inner = _email("billing@studio.example.test", body_invoice, rfc_id="<inner-ship@example.test>")
+        rfc822_inner.add_alternative("<p>Twoja paczka została wysłana.</p>", subtype="html")
+        rfc822_inner.add_attachment(packing_slip, maintype="application", subtype="pdf", filename="slip.pdf")
+        rfc822_forward = _email(_OWNER_MAILBOX, "Forwarding.", rfc_id="<rfc822-ship@example.test>")
+        rfc822_forward.add_attachment(rfc822_inner)
+        run = self.client.run(OWNER, 1, self.settings.credentials, lambda: None)
+
+        def process(message_id, message):
+            self._route(message_id, message)
+            with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
+                return self.processor.process(run, message_id, "b" * 64)
+
+        for key, message, expected_number, expected_issuer in (
+            ("ship-subj-and-body", _forward(
+                "ship-subj-and-body", invoice_with_seller,
+                original_subject="Wysłaliśmy Twoje zamówienie",
+                original="Twoja paczka została wysłana. Faktura w załączniku.",
+            ), "SYN-SHIP-1", "Example Studio"),
+            ("ship-body-domain-fallback", _forward(
+                "ship-body-domain-fallback", invoice_domain_fallback,
+                original="Your order has shipped. Invoice attached.",
+            ), "SYN-SHIP-2", "studio.example.test"),
+        ):
+            with self.subTest(case=key):
+                result = process(key, message)
+                self.assertEqual((result.outcome, result.source_kind, result.forwarded_manually),
+                                 ("imported", "attachment", True))
+                self.assertEqual((result.invoice.invoice_number, result.invoice.issuer),
+                                 (expected_number, expected_issuer))
+
+        untrusted_ship = _email("billing@studio.example.test", "Twoja paczka została wysłana.",
+                                rfc_id="<untrusted-ship@example.test>")
+        untrusted_ship["Subject"] = "Wysłaliśmy Twoje zamówienie"
+        untrusted_ship.add_attachment(invoice_with_seller, maintype="application", subtype="pdf", filename="inv.pdf")
+
+        for key, message in (
+            ("ship-subject-no-pdf", _forward(
+                "ship-subject-no-pdf", None,
+                original_subject="Wysłaliśmy Twoje zamówienie", original=body_invoice,
+            )),
+            ("ship-body-packing-slip", _forward(
+                "ship-body-packing-slip", packing_slip,
+                original="Twoja paczka została wysłana.",
+            )),
+            ("ship-body-payment-failed", _forward(
+                "ship-body-payment-failed", invoice_with_seller,
+                original="Twoja paczka została wysłana.\nPayment failed",
+            )),
+            ("shipping-label-pdf", _forward("shipping-label-pdf", shipping_label_pdf)),
+            ("plain-invoice-html-shipping", rfc822_forward),
+            ("untrusted-direct-shipping", untrusted_ship),
+        ):
+            with self.subTest(rejected=key):
+                result = process(key, message)
+                self.assertEqual((result.outcome, result.invoice), ("skipped_non_receipt", None))

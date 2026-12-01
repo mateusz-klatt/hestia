@@ -102,6 +102,29 @@ Razem w EUR:
         self.assertIsNone(extract_document(base + f"Razem\nExample notes\n{amounts}",
                                            merchant="vendor.example.test", review_invoice=True))
 
+    def test_generic_polish_headers_and_day_first_english_dates(self):
+        for header, expected in (
+            ("Rachunek nr SYN-42", "SYN-42"),
+            ("Rachunek nr. SYN-43", "SYN-43"),
+            ("Faktura VAT FV/2026/42", "FV/2026/42"),
+            ("Faktura VAT: 2026-42", "2026-42"),
+            ("Faktura 42/2026", "42/2026"),
+        ):
+            text = (
+                f"{header}\nWystawca: Fixture Supplies\nIssue date: 20 November 2026\n"
+                "Due date: 4 Dec 2026\nAmount due: EUR 36.50\n"
+            )
+            with self.subTest(header=header):
+                doc = extract_document(text, merchant="vendor.example.test", review_invoice=True)
+                self.assertEqual((doc.invoice_number, doc.issue_date, doc.due_date, doc.amount, doc.currency),
+                                 (expected, "2026-11-20", "2026-12-04", "36.5", "EUR"))
+                self.assertIsNone(extract_document(text, merchant="vendor.example.test"))
+        for noise in ("Faktura VAT 23%", "Faktura 1 z 2", "Faktura 42/2026 z dnia 20.11.2026"):
+            with self.subTest(noise=noise):
+                text = f"{noise}\nNr faktury: SYN-99\nData wystawienia: 20 November 2026\nDo zapłaty: 10,00 PLN\n"
+                doc = extract_document(text, merchant="vendor.example.test", review_invoice=True)
+                self.assertEqual(doc.invoice_number, "SYN-99")
+
     def test_registered_supplier_template_does_not_use_review_aliases(self):
         text = """Respect Energy
 Numer faktury: RE/2026/42

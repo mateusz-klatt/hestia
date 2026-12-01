@@ -66,7 +66,11 @@ _LABEL = _label_pattern(_LABELS)
 _REVIEW_BUYER = rf"{BUYER_PARTY_LABELS}|(?:buyer|customer) NIP|buyer|nip (?:nabywcy|odbiorcy|klienta)"
 _REVIEW_LABELS = {
     **_LABELS,
-    "invoice": _LABELS["invoice"] + r"|nr\.? faktury|invoice no\.?",
+    "invoice": (
+        _LABELS["invoice"]
+        + r"|nr\.? faktury|invoice no\.?|rachunek\s+nr\.?"
+        + r"|faktura(?:\s+vat)?(?=\s*(?::\s*|\s+)[A-Z./-]*[0-9][A-Z0-9./-]*\s*$)"
+    ),
     "issue": _LABELS["issue"] + r"|issue date",
     "due": _LABELS["due"] + r"|zapłacić do|due date",
     "seller": _LABELS["seller"] + r"|wystawca",
