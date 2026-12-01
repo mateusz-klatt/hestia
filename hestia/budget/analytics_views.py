@@ -465,9 +465,9 @@ def _recurring_hints(snapshot, loan_rows=None):
     except RecurringInputError:
         raise AnalyticsError() from None
     if revived:
-        # A series built from rule-excluded evidence can only explain a schedule.
+        # A series built only from rule-excluded evidence can only explain a schedule.
         return tuple(replace(hint, matching_only=True)
-                     if any((item.account_id, item.entry_reference) in revived for item in hint.evidence) else hint
+                     if all((item.account_id, item.entry_reference) in revived for item in hint.evidence) else hint
                      for hint in hints)
     return hints
 
@@ -497,11 +497,14 @@ def _forecast_recurring(snapshot):
     hints = snapshot.get("_forecast_recurring")
     if hints is not None:
         return hints
-    loan_rows = {
-        (row["account_id"], row["entry_reference"]): preference
-        for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
-    }
+    loan_rows = snapshot.get("_forecast_loan_rows")
+    if loan_rows is None:
+        loan_rows = snapshot["_forecast_loan_rows"] = {
+            (row["account_id"], row["entry_reference"]): preference
+            for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
+        }
     if not loan_rows:
+        # Without loan rows the forecast reuses the snapshot's own cached recurring hints.
         return _snapshot_recurring(snapshot)
     hints = _recurring_hints(snapshot, loan_rows)
     snapshot["_forecast_recurring"] = hints

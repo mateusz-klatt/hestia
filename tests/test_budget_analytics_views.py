@@ -1270,6 +1270,22 @@ class ForecastProjectionTests(ProjectionCase):
         self.assertEqual([(item["source"], item["amount"]) for item in result["months"][0]["items"]],
                          [("category_baseline", "60")])
 
+    def test_one_rule_excluded_row_keeps_the_rest_of_a_loan_series_projected(self):
+        self.rule(field="description", value="SYNTHETIC SKIP", kind="excluded")
+        for month in range(5, 11):
+            reference = f"synthetic-lease-{month}"
+            title = "Synthetic monthly debit SYNTHETIC SKIP" if month == 5 else "Synthetic monthly debit"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=[title])
+            self.metadata("a", reference, {"creditor_name": "SYNTHETIC LEASING"})
+        self.assertEqual(self.output("synthetic-lease-5")["effective"]["kind"], "excluded")
+        self.assertEqual(self.output("synthetic-lease-6")["effective"]["kind"], "expense")
+
+        result = self.store.forecast("owner", months="1")
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual([(item["source"], item["amount"]) for item in result["months"][0]["items"]],
+                         [("recurring", "95")])
+
     def test_repeated_forecast_does_not_rescan_transactions_without_loan_rows(self):
         self.add_hint("Synthetic plan", amount="15")
         evaluate = forecast.evaluate_forecast

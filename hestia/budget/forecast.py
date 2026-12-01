@@ -1059,10 +1059,10 @@ def _candidate_matches(schedules, active_hints):
                     yield replace(match, match_type="inferred")
 
 
-def _deduplicate(schedules, active_hints, *, include_schedule_links):
+def _bucket_matches(candidates):
     linked, pairs = defaultdict(list), defaultdict(list)
     inferred, exact = [], []
-    for match in _candidate_matches(schedules, active_hints):
+    for match in candidates:
         if match.match_type == "linked":
             linked[match.active.key].append(match)
         elif match.match_type == "pair":
@@ -1071,10 +1071,19 @@ def _deduplicate(schedules, active_hints, *, include_schedule_links):
             inferred.append(match)
         else:
             exact.append(match)
+    return linked, pairs, inferred, exact
 
-    matches, used_hints = _select_matches(linked, pairs, inferred, exact)
+
+def _deduplicate(schedules, active_hints, *, include_schedule_links):
+    matches, used_hints = _select_matches(*_bucket_matches(_candidate_matches(schedules, active_hints)))
     audits = [match.audit(include_schedule_links=include_schedule_links) for match in matches]
     return audits, [active for active in active_hints if not active.hint.matching_only and active.key not in used_hints]
+
+
+def _unique_inferred(inferred):
+    by_hint = Counter(match.active.key for match in inferred)
+    by_schedule = Counter(match.schedule.schedule_id for match in inferred)
+    return [match for match in inferred if by_hint[match.active.key] == by_schedule[match.schedule.schedule_id] == 1]
 
 
 def _select_matches(linked, pairs, inferred, exact):
@@ -1091,15 +1100,18 @@ def _select_matches(linked, pairs, inferred, exact):
     occupied_schedules = blocked_schedules | {match.schedule.schedule_id for match in matches}
     inferred = [match for match in inferred if match.active.key not in linked and match.active.key not in used_hints
                 and match.schedule.schedule_id not in occupied_schedules]
-    inferred_by_hint = Counter(match.active.key for match in inferred)
-    inferred_by_schedule = Counter(match.schedule.schedule_id for match in inferred)
-    matches.extend(match for match in inferred
-                   if inferred_by_hint[match.active.key] == inferred_by_schedule[match.schedule.schedule_id] == 1)
+    # A series a rule excluded only explains a schedule that no projected series could explain.
+    projected = [match for match in inferred if not match.active.hint.matching_only]
+    explained = {match.schedule.schedule_id for match in projected}
+    matches.extend(_unique_inferred(projected))
+    matches.extend(_unique_inferred([match for match in inferred if match.active.hint.matching_only
+                                     and match.schedule.schedule_id not in explained]))
 
     occupied_schedules.update(match.schedule.schedule_id for match in matches)
     used_hints.update(match.active.key for match in matches)
     used_installments = set()
-    for match in sorted(exact, key=lambda item: (item.distance, item.due, *item.active.key, item.schedule.schedule_id)):
+    for match in sorted(exact, key=lambda item: (item.active.hint.matching_only, item.distance, item.due,
+                                                 *item.active.key, item.schedule.schedule_id)):
         if (match.schedule.schedule_id in occupied_schedules or match.installment in used_installments
                 or match.active.key in linked or match.active.key in used_hints):
             # An occupied instalment leaves its competing hint eligible for a later edge.

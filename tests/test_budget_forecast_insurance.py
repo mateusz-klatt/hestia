@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from hestia.budget import forecast
 from hestia.budget.loan_references import MAX_MATCH_REFERENCES
-from tests.test_budget_forecast import _forecast, _hint, _match_reference, _schedule
+from tests.test_budget_forecast import _forecast, _hint, _match_reference, _schedule, _stamp
 
 
 class ForecastLoanInsuranceTests(unittest.TestCase):
@@ -143,6 +143,38 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
         result = _forecast(schedules=[schedule], hints=[installment, insurance, excluded], months=1)
         self.assertEqual(result["totals"][0]["total"], "200")
         self.assertEqual(result["deduplications"], [])
+
+    def test_rule_excluded_series_cannot_veto_a_projected_instalment(self):
+        schedule = _schedule("loan", label="Rata kredytu", amount="2000")
+        projected = _hint("RATA KREDYTU NR 91000001", amount="2000")
+        excluded = _hint("RATA KREDYTU NR 91000002", amount="2000", account_ids=("other",), matching_only=True)
+        timestamps = {"source": (_stamp("2026-11-22"), None), "other": (_stamp("2026-11-22"), None)}
+        for hints in ([projected, excluded], [excluded, projected]):
+            with self.subTest(first=hints[0].label):
+                result = _forecast(schedules=[schedule], hints=hints, months=1, account_timestamps=timestamps)
+                self.assertEqual(result["totals"][0]["total"], "2000")
+                (match,) = result["deduplications"]
+                self.assertEqual(match["recurring_label"], "RATA KREDYTU NR ••••0001")
+
+    def test_rule_excluded_series_cannot_take_an_exact_match_from_a_projected_one(self):
+        schedule = _schedule("policy", label="Polisa", amount="150")
+        projected = _hint("SKLADKA POLISA A", amount="150", last_date="2026-10-17")
+        excluded = _hint("SKLADKA POLISA B", amount="150", matching_only=True)
+        for hints in ([projected, excluded], [excluded, projected]):
+            with self.subTest(first=hints[0].label):
+                result = _forecast(schedules=[schedule], hints=hints, months=1)
+                self.assertEqual(result["totals"][0]["total"], "150")
+                (match,) = result["deduplications"]
+                self.assertEqual(match["recurring_label"], "SKLADKA POLISA A")
+
+    def test_rule_excluded_premium_completes_a_pair_with_a_projected_instalment(self):
+        schedule = _schedule("loan", label="Rata + ubezpieczenie", amount="100")
+        installment = _hint("RATA KREDYTU NR 91000001", amount="80")
+        excluded = _hint("SKŁADKA BEZP KREDYT 92000001", amount="20", matching_only=True)
+        result = _forecast(schedules=[schedule], hints=[installment, excluded], months=1)
+        self.assertEqual(result["totals"][0]["total"], "100")
+        self.assertCountEqual([row["amount"] for row in result["deduplications"]], ["80", "20"])
+        self.assertEqual([item["source"] for item in result["months"][0]["items"]], ["mortgage"])
 
     def test_pairing_prunes_out_of_range_premiums_before_comparing_windows(self):
         schedules = [_schedule(f"loan-{index:03}", label="Rata + ubezpieczenie", amount="2000")
