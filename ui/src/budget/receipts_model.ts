@@ -1463,10 +1463,12 @@ export function buildConfirmRequest(
   if (draft.linkChoice === "unlink") {
     link = null;
   } else if (draft.linkChoice === "manual") {
-    if (draft.manualTransaction?.currency !== currency || !canPickManualTransaction(detail, draft)) {
+    const picked = draft.manualTransaction;
+    const fx = picked?.currency === "PLN" && picked.pln_estimate != null && picked.delta_pct != null;
+    if (picked === undefined || (picked.currency !== currency && !fx) || !canPickManualTransaction(detail, draft)) {
       return { ok: false, errorKey: "budget.receipts.invalidForm" };
     }
-    link = { transaction_id: draft.manualTransaction.id };
+    link = { transaction_id: picked.id };
   } else if (draft.linkChoice === "keep") {
     if (!options.paymentAllowsLink || options.matchingFieldsChanged || detail.status === "confirmed") {
       return { ok: false, errorKey: "budget.receipts.invalidForm" };

@@ -19,6 +19,7 @@ from ..db import (
 )
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import write_device_audit
+from .receipt_fx_rates import NBP_QUOTE_UNITS, cached_quote, quote_currency, reference_day
 from .receipt_parser import (ReceiptError, fold_text, merchant_tokens, merchant_word_tokens, normalize_shop_name,
                              redact_digit_field, redact_pan)
 from .receipt_reconcile import _payload_party_name, evidence_json, link_evidence, resolved_party_names
@@ -28,6 +29,7 @@ from .views import BudgetHTTPStore, BudgetQueryError, _date_filter
 
 MANUAL_LINK_VERSION = (0, 67, 0)
 PICKER_DETAILS_VERSION = (0, 76, 0)
+PICKER_FX_VERSION = (0, 77, 0)
 _BOOKING_DATE = literal_column("""CASE WHEN json_valid(budget_transactions.payload_json) THEN coalesce(
     json_extract(budget_transactions.payload_json, '$.booking_date'),
     json_extract(budget_transactions.payload_json, '$.value_date'),
@@ -54,10 +56,22 @@ class SearchFilters(NamedTuple):
     account_id: str | None
 
 
-def _amount_range(total, percent):
+class FxBasis(NamedTuple):
+    day: str
+    currency: str
+    rate: str
+    estimate: str
+
+
+class FxSearchFilters(NamedTuple):
+    basis: FxBasis
+    bounds: tuple[str | None, str | None]
+
+
+def _amount_range(total, lower, upper):
     with localcontext(prec=256):
         value = Decimal(total)
-        return tuple(format(value * multiplier / 100, "f") for multiplier in (100 - percent, 100 + percent))
+        return tuple(format(value * multiplier / 100, "f") for multiplier in (lower, upper))
 
 
 def _filters(values, receipt, today):
@@ -77,18 +91,45 @@ def _filters(values, receipt, today):
     fee = receipt.fee_amount if receipt.gateway else None
     fee_total = sum_money((total, fee)) if total is not None and fee is not None and compare_money(fee, "0") > 0 else None
     wide = values.get("wide", False)
+    currency = receipt.currency or values.get("currency") or "PLN"
     amounts = ((minimum, maximum),)
     if minimum is None and maximum is None and total is not None:
-        amounts = tuple(_amount_range(target, 20 if wide else 5) for target in (total, fee_total) if target is not None)
+        lower, upper = (80, 120) if wide else (95, 105)
+        amounts = tuple(_amount_range(target, lower, upper) for target in (total, fee_total) if target is not None)
     merchants = ()
     if not wide:
         shop = receipt.raw_shop_name
         if receipt.forwarded_manually and shop == "przekazane ręcznie":
             shop = None
         merchants = tuple(sorted(merchant_tokens(shop, receipt.raw_nip).union(merchant_word_tokens(receipt.gateway))))
-    currency = receipt.currency or values.get("currency") or "PLN"
     return SearchFilters(date_from, date_to, day or date_to, currency, total, fee_total, amounts, merchants,
                          fold_text((values.get("query") or "").strip()), values.get("account_id"))
+
+
+def _fx_basis(session, currency, day, total):
+    unit = quote_currency(currency, "PLN")
+    day = reference_day(day)
+    if total is None or compare_money(total, "0") <= 0:
+        return None
+    quote = cached_quote(session, unit, day)
+    if quote is None:
+        return None
+    with localcontext(prec=256):
+        rate = Decimal(quote["mid"]) / NBP_QUOTE_UNITS.get(unit, 1)
+        estimate = Decimal(total) * rate
+        return FxBasis(day.isoformat(), currency, canonical_money(format(rate, "f")),
+                       canonical_money(format(estimate, "f")))
+
+
+def _fx_filters(session, receipt, values, filters):
+    basis = _fx_basis(session, filters.currency, values.get("receipt_date") or receipt.receipt_date, filters.total)
+    if basis is None:
+        return None
+    bounds = values.get("amount_min"), values.get("amount_max")
+    if bounds == (None, None):
+        lower, upper = (80, 120) if values.get("wide") else (95, 115)
+        bounds = _amount_range(basis.estimate, lower, upper)
+    return FxSearchFilters(basis, bounds)
 
 
 def _bank_text(payload, metadata_json, metadata_fingerprint, fingerprint):
@@ -110,7 +151,7 @@ def _amount_delta(amount, total):
     return None if total is None else sum_money((amount, negate_money(total)))
 
 
-def _rank(payload_json, metadata_json, metadata_fingerprint, *, filters):
+def _rank(payload_json, metadata_json, metadata_fingerprint, *, filters, fx=None):
     """Return a sortable exact amount distance for eligible rows, or SQL NULL."""
     try:
         payload = _json(payload_json)
@@ -122,9 +163,11 @@ def _rank(payload_json, metadata_json, metadata_fingerprint, *, filters):
     if booking_date is None:
         return None
     amount = payload["amount"]
+    is_fx = fx is not None and payload["currency"] == "PLN"
+    ranges = (fx.bounds,) if is_fx else filters.amounts
     if not any((minimum is None or compare_money(amount, minimum) >= 0)
                and (maximum is None or compare_money(amount, maximum) <= 0)
-               for minimum, maximum in filters.amounts):
+               for minimum, maximum in ranges):
         return None
     if filters.query or filters.merchants:
         creditor, titles = _bank_text(payload, metadata_json, metadata_fingerprint, fingerprint)
@@ -133,7 +176,12 @@ def _rank(payload_json, metadata_json, metadata_fingerprint, *, filters):
             return None
         if filters.merchants and not set(filters.merchants).intersection(merchant_word_tokens("\n".join(texts))):
             return None
-    distance = (_amount_delta(amount, filters.total) or "0").lstrip("-")
+    target = fx.basis.estimate if is_fx else filters.total
+    distance = (_amount_delta(amount, target) or "0").lstrip("-")
+    if fx is not None and not is_fx:
+        # With both currencies present, compare absolute amount differences in PLN.
+        with localcontext(prec=512):
+            distance = format((Decimal(distance) * Decimal(fx.basis.rate)).normalize(), "f")
     # A length prefix orders integral parts numerically. Canonical fractional parts
     # already sort lexically, including when one is a prefix of the other.
     return f"{len(distance.partition('.')[0]):03d}{distance}"
@@ -174,11 +222,13 @@ def _transfer_leg(account_id, reference):
     return exists().where(Leg.account_id == account_id, Leg.entry_reference == reference)
 
 
-def _query(owner, receipt_id, filters, after, limit, *, sort="amount", include_linked=False):
+def _query(owner, receipt_id, filters, after, limit, *, sort="amount", include_linked=False, fx=None):
     account_id, reference = Transaction.account_id, Transaction.entry_reference
     payload = Transaction.payload_json
     # CASE protects the JSON functions even when SQLite reorders predicates.
     valid_payload = func.iif(func.json_valid(payload), payload, None)
+    currency = func.json_extract(valid_payload, "$.currency")
+    currencies = (filters.currency, "PLN") if fx is not None else (filters.currency,)
     amount_rank = func.hestia_receipt_tx_rank(payload, Metadata.payload_json, Metadata.ledger_fingerprint)
     date_distance = func.abs(func.julianday(_BOOKING_DATE) - func.julianday(filters.closest_date))
     transfer_leg = _transfer_leg(account_id, reference)
@@ -201,7 +251,7 @@ def _query(owner, receipt_id, filters, after, limit, *, sort="amount", include_l
             _BOOKING_DATE <= bindparam("picker_end", filters.date_to),
             func.json_extract(valid_payload, "$.status") == "BOOK",
             func.json_extract(valid_payload, "$.credit_debit_indicator") == "DBIT",
-            func.json_extract(valid_payload, "$.currency") == filters.currency,
+            currency.in_(currencies),
         )
     )
     if include_linked:
@@ -245,34 +295,42 @@ def _linked_to(entry, evidence_target):
 
 
 class ReceiptTransactionSearch(BudgetReceiptStore):
-    def _transaction_id(self, owner, receipt_id, row_id, account_id, reference, fingerprint):
-        data = json.dumps([owner, receipt_id, row_id, account_id, reference, fingerprint], ensure_ascii=True)
+    def _transaction_id(self, owner, receipt_id, row_id, account_id, reference, fingerprint, *, fx=None):
+        parts = [owner, receipt_id, row_id, account_id, reference, fingerprint]
+        if fx is not None:
+            parts.append(fx)
+        data = json.dumps(parts, ensure_ascii=True)
         digest = hmac.new(self._evidence_key, b"manual-transaction-v1\0" + data.encode("ascii"), hashlib.sha256)
         return f"{row_id}.{digest.hexdigest()}"
 
-    def search_transactions(self, owner, values, *, include_picker_details=False):
+    def search_transactions(self, owner, values, *, include_picker_details=False, include_picker_fx=False):
         with self.sessions() as session:
             session.execute(text("BEGIN"))
             owner = self._owner(session, owner, "budget.receipts.match", require_same_target=True)
             receipt = self._owned(session, owner, values["receipt_id"])
             now = self._now()
             filters = _filters(values, receipt, datetime.fromtimestamp(now, UTC).date())
+            use_fx = include_picker_fx and values.get("fx", True) and filters.currency != "PLN"
+            fx = _fx_filters(session, receipt, values, filters) if use_fx else None
             context = {"operation": "receipt-transaction-search", "owner": owner, "receipt": receipt.id,
                        "filters": json.dumps(filters, separators=(",", ":"))}
             sort = values.get("sort", "date") if include_picker_details else "amount"
             include_linked = include_picker_details and values.get("include_linked", False)
             if include_picker_details:
                 context.update(sort=sort, include_linked=include_linked)
+            if fx is not None:
+                context["fx"] = json.dumps(fx, separators=(",", ":"))
             try:
                 after = BudgetHTTPStore._decode_cursor(self, values.get("cursor"), context, now)
             except BudgetQueryError:
                 raise ReceiptError() from None
             connection = session.connection().connection.driver_connection
-            connection.create_function("hestia_receipt_tx_rank", 3, partial(_rank, filters=filters), deterministic=True)
+            connection.create_function("hestia_receipt_tx_rank", 3, partial(_rank, filters=filters, fx=fx),
+                                       deterministic=True)
             limit = values.get("limit", 25)
             statement = _query(
                 owner, receipt.id, filters, None if after is None else json.loads(after[1]), limit,
-                sort=sort, include_linked=include_linked,
+                sort=sort, include_linked=include_linked, fx=fx,
             )
             if self._device_id is not None and filters.account_id is not None:
                 # The manual picker uses enabled accounts without card-suffix filtering.
@@ -286,10 +344,12 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
                 rank = json.dumps([*(getattr(last, key) for key in _SORT_KEYS[sort]), last.row_id],
                                   separators=(",", ":"))
                 next_cursor = self._cursor(context, (last.booking_date, rank), now)
-            items = [self._item(owner, receipt.id, entry, filters) for entry in page]
+            items = [self._item(owner, receipt.id, entry, filters, fx=fx) for entry in page]
             if include_picker_details:
                 self._add_picker_details(session, owner, receipt, filters, page, items, include_linked=include_linked)
             result = {"items": items, "next_cursor": next_cursor}
+            if use_fx and fx is None:
+                result["fx_unavailable"] = True
         if self._device_id is not None:
             with self.transaction() as session:
                 write_device_audit(session, owner, self._device_id, "receipt_transaction_search", now)
@@ -305,7 +365,7 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             item["date_delta_days"] = (date.fromisoformat(entry.booking_date) - anchor).days
             item["linked_to"] = _linked_to(entry, target) if include_linked else None
 
-    def _item(self, owner, receipt_id, entry, filters):
+    def _item(self, owner, receipt_id, entry, filters, *, fx):
         payload = _json(entry.payload_json)
         fingerprint = financial_fingerprint(payload)
         creditor, titles = _bank_text(payload, entry.metadata_json, entry.ledger_fingerprint, fingerprint)
@@ -314,11 +374,12 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             _private_text(entry.bank_name) or "", _private_text(entry.product),
             suffix if suffix and _MASKED_SUFFIX.fullmatch(suffix) else None,
         )
-        delta = _amount_delta(payload["amount"], filters.total)
-        fee_delta = _amount_delta(payload["amount"], filters.fee_total)
-        return {
+        basis = fx.basis if fx is not None and payload["currency"] == "PLN" else None
+        delta = _amount_delta(payload["amount"], filters.total) if basis is None else None
+        fee_delta = _amount_delta(payload["amount"], filters.fee_total) if basis is None else None
+        item = {
             "id": self._transaction_id(owner, receipt_id, entry.row_id, entry.account_id,
-                                       entry.entry_reference, fingerprint),
+                                       entry.entry_reference, fingerprint, fx=basis),
             "date": entry.booking_date,
             "amount": canonical_money(payload["amount"]), "currency": payload["currency"],
             "amount_delta": delta,
@@ -326,12 +387,19 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             "account_label": label, "counterparty": _private_text(creditor),
             "title": _private_text("\n".join(titles)),
         }
+        if basis is not None:
+            with localcontext(prec=512):
+                estimate = Decimal(basis.estimate)
+                delta_pct = (Decimal(payload["amount"]) / estimate - 1) * 100
+                item["pln_estimate"] = canonical_money(format(estimate, ".2f"))
+                item["delta_pct"] = canonical_money(format(delta_pct, ".2f"))
+        return item
 
-    def confirm_manual(self, owner, values):
+    def confirm_manual(self, owner, values, *, include_picker_fx=False):
         # Supply the established confirmation method with its internal link shape.
         # _confirmed_link fills both ledger keys inside the confirmation transaction.
         link = {"account_id": "manual", "entry_reference": "manual", "candidate_token": values["link"]["transaction_id"]}
-        return self.confirm(owner, {**values, "link": link})
+        return self.confirm(owner, {**values, "link": link}, include_fx=include_picker_fx)
 
     def _confirmed_link(self, session, owner, cleaned, link, row, *, include_fx=False):
         transaction_id = link["candidate_token"]
@@ -355,10 +423,15 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             fingerprint = financial_fingerprint(payload)
         except (AnalyticsError, TypeError, ValueError, RecursionError):
             raise ReceiptError(_STALE, 409) from None
+        fx = None
+        if payload["currency"] != currency:
+            if include_fx and payload["currency"] == "PLN":
+                fx = _fx_basis(session, currency, cleaned["receipt_date"], cleaned["total_amount"])
+            if fx is None:
+                raise ReceiptError(_STALE, 409)
         if (payload["status"] != "BOOK" or payload["credit_debit_indicator"] != "DBIT"
-                or payload["currency"] != currency
                 or not hmac.compare_digest(transaction_id, self._transaction_id(
-                    owner, row.id, row_id, account_id, reference, fingerprint,
+                    owner, row.id, row_id, account_id, reference, fingerprint, fx=fx,
                 ))):
             raise ReceiptError(_STALE, 409)
         if session.scalar(select(
