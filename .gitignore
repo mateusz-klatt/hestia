@@ -38,3 +38,6 @@ docker-compose.override.yml
 .tmp_pytest/
 .pytest-runner/
 .pytest-venv/
+
+# Local-only agent instructions (private paths)
+AGENTS.local.md
