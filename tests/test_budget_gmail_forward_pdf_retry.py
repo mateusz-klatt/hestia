@@ -310,7 +310,7 @@ class GmailForwardPdfRetryTests(TestCase):
     def test_configured_sender_forwards_honour_hard_rejections(self):
         invoice_pdf = _pdf(_generic_pl("SYN-DOC-1"))
         strict_pdf = _pdf((
-            "Faktura VAT nr SYN-STRICT-1", "Sprzedawca: Example Studio",
+            "Faktura VAT nr SYN-STRICT-1", f"Seller: Example Studio Buyer NIP: {_BUYER_NIP}",
             "Data wystawienia: 20.11.2026", "Do zapłaty: 123,45 PLN",
         ))
         rejected_pdf = _pdf((
@@ -326,16 +326,19 @@ class GmailForwardPdfRetryTests(TestCase):
         processor = GmailMessageProcessor(settings, self.worker, discover_documents=True)
         run = self.client.run(OWNER, 1, settings.credentials, lambda: None)
 
-        def run_msg(key, message):
+        def run_msg(key, message, *, proc=processor):
             self._route(key, message)
             with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
-                return processor.process(run, key, "c" * 64)
+                return proc.process(run, key, "c" * 64)
 
         for key, message in (
             ("cancelled-subject-review-pdf", _forward("cancelled-subject-review-pdf", invoice_pdf,
                                                       original_subject="Potwierdzenie anulowania zamówienia")),
             ("failed-body-review-pdf", _forward("failed-body-review-pdf", invoice_pdf, original="Payment failed")),
-            ("rejected-strict-pdf", _forward("rejected-strict-pdf", rejected_pdf)),
+            ("rejected-pdf-with-payment-body", _forward(
+                "rejected-pdf-with-payment-body", rejected_pdf,
+                original="Kwota transakcji: 50,00 PLN",
+            )),
             ("proforma-payment-body", _forward(
                 "proforma-payment-body", None,
                 original="Pro forma\nKwota do zapłaty: 50,00 PLN",
@@ -345,22 +348,31 @@ class GmailForwardPdfRetryTests(TestCase):
                 result = run_msg(key, message)
                 self.assertEqual((result.outcome, result.invoice, result.payment), ("skipped_non_receipt", None, None))
 
-        self.assertEqual(run_msg("strict-ok", _forward("strict-ok", strict_pdf)).invoice.invoice_number, "SYN-STRICT-1")
+        strict_ok = run_msg("strict-ok", _forward("strict-ok", strict_pdf))
+        self.assertEqual((strict_ok.invoice.invoice_number, strict_ok.invoice.issuer, strict_ok.invoice.nip),
+                         ("SYN-STRICT-1", "Example Studio", None))
         self.assertEqual(run_msg("review-ok", _forward("review-ok", invoice_pdf)).invoice.invoice_number, "SYN-DOC-1")
 
-        supplier_settings = replace(self.settings, sender_allowlist=("billing@studio.example.test",))
-        supplier_proc = GmailMessageProcessor(supplier_settings, self.worker, discover_documents=True)
-        self._route("supplier-proforma", _forward("supplier-proforma", None, original="Pro forma\nDo zapłaty: 10 PLN"))
-        with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
-            sup_res = supplier_proc.process(run, "supplier-proforma", "d" * 64)
+        supplier_proc = GmailMessageProcessor(
+            replace(self.settings, sender_allowlist=("billing@studio.example.test",)),
+            self.worker, discover_documents=True,
+        )
+        sup_res = run_msg("supplier-proforma", _forward("supplier-proforma", None,
+                                                        original="Pro forma\nDo zapłaty: 10 PLN"), proc=supplier_proc)
         self.assertEqual((sup_res.outcome, sup_res.invoice), ("skipped_non_receipt", None))
 
-        pay_settings = replace(self.settings, payment_senders=(PaymentSender("@studio.example.test", "Example Studio"),))
-        pay_proc = GmailMessageProcessor(pay_settings, self.worker, discover_documents=True)
-        self._route("pay-proforma", _forward("pay-proforma", None, original="Pro forma\nKwota do zapłaty: 50,00 PLN"))
-        with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
-            pay_res = pay_proc.process(run, "pay-proforma", "e" * 64)
+        pay_proc = GmailMessageProcessor(
+            replace(self.settings, payment_senders=(PaymentSender("@studio.example.test", "Example Studio"),)),
+            self.worker, discover_documents=True,
+        )
+        pay_res = run_msg("pay-proforma", _forward("pay-proforma", None,
+                                                   original="Pro forma\nKwota do zapłaty: 50,00 PLN"), proc=pay_proc)
         self.assertEqual((pay_res.outcome, pay_res.payment), ("skipped_non_receipt", None))
+        pay_pdf_rej = run_msg("pay-pdf-rejected", _forward(
+            "pay-pdf-rejected", rejected_pdf, original="Kwota transakcji: 50,00 PLN",
+        ), proc=pay_proc)
+        self.assertEqual((pay_pdf_rej.outcome, pay_pdf_rej.invoice, pay_pdf_rej.payment),
+                         ("skipped_non_receipt", None, None))
 
     def test_html_worker_timeout_during_forward_retry_is_not_labeled_pdf_parse_timeout(self):
         html_inner = _email("billing@studio.example.test", "<html><body>Example</body></html>",

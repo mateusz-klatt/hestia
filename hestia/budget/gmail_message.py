@@ -102,6 +102,14 @@ def _worker_reason(error):
     return "worker_rejected"
 
 
+def _hard_rejected(pending):
+    return replace(pending, outcome="skipped_non_receipt", parse_failed_subcode="not_receipt")
+
+
+def _is_hard_rejected(result):
+    return result.outcome == "skipped_non_receipt" and result.parse_failed_subcode == "not_receipt"
+
+
 def _parse_failed(pending, reason, subcode=None):
     reason = normalize_parse_failed_reason(reason)
     if subcode is None:
@@ -402,7 +410,7 @@ class GmailMessageProcessor:
             if pending.review_only and _lines_rejection(
                 [line.strip() for line in text.splitlines()], allow_shipping=kind != "pdf",
             )[0]:
-                return pending
+                return _hard_rejected(pending)
             invoice = extract_invoice(text)
             if invoice is not None and any(
                 domain_matches(sender_domain, domain) for domain in _ISSUER_SENDER_DOMAINS.get(invoice.issuer, ())
@@ -446,7 +454,7 @@ class GmailMessageProcessor:
             if pending.review_only and _lines_rejection(
                 [line.strip() for line in text.splitlines()], allow_shipping=False,
             )[0]:
-                return pending
+                return _hard_rejected(pending)
             invoice = extract_invoice(text)
             if invoice is not None:
                 if not any(domain_matches(sender_domain, domain)
@@ -544,7 +552,7 @@ class GmailMessageProcessor:
         if pending.review_only and _lines_rejection(
             [line.strip() for line in text.splitlines()], allow_shipping=False,
         )[0]:
-            return pending, False, False
+            return _hard_rejected(pending), False, False
         inspected = inspect_payment(text, subjects=subjects, merchant=sender.merchant, gateway=sender.gateway,
                                     provider=sender.provider)
         if inspected.missing_total:
@@ -680,6 +688,8 @@ class GmailMessageProcessor:
         if document_sender is not None:
             imported = self._document(inner, pending, document_sender, attachment_envelopes=(outer,),
                                       forwarded=True, manual=not exact_supplier, allow_undated_template=exact_supplier)
+            if _is_hard_rejected(imported):
+                return pending
             if _imported_fields(imported) or imported.parse_failed_reason == "multiple_documents":
                 return imported
             document_failure = imported
@@ -687,6 +697,8 @@ class GmailMessageProcessor:
             return pending
         if exact_supplier:
             imported = self._invoice(inner, pending)
+            if _is_hard_rejected(imported):
+                return pending
             if _imported_fields(imported):
                 return imported
             if document_failure.outcome == pending.outcome:
@@ -699,11 +711,15 @@ class GmailMessageProcessor:
                 and next(_pdf_parts(inner, outer), None) is not None
             ):
                 manual = self._manual_forward(inner, outer, pending, payment_tried=True)
+                if manual.outcome == "skipped_non_receipt":
+                    return pending
                 if _imported_fields(manual) or manual.parse_failed_reason == "multiple_documents":
                     return manual
                 if manual.review_reason is not None:
                     document_failure = manual
             imported = self._payment(inner, pending, sender, inline_outer=inline_outer)
+            if _is_hard_rejected(imported):
+                return pending
             if document_failure.diagnostic_reason == "pdf_no_text":
                 imported = replace(imported, diagnostic_reason="pdf_no_text")
             if imported.outcome == "imported":

@@ -77,6 +77,12 @@ Amount due: EUR 36.50
                 doc = extract_document(base.replace("Seller: Fixture Supplies", seller), merchant="vendor.example.test",
                                        review_invoice=True)
                 self.assertEqual((doc.issuer, doc.nip), ("Fixture Supplies", None))
+        strict_buyer = (
+            f"Invoice number: EN-42\nSeller: Fixture Supplies Buyer NIP: {buyer_nip}\n"
+            "Date of issue: 2026-11-03\nTotal: EUR 40.00\n"
+        )
+        strict_doc = extract_document(strict_buyer, merchant="vendor.example.test")
+        self.assertEqual((strict_doc.issuer, strict_doc.nip), ("Fixture Supplies", None))
         for seller in (f"Seller: Fixture Supplies NIP: {seller_nip} Buyer NIP: {buyer_nip}",
                        f"Seller: Fixture Supplies Buyer NIP: {buyer_nip}\nNIP sprzedawcy: {seller_nip}"):
             doc = extract_document(base.replace("Seller: Fixture Supplies", seller), merchant="vendor.example.test",
@@ -134,6 +140,11 @@ Razem w EUR:
         self.assertIsNone(extract_document(
             f"Nr faktury: SYN-1\nData wystawienia: 20.11.2026\nSuma:\nNetto\nVAT\nBrutto\n"
             f"{PDF_TRUNCATION_MARKER}\n100,00 PLN\n23,00 PLN\n123,00 PLN",
+            merchant="vendor.example.test", review_invoice=True,
+        ))
+        self.assertIsNone(extract_document(
+            f"Nr faktury: SYN-1\nData wystawienia: 20.11.2026\nRazem\n1 000,00 zł\n"
+            f"{PDF_TRUNCATION_MARKER}\n230,00 zł\n1 230,00 zł",
             merchant="vendor.example.test", review_invoice=True,
         ))
         doc = extract_document(

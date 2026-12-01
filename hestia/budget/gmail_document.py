@@ -101,10 +101,8 @@ _EU_VAT_VALUE = re.compile(
     r"[\s-]*(?=[A-Z0-9 .-]*[0-9])[A-Z0-9 .-]+$", re.I | re.ASCII,
 )
 _SELLER_ADDRESS = re.compile(r"\s+ul\.|,\s*[0-9]{2}-[0-9]{3}\b", re.I)
-_BUYER_INLINE = re.compile(rf"\b(?:{BUYER_PARTY_LABELS})(?:\s+nip)?\s*:", re.I)
-_REVIEW_BUYER_INLINE = re.compile(rf"\b(?:{_REVIEW_BUYER})\s*:", re.I)
-_BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS})\b", re.I)
-_REVIEW_BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS}|buyer|customer)\b", re.I)
+_BUYER_INLINE = re.compile(rf"\b(?:{_REVIEW_BUYER})\s*:", re.I)
+_BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS}|buyer|customer)\b", re.I)
 _VAT_SUMMARY = re.compile(r"^(?:suma\s*:|wartość brutto\s*:?)\s*$", re.I)
 _VAT_COLUMN = re.compile(r"^(?:wartość\s+|kwota\s+)?(netto|podatek(?:\s+vat)?|vat|brutto)\s*:?\s*$", re.I)
 
@@ -160,7 +158,10 @@ def _amount_run(values: Iterable[str], *, amount_only: bool = False) -> list[str
 
 def _summary_total(values: Iterable[str]) -> str | None:
     """Accept one unambiguous total or a verified net + VAT = gross triple after standalone Razem."""
-    amounts = _amount_run(values, amount_only=True)
+    items = list(islice(values, 4))
+    amounts = _amount_run(items, amount_only=True)
+    if len(amounts) < len(items) and items[len(amounts)] == PDF_TRUNCATION_MARKER:
+        return None
     if len(amounts) == 1:
         return amounts[0]
     if len(amounts) == 3:
@@ -236,8 +237,6 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     fields: dict[str, list[str]] = {}
     table_headers = _table_fields(lines, fields, label)
     vat_totals, vat_headers = _vat_totals(lines)
-    buyer_inline = _REVIEW_BUYER_INLINE if review_invoice else _BUYER_INLINE
-    buyer_party = _REVIEW_BUYER_PARTY_WORD if review_invoice else _BUYER_PARTY_WORD
     seller_block = False
     buyer_seen = False
     following_values = _following_values(lines)
@@ -319,7 +318,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         value = (vat_totals.get(index) or value or following).strip()
         if key == "seller":
             # A buyer label on the same line terminates the seller block.
-            value, inline_nip, saw_buyer = _trim_seller(value, buyer_inline, buyer_party)
+            value, inline_nip, saw_buyer = _trim_seller(value, _BUYER_INLINE, _BUYER_PARTY_WORD)
             if saw_buyer:
                 seller_block = False
                 buyer_seen = True
