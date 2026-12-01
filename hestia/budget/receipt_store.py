@@ -987,6 +987,17 @@ def _shared_platform_payment_reference(session, source, target, source_order, ta
     )) == 2
 
 
+def _conflicting_strong_order_reference(session, source, target, source_order, target_order):
+    if not source_order or not target_order or source_order == target_order:
+        return False
+    return session.scalar(select(func.count()).select_from(AppMeta).where(
+        or_(
+            and_(AppMeta.key == _payment_strong_order_key(source.id), AppMeta.value == source_order),
+            and_(AppMeta.key == _payment_strong_order_key(target.id), AppMeta.value == target_order),
+        ),
+    )) == 2
+
+
 def _matches_host_peer(peer, label):
     """Return whether an unlinked peer belongs to the given payee host label."""
     if peer.gateway is None:
@@ -997,7 +1008,7 @@ def _matches_host_peer(peer, label):
 def _host_evidence_matches(session, owner, source, target, label, source_order, target_order, *, platform):
     if not _valid_date(target.receipt_date):
         return False
-    if source_order and target_order and source_order != target_order:
+    if _conflicting_strong_order_reference(session, source, target, source_order, target_order):
         return False
     source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
     amount = canonical_money(source.total_amount)

@@ -620,6 +620,8 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
 
         self.add_payment_provenance(_payment_order_key, order_two, target)
+        # A differing legacy/weak order hash without strong provenance does not veto the match.
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
         with self.sessions.begin() as session:
             session.add(db.AppMeta(key=_payment_strong_order_key(target), value=order_two))
         preview = await self.detail(source, version="0.73.0")
@@ -632,7 +634,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
             session.get(db.AppMeta, _payment_strong_order_key(target)).value = order_one
         self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
 
-        # Forward direction: same-day exact-total match also rejects differing order references.
+        # Forward direction: same-day exact-total match also rejects differing strong order references.
         fwd_source = self.source(
             shop_name="Fern Room Bistro", document_kind="payment_confirmation",
             forwarded_sender_domain="fern-room.example-food.pl", receipt_date="2026-05-15", total_amount="37.4200",
@@ -650,6 +652,32 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
             ))
         self.assertNotIn("evidence_target", await self.detail(fwd_source, version="0.73.0"))
         self.assertEqual((await self.attach(fwd_source, fwd_target, version="0.73.0")).status, 409)
+
+    @mock.patch.object(receipt_store, "_EVIDENCE_ORDER_PLATFORM_LABELS", frozenset({"example-food"}))
+    async def test_food_platform_shared_blik_two_days_apart_allows_differing_weak_order_hashes(self):
+        source = self.source(shop_name="Example Food", document_kind="payment_confirmation", receipt_date="2026-04-15")
+        target = self.gateway_target(
+            "platform-blik-weak-order", payee_host="example-food.pl", receipt_date="2026-04-13",
+            tx={"booking_date": "2026-04-13"},
+        )
+        reference = digest(self._HMAC_SECRET, GATEWAY_REF_DOMAIN, "7654321")
+        weak_one = digest(self._HMAC_SECRET, ORDER_REFERENCE_DOMAIN, "LEGACY-111")
+        weak_two = digest(self._HMAC_SECRET, ORDER_REFERENCE_DOMAIN, "LEGACY-222")
+        self.change(source, blik_ref_hmac=reference)
+        self.change(target, blik_ref_hmac=reference)
+        self.add_payment_provenance(_payment_order_key, weak_one, source)
+        self.add_payment_provenance(_payment_order_key, weak_two, target)
+
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key=_payment_strong_order_key(source), value=weak_one))
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key=_payment_strong_order_key(target), value=weak_two))
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
 
     async def test_reverse_non_platform_host_rejects_second_unlinked_same_amount_confirmation(self):
         payu = self.source(
