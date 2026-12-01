@@ -114,6 +114,7 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
     source_kind = "email"
     payment_lines = []
     body_failure = None
+    encrypted = None
     for kind, part, _ in parts:
         try:
             payload = _document_payload(kind, part, decoded=pdf_payloads.get(part))
@@ -125,12 +126,13 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         except WorkerRejected as error:
             failure = _worker_failure(pending, error)
             if failure.review_reason is not None:
-                return failure
+                encrypted = failure
+                continue
             if review_merchant is None:
                 return None
             if isinstance(error, _PartOversized):
                 return replace(pending, outcome="skipped_oversized")
-            # Every PDF candidate must be readable before importing a manual document.
+            # Except for password protection, unreadable PDFs still fail closed.
             if kind == "pdf":
                 return failure
             body_failure = failure
@@ -157,6 +159,8 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         if kind == "pdf":
             source_kind = "attachment"
     if selected is None:
+        if encrypted is not None:
+            return encrypted
         if review_merchant is None:
             return None
         if body_failure is not None:

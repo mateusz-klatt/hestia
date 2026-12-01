@@ -117,6 +117,10 @@ def _worker_failure(pending, error):
     return _parse_failed(pending, _worker_reason(error), subcode)
 
 
+def _imported_fields(result):
+    return result.outcome == "imported" and result.review_reason is None
+
+
 def _metadata(response, message_id):
     internal_date = response.get("internalDate")
     size = response.get("sizeEstimate")
@@ -310,8 +314,10 @@ class GmailMessageProcessor:
         merchant = (document_sender or sender).merchant if document_sender or sender else domain[:128]
         document = discover_document(self, original, pending, review_merchant=merchant,
                                      attachment_envelopes=(outer, *outer_envelopes))
-        if (document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
-                or document.parse_failed_reason == "multiple_documents"):
+        if document.review_reason is None and (
+            document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
+            or document.parse_failed_reason == "multiple_documents"
+        ):
             return document
         failure = document
         if not payment_tried:
@@ -322,7 +328,7 @@ class GmailMessageProcessor:
                 return replace(payment, diagnostic_reason=(
                     failure.parse_failed_reason if failure.parse_failed_reason != "other" else None
                 ))
-            if payment.outcome != pending.outcome:
+            if payment.outcome != pending.outcome and failure.review_reason is None:
                 failure = payment
         return failure
 
@@ -371,6 +377,7 @@ class GmailMessageProcessor:
     def _invoice(self, message, pending):
         # This is the authenticated direct envelope or the original selected by the forward trust gate.
         sender_domain = forward_sender_domain(message) or ""
+        failure = pending
         for kind, part in _document_parts(message):
             try:
                 payload = _document_payload(kind, part)
@@ -378,13 +385,11 @@ class GmailMessageProcessor:
                     continue
                 text = self.worker.parse(kind, payload)
             except _PartOversized:
-                pending = replace(pending, outcome="skipped_oversized", parse_failed_reason=None,
+                failure = replace(pending, outcome="skipped_oversized", parse_failed_reason=None,
                                   parse_failed_subcode=None)
                 continue
             except WorkerRejected as error:
-                pending = _worker_failure(pending, error)
-                if pending.review_reason == ENCRYPTED_PDF:
-                    return pending
+                failure = _worker_failure(pending, error)
                 continue
             invoice = extract_invoice(text)
             if invoice is not None and any(
@@ -397,7 +402,7 @@ class GmailMessageProcessor:
                                source_kind="attachment" if kind == "pdf" else "email",
                                fx_fields=receipt_conversion_fields(text) or None, parse_failed_reason=None,
                                parse_failed_subcode=None)
-        return pending
+        return failure
 
     def _document(self, message, pending, sender, *, attachment_envelopes=(), forwarded=False, manual=False,
                   allow_undated_template=False):
@@ -419,8 +424,6 @@ class GmailMessageProcessor:
                 continue
             except WorkerRejected as error:
                 failure = _worker_failure(pending, error)
-                if failure.review_reason == ENCRYPTED_PDF:
-                    return failure
                 continue
             if not text.strip():
                 failure = _parse_failed(pending, "pdf_no_text")
@@ -653,7 +656,7 @@ class GmailMessageProcessor:
         if document_sender is not None:
             imported = self._document(inner, pending, document_sender, attachment_envelopes=(outer,),
                                       forwarded=True, manual=not exact_supplier, allow_undated_template=exact_supplier)
-            if imported.outcome == "imported" or imported.parse_failed_reason == "multiple_documents":
+            if _imported_fields(imported) or imported.parse_failed_reason == "multiple_documents":
                 return imported
             document_failure = imported
         # A cancellation notice cannot supply purchase fields, even when it names a gateway.
@@ -661,7 +664,7 @@ class GmailMessageProcessor:
             return pending
         if exact_supplier:
             imported = self._invoice(inner, pending)
-            if imported.outcome == "imported":
+            if _imported_fields(imported):
                 return imported
             if document_failure.outcome == pending.outcome:
                 document_failure = imported
@@ -670,20 +673,22 @@ class GmailMessageProcessor:
             # A payment summary cannot supply the invoice number from a forwarded PDF.
             if document_failure.outcome == pending.outcome and next(_pdf_parts(inner, outer), None) is not None:
                 manual = self._manual_forward(inner, outer, pending, payment_tried=True)
-                if manual.outcome == "imported" or manual.parse_failed_reason == "multiple_documents":
+                if _imported_fields(manual) or manual.parse_failed_reason == "multiple_documents":
                     return manual
+                if manual.review_reason is not None:
+                    document_failure = manual
             imported = self._payment(inner, pending, sender, inline_outer=inline_outer)
             if document_failure.diagnostic_reason == "pdf_no_text":
                 imported = replace(imported, diagnostic_reason="pdf_no_text")
             if imported.outcome == "imported":
                 return imported
-            if imported.outcome != pending.outcome:
+            if imported.outcome != pending.outcome and document_failure.review_reason is None:
                 document_failure = imported
         if self.discover_documents:
             discovered = discover_document(self, inner, pending, attachment_envelopes=(outer,))
-            if discovered is not None:
+            if discovered is not None and discovered.review_reason is None:
                 return discovered
-        if document_failure.outcome != pending.outcome:
+        if document_failure.outcome != pending.outcome and document_failure.review_reason is None:
             return document_failure
         return manual or self._manual_forward(inner, outer, pending, payment_tried=sender is not None)
 
