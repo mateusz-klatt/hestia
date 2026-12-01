@@ -15,6 +15,7 @@ import base64
 from calendar import monthrange
 from collections import OrderedDict, defaultdict
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -425,6 +426,7 @@ def _recurring_hints(snapshot, loan_rows=None):
     from .recurring import RecurringEntry, RecurringInputError, detect_recurring_charges
 
     entries = []
+    revived = set()
     loan_rows = {} if loan_rows is None else loan_rows
     for row in snapshot["transactions"]:
         payload, metadata = row["payload"], row["metadata"] or {}
@@ -434,12 +436,15 @@ def _recurring_hints(snapshot, loan_rows=None):
         description = "\n".join(payload["remittance_information"])
         creditor = metadata.get("creditor_name")
         kind = row["effective"]["kind"]
-        prefer_remittance = loan_rows.get((row["account_id"], row["entry_reference"]))
+        key = row["account_id"], row["entry_reference"]
+        prefer_remittance = loan_rows.get(key)
         if prefer_remittance is not None:
             if prefer_remittance:
                 # The bank title distinguishes contracts even when the creditor is the same bank.
                 creditor = None
             if row["effective"]["source"] == "rule":
+                if kind != "expense":
+                    revived.add(key)
                 kind = row["_default_kind"]
         entries.append(RecurringEntry(
             owner=snapshot["owner"],
@@ -456,9 +461,15 @@ def _recurring_hints(snapshot, loan_rows=None):
         ))
     selected = frozenset(row["id"] for row in snapshot["accounts"] if row["enabled"])
     try:
-        return detect_recurring_charges(snapshot["owner"], entries, selected, max_entries=MAX_ROWS)
+        hints = detect_recurring_charges(snapshot["owner"], entries, selected, max_entries=MAX_ROWS)
     except RecurringInputError:
         raise AnalyticsError() from None
+    if revived:
+        # A series built from rule-excluded evidence can only explain a schedule.
+        return tuple(replace(hint, matching_only=True)
+                     if any((item.account_id, item.entry_reference) in revived for item in hint.evidence) else hint
+                     for hint in hints)
+    return hints
 
 
 def _snapshot_recurring(snapshot):
@@ -490,9 +501,7 @@ def _forecast_recurring(snapshot):
         (row["account_id"], row["entry_reference"]): preference
         for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
     }
-    if not loan_rows:
-        return _snapshot_recurring(snapshot)
-    hints = _recurring_hints(snapshot, loan_rows)
+    hints = _recurring_hints(snapshot, loan_rows) if loan_rows else _snapshot_recurring(snapshot)
     snapshot["_forecast_recurring"] = hints
     return hints
 
@@ -1382,16 +1391,17 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 account_timestamps = self._forecast_account_timestamps(session, owner)
                 schedule_models = _mortgage_models(owner, schedules)
                 hints = _forecast_recurring(snapshot)
-                baselines, estimator, conflicts = forecast_mod.baselines_for_snapshot(
-                    snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps)
-                result = forecast_mod.evaluate_forecast(
-                    owner=owner, evaluation_date=evaluation_date, months=months, currency=currency,
-                    account_timestamps=account_timestamps, excluded_accounts=snapshot["counts"]["excluded_accounts"],
-                    schedules=schedule_models, hints=hints,
-                    snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
-                    baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
-                    include_schedule_links=include_schedule_links,
-                )
+            # The detached inputs describe one SQLite snapshot. Pairing needs no shared lock.
+            baselines, estimator, conflicts = forecast_mod.baselines_for_snapshot(
+                snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps)
+            result = forecast_mod.evaluate_forecast(
+                owner=owner, evaluation_date=evaluation_date, months=months, currency=currency,
+                account_timestamps=account_timestamps, excluded_accounts=snapshot["counts"]["excluded_accounts"],
+                schedules=schedule_models, hints=hints,
+                snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
+                baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
+                include_schedule_links=include_schedule_links,
+            )
             if not include_match_references:
                 for match in result["deduplications"]:
                     match.pop("match_type", None)

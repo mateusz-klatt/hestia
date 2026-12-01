@@ -3,12 +3,35 @@
 from dataclasses import replace
 import json
 import unittest
+from unittest.mock import patch
 
+from hestia.budget import forecast
 from hestia.budget.loan_references import MAX_MATCH_REFERENCES
 from tests.test_budget_forecast import _forecast, _hint, _match_reference, _schedule
 
 
 class ForecastLoanInsuranceTests(unittest.TestCase):
+    def test_unpaired_insurance_schedule_infers_a_single_instalment(self):
+        schedule = _schedule("loan", label="Rata + ubezpieczenie", amount="2000")
+        installment = _hint("RATA KREDYTU", amount="1960")
+        late_insurance = _hint("SKŁADKA BEZP KREDYT", amount="40", last_date="2026-10-28")
+        for hints, total in (([installment], "2000"), ([installment, late_insurance], "2040")):
+            with self.subTest(total=total):
+                result = _forecast(schedules=[schedule], hints=hints, months=1)
+                self.assertEqual(result["totals"][0]["total"], total)
+                (match,) = result["deduplications"]
+                self.assertEqual((match["recurring_label"], match["match_type"], match["amount_delta"]),
+                                 ("RATA KREDYTU", "inferred", "-40"))
+
+    def test_standalone_insurance_matches_a_schedule_by_exact_amount(self):
+        schedule = _schedule("policy", label="Polisa na życie", amount="150")
+        insurance = _hint("SKLADKA POLISA", amount="150")
+        result = _forecast(schedules=[schedule], hints=[insurance], months=1)
+        self.assertEqual(result["totals"][0]["total"], "150")
+        (match,) = result["deduplications"]
+        self.assertEqual((match["schedule_id"], match["recurring_label"]), ("policy", "SKLADKA POLISA"))
+        self.assertNotIn("match_type", match)
+
     def test_non_insurance_installment_outside_legacy_tolerance_stays_visible(self):
         schedule = _schedule("loan", label="Rata kredytu")
         installment = _hint("RATA KREDYTU NR 91000001", amount="111")
@@ -61,19 +84,78 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
                 self.assertEqual(result["deduplications"], [])
                 self.assertEqual(len(result["months"][0]["items"]), 3)
 
-    def test_tied_pairs_stay_visible_for_competing_hints_and_schedules(self):
+    def test_tied_pairs_with_different_premiums_stay_visible(self):
         schedule = _schedule("loan", label="Rata + ubezpieczenie")
-        competing_schedule = replace(schedule, schedule_id="other-loan")
-        installment = _hint("RATA KREDYTU NR 91000001", amount="80")
-        insurance = _hint("SKŁADKA BEZP KREDYT 92000001", amount="19")
-        competing_insurance = _hint("SKŁADKA BEZP KREDYT 92000002", amount="21")
-        for schedules, hints in (([schedule], [installment, insurance, competing_insurance]),
-                                 ([schedule, competing_schedule], [installment, insurance])):
-            with self.subTest(schedules=len(schedules), hints=len(hints)):
+        installment = _hint("RATA KREDYTU NR 91000001", amount="90")
+        insurance = _hint("SKŁADKA BEZP KREDYT 92000001", amount="9")
+        competing_insurance = _hint("SKŁADKA BEZP KREDYT 92000002", amount="11")
+        weaker_insurance = _hint("SKŁADKA BEZP KREDYT 92000003", amount="14")
+        hints = [installment, insurance, competing_insurance, weaker_insurance]
+        result = _forecast(schedules=[schedule], hints=hints, months=1)
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual(result["totals"][0]["total"], "224")
+        self.assertEqual(result, _forecast(schedules=[schedule], hints=hints[::-1], months=1))
+
+    def test_equivalent_premiums_and_tranches_use_distinct_series_in_key_order(self):
+        for second_amount in (2000, 2100):
+            with self.subTest(second_amount=second_amount):
+                amounts = (2000, second_amount)
+                schedules = [_schedule(f"loan-{index}", label="Rata + ubezpieczenie", amount=str(amount))
+                             for index, amount in enumerate(amounts)]
+                hints = [_hint(f"RATA KREDYTU NR {91000000 + index}", amount=str(amount - 40))
+                         for index, amount in enumerate(amounts)]
+                hints.extend(_hint(f"SKŁADKA BEZP KREDYT {92000100 + index}", amount="40.00")
+                             for index in range(len(schedules)))
                 result = _forecast(schedules=schedules, hints=hints, months=1)
-                self.assertEqual(result["deduplications"], [])
-                self.assertEqual(len(result["months"][0]["items"]), len(schedules) + len(hints))
+                self.assertEqual(result["totals"][0]["total"], str(sum(amounts)))
+                self.assertCountEqual([(row["schedule_id"], row["recurring_label"])
+                                       for row in result["deduplications"]],
+                                      [(f"loan-{index}", label) for index in range(len(schedules))
+                                       for label in (f"RATA KREDYTU NR ••••000{index}",
+                                                     f"SKŁADKA BEZP KREDYT ••••010{index}")])
                 self.assertEqual(result, _forecast(schedules=schedules[::-1], hints=hints[::-1], months=1))
+
+    def test_one_pair_that_fits_two_schedules_is_absorbed_once(self):
+        first = _schedule("first", label="Rata + ubezpieczenie")
+        hints = [_hint("RATA KREDYTU NR 91000001", amount="80"), _hint("SKŁADKA BEZP KREDYT", amount="20")]
+        for amount, total in (("100", "200"), ("101", "201")):
+            with self.subTest(amount=amount):
+                second = replace(first, schedule_id="second", amount=amount)
+                result = _forecast(schedules=[second, first], hints=hints, months=1)
+                self.assertEqual(result["totals"][0]["total"], total)
+                self.assertEqual([row["schedule_id"] for row in result["deduplications"]], ["first", "first"])
+
+    def test_scarce_premium_tied_between_different_instalments_stays_visible(self):
+        schedules = [_schedule("first", label="Rata + ubezpieczenie", amount="2000"),
+                     _schedule("second", label="Rata + ubezpieczenie", amount="2100")]
+        hints = [_hint("RATA KREDYTU NR 91000001", amount="1960"),
+                 _hint("RATA KREDYTU NR 91000002", amount="2060"),
+                 _hint("SKŁADKA BEZP KREDYT", amount="40")]
+        result = _forecast(schedules=schedules, hints=hints, months=1)
+        self.assertEqual(result["totals"][0]["total"], "8160")
+        self.assertEqual(result["deduplications"], [])
+
+    def test_equal_premiums_with_different_projection_eligibility_stay_visible(self):
+        schedule = _schedule("loan", label="Rata + ubezpieczenie")
+        installment = _hint("RATA KREDYTU", amount="80")
+        insurance = _hint("SKŁADKA BEZP KREDYT 92000001", amount="20")
+        excluded = _hint("SKŁADKA BEZP KREDYT 92000002", amount="20", matching_only=True)
+        result = _forecast(schedules=[schedule], hints=[installment, insurance, excluded], months=1)
+        self.assertEqual(result["totals"][0]["total"], "200")
+        self.assertEqual(result["deduplications"], [])
+
+    def test_pairing_prunes_out_of_range_premiums_before_comparing_windows(self):
+        schedules = [_schedule(f"loan-{index:03}", label="Rata + ubezpieczenie", amount="2000")
+                     for index in range(100)]
+        hints = [_hint("RATA KREDYTU NR 91000000", amount="1960"),
+                 _hint("SKŁADKA BEZP KREDYT 92000000", amount="40")]
+        for index in range(1, 100):
+            hints.extend((_hint(f"RATA KREDYTU NR {91000000 + index}", amount=str(1000 + index)),
+                          _hint(f"SKŁADKA BEZP KREDYT {92000000 + index}", amount=str(2000 + index))))
+        with patch.object(forecast, "_same_debit_window", wraps=forecast._same_debit_window) as compare_window:
+            result = _forecast(schedules=schedules, hints=hints, months=1)
+        self.assertEqual(compare_window.call_count, len(schedules))
+        self.assertEqual([row["schedule_id"] for row in result["deduplications"]], ["loan-000", "loan-000"])
 
     def test_assigns_distinct_pairs_by_relative_error_when_all_candidates_fit(self):
         schedules = [_schedule("first", label="Rata + ubezpieczenie", amount="100"),
@@ -86,6 +168,17 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
         self.assertCountEqual([(row["schedule_id"], row["amount"]) for row in result["deduplications"]],
                               [("first", "80"), ("first", "20"), ("second", "83"), ("second", "18")])
         self.assertEqual(result, _forecast(schedules=schedules[::-1], hints=hints[::-1], months=1))
+
+    def test_used_premium_is_unavailable_to_later_pair_candidates(self):
+        schedules = [_schedule("first", label="Rata + ubezpieczenie", amount="1000"),
+                     _schedule("second", label="Rata + ubezpieczenie", amount="1111")]
+        hints = [_hint("RATA KREDYTU NR 91000001", amount="800"),
+                 _hint("SKŁADKA BEZP KREDYT 92000001", amount="200"),
+                 _hint("RATA KREDYTU NR 91000002", amount="900"),
+                 _hint("SKŁADKA BEZP KREDYT 92000002", amount="210")]
+        result = _forecast(schedules=schedules, hints=hints, months=1)
+        self.assertCountEqual([(row["schedule_id"], row["amount"]) for row in result["deduplications"]],
+                              [("first", "800"), ("first", "200"), ("second", "900"), ("second", "210")])
 
     def test_exact_pair_reference_beats_closer_unlinked_schedule(self):
         reference = "91000001"
@@ -114,6 +207,18 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
                               [("linked", "80"), ("linked", "20")])
         self.assertEqual([row["source"] for row in result["months"][0]["items"]], ["mortgage", "recurring"])
         self.assertEqual(result["months"][0]["items"][1]["label"], "RATA KREDYTU NR ••••0002")
+
+    def test_linked_premium_pairs_only_when_it_is_identified_as_loan_insurance(self):
+        reference = "92000001"
+        schedule = _schedule("linked", label="Rata + ubezpieczenie",
+                             match_references=[_match_reference(reference)])
+        installment = _hint("RATA KREDYTU", amount="80")
+        for label, total in (("SKŁADKA BEZP KREDYT", "100"), ("SKŁADKA POLISA", "180")):
+            with self.subTest(label=label):
+                premium = _hint(f"{label} NR {reference}", amount="20")
+                result = _forecast(schedules=[schedule], hints=[installment, premium], months=1)
+                self.assertEqual(result["totals"][0]["total"], total)
+                self.assertIn(("20", "linked"), [(row["amount"], row["match_type"]) for row in result["deduplications"]])
 
     def test_conflicting_known_loan_reference_does_not_fall_back_to_amount(self):
         schedule = _schedule("linked", label="Rata + ubezpieczenie",

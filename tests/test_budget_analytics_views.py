@@ -1252,6 +1252,38 @@ class ForecastProjectionTests(ProjectionCase):
                           for row in with_rule["deduplications"]], [(schedule["id"], "SYNTHETIC LEASING", "inferred")])
         self.assertEqual([row["source"] for row in with_rule["months"][0]["items"]], ["mortgage"])
 
+    def test_unmatched_rule_excluded_loan_neither_projects_nor_blocks_a_baseline(self):
+        category = self._power_category(tuple((month, "60") for month in range(5, 11)))
+        self.rule(field="counterparty_name", value="LEASING", kind="excluded", category=category["id"])
+        for month in (8, 9, 10):
+            reference = f"synthetic-lease-{month}"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=["Synthetic monthly debit"])
+            self.metadata("a", reference, {"creditor_name": "SYNTHETIC LEASING"})
+        self.assertEqual(self.output("synthetic-lease-10")["effective"]["kind"], "excluded")
+
+        config = json.dumps({"owner": {"category_ids": [category["id"]], "history_months": 6}})
+        with mock.patch.dict(os.environ, {forecast.FORECAST_CONFIG_ENV: config}):
+            result = self.store.forecast("owner", months="1")
+        self.assertEqual(result["summary"]["baseline_conflicts"], [])
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual([(item["source"], item["amount"]) for item in result["months"][0]["items"]],
+                         [("category_baseline", "60")])
+
+    def test_repeated_forecast_does_not_rescan_transactions_without_loan_rows(self):
+        self.add_hint("Synthetic plan", amount="15")
+        evaluate = forecast.evaluate_forecast
+
+        def evaluate_without_lock(**params):
+            self.assertFalse(views._read_lock.locked())
+            return evaluate(**params)
+
+        with mock.patch.object(forecast, "evaluate_forecast", side_effect=evaluate_without_lock):
+            first = self.store.forecast("owner", months="1")
+        with mock.patch.object(views, "_loan_remittance_preference", side_effect=AssertionError("loan scan repeated")):
+            self.assertEqual(self.store.forecast("owner", months="1"), first)
+        self.assertEqual(first["totals"][0]["total"], "15")
+
     def test_policy_renewal_retains_all_evidence_and_forecasts_only_the_latest_premium(self):
         for month in range(5, 11):
             amount, title = ("145.58", "Składka") if month <= 7 else ("143.40", "Odnowienie ubezpieczenia")

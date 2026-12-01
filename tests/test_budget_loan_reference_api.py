@@ -198,3 +198,27 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn("amount_delta", row)
                     for token in (_LOAN, _POLICY):
                         self.assertNotIn(token, json.dumps(result))
+
+    async def test_forecast_pair_keeps_component_amounts_and_supplies_sum_delta_to_inferred_audits(self):
+        self._recurring(self.alice_id, "loan", f"RATA KREDYTU NR {_LOAN}", ("79.5", "80", "81"))
+        self._recurring(self.alice_id, "insurance", f"SKŁADKA BEZP KREDYT {_POLICY}", ("20.25",) * 3)
+        created = await self._save(_schedule())
+
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=_NOW):
+            for version in ("0.63.0", "0.64.0", "0.76.0", "0.77.0"):
+                with self.subTest(version=version):
+                    result = await self._success(await self.get(
+                        "forecast", params={"months": "1"}, headers=self._headers(version),
+                    ))
+                    api_contract.BudgetAnalyticsForecast.model_validate(result)
+                    audits = result["deduplications"]
+                    self.assertCountEqual([(audit["schedule_id"], audit["amount"]) for audit in audits],
+                                          [(created["id"], "81"), (created["id"], "20.25")])
+                    self.assertEqual(result["totals"][0]["total"], "100")
+                    for audit in audits:
+                        if version == "0.63.0":
+                            self.assertNotIn("match_type", audit)
+                            self.assertNotIn("amount_delta", audit)
+                        else:
+                            self.assertEqual((audit["match_type"], audit["amount_delta"]), ("inferred", "1.25"))
+                        self.assertEqual("reason" in audit, version == "0.77.0")

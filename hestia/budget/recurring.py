@@ -130,6 +130,7 @@ class RecurringHint:
     evidence: tuple[RecurringOccurrence, ...]
     rule_version: int = RULE_VERSION
     observed_amounts: tuple[str, ...] = ()
+    matching_only: bool = False
 
 
 @dataclass(frozen=True, repr=False)
