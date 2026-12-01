@@ -32,7 +32,7 @@ def _invoice_pdf(password):
 
 class GmailForwardEncryptedTests(TestCase):
     def _process(self, password, *, settings=_SETTINGS, inner_attachment=False, missing_inner=False,
-                 nested=False, readable_second=False, body=None, render=_render):
+                 nested=False, readable_second=False, readable_on_outer=False, body=None, render=_render):
         name = ("invoice_rfc822_nested_octet_magic.eml" if nested else
                 "invoice_rfc822_pdf.eml" if inner_attachment else "invoice_pdf_attachment.eml")
         envelope = BytesParser(policy=policy.default).parsebytes((_FIXTURES / name).read_bytes())
@@ -45,8 +45,9 @@ class GmailForwardEncryptedTests(TestCase):
             original.get_body().set_content(body)
         attachment = next(original.iter_attachments())
         if readable_second:
-            original.add_attachment(attachment.get_payload(decode=True), maintype="application", subtype="pdf",
-                                    filename="readable.pdf")
+            target = envelope if readable_on_outer else original
+            target.add_attachment(attachment.get_payload(decode=True), maintype="application", subtype="pdf",
+                                  filename="readable.pdf")
         attachment.set_content(_invoice_pdf(password), maintype="application", subtype="pdf", filename="example.pdf")
         raw = envelope.as_bytes()
         run = Mock()
@@ -113,6 +114,15 @@ class GmailForwardEncryptedTests(TestCase):
                                  ("17.25", date(2026, 11, 20)))
                 self.assertEqual((result.rfc_message_id_hmac, result.failed_gateway, result.payment.sender_hmac,
                                   result.payment.order_reference_hmac, result.payment.gateway_ref_hmac), (None,) * 5)
+
+    def test_readable_outer_pdf_still_precedes_payment_after_encrypted_inner_pdf(self):
+        sender = PaymentSender(_SELLER, "Fixture Supplies")
+        settings = replace(_SETTINGS, payment_senders=(sender,), sender_allowlist=(_SELLER,))
+        result = self._process("synthetic user password", settings=settings, inner_attachment=True,
+                               readable_second=True, readable_on_outer=True, body="Amount paid: 17.25 PLN")
+        self.assertEqual((result.outcome, result.forwarded_manually, result.review_reason, result.payment),
+                         ("imported", True, None, None))
+        self.assertEqual((result.invoice.invoice_number, result.invoice.amount), ("SYN-PDF-2026-17", "19.27"))
 
     def test_password_protected_pdf_keeps_review_reason_when_body_is_rejected(self):
         sender = PaymentSender(_SELLER, "Fixture Supplies")

@@ -677,7 +677,10 @@ class GmailMessageProcessor:
         manual = None
         if sender is not None:
             # A payment summary cannot supply the invoice number from a forwarded PDF.
-            if document_failure.outcome == pending.outcome and next(_pdf_parts(inner, outer), None) is not None:
+            if (
+                (document_failure.outcome == pending.outcome or document_failure.review_reason is not None)
+                and next(_pdf_parts(inner, outer), None) is not None
+            ):
                 manual = self._manual_forward(inner, outer, pending, payment_tried=True)
                 if _imported_fields(manual) or manual.parse_failed_reason == "multiple_documents":
                     return manual
