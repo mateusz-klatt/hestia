@@ -1715,7 +1715,7 @@ export interface paths {
         put?: never;
         /**
          * Find booked outflows for manual receipt linking with a receipt-review device token.
-         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner.
+         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner. From 0.77.0, the browser picker's FX search and manual linking are also available.
          */
         post: operations["searchBudgetReceiptDeviceTransactions"];
         delete?: never;
@@ -1974,8 +1974,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Find booked outflows in the owned receipt's currency for manual linking.
-         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result.
+         * Find booked outflows for manual linking to an owned receipt.
+         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result. From 0.77.0, FX searches also include PLN debits from 95% to 115% of the receipt total converted at the receipt-date NBP rate, with optional amount overrides for both currencies.
          */
         post: operations["searchBudgetReceiptTransactions"];
         delete?: never;
@@ -3265,7 +3265,7 @@ export interface components {
             last_observed_date: string;
             /**
              * Match References
-             * @description Masked references for this series, available from 0.77.0.
+             * @description Masked references for this series, available from 0.78.0.
              */
             match_references?: components["schemas"]["BudgetAnalyticsMortgageMatchReference"][];
             /**
@@ -3277,7 +3277,7 @@ export interface components {
             matched_due_date: string;
             /**
              * Reason
-             * @description Coverage reason with the schedule ID, available from 0.77.0.
+             * @description Coverage reason with the schedule ID, available from 0.78.0.
              */
             reason?: string;
             /** Recurring Label */
@@ -3308,7 +3308,7 @@ export interface components {
             label: string;
             /**
              * Match References
-             * @description Masked references on the first projected row of this recurring series, available from 0.77.0.
+             * @description Masked references on the first projected row of this recurring series, available from 0.78.0.
              */
             match_references?: components["schemas"]["BudgetAnalyticsMortgageMatchReference"][];
             /** Past Due */
@@ -7546,6 +7546,11 @@ export interface components {
              * @description From 0.76.0. Booking date minus the receipt reference date in days. For an undated receipt, the search end date is the reference.
              */
             date_delta_days?: number;
+            /**
+             * Delta Pct
+             * @description From 0.77.0, the signed percentage difference between the debit and the PLN estimate. Present on FX search rows.
+             */
+            delta_pct?: string;
             /** Id */
             id: string;
             /**
@@ -7558,6 +7563,11 @@ export interface components {
              * @description From 0.76.0. Occupied rows cannot be selected for manual linking. Null for available rows.
              */
             linked_to?: components["schemas"]["BudgetReceiptTransactionReceiptLink"] | components["schemas"]["BudgetReceiptTransactionReservation"] | null;
+            /**
+             * Pln Estimate
+             * @description From 0.77.0, the receipt total converted to PLN at the receipt-date NBP rate. Present on FX search rows.
+             */
+            pln_estimate?: string;
             /** Title */
             title: string | null;
         };
@@ -7567,12 +7577,12 @@ export interface components {
             account_id?: string | null;
             /**
              * Amount Max
-             * @description Custom maximum. Any custom amount bound replaces the percentage range.
+             * @description Custom maximum. Any custom amount bound replaces the percentage range. From 0.77.0, also applies to PLN amounts in FX searches.
              */
             amount_max?: string | null;
             /**
              * Amount Min
-             * @description Custom minimum. Any custom amount bound replaces the percentage range.
+             * @description Custom minimum. Any custom amount bound replaces the percentage range. From 0.77.0, also applies to PLN amounts in FX searches.
              */
             amount_min?: string | null;
             /**
@@ -7592,6 +7602,11 @@ export interface components {
              * @description Omit or send null for 60 days after the receipt date, or today (UTC) when undated.
              */
             date_to?: string | null;
+            /**
+             * Fx
+             * @description From 0.77.0, also search PLN debits for foreign-currency receipts with an NBP quote. Defaults to true. Set false to use the amount bounds in the receipt currency.
+             */
+            fx?: boolean;
             /**
              * Include Linked
              * @description From 0.76.0, include occupied transactions as informational rows. Defaults to false.
@@ -7627,6 +7642,11 @@ export interface components {
         };
         /** BudgetReceiptTransactionSearchResult */
         BudgetReceiptTransactionSearchResult: {
+            /**
+             * Fx Unavailable
+             * @description From 0.77.0, true when FX search was enabled but no cached PLN estimate was available. Only results in the receipt currency are returned.
+             */
+            fx_unavailable?: boolean;
             /** Items */
             items: components["schemas"]["BudgetReceiptTransactionSearchItem"][];
             /** Next Cursor */
@@ -10605,7 +10625,7 @@ export interface operations {
                 currency?: string;
             };
             header?: {
-                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.77.0. */
+                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

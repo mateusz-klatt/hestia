@@ -1,6 +1,7 @@
 """Known and reference-rate evidence for cross-currency, one-to-one receipt links."""
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal, localcontext
 import json
 import re
@@ -8,6 +9,7 @@ import re
 from ..db import AppMeta, BudgetTransactionMetadata
 from .bank_metadata import exchange_evidence
 from .receipt_fx_rates import NBP_QUOTE_UNITS, cached_quote, quote_currency, reference_day, validate_quote
+from .receipt_parser import merchant_score_groups, merchant_word_tokens
 
 _MONEY = r"[0-9]{1,16}(?:[.,][0-9]{1,12})?"
 _CURRENCY = r"[A-Z]{3}"
@@ -25,6 +27,8 @@ _RATE = re.compile(rf"1[ \t]+({_CURRENCY})[ \t]*=[ \t]*({_MONEY})[ \t]+({_CURREN
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
 _RECEIPT_META = "budget:receipt:fx:v1:"
 _TOLERANCE = Decimal("0.03")
+_PLN_DEBIT_TOLERANCE_WITH_TOKEN = Decimal("0.15")
+_PLN_DEBIT_TOLERANCE_WITHOUT_TOKEN = Decimal("0.05")
 _QUANT = Decimal("0.00000001")
 
 
@@ -171,7 +175,7 @@ def _quote_explanation(rate, unit, total, currency, booked):
     mid = _decimal(rate["mid"]) / units
     estimate = total / mid if currency == "PLN" else total * mid
     difference = booked - estimate
-    deviation = abs(difference) / estimate
+    deviation = difference / estimate
     return {
         "rate": rate["mid"] if units == 1 else _format(mid), "unit_currency": unit,
         "publication_date": rate["effectiveDate"], "table_number": rate["no"],
@@ -180,9 +184,26 @@ def _quote_explanation(rate, unit, total, currency, booked):
     }, deviation
 
 
+def is_pln_debit(payload):
+    return payload.get("currency") == "PLN" and payload.get("credit_debit_indicator") == "DBIT"
+
+
+def _pln_debit_match(row, payload, day, lines):
+    from .receipt_reconcile import _bound_date
+
+    offsets = [(date.fromisoformat(value) - day).days
+               for key in ("transaction_date", "booking_date", "value_date")
+               if (value := _bound_date(payload.get(key))) is not None]
+    distance = min((abs(offset) for offset in offsets if -1 <= offset <= 3), default=None)
+    groups, _ = merchant_score_groups(row.raw_shop_name, row.raw_nip)
+    words = frozenset(merchant_word_tokens(" ".join(lines)))
+    merchant_hit = any(alias.issubset(words) for group in groups for alias in group)
+    return distance, merchant_hit
+
+
 def fx_candidate(session, owner, row, transaction, payload, fingerprint, *, receipt_fields=None,
                  accepted_quote=None):
-    """Return explanation and deviation, honoring explicit evidence before consulting the cache."""
+    """Return evidence, deviation, and any PLN debit match from the cached reference rate."""
     currency, booked_currency = row.currency, payload.get("currency")
     total, booked = _decimal(row.total_amount), _decimal(payload.get("amount"))
     if not currency or currency == booked_currency or not booked_currency or total <= 0 or booked <= 0:
@@ -224,7 +245,7 @@ def fx_candidate(session, owner, row, transaction, payload, fingerprint, *, rece
                    or (original is not None and _money_key(original) != receipt_key)
                    or len({_money_key(fee) for fee in fees}) > 1
                    or not _stated_rates_agree(stated_rates, currency, booked_currency))
-    quote, deviation, published_mid = None, Decimal(0), None
+    quote, deviation, published_mid, pln_match = None, Decimal(0), None, None
     with localcontext() as context:
         # Ledger decimal strings are bounded at 80 digits. Preserve precision until display rounding.
         context.prec = 180
@@ -242,7 +263,15 @@ def fx_candidate(session, owner, row, transaction, payload, fingerprint, *, rece
                 if rate is None:
                     return None
                 quote, deviation = _quote_explanation(rate, unit, total, currency, booked)
-                if deviation > _TOLERANCE:
+                if is_pln_debit(payload):
+                    distance, merchant_hit = _pln_debit_match(row, payload, day, lines)
+                    upper = _PLN_DEBIT_TOLERANCE_WITH_TOKEN if merchant_hit else _PLN_DEBIT_TOLERANCE_WITHOUT_TOKEN
+                    # Previously accepted links retain the original ±3% rule and date evidence.
+                    legacy_link = accepted_quote is not None and abs(deviation) <= _TOLERANCE
+                    if not -_TOLERANCE <= deviation <= upper or (distance is None and not legacy_link):
+                        return None
+                    pln_match = distance, merchant_hit
+                elif abs(deviation) > _TOLERANCE:
                     return None
                 source = "nbp"
                 if unit in NBP_QUOTE_UNITS:
@@ -254,7 +283,7 @@ def fx_candidate(session, owner, row, transaction, payload, fingerprint, *, rece
             "quote": quote, "stated_rate": stated_rates[0] if stated_rates else None,
             "explicit_fee": fees[0] if fees and len({_money_key(fee) for fee in fees}) == 1 else None,
             "conflicting": conflicting,
-        }, deviation, published_mid
+        }, abs(deviation), published_mid, pln_match
 
 
 def fx_link_evidence(row, fx, published_mid):

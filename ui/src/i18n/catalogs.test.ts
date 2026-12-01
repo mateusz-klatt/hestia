@@ -233,6 +233,8 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.uncategorised.count": { value: "Entries: {count}", locales: uncategorisedPlaceholderLocales },
 
   "budget.receipts.transactionPickerDayDelta": { value: "{days} d", locales: "all" },
+  "budget.receipts.transactionPickerPlnAmount": { value: "Amount in PLN", locales: pickerPlaceholderLocales },
+  "budget.receipts.transactionPickerNbpEstimate": { value: "≈ {amount} at the NBP rate", locales: pickerPlaceholderLocales },
   "budget.receipts.transactionPickerSortDate": { value: "Closest date", locales: pickerPlaceholderLocales },
   "budget.receipts.transactionPickerSortAmount": { value: "Closest amount", locales: pickerPlaceholderLocales },
   "budget.receipts.transactionPickerIncludeLinked": { value: "Show linked transactions", locales: pickerPlaceholderLocales },

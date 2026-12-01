@@ -578,7 +578,7 @@ describe("budget api", () => {
     expect(new Headers(sent(fetchMock, 3).init.headers).has("X-Hestia-Contract-Version")).toBe(false);
   });
 
-  it("negotiates 0.64.0 for mortgage references and 0.77.0 for forecast linking", async () => {
+  it("negotiates 0.64.0 for mortgage references and 0.78.0 for forecast linking", async () => {
     const contractHeader = "X-Hestia-Contract-Version";
     const fetchMock = respond(200, {});
     await budgetApi.mortgages();
@@ -588,7 +588,7 @@ describe("budget api", () => {
     expect(sent(fetchMock, 2).url.pathname).toBe("/api/budget/analytics/mortgage-reference-candidates");
     expect(sent(fetchMock, 2).url.search).toBe("");
     expect([0, 1, 2].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.64.0", "0.77.0", "0.64.0"]);
+      .toEqual(["0.64.0", "0.78.0", "0.64.0"]);
 
     const schedule = {
       schedule_id: null, label: "Synthetic Loan", amount: "7.5", currency: "PLN", due_day: 5,
@@ -613,12 +613,12 @@ describe("budget api", () => {
     fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.forecast()).toEqual({ ok: true, data: {} });
     expect([7, 8].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.77.0", "0.64.0"]);
+      .toEqual(["0.78.0", "0.64.0"]);
 
     fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.forecast()).toEqual({ ok: true, data: {} });
     expect([9, 10, 11].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.77.0", "0.64.0", null]);
+      .toEqual(["0.78.0", "0.64.0", null]);
   });
 
   it("maps refusals, empty middleware bodies and network loss without throwing", async () => {

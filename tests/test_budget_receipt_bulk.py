@@ -161,14 +161,26 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual(candidate["match_strength"], "none")
         self.assertEqual(self.preview(), {})
 
-    def test_preview_respects_a_peers_fx_candidate(self):
+    def test_preview_respects_fx_evidence_even_when_exact_wins_in_details(self):
         first = self.receipt(amount="285.60", day=fx_fixture._DAY, merchant=fx_fixture._MERCHANT)
         fx_fixture.FXReceiptTests.bank(self, original=("EUR", "70"), rate="4.08", unit="EUR", amount="285.60")
         self.assertEqual(set(self.preview()), {first})
 
         peer = self.receipt(currency="EUR", amount="70", day=fx_fixture._DAY, merchant=fx_fixture._MERCHANT)
-        candidate, = self.candidates(peer)
-        self.assertIn("fx", candidate)
+        self.assertEqual(self.candidates(peer), [])
+        self.assertEqual(self.preview(), {})
+
+    def test_preview_respects_ambiguous_fx_peers_omitted_from_receipt_details(self):
+        self.bank(amount="444", day=fx_fixture._DAY)
+        exact = self.receipt(amount="444", day=fx_fixture._DAY)
+        self.assertEqual(set(self.preview()), {exact})
+
+        with self.sessions.begin() as session:
+            fx_fixture._cache(session)
+        first = self.receipt(currency="EUR", amount="100", day=fx_fixture._DAY)
+        second = self.receipt(currency="EUR", amount="100", day=fx_fixture._DAY)
+        self.assertEqual(self.candidates(first), [])
+        self.assertEqual(self.candidates(second), [])
         self.assertEqual(self.preview(), {})
 
     def test_preview_checks_strong_peer_candidates_beyond_the_detail_limit(self):
@@ -440,16 +452,15 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual(self.preview(), {})
 
     def test_preview_reverse_checks_fx_tolerance_for_a_future_peer(self):
-        first = self.receipt(amount="408", day="2026-11-23")
-        self.bank(amount="408", day="2026-11-22")
+        first = self.receipt(amount="444", day="2026-11-23")
+        self.bank(amount="444", day="2026-11-24")
         with self.sessions.begin() as session:
             fx_fixture._cache(session, day="2026-11-25")
         self.receipt(amount="10", currency="EUR", day="2026-11-25")
         self.assertEqual(set(self.preview()), {first})
 
         peer = self.receipt(amount="100", currency="EUR", day="2026-11-25")
-        candidate, = self.candidates(peer)
-        self.assertEqual(candidate["fx"]["source"], "nbp")
+        self.assertEqual(self.candidates(peer), [])
         self.assertEqual(self.preview(), {})
 
     def test_preview_reverse_reserves_explicit_cross_currency_matches(self):
@@ -464,17 +475,17 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertEqual(set(self.preview()), {bank_offer, receipt_offer, text_offer})
 
         bank_claim = self.receipt(amount="70", currency="EUR", day="2026-11-25")
-        self.assertEqual(self.candidates(bank_claim)[0]["fx"]["source"], "bank_original")
+        self.assertEqual(self.candidates(bank_claim), [])
         self.assertEqual(set(self.preview()), {receipt_offer, text_offer})
 
         receipt_claim = self.receipt(amount="87", currency="GBP", day="2026-11-25")
         with self.sessions.begin() as session:
             write_receipt_conversion(session, "owner", receipt_claim, {"charged": [{"amount": "287", "currency": "PLN"}]})
-        self.assertEqual(self.candidates(receipt_claim)[0]["fx"]["source"], "receipt_charged")
+        self.assertEqual(self.candidates(receipt_claim), [])
         self.assertEqual(set(self.preview()), {text_offer})
 
         text_claim = self.receipt(amount="190", currency="USD", day="2026-11-25")
-        self.assertEqual(self.candidates(text_claim)[0]["fx"]["source"], "bank_remittance")
+        self.assertEqual(self.candidates(text_claim), [])
         self.assertEqual(self.preview(), {})
 
 

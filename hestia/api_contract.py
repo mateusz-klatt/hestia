@@ -143,8 +143,9 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.74.0: owner-scoped receipt device evidence suggestions and attachment.
 # 0.75.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
 # 0.76.0: receipt transaction picker date ordering, signed day deltas and optional linked rows.
-# 0.77.0: opt-in schedule coverage reasons and masked reference hashes on forecast rows.
-CONTRACT_VERSION = "0.77.0"
+# 0.77.0: PLN transaction search and manual linking for foreign-currency receipts.
+# 0.78.0: opt-in schedule coverage reasons and masked reference hashes on forecast rows.
+CONTRACT_VERSION = "0.78.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -2989,10 +2990,10 @@ class BudgetAnalyticsForecastDeduplication(BaseModel):
         json_schema_extra=_OMIT, description="Signed decimal bank amount minus schedule amount, available from 0.64.0.",
     )] = None
     reason: Annotated[str, Field(
-        json_schema_extra=_OMIT, description="Coverage reason with the schedule ID, available from 0.77.0.",
+        json_schema_extra=_OMIT, description="Coverage reason with the schedule ID, available from 0.78.0.",
     )] = None
     match_references: Annotated[_MortgageMatchReferences, Field(
-        json_schema_extra=_OMIT, description="Masked references for this series, available from 0.77.0.",
+        json_schema_extra=_OMIT, description="Masked references for this series, available from 0.78.0.",
     )] = None
 
 
@@ -3010,7 +3011,7 @@ class BudgetAnalyticsForecastItem(BaseModel):
     account_stale: bool
     match_references: Annotated[_MortgageMatchReferences, Field(
         json_schema_extra=_OMIT,
-        description="Masked references on the first projected row of this recurring series, available from 0.77.0.",
+        description="Masked references on the first projected row of this recurring series, available from 0.78.0.",
     )] = None
 
 
@@ -3315,9 +3316,11 @@ class BudgetReceiptTransactionSearchRequest(BaseModel):
         description="Draft currency for a receipt with no stored currency. Defaults to PLN for those receipts.",
         json_schema_extra=_OMIT)] = None
     amount_min: Annotated[_ReceiptTransactionAmount | None, Field(
-        description="Custom minimum. Any custom amount bound replaces the percentage range.", json_schema_extra=_OMIT)] = None
+        description="Custom minimum. Any custom amount bound replaces the percentage range. "
+                    "From 0.77.0, also applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
     amount_max: Annotated[_ReceiptTransactionAmount | None, Field(
-        description="Custom maximum. Any custom amount bound replaces the percentage range.", json_schema_extra=_OMIT)] = None
+        description="Custom maximum. Any custom amount bound replaces the percentage range. "
+                    "From 0.77.0, also applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
     date_from: Annotated[_ReceiptTransactionDay | None, Field(
         description="Omit or send null for 30 days before the receipt date, or 90 days before today (UTC) when undated.",
         json_schema_extra=_OMIT)] = None
@@ -3339,6 +3342,10 @@ class BudgetReceiptTransactionSearchRequest(BaseModel):
                     "Both orders compare absolute differences and break remaining ties by row ID. "
                     "Reuse the same sort and filters with the cursor.",
         json_schema_extra=_OMIT)] = "date"
+    fx: Annotated[bool, Field(
+        description="From 0.77.0, also search PLN debits for foreign-currency receipts with an NBP quote. "
+                    "Defaults to true. Set false to use the amount bounds in the receipt currency.",
+        json_schema_extra=_OMIT)] = True
 
 
 class BudgetReceiptTransactionEvidenceAction(BaseModel):
@@ -3381,12 +3388,22 @@ class BudgetReceiptTransactionSearchItem(BaseModel):
     linked_to: Annotated[BudgetReceiptTransactionReceiptLink | BudgetReceiptTransactionReservation | None, Field(
         description="From 0.76.0. Occupied rows cannot be selected for manual linking. Null for available rows.",
         json_schema_extra=_OMIT)] = None
+    pln_estimate: Annotated[str, Field(
+        description="From 0.77.0, the receipt total converted to PLN at the receipt-date NBP rate. "
+                    "Present on FX search rows.", pattern=r"^[0-9]+(?:\.[0-9]+)?$", json_schema_extra=_OMIT)] = None
+    delta_pct: Annotated[str, Field(
+        description="From 0.77.0, the signed percentage difference between the debit and the PLN estimate. "
+                    "Present on FX search rows.", pattern=r"^-?[0-9]+(?:\.[0-9]+)?$", json_schema_extra=_OMIT)] = None
 
 
 class BudgetReceiptTransactionSearchResult(BaseModel):
     model_config = _READ
     items: list[BudgetReceiptTransactionSearchItem]
     next_cursor: str | None
+    fx_unavailable: Annotated[bool, Field(
+        description="From 0.77.0, true when FX search was enabled but no cached PLN estimate was available. "
+                    "Only results in the receipt currency are returned.",
+        json_schema_extra=_OMIT)] = None
 
 
 class BudgetReceiptListRequest(BaseModel):
@@ -5443,12 +5460,14 @@ def _receipt_paths():
     }}}
     paths[prefix + "transaction-search"] = {"post": {
         "operationId": "searchBudgetReceiptTransactions",
-        "summary": "Find booked outflows in the owned receipt's currency for manual linking.",
+        "summary": "Find booked outflows for manual linking to an owned receipt.",
         "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. "
                        "Percentage filters also consider the receipt total plus any positive gateway fee. "
                        "Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date "
                        "(most recent first without a receipt date). From 0.76.0, the sort defaults to date distance "
-                       "and can be changed to amount. Confirm with link.transaction_id to link an available result.",
+                       "and can be changed to amount. Confirm with link.transaction_id to link an available result. "
+                       "From 0.77.0, FX searches also include PLN debits from 95% to 115% of the receipt total "
+                       "converted at the receipt-date NBP rate, with optional amount overrides for both currencies.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
         "requestBody": search_request,
         "responses": responses,
@@ -5460,7 +5479,8 @@ def _receipt_paths():
                        "budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. "
                        "Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and "
                        "include_linked options are available. Evidence offers also require budget.receipts.edit "
-                       "and a device token issued to the ledger owner.",
+                       "and a device token issued to the ledger owner. "
+                       "From 0.77.0, the browser picker's FX search and manual linking are also available.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.71.0."}],
         "requestBody": search_request,
         "responses": {
@@ -5855,7 +5875,7 @@ def _analytics_paths():
         ("forecast", "getBudgetAnalyticsForecast", "BudgetAnalyticsForecast", [horizon, currency, {
             **mortgage_contract_version,
             "description": mortgage_contract_version["description"]
-                           + " Opt in to schedule coverage reasons and per-series masked reference hashes from 0.77.0.",
+                           + " Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0.",
         }]),
         ("monthly-budget", "getBudgetAnalyticsMonthlyBudget", "BudgetAnalyticsMonthlyBudget",
          [month_optional, month_currency]),

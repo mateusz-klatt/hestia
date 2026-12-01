@@ -501,7 +501,9 @@ def _forecast_recurring(snapshot):
         (row["account_id"], row["entry_reference"]): preference
         for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
     }
-    hints = _recurring_hints(snapshot, loan_rows) if loan_rows else _snapshot_recurring(snapshot)
+    if not loan_rows:
+        return _snapshot_recurring(snapshot)
+    hints = _recurring_hints(snapshot, loan_rows)
     snapshot["_forecast_recurring"] = hints
     return hints
 

@@ -60,38 +60,54 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.77.0")
+        self.assertEqual(document["info"]["version"], "0.78.0")
         for schema, fields in (("Item", ("match_references",)), ("Deduplication", ("match_references", "reason"))):
             forecast_row = schemas["BudgetAnalyticsForecast" + schema]
             for field in fields:
                 self.assertNotIn(field, forecast_row["required"])
-                self.assertIn("0.77.0", forecast_row["properties"].pop(field)["description"])
+                self.assertIn("0.78.0", forecast_row["properties"].pop(field)["description"])
         forecast_parameters = paths["/api/budget/analytics/forecast"]["get"]["parameters"]
         forecast_header = next(parameter for parameter in forecast_parameters if parameter["in"] == "header")
-        self.assertIn("0.77.0", forecast_header["description"])
+        self.assertIn("0.78.0", forecast_header["description"])
         forecast_header["description"] = forecast_header["description"].partition(" Opt in to schedule")[0]
+        picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
+        self.assertNotIn("fx", picker_request["required"])
+        self.assertIn("0.77.0", picker_request["properties"].pop("fx")["description"])
+        for field in ("amount_min", "amount_max"):
+            bound = picker_request["properties"][field]
+            self.assertIn("0.77.0", bound["description"])
+            bound["description"] = bound["description"].partition(" From 0.77.0")[0]
+        picker_item = schemas["BudgetReceiptTransactionSearchItem"]
+        for field in ("pln_estimate", "delta_pct"):
+            self.assertNotIn(field, picker_item["required"])
+            self.assertIn("0.77.0", picker_item["properties"].pop(field)["description"])
+        picker_result = schemas["BudgetReceiptTransactionSearchResult"]
+        self.assertNotIn("fx_unavailable", picker_result["required"])
+        self.assertIn("0.77.0", picker_result["properties"].pop("fx_unavailable")["description"])
+        browser_picker = paths["/api/budget/receipts/transaction-search"]["post"]
+        browser_picker["summary"] = "Find booked outflows in the owned receipt's currency for manual linking."
+        device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
+        for picker in (browser_picker, device_picker):
+            self.assertIn("From 0.77.0", picker["description"])
+            picker["description"] = picker["description"].partition(" From 0.77.0")[0]
         document["info"]["version"] = "0.76.0"
         canonical_0_76 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_76).hexdigest(),
                          "0d58deecbed3e6f1f41364e3ac8fd71ce5a165e85dc99feb589733d304fa5947")
 
-        picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
         for field in ("sort", "include_linked"):
             self.assertNotIn(field, picker_request["required"])
             self.assertIn("0.76.0", picker_request["properties"].pop(field)["description"])
-        picker_item = schemas["BudgetReceiptTransactionSearchItem"]
         for field in ("date_delta_days", "linked_to"):
             self.assertNotIn(field, picker_item["required"])
             self.assertIn("0.76.0", picker_item["properties"].pop(field)["description"])
         for schema in ("BudgetReceiptTransactionEvidenceAction", "BudgetReceiptTransactionReceiptLink",
                        "BudgetReceiptTransactionReservation"):
             schemas.pop(schema)
-        browser_picker = paths["/api/budget/receipts/transaction-search"]["post"]
         browser_picker["description"] = browser_picker["description"].partition("Before 0.76.0")[0] + (
             "Results sort by absolute amount difference, then by distance from the receipt date "
             "(most recent first without a receipt date). Confirm with link.transaction_id to link a result."
         )
-        device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]
         device_picker["description"] = device_picker["description"].partition(" From 0.76.0")[0]
         document["info"]["version"] = "0.75.0"
         canonical_0_75 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")

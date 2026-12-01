@@ -337,7 +337,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         now = datetime(2026, 11, 22, tzinfo=timezone.utc).timestamp()
         with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now), \
              mock.patch.object(analytics_views, "_snapshot_recurring", return_value=hints):
-            for version in (None, "0.64.0", "0.76.0", "0.77.0"):
+            for version in (None, "0.64.0", "0.76.0", "0.77.0", "0.78.0"):
                 with self.subTest(version=version):
                     headers = self.headers()
                     if version is not None:
@@ -348,7 +348,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     api_contract.BudgetAnalyticsForecast.model_validate(result)
                     (covered,) = result["deduplications"]
                     recurring = next(row for row in result["months"][0]["items"] if row["source"] == "recurring")
-                    if version == "0.77.0":
+                    if version == "0.78.0":
                         self.assertEqual(covered["reason"], f"covered by schedule {schedule['id']}")
                         self.assertEqual(covered["match_references"], [references[0]])
                         self.assertEqual(recurring["match_references"], [references[1]])
@@ -365,7 +365,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             }, headers=self.headers(origin=True) | {header: "0.64.0"})
             self.assertEqual(response.status, 200)
             self.assertEqual((await response.json())["schedule"]["match_references"], [references[1]])
-            result = await (await self.get("forecast", headers=self.headers() | {header: "0.77.0"})).json()
+            result = await (await self.get("forecast", headers=self.headers() | {header: "0.78.0"})).json()
             (covered,) = result["deduplications"]
             self.assertEqual((covered["match_type"], covered["amount"]), ("linked", "200"))
 

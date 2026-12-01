@@ -205,7 +205,7 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
         created = await self._save(_schedule())
 
         with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=_NOW):
-            for version in ("0.63.0", "0.64.0", "0.76.0", "0.77.0"):
+            for version in ("0.63.0", "0.64.0", "0.76.0", "0.77.0", "0.78.0"):
                 with self.subTest(version=version):
                     result = await self._success(await self.get(
                         "forecast", params={"months": "1"}, headers=self._headers(version),
@@ -221,4 +221,4 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
                             self.assertNotIn("amount_delta", audit)
                         else:
                             self.assertEqual((audit["match_type"], audit["amount_delta"]), ("inferred", "1.25"))
-                        self.assertEqual("reason" in audit, version == "0.77.0")
+                        self.assertEqual("reason" in audit, version == "0.78.0")

@@ -43,10 +43,10 @@ const UNCATEGORISED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.72.0" } a
 const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61.0" } as const;
 const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
-const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
+const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
-const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.76.0" } as const;
+const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
 const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
 const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" } as const;
 const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
@@ -459,7 +459,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Confirms receipt metadata, line items, and optional transaction link with expected_version CAS. */
   confirmReceipt: async (body: ReceiptConfirmRequest) => {
     if (body.link !== null && "transaction_id" in body.link) {
-      return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS, true);
+      return post<ReceiptConfirmResult>("receipts/confirm", body, body.currency === "PLN"
+        ? RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS : RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS, true);
     }
     // Unsupported contract versions are rejected before the server processes the write.
     for (const version of [RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS, RECEIPT_FX_CONTRACT_HEADERS]) {
