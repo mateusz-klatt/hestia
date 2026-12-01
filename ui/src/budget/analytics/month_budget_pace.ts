@@ -56,16 +56,20 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
   "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b.{0,24}\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b"
   + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
 );
-const NON_INSTALMENT_FEE_RE = /\b(?:PROWIZJ\w*|OPLAT\w*|FEE|CHARGE)\b/;
-const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
-const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
-const LOAN_KEYWORDS_RE = /\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b/;
-const EXPLICIT_PAID_MORTGAGE_RE = /\bMORTGAGE\b/;
+const NON_INSTALMENT_RE = new RegExp(
+  "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY"
+  + "|PROWIZJ\\w*|OPLAT\\w*|FEE|CHARGE|ODSETK\\w*|INTEREST)\\b",
+);
+const INSTALMENT_REPAYMENT_RE = new RegExp(
+  "\\b(?:(?:RATA|RATY|SPLATA|SPLATY)\\s+(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)"
+  + "|(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)\\s+(?:RATA|RATY|SPLATA|SPLATY)"
+  + "|(?:INSTAL+MENT|REPAYMENT)\\b.{0,24}\\b(?:LOAN|MORTGAGE|LEASING)"
+  + "|(?:LOAN|MORTGAGE|LEASING)\\b.{0,24}\\b(?:INSTAL+MENT|REPAYMENT))\\b",
+);
+const EXPLICIT_PAID_LOAN_RE = /\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING|MORTGAGE)\b/;
 const REF_TOKEN_RE = /[A-Z0-9]+(?:[./-][A-Z0-9]+)*/g;
 const REF_DATE_RE = /^(?:[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4})$/;
 const MAX_UNLINKED_LATE_DAYS = 10;
-
-type LoanDebitKind = "instalment" | "insurance" | "other" | null;
 
 function normalizeLoanText(value: string): string {
   return value.replace(/Ł/g, "L").replace(/ł/g, "l")
@@ -78,24 +82,20 @@ function normalizeLoanChars(value: string): string {
   return normalizeLoanText(value).replace(/[^A-Z0-9]/g, "");
 }
 
-function loanDebitKind(label: string): LoanDebitKind {
+function isInstalmentRepaymentTitle(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (BANK_LOAN_INSURANCE_RE.test(normalized)) return "insurance";
-  if (NON_INSTALMENT_FEE_RE.test(normalized)) return "other";
-  if (BANK_INSTALMENT_RE.test(normalized)) return "instalment";
-  if (OTHER_INSURANCE_RE.test(normalized)) return "other";
-  if (LOAN_KEYWORDS_RE.test(normalized)) return "instalment";
-  return null;
+  if (BANK_LOAN_INSURANCE_RE.test(normalized) || NON_INSTALMENT_RE.test(normalized)) return false;
+  return INSTALMENT_REPAYMENT_RE.test(normalized);
 }
 
 function isExplicitPaidInstalmentLabel(label: string): boolean {
-  const kind = loanDebitKind(label);
-  if (kind === "instalment") return true;
-  return kind === null && EXPLICIT_PAID_MORTGAGE_RE.test(normalizeLoanText(label));
+  const normalized = normalizeLoanText(label);
+  if (BANK_LOAN_INSURANCE_RE.test(normalized) || NON_INSTALMENT_RE.test(normalized)) return false;
+  return INSTALMENT_REPAYMENT_RE.test(normalized) || EXPLICIT_PAID_LOAN_RE.test(normalized);
 }
 
 function hintMatchesScheduleRefLast4(hintLabel: string, refs: readonly MortgageMatchReference[]): boolean {
-  if (loanDebitKind(hintLabel) !== "instalment") return false;
+  if (!isInstalmentRepaymentTitle(hintLabel)) return false;
   const last4Set = new Set(refs.map((ref) => ref.last4.toUpperCase()));
   for (const match of normalizeLoanText(hintLabel).matchAll(REF_TOKEN_RE)) {
     const token = match[0];
@@ -290,11 +290,11 @@ function reconcileForecastDeduplications(
   const dedupCoveredSchedules = new Set<string>();
   const periodDedups: AnalyticsForecastDeduplication[] = [];
   for (const dedup of dedups) {
-    // Only instalment evidence (never an insurance premium alone) establishes that the
-    // scheduled instalment for this period was paid.
+    // Only explicit instalment/repayment evidence (never an insurance premium, fee, or interest
+    // debit) establishes that the scheduled instalment for this period was paid.
     if (dedup.matched_due_date.startsWith(`${period}-`)
       && activeScheduleIds.has(dedup.schedule_id)
-      && loanDebitKind(dedup.recurring_label) === "instalment") {
+      && isInstalmentRepaymentTitle(dedup.recurring_label)) {
       paidScheduleIds.add(dedup.schedule_id);
       dedupCoveredSchedules.add(dedup.schedule_id);
     }
@@ -419,13 +419,16 @@ function explicitPaidIdentityTier(
   return null;
 }
 
-function applyHashTierEdges(
-  edges: readonly PaidIdentityEdge[],
-  matchedHints: Set<number>,
-  pairedSchedules: Set<string>,
-  pairedAmounts: Map<string, string[]>,
-  hints: readonly AnalyticsRecurringHint[],
-): void {
+interface PairingContext {
+  explicitPaidIds: ReadonlySet<string>;
+  claimedHints: Set<number>;
+  matchedHints: Set<number>;
+  pairedSchedules: Set<string>;
+  pairedAmounts: Map<string, string[]>;
+  hints: readonly AnalyticsRecurringHint[];
+}
+
+function applyHashTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingContext): void {
   const hintClaims = new Map<number, Set<string>>();
   for (const edge of edges) {
     const schedules = hintClaims.get(edge.hintIndex) ?? new Set<string>();
@@ -433,26 +436,22 @@ function applyHashTierEdges(
     hintClaims.set(edge.hintIndex, schedules);
   }
   for (const edge of edges) {
-    if (matchedHints.has(edge.hintIndex) || (hintClaims.get(edge.hintIndex)?.size ?? 0) > 1) continue;
-    matchedHints.add(edge.hintIndex);
-    pairedSchedules.add(edge.scheduleId);
-    const hint = hints[edge.hintIndex];
+    if (ctx.claimedHints.has(edge.hintIndex) || (hintClaims.get(edge.hintIndex)?.size ?? 0) > 1) continue;
+    ctx.claimedHints.add(edge.hintIndex);
+    ctx.pairedSchedules.add(edge.scheduleId);
+    if (!ctx.explicitPaidIds.has(edge.scheduleId)) continue;
+    ctx.matchedHints.add(edge.hintIndex);
+    const hint = ctx.hints[edge.hintIndex];
     if (hint !== undefined) {
-      const amounts = pairedAmounts.get(edge.scheduleId) ?? [];
+      const amounts = ctx.pairedAmounts.get(edge.scheduleId) ?? [];
       amounts.push(hint.amount);
-      pairedAmounts.set(edge.scheduleId, amounts);
+      ctx.pairedAmounts.set(edge.scheduleId, amounts);
     }
   }
 }
 
-function applyUniqueTierEdges(
-  edges: readonly PaidIdentityEdge[],
-  matchedHints: Set<number>,
-  pairedSchedules: Set<string>,
-  pairedAmounts: Map<string, string[]>,
-  hints: readonly AnalyticsRecurringHint[],
-): void {
-  const available = edges.filter((edge) => !matchedHints.has(edge.hintIndex) && !pairedSchedules.has(edge.scheduleId));
+function applyUniqueTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingContext): void {
+  const available = edges.filter((edge) => !ctx.claimedHints.has(edge.hintIndex) && !ctx.pairedSchedules.has(edge.scheduleId));
   const byHint = new Map<number, number>();
   const bySchedule = new Map<string, number>();
   for (const edge of available) {
@@ -461,21 +460,25 @@ function applyUniqueTierEdges(
   }
   for (const edge of available) {
     if (byHint.get(edge.hintIndex) !== 1 || bySchedule.get(edge.scheduleId) !== 1) continue;
-    matchedHints.add(edge.hintIndex);
-    pairedSchedules.add(edge.scheduleId);
-    const hint = hints[edge.hintIndex];
-    if (hint !== undefined) pairedAmounts.set(edge.scheduleId, [hint.amount]);
+    ctx.claimedHints.add(edge.hintIndex);
+    ctx.pairedSchedules.add(edge.scheduleId);
+    if (!ctx.explicitPaidIds.has(edge.scheduleId)) continue;
+    ctx.matchedHints.add(edge.hintIndex);
+    const hint = ctx.hints[edge.hintIndex];
+    if (hint !== undefined) ctx.pairedAmounts.set(edge.scheduleId, [hint.amount]);
   }
 }
 
 function pairExplicitPaidSchedules(
-  explicitPaidSchedules: readonly { schedule: AnalyticsMortgageSchedule; due: string }[],
+  candidateSchedules: readonly { schedule: AnalyticsMortgageSchedule; due: string }[],
+  explicitPaidIds: ReadonlySet<string>,
   allEnabledSchedules: readonly AnalyticsMortgageSchedule[],
   hints: readonly AnalyticsRecurringHint[],
   matchedHints: Set<number>,
   currency: string,
   futureMonths: readonly AnalyticsForecastMonth[],
 ): Map<string, string[]> {
+  if (explicitPaidIds.size === 0) return new Map();
   const otherScheduleHashes = new Set(
     allEnabledSchedules.flatMap((schedule) => schedule.match_references?.map((ref) => ref.hash) ?? []),
   );
@@ -484,18 +487,24 @@ function pairExplicitPaidSchedules(
   hints.forEach((hint, hintIndex) => {
     if (matchedHints.has(hintIndex)) return;
     const attribution = attributions.get(hintIndex) ?? { hashes: [], ambiguous: false };
-    for (const { schedule, due } of explicitPaidSchedules) {
+    for (const { schedule, due } of candidateSchedules) {
       const tier = explicitPaidIdentityTier(schedule, due, hint, attribution, otherScheduleHashes);
       if (tier !== null) byTier[tier]?.push({ tier, hintIndex, scheduleId: schedule.id });
     }
   });
-  const pairedSchedules = new Set<string>();
-  const pairedAmounts = new Map<string, string[]>();
-  applyHashTierEdges(byTier[0], matchedHints, pairedSchedules, pairedAmounts, hints);
-  applyUniqueTierEdges(byTier[1], matchedHints, pairedSchedules, pairedAmounts, hints);
-  applyUniqueTierEdges(byTier[2], matchedHints, pairedSchedules, pairedAmounts, hints);
-  applyUniqueTierEdges(byTier[3], matchedHints, pairedSchedules, pairedAmounts, hints);
-  return pairedAmounts;
+  const ctx: PairingContext = {
+    explicitPaidIds,
+    claimedHints: new Set(matchedHints),
+    matchedHints,
+    pairedSchedules: new Set<string>(),
+    pairedAmounts: new Map<string, string[]>(),
+    hints,
+  };
+  applyHashTierEdges(byTier[0], ctx);
+  applyUniqueTierEdges(byTier[1], ctx);
+  applyUniqueTierEdges(byTier[2], ctx);
+  applyUniqueTierEdges(byTier[3], ctx);
+  return ctx.pairedAmounts;
 }
 
 function activePeriodSchedules(
@@ -546,17 +555,19 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   );
 
   // Explicit paid_months schedules not already accounted for by Pass 1.
+  const candidateSchedules = schedules.filter((entry) => !dedupCoveredSchedules.has(entry.schedule.id));
   const explicitPaidSchedules = schedules.filter((entry) => entry.schedule.paid_months.includes(period))
     .filter((entry) => {
       paidScheduleIds.add(entry.schedule.id);
       return !dedupCoveredSchedules.has(entry.schedule.id);
     });
+  const explicitPaidIds = new Set(explicitPaidSchedules.map(({ schedule }) => schedule.id));
 
-  // Pass 2: pair explicit paid_months schedules by unambiguous debit/loan identity (hash match
-  // with conflict veto, fallback reference last4, exact label, or unique unlinked instalment)
-  // rather than recurring confidence or amount alone.
+  // Pass 2: pair explicit paid_months schedules by unambiguous debit/loan identity across ALL
+  // active schedules (marked and unmarked) so a late debit for a competing unmarked mortgage
+  // cannot be merged into an explicitly marked schedule.
   const pairedAmounts = pairExplicitPaidSchedules(
-    explicitPaidSchedules, enabledSchedules, hints, matchedHints, currency, futureMonths,
+    candidateSchedules, explicitPaidIds, enabledSchedules, hints, matchedHints, currency, futureMonths,
   );
   for (const { schedule } of explicitPaidSchedules) {
     const matched = pairedAmounts.get(schedule.id);

@@ -379,6 +379,41 @@ describe("buildMonthPaceProjection", () => {
     expect(loanFeeProj?.scheduledItems.map((item) => item.label)).toEqual(["Home Loan"]);
     expect(loanFeeProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // 1c. A linked interest-only debit (e.g. "KREDYT NR ••••8877 ODSETKI") must NOT hide an unpaid mortgage step.
+    const loanInterestProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "800", remaining: "9200" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-int-only", label: "Home Loan", amount: "2000",
+              expected_date: "2026-11-15", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-int-only", recurring_label: "KREDYT NR ••••8877 ODSETKI", amount: "300",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+            match_type: "linked", amount_delta: "-1700", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-int-only", label: "Home Loan", amount: "2000", due_day: 15, paid_months: [],
+        })],
+        hints: [recurringHint({
+          label: "KREDYT NR LOAN998877 ODSETKI", label_source: "description", amount: "300",
+          occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(loanInterestProj?.scheduledItems.map((item) => item.label)).toEqual(["Home Loan"]);
+    expect(loanInterestProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     // 2. Rule-excluded (matching_only) instalment is recognized as paid (step removed) without subtracting
     // an amount that Month Budget never counted in summary.spent; paired expense instalment + excluded
     // insurance subtracts only the verified expense instalment.
@@ -507,6 +542,43 @@ describe("buildMonthPaceProjection", () => {
     );
     // Neither competing loan is arbitrarily absorbed: 3000 schedule + 3000 + 3000 loans = 9000 -> discretionary 500.
     expect(ambiguousLoansProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
+    // 4b. A competing unmarked active schedule of the same amount and due date creates fallback ambiguity
+    // so a late-booked debit (8 days late) is NOT absorbed into the explicitly marked schedule.
+    const competingUnmarkedProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "6500", remaining: "3500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-comp-unmarked", label: "Second Loan", amount: "3000",
+              expected_date: "2026-11-05", past_due: true,
+            })],
+          }],
+        },
+        schedules: [
+          mortgageSchedule({
+            id: "mtg-comp-marked", label: "First Loan", amount: "3000", due_day: 5, paid_months: ["2026-11"],
+          }),
+          mortgageSchedule({
+            id: "mtg-comp-unmarked", label: "Second Loan", amount: "3000", due_day: 5, paid_months: [],
+          }),
+        ],
+        hints: [recurringHint({
+          label: "Bank Mortgage", amount: "3000", occurrence_count: 6,
+          first_date: "2026-06-13", last_date: "2026-11-13", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    // Unmarked schedule still appears, and both 3000 marked mortgage + 3000 ambiguous late debit stay separate -> 500.
+    expect(competingUnmarkedProj?.scheduledItems.map((item) => item.label)).toEqual(["Second Loan"]);
+    expect(competingUnmarkedProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
 
     // 5. A conflicting full reference hash vetoes last4 fallback even when the 4-character suffix collides.
     const conflictingHashProj = buildMonthPaceProjection(
