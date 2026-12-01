@@ -57,8 +57,20 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
   + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
 );
 const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
-const FEE_OR_CHARGE_RE = /\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*|FEES?|CHARGES?)\b/;
-const INTEREST_RE = /\b(?:ODSETK[A-Z]*|INTEREST)\b/;
+const FEE_OR_CHARGE_RE = /\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*|ANEKS[A-Z]*|FEES?|CHARGES?)\b/;
+const INTEREST_RE = /\b(?:ODSET(?:EK|K[A-Z]*)|INTEREST)\b/;
+const INTEREST_ON_PRINCIPAL_RE = new RegExp(
+  "\\b(?:ODSET(?:EK|K[A-Z]*)\\s+OD\\s+(?:[A-Z]+\\s+){0,3}KAPITAL[A-Z]*"
+  + "|INTEREST\\s+ON\\s+(?:[A-Z]+\\s+){0,4}PRINCIPAL)\\b",
+  "g",
+);
+const NON_PAYMENT_PRINCIPAL_RE = new RegExp(
+  "\\b(?:SALDO\\s+KAPITAL[A-Z]*|OUTSTANDING\\s+(?:LOAN\\s+)?PRINCIPAL"
+  + "|PRINCIPAL\\s+(?:BALANCE|DEFERRED|WAIVED|SUSPENDED)"
+  + "|(?:KAPITAL[A-Z]*|PRINCIPAL)\\s*[:=-]?\\s*0+(?:[.,]0+)?)\\b",
+  "g",
+);
+const PRINCIPAL_RE = /\b(?:KAPITAL[A-Z]*|PRINCIPAL)\b/;
 const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
 const EXPLICIT_INSTALMENT_AUDIT_RE = new RegExp(
   "\\b(?:RATA|SPLATA)\\s+(?:KREDYTU|POZYCZKI)\\b"
@@ -82,8 +94,13 @@ function isFeeOrChargeLabel(label: string): boolean {
   return FEE_OR_CHARGE_RE.test(normalizeLoanText(label));
 }
 
-function isInterestLabel(label: string): boolean {
-  return INTEREST_RE.test(normalizeLoanText(label));
+function isInterestOnlyLabel(label: string): boolean {
+  const normalized = normalizeLoanText(label);
+  if (!INTEREST_RE.test(normalized)) return false;
+  const stripped = normalized
+    .replace(INTEREST_ON_PRINCIPAL_RE, " ")
+    .replace(NON_PAYMENT_PRINCIPAL_RE, " ");
+  return !PRINCIPAL_RE.test(stripped);
 }
 
 function isInsuranceLabel(label: string): boolean {
@@ -95,10 +112,18 @@ function isInsuranceLabel(label: string): boolean {
 
 function isExplicitInstalmentAuditLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (FEE_OR_CHARGE_RE.test(normalized) || BANK_LOAN_INSURANCE_RE.test(normalized) || INTEREST_RE.test(normalized)) {
+  if (FEE_OR_CHARGE_RE.test(normalized) || BANK_LOAN_INSURANCE_RE.test(normalized) || isInterestOnlyLabel(label)) {
     return false;
   }
   return EXPLICIT_INSTALMENT_AUDIT_RE.test(normalized);
+}
+
+function meetsGuardedAmountFloor(observedAmounts: readonly string[], scheduleAmount: string): boolean {
+  const scale = decimalScale([...observedAmounts, scheduleAmount]);
+  const expected = decimalUnits(scheduleAmount, scale);
+  if (expected <= 0n) return false;
+  const total = observedAmounts.reduce((acc, value) => acc + decimalUnits(value, scale), 0n);
+  return total * 2n >= expected;
 }
 
 function withinInferredAmount(observedAmounts: readonly string[], scheduleAmount: string): boolean {
@@ -291,7 +316,7 @@ interface LoanDedupGroup {
   allInferred: boolean;
   hasInstalmentLeg: boolean;
   hasExplicitInstalmentLeg: boolean;
-  hasInterestLeg: boolean;
+  hasInterestOnlyLeg: boolean;
   allObservedInPeriod: boolean;
 }
 
@@ -313,14 +338,14 @@ function groupLoanDedups(
       allInferred: true,
       hasInstalmentLeg: false,
       hasExplicitInstalmentLeg: false,
-      hasInterestLeg: false,
+      hasInterestOnlyLeg: false,
       allObservedInPeriod: true,
     };
     group.amounts.push(dedup.amount);
     if (dedup.match_type !== "inferred") group.allInferred = false;
     if (!isInsuranceLabel(dedup.recurring_label)) group.hasInstalmentLeg = true;
     if (isExplicitInstalmentAuditLabel(dedup.recurring_label)) group.hasExplicitInstalmentLeg = true;
-    if (isInterestLabel(dedup.recurring_label)) group.hasInterestLeg = true;
+    if (isInterestOnlyLabel(dedup.recurring_label)) group.hasInterestOnlyLeg = true;
     if (!dedup.last_observed_date.startsWith(`${period}-`)) group.allObservedInPeriod = false;
     groups.set(key, group);
   }
@@ -335,8 +360,9 @@ function classifyLoanGroups(
   // Validate linked and inferred legs together per (schedule_id, matched_due_date): require at
   // least one non-insurance leg so standalone premiums never displace an instalment, keep
   // linked+inferred pairs within 10% together under pass_through, and route out-of-tolerance
-  // non-interest groups to guarded reconciliation so terse variable payments are not double-deducted
-  // while cross-month fallback suppression still requires an explicit instalment label.
+  // non-interest-only groups that meet the 50% amount floor to guarded reconciliation so variable
+  // instalments (including combined principal+interest and terse titles) are not double-deducted
+  // while small auxiliary or interest-only debits remain separate.
   const validGroups = new Set<string>();
   const guardedGroups = new Map<string, GuardedGroupInfo>();
   for (const [key, group] of groupLoanDedups(dedups, period)) {
@@ -345,7 +371,7 @@ function classifyLoanGroups(
     if (expected === undefined) continue;
     if (group.allInferred || withinInferredAmount(group.amounts, expected)) {
       validGroups.add(key);
-    } else if (!group.hasInterestLeg) {
+    } else if (!group.hasInterestOnlyLeg && meetsGuardedAmountFloor(group.amounts, expected)) {
       guardedGroups.set(key, {
         allObservedInPeriod: group.allObservedInPeriod,
         hasExplicitInstalmentLeg: group.hasExplicitInstalmentLeg,
@@ -651,14 +677,14 @@ function applyScheduleHashGroup(
   const amounts = scheduleEdges.map((edge) => ctx.hints[edge.hintIndex]?.amount ?? "0");
   const inRange = withinInferredAmount(amounts, expected);
   const isExplicitPaid = ctx.explicitPaidIds.has(scheduleId);
-  const hasInterestLeg = scheduleEdges.some((edge) => {
+  const hasInterestOnlyLeg = scheduleEdges.some((edge) => {
     const label = ctx.hints[edge.hintIndex]?.label;
-    return label !== undefined && isInterestLabel(label);
+    return label !== undefined && isInterestOnlyLabel(label);
   });
-  // Keep out-of-tolerance interest-only debits separate, while reconciling terse variable
-  // full-hash debits on marked-paid schedules via the guarded path so observed + nominal are
-  // never both subtracted.
-  if (!inRange && (!isExplicitPaid || hasInterestLeg)) return;
+  // Keep out-of-tolerance interest-only and sub-50% auxiliary debits separate, while reconciling
+  // variable full-hash instalments (including principal+interest and terse titles) via the guarded
+  // path so observed + nominal are never both subtracted.
+  if (!inRange && (!isExplicitPaid || hasInterestOnlyLeg || !meetsGuardedAmountFloor(amounts, expected))) return;
   ctx.pairedSchedules.add(scheduleId);
   for (const edge of scheduleEdges) {
     ctx.claimedHints.add(edge.hintIndex);
