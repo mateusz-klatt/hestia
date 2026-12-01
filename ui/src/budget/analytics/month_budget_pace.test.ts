@@ -829,6 +829,52 @@ describe("buildMonthPaceProjection", () => {
     // Consumes 1600 hint and uses nominal 2000 once (not 1600 + 2000 = 3600) -> discretionary = 500.
     expect(variableDownTier0Proj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
 
+    // Under pass_through covering the observed 1600 debit, the 400 nominal shortfall gap is NOT deducted.
+    const variableDownTier0PassThroughProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "500", remaining: "9500" },
+        pass_through: {
+          rent_category_id: "cat-rent",
+          mortgage_category_id: "cat-mortgage",
+          rent_received: "1600",
+          mortgage_debits: "1600",
+          mortgage_refunds: "0",
+          unapplied_mortgage_refunds: "0",
+          matched: "1600",
+          unapplied_rent: "0",
+          uncovered_mortgage: "0",
+        },
+      }),
+      scheduleData({
+        forecast: {
+          months: [
+            { month: "2026-11", currencies: [], items: [] },
+            {
+              month: "2026-12",
+              currencies: [],
+              items: [forecastItem({
+                source: "recurring", schedule_id: null, label: "RATA KREDYTU NR ••••8877", amount: "1600",
+                expected_date: "2026-12-13", confidence: "medium", past_due: false,
+                match_references: [{ hash: "hash-loan-8877", last4: "8877" }],
+              })],
+            },
+          ],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-var-down-pt", label: "Rental Loan", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+          match_references: [{ hash: "hash-loan-8877", last4: "8877" }],
+        })],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR LOAN998877", label_source: "description", amount: "1600",
+          occurrence_count: 3, distinct_months: 3, first_date: "2026-09-13", last_date: "2026-11-13",
+          min_gap_days: 23, max_gap_days: 35,
+        })],
+      }),
+    );
+    expect(variableDownTier0PassThroughProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
     const variableUpTier0Proj = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-15",
@@ -1151,6 +1197,52 @@ describe("buildMonthPaceProjection", () => {
     );
     expect(pass1GuardedDownProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // Under pass_through covering the observed 1600 debit (even alongside a separate non-pass-through
+    // nominal schedule of 6287), the 400 nominal shortfall gap is NOT deducted from discretionary spend.
+    const pass1GuardedPassThroughProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "20000", spent: "6787", remaining: "13213" },
+        pass_through: {
+          rent_category_id: "cat-rent",
+          mortgage_category_id: "cat-mortgage",
+          rent_received: "1600",
+          mortgage_debits: "1600",
+          mortgage_refunds: "0",
+          unapplied_mortgage_refunds: "0",
+          matched: "1600",
+          unapplied_rent: "0",
+          uncovered_mortgage: "0",
+        },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-p1-down-pt", recurring_label: "RATA KREDYTU NR ••••8877", amount: "1600",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
+            match_type: "linked", amount_delta: "-400", account_stale: false,
+          })],
+        },
+        schedules: [
+          mortgageSchedule({
+            id: "mtg-p1-down-pt", label: "Rental Loan", amount: "2000", due_day: 15, paid_months: ["2026-11"],
+            match_references: [{ hash: "hash-loan-8877", last4: "8877" }],
+          }),
+          mortgageSchedule({
+            id: "mtg-p1-home", label: "Home Loan", amount: "6287", due_day: 6, paid_months: ["2026-11"],
+          }),
+        ],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR LOAN998877", label_source: "description", amount: "1600",
+          occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    // spent = 6287 (Home nominal) + 0 (1600 Rental covered) + 500 (discretionary) -> discretionary = 500.
+    expect(pass1GuardedPassThroughProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     const pass1GuardedUpProj = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-16",
@@ -1310,6 +1402,81 @@ describe("buildMonthPaceProjection", () => {
     );
     expect(earlyPaidProj?.dailyRate).toEqual({ numerator: "2500", denominator: 10 });
     expect(earlyPaidProj?.scheduledItems).toEqual([]);
+
+    // Early-paid out-of-tolerance instalment (1600 on 2000 schedule, due 2026-11-01, paid 2026-10-31)
+    // covers November's schedule without subtracting the 2000 nominal fallback from November spend.
+    const earlyPaidVariableProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-first-var", label: "First-of-Month Loan", amount: "2000",
+              expected_date: "2026-11-01", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-first-var", recurring_label: "RATA KREDYTU NR ••••1111", amount: "1600",
+            matched_due_date: "2026-11-01", last_observed_date: "2026-10-31", day_distance: 1,
+            match_type: "linked", amount_delta: "-400", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-first-var", amount: "2000", due_day: 1, paid_months: ["2026-11"] })],
+      }),
+    );
+    expect(earlyPaidVariableProj?.dailyRate).toEqual({ numerator: "2500", denominator: 10 });
+    expect(earlyPaidVariableProj?.scheduledItems).toEqual([]);
+
+    // Late-booked out-of-tolerance prior-month instalment (1600 on 2000 schedule, due 2026-10-31,
+    // observed 2026-11-02) nets cleanly via pass_through without hiding November's 2026-11-30 step.
+    const latePriorVariableProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "500", remaining: "9500" },
+        pass_through: {
+          rent_category_id: "cat-rent",
+          mortgage_category_id: "cat-mortgage",
+          rent_received: "1600",
+          mortgage_debits: "1600",
+          mortgage_refunds: "0",
+          unapplied_mortgage_refunds: "0",
+          matched: "1600",
+          unapplied_rent: "0",
+          uncovered_mortgage: "0",
+        },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-eom-var", label: "Month-End Loan", amount: "2000",
+              expected_date: "2026-11-30", past_due: false,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-eom-var", recurring_label: "RATA KREDYTU NR ••••4321", amount: "1600",
+            matched_due_date: "2026-10-31", last_observed_date: "2026-11-02", day_distance: 2,
+            match_type: "linked", amount_delta: "-400", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-eom-var", amount: "2000", due_day: 31, paid_months: ["2026-10"] })],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR LOAN54321", label_source: "description", amount: "1600",
+          occurrence_count: 6, first_date: "2026-06-02", last_date: "2026-11-02", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(latePriorVariableProj?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(latePriorVariableProj?.scheduledItems.map((item) => item.label)).toEqual(["Month-End Loan"]);
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {
