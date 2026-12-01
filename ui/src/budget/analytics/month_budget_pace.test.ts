@@ -420,6 +420,8 @@ describe("buildMonthPaceProjection", () => {
       ["Mortgage interest repayment ••••8877", "Mortgage interest repayment LOAN998877"],
       ["MORTGAGE REPAYMENT – INTEREST ONLY (PRINCIPAL DEFERRED) ••••8877", "MORTGAGE REPAYMENT – INTEREST ONLY (PRINCIPAL DEFERRED) LOAN998877"],
       ["RATA KREDYTU – SPŁATA ODSETEK ••••8877", "RATA KREDYTU – SPŁATA ODSETEK LOAN998877"],
+      ["RATA KREDYTU – ODSETKI OD KAPITAŁU ••••8877", "RATA KREDYTU – ODSETKI OD KAPITAŁU LOAN998877"],
+      ["RATA KREDYTU – KAPITAŁ: 0,00, ODSETKI: 300,00 ••••8877", "RATA KREDYTU – KAPITAŁ: 0,00, ODSETKI: 300,00 LOAN998877"],
     ] as const) {
       const interestOnlyProj = buildMonthPaceProjection(
         budget({
@@ -461,6 +463,7 @@ describe("buildMonthPaceProjection", () => {
     for (const [dedupLabel, hintLabel] of [
       ["RATA KREDYTU – KAPITAŁ I ODSETKI ••••8877", "RATA KREDYTU – KAPITAŁ I ODSETKI LOAN998877"],
       ["RATA KREDYTU – CZĘŚĆ KAPITAŁOWA, CZĘŚĆ ODSETKOWA ••••8877", "RATA KREDYTU – CZĘŚĆ KAPITAŁOWA, CZĘŚĆ ODSETKOWA LOAN998877"],
+      ["RATA KREDYTU – KAPITAŁ: 0,50, ODSETKI: 1999,50 ••••8877", "RATA KREDYTU – KAPITAŁ: 0,50, ODSETKI: 1999,50 LOAN998877"],
     ] as const) {
       const combinedRepaymentProj = buildMonthPaceProjection(
         budget({

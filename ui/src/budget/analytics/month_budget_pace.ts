@@ -64,9 +64,16 @@ const INTEREST_RE = /\b(?:ODSET(?:K\w*|EK)|INTEREST)\b/;
 const PRINCIPAL_RE = /\b(?:KAPITAL\w*|PRINCIPAL)\b/;
 const INTEREST_ONLY_RE = new RegExp(
   "\\b(?:RAT[AY]\\s+ODSETKOW\\w*|SPLAT[AY]\\s+ODSETEK|INTEREST[\\s-]+ONLY|KARENCJ\\w*"
-  + "|(?:NO|WITHOUT|ZERO|BEZ|ODROCZ\\w*|ZAWIESZ\\w*|WSTRZYM\\w*)\\s+(?:KAPITAL\\w*|PRINCIPAL)"
-  + "|(?:KAPITAL\\w*|PRINCIPAL)\\s*[:=]?\\s*(?:0(?:[.,]0+)?\\b|ZERO|DEFERRED|HOLIDAY|WAIVED|SUSPENDED|GRACE"
-  + "|ODROCZ\\w*|ZAWIESZ\\w*|WSTRZYM\\w*))\\b",
+  + "|(?:NO|WITHOUT|ZERO|BEZ|ODROCZ\\w*|ZAWIESZ\\w*|WSTRZYM\\w*)\\s+(?:KAPITAL\\w*|PRINCIPAL)\\b"
+  + "|(?:KAPITAL\\w*|PRINCIPAL)\\s*[:=]?\\s*(?:0+(?:[.,]0+)?(?![0-9]|[.,][0-9])"
+  + "|(?:ZERO|DEFERRED|HOLIDAY|WAIVED|SUSPENDED|GRACE|ODROCZ\\w*|ZAWIESZ\\w*|WSTRZYM\\w*)\\b))",
+);
+const NON_PAYMENT_PRINCIPAL_RE = new RegExp(
+  "\\b(?:ODSET(?:K\\w*|EK)(?:\\s+\\w+){0,2}\\s+(?:OD|ZA)\\s+(?:\\w+\\s+){0,2}KAPITAL\\w*"
+  + "|INTEREST(?:\\s+\\w+){0,2}\\s+(?:ON|OF|FROM)\\s+(?:\\w+\\s+){0,2}PRINCIPAL"
+  + "|(?:SALDO|STAN|POZOSTAL\\w*)\\s+KAPITAL\\w*"
+  + "|(?:REMAINING|OUTSTANDING)\\s+PRINCIPAL|PRINCIPAL\\s+BALANCE)\\b",
+  "g",
 );
 const INSTALMENT_REPAYMENT_RE = new RegExp(
   "\\b(?:(?:RATA|RATY|SPLATA|SPLATY)\\s+(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)"
@@ -96,8 +103,11 @@ function isNonInstalmentDebit(normalized: string): boolean {
     || INTEREST_ONLY_RE.test(normalized)) {
     return true;
   }
-  // Any title mentioning interest requires non-negated principal wording alongside it.
-  return INTEREST_RE.test(normalized) && !PRINCIPAL_RE.test(normalized);
+  if (!INTEREST_RE.test(normalized)) return false;
+  // Ignore non-payment mentions of principal (e.g. "odsetki od kapitału", "principal balance")
+  // before checking whether principal is a paid component.
+  const withoutBasePrincipal = normalized.replace(NON_PAYMENT_PRINCIPAL_RE, " ");
+  return !PRINCIPAL_RE.test(withoutBasePrincipal);
 }
 
 function isInstalmentRepaymentTitle(label: string): boolean {
