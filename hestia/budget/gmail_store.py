@@ -65,6 +65,7 @@ _RELAXED_SINCE_PREFIX = "budget_gmail_relaxed_since:"
 _DOCUMENT_NUMBER_PREFIX = "budget_gmail_document_number:"
 _PAYMENT_SENDER_PREFIX = "budget_gmail_payment_sender:"
 _PAYMENT_ORDER_PREFIX = "budget_gmail_payment_order:"
+_PAYMENT_STRONG_ORDER_PREFIX = "budget_gmail_payment_strong_order:"
 _PAYMENT_PAYEE_PREFIX = "budget_gmail_payment_payee:"
 _GATEWAY_FAILED_PREFIX = "budget_gmail_gateway_failed:"
 _GATEWAY_REF_PREFIX = "budget_gmail_gateway_ref:"
@@ -183,6 +184,7 @@ class PendingPayment:
     item_block_rejected: bool = False
     payment_method: str | None = None
     fx_fields: dict | None = None
+    strong_order_reference: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -226,6 +228,20 @@ def _payment_sender_key(receipt_id):
 
 def _payment_order_key(receipt_id):
     return _PAYMENT_ORDER_PREFIX + receipt_id
+
+
+def _payment_strong_order_key(receipt_id):
+    return _PAYMENT_STRONG_ORDER_PREFIX + receipt_id
+
+
+def _bind_payment_order(session, receipt_id, payment, known_reference=None):
+    reference = payment.order_reference_hmac
+    if reference is None or known_reference not in (None, reference):
+        return
+    if known_reference is None:
+        session.add(AppMeta(key=_payment_order_key(receipt_id), value=reference))
+    if payment.strong_order_reference:
+        session.merge(AppMeta(key=_payment_strong_order_key(receipt_id), value=reference))
 
 
 def _payment_payee_key(receipt_id):
@@ -289,6 +305,7 @@ def _forget_failed_gateways(session, owner, now=None):
 def _forget_payment_provenance(session, receipt_ids):
     keys = select(_payment_sender_key(receipt_ids)).union_all(
         select(_payment_order_key(receipt_ids)),
+        select(_payment_strong_order_key(receipt_ids)),
         select(_payment_payee_key(receipt_ids)),
         select(_gateway_ref_key(receipt_ids)),
         select(_document_number_key(receipt_ids)),
@@ -312,8 +329,8 @@ def _tombstone_messages(session, *predicates):
 
 def tombstone_receipt(session, owner, receipt_id):
     owned_receipt = select(BudgetReceipt.id).where(BudgetReceipt.id == receipt_id, BudgetReceipt.owner == owner)
-    keys = (_payment_sender_key(receipt_id), _payment_order_key(receipt_id), _payment_payee_key(receipt_id),
-            _gateway_ref_key(receipt_id), _document_number_key(receipt_id))
+    keys = (_payment_sender_key(receipt_id), _payment_order_key(receipt_id), _payment_strong_order_key(receipt_id),
+            _payment_payee_key(receipt_id), _gateway_ref_key(receipt_id), _document_number_key(receipt_id))
     session.execute(delete(AppMeta).where(AppMeta.key.in_(keys), owned_receipt.exists()))
     _tombstone_messages(session, BudgetGmailMessage.owner == owner, BudgetGmailMessage.receipt_id == receipt_id)
 
@@ -710,6 +727,9 @@ class GmailStore(BudgetStore):
             elif row.total_amount == payment.fields.total_amount:
                 # Owner-confirmed amounts never move; only the status annotation may.
                 row.gateway_status = "paid"
+        if payment.strong_order_reference and row.total_amount == payment.fields.total_amount:
+            stored_order = session.get(AppMeta, _payment_order_key(row.id))
+            _bind_payment_order(session, row.id, payment, stored_order.value if stored_order is not None else None)
         return "skipped_duplicate"
 
     def _upgrade_gateway(self, session, owner, row, payment, now):
@@ -972,8 +992,7 @@ class GmailStore(BudgetStore):
             for ref_hmac in sorted(refs):
                 key = _failed_gateway_key(owner, payment.gateway_name, ref_hmac)
                 session.execute(delete(AppMeta).where(AppMeta.key == key))
-        if payment.order_reference_hmac is not None:
-            session.add(AppMeta(key=_payment_order_key(receipt.id), value=payment.order_reference_hmac))
+        _bind_payment_order(session, receipt.id, payment)
         if payment.gateway and (fields.payee_from_config or payment.payee_hmac is not None):
             session.add(AppMeta(key=_payment_payee_key(receipt.id), value=payment.payee_hmac or ""))
         return receipt.id

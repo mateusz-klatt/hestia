@@ -11,7 +11,7 @@ from unittest.mock import Mock, call, patch
 from hestia.budget import gmail_message
 from hestia.budget.gmail_client import GmailError
 from hestia.budget.gmail_invoice import ImportedInvoice
-from hestia.budget.gmail_store import (ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN, PAYMENT_SENDER_DOMAIN,
+from hestia.budget.gmail_store import (GATEWAY_REF_DOMAIN, ORDER_REFERENCE_DOMAIN, PAYMENT_PAYEE_DOMAIN, PAYMENT_SENDER_DOMAIN,
                                       RFC_MESSAGE_DOMAIN, digest)
 from hestia.budget.gmail_trust import PaymentSender
 from hestia.budget.gmail_worker import PDFUnsupported, WorkerRejected, WorkerUnavailable, _render, _validate_output
@@ -320,8 +320,30 @@ class GmailMessageProcessorTests(unittest.TestCase):
         pending = self._process(_metadata(message), _raw(message))
         self.assertEqual(pending.outcome, "imported")
         self.assertEqual(pending.payment.order_reference_hmac, digest(SECRET, ORDER_REFERENCE_DOMAIN, "00000000001"))
+        self.assertTrue(pending.payment.strong_order_reference)
         self.assertIsNone(pending.payment.fields.order_reference)
         self.assertEqual(pending.payment.fields.description, "Example purchase")
+
+        message.replace_header("Subject", "Order #RECEIVED")
+        pending = self._process(_metadata(message), _raw(message))
+        self.assertEqual(pending.payment.order_reference_hmac, digest(SECRET, ORDER_REFERENCE_DOMAIN, "received"))
+        self.assertFalse(pending.payment.strong_order_reference)
+
+    def test_payu_order_number_is_distinct_from_its_native_gateway_reference(self):
+        merchant = self._payment_email("Amount paid: 123 PLN")
+        merchant["Subject"] = "Potwierdzenie zamówienia nr 990100200"
+        self.settings.payment_senders += (PaymentSender("@payu.example.test", "PayU", gateway=True, provider="payu"),)
+        gateway = _email("payments@payu.example.test", "Kwota transakcji: 123 PLN\nNumer zamówienia: 990100200")
+        gateway["Subject"] = "Potwierdzenie płatności (654321)"
+
+        shop_payment = self._process(_metadata(merchant), _raw(merchant)).payment
+        gateway_payment = self._process(_metadata(gateway), _raw(gateway)).payment
+        shared_order = digest(SECRET, ORDER_REFERENCE_DOMAIN, "990100200")
+        for payment in (shop_payment, gateway_payment):
+            self.assertEqual(payment.order_reference_hmac, shared_order)
+            self.assertTrue(payment.strong_order_reference)
+        self.assertIsNone(shop_payment.gateway_ref_hmac)
+        self.assertEqual(gateway_payment.gateway_ref_hmac, digest(SECRET, GATEWAY_REF_DOMAIN, "654321"))
 
     def test_payment_checks_all_decoded_subject_headers_for_rejection(self):
         message = self._payment_email("Amount paid: 123 PLN")

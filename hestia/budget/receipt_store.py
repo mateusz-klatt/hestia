@@ -33,9 +33,11 @@ from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as Acc
                   BudgetTransferLeg as Leg)
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import DeviceTokenError, _issued_mask, _legacy_bearer_allowed, write_device_audit
+from .gmail_address import canonical_domain
 from .gmail_config import normalize_card_accounts
 from .gmail_payment import _payee_key, bank_payee_texts, bank_ref_tokens, canonical_gateway
 from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key,
+                          _payment_strong_order_key,
                           digest, receipt_ref_hmacs,
                           retain_imports, tombstone_receipt)
 from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, is_pln_debit, receipt_conversion_fields,
@@ -49,7 +51,8 @@ from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTR
                              CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS,
                              ReceiptError, _iban_checksum, chain_for, contains_gateway_marker, merchant_score_groups,
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
-                             redact_digit_field, valid_nip, validate_confirm, validate_confirm_line_totals)
+                             redact_digit_field, strip_legal_forms, valid_nip, validate_confirm,
+                             validate_confirm_line_totals)
 from .receipt_reconcile import (_payload_party_name, audit_payload, entry_reference_digest, evidence_json,
                                 erase_receipt_audit, group_audit_payload, group_link_evidence, link_evidence,
                                 resolved_party_names, resolved_party_names_from_metadata, transaction_party_names,
@@ -62,6 +65,7 @@ MAX_ACTOR_DRAFTS = 3
 OWNER_DRAFT_RESERVE = 5
 MAX_CANDIDATES = 100
 _SUGGESTION_WINDOW_DAYS = 2
+_EVIDENCE_PAYEE_HOST_WINDOW_DAYS = 3
 _INVOICE_EARLY_DAYS = 1
 _INVOICE_DUE_GRACE_DAYS = 14
 _MAX_INVOICE_PEER_WINDOW_DAYS = 120
@@ -829,6 +833,14 @@ _EVIDENCE_PLATFORMS = (
     ("just", "eat"), ("pyszne",), ("uber", "eats"), ("ubereats",), ("wolt",),
 )
 _EVIDENCE_PROVIDER_WORDS = _BANK_GATEWAY_PHRASE_WORDS | {word for name in _EVIDENCE_PLATFORMS for word in name}
+_EVIDENCE_ORDER_PLATFORM_LABELS = frozenset({"pyszne"})
+_EVIDENCE_PAYEE_DENYLIST = GATEWAY_TOKENS | _EVIDENCE_PROVIDER_WORDS | {
+    "".join(name) for name in (*GATEWAY_PHRASE_TOKENS, *_EVIDENCE_PLATFORMS)
+} | {
+    "google", "googlepay", "apple", "applepay", "amazon", "amazonpay", "microsoft",
+    "meta", "facebook", "shopify", "ebay", "etsy", "aliexpress", "temu", "checkout",
+}
+_COUNTRY_DOMAIN_CATEGORIES = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
 _ATTACH_EVIDENCE = "attach_evidence"
 _SECONDARY_BANK_FILLER_TOKENS = frozenset({
     "numer", "tytul", "tytulem", "data", "dnia", "kwota", "odbiorca", "nadawca",
@@ -921,6 +933,78 @@ def _payment_descriptors(value):
         if any(words[index:index + len(phrase)] == phrase for index in range(len(words) - len(phrase) + 1)):
             names.add(" ".join(phrase))
     return {canonical_gateway(name) or name.replace(" ", "") for name in names}
+
+
+def _merchant_domain_label(value):
+    domain = canonical_domain((value or "").strip().rstrip("."))
+    if domain is None:
+        return None
+    labels = domain.split(".")
+    # Skip common second-level namespaces under country TLDs (e.g. com.pl, co.uk).
+    if len(labels[-1]) == 2 and labels[-2] in _COUNTRY_DOMAIN_CATEGORIES:
+        return labels[-3] if len(labels) >= 3 else None
+    return labels[-2]
+
+
+def _receipt_matches_merchant_label(row, label):
+    if label == _merchant_domain_label(row.forwarded_sender_domain):
+        return True
+    if shop_label := _merchant_domain_label(strip_legal_forms(row.raw_shop_name)):
+        return label == shop_label
+    label_words = tuple(re.findall(r"[a-z0-9]+", label))
+    shop_words = merchant_word_tokens(row.raw_shop_name)
+    size = len(label_words)
+    return any(shop_words[index:index + size] == label_words for index in range(len(shop_words) - size + 1))
+
+
+def _gateway_merchant_label(source, target):
+    if source.gateway is not None or target.gateway is None:
+        return None
+    label = _merchant_domain_label(target.payee_host)
+    if label is None:
+        return None
+    if label not in _EVIDENCE_ORDER_PLATFORM_LABELS and (
+        label.replace("-", "") in _EVIDENCE_PAYEE_DENYLIST
+        or not merchant_tokens(label, None) - _EVIDENCE_PAYEE_DENYLIST
+    ):
+        return None
+    return label if _receipt_matches_merchant_label(source, label) else None
+
+
+def _shared_platform_payment_reference(session, source, target, source_order, target_order):
+    # BLIK provenance is written only for labelled payment references of at least six digits.
+    if source.blik_ref_hmac and source.blik_ref_hmac == target.blik_ref_hmac:
+        return True
+    if not source_order or source_order != target_order:
+        return False
+    # Legacy hashes can contain prose or come from duplicate inference. Each
+    # receipt must have independently recorded a qualifying order reference.
+    return session.scalar(select(func.count()).select_from(AppMeta).where(
+        AppMeta.key.in_((_payment_strong_order_key(source.id), _payment_strong_order_key(target.id))),
+        AppMeta.value == source_order,
+    )) == 2
+
+
+def _platform_evidence_matches(session, owner, source, target, label, source_order, target_order):
+    if not _valid_date(target.receipt_date):
+        return False
+    source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
+    amount = canonical_money(source.total_amount)
+    close_exact = abs((source_day - target_day).days) <= 1 and amount == _positive_money(target.total_amount)
+    if not close_exact and not _shared_platform_payment_reference(session, source, target, source_order, target_order):
+        return False
+
+    # Reserve the platform match against competing orders near either document.
+    first = _shift_clamped(min(source_day, target_day), -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+    last = _shift_clamped(max(source_day, target_day), _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+    peers = session.scalars(select(Receipt).where(
+        Receipt.owner == owner, Receipt.id != source.id, Receipt.currency == source.currency,
+        Receipt.receipt_kind == "purchase", Receipt.gateway.is_(None),
+        Receipt.linked_account_id.is_(None), Receipt.evidence_for_receipt_id.is_(None),
+        ~_receipt_grouped(owner, Receipt.id), Receipt.receipt_date.between(first, last),
+    ))
+    return not any(_positive_money(peer.total_amount) == amount and _receipt_matches_merchant_label(peer, label)
+                   for peer in peers)
 
 
 def _related_evidence(source, target, payload, source_order, target_order, source_payee, target_payee, secret):
@@ -2347,15 +2431,26 @@ class BudgetReceiptStore(BudgetHTTPStore):
         day = date.fromisoformat(source.receipt_date)
         first = _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS).isoformat()
         last = _shift_clamped(day, _SUGGESTION_WINDOW_DAYS).isoformat()
+        host_first = _shift_clamped(day, -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+        host_last = _shift_clamped(day, _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
         amount = canonical_money(source.total_amount)
         source_order, target_order, source_payee, target_payee = (aliased(AppMeta) for _ in range(4))
         tx_account = func.coalesce(Receipt.linked_account_id, ReceiptLinkGroup.account_id)
         tx_reference = func.coalesce(Receipt.linked_entry_ref, ReceiptLinkGroup.entry_reference)
         # CASE also guards json_extract on older or malformed transaction payloads.
         bank = case((func.json_valid(Transaction.payload_json), Transaction.payload_json))
+
+        def bank_in_window(first, last):
+            return or_(*(
+                func.json_extract(bank, "$." + field).between(first, last) for field in _BANK_DATE_FIELDS
+            ))
+
+        legacy_window = and_(Receipt.receipt_date.between(first, last), bank_in_window(first, last))
+        payee_host_window = and_(Receipt.gateway.is_not(None), Receipt.payee_host.is_not(None),
+                                 bank_in_window(host_first, host_last))
         targets = (
             select(Receipt, Transaction.payload_json, source_order.value, target_order.value,
-                   source_payee.value, target_payee.value)
+                   source_payee.value, target_payee.value, legacy_window)
             .select_from(Receipt)
             .outerjoin(ReceiptLinkMember, and_(ReceiptLinkMember.receipt_id == Receipt.id,
                                                ReceiptLinkMember.owner == Receipt.owner))
@@ -2371,18 +2466,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
             .where(
                 Receipt.owner == owner, Receipt.id != source.id, Receipt.status == "confirmed",
                 Receipt.evidence_for_receipt_id.is_(None), Receipt.receipt_kind == "purchase",
-                Receipt.currency == source.currency, Receipt.receipt_date.between(first, last),
+                Receipt.currency == source.currency, Receipt.receipt_date.between(host_first, host_last),
+                or_(legacy_window, payee_host_window),
                 Transaction.account_id.in_(scoped), Transaction.uncertain.is_(False),
                 ~exists().where(Leg.account_id == Transaction.account_id,
                                 Leg.entry_reference == Transaction.entry_reference),
                 func.json_extract(bank, "$.status") == "BOOK",
                 func.json_extract(bank, "$.credit_debit_indicator") == "DBIT",
                 func.json_extract(bank, "$.currency") == source.currency,
-                or_(*(func.json_extract(bank, "$." + field).between(first, last) for field in _BANK_DATE_FIELDS)),
             )
         )
         match = None
-        for target, raw_payload, source_order_ref, target_order_ref, source_payee_ref, target_payee_ref in session.execute(targets):
+        for (target, raw_payload, source_order_ref, target_order_ref, source_payee_ref, target_payee_ref,
+             within_legacy_window) in session.execute(targets):
             try:
                 payload = _json(raw_payload)
             except (ValueError, RecursionError):
@@ -2390,8 +2486,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
             bank_amount = _positive_money(payload.get("amount"))
             if bank_amount is None or amount not in (bank_amount, _positive_money(target.total_amount)):
                 continue
-            if not _related_evidence(source, target, payload, source_order_ref, target_order_ref,
-                                     source_payee_ref, target_payee_ref, self._ref_hmac_secret):
+            label = _gateway_merchant_label(source, target)
+            if label in _EVIDENCE_ORDER_PLATFORM_LABELS:
+                related = _platform_evidence_matches(session, owner, source, target, label,
+                                                     source_order_ref, target_order_ref)
+            else:
+                related = label is not None or (within_legacy_window and _related_evidence(
+                    source, target, payload, source_order_ref, target_order_ref, source_payee_ref,
+                    target_payee_ref, self._ref_hmac_secret,
+                ))
+            if not related:
                 continue
             if match is not None:
                 return None
