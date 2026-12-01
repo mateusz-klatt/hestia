@@ -2553,7 +2553,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             except (ValueError, RecursionError):
                 continue
             bank_amount = _positive_money(payload.get("amount"))
-            if bank_amount is None or amount not in (bank_amount, _positive_money(target.total_amount)):
+            allowed_amounts = (bank_amount,) if source.gateway is not None else (
+                bank_amount, _positive_money(target.total_amount),
+            )
+            if bank_amount is None or amount not in allowed_amounts:
                 continue
             if not self._related_payment_evidence(
                 session, owner, source, target, payload, source_order_ref, target_order_ref,

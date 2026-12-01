@@ -699,6 +699,55 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("evidence_target", await self.detail(payu, version="0.73.0"))
         self.assertEqual((await self.attach(payu, target, version="0.73.0")).status, 409)
 
+    async def test_reverse_gateway_confirmation_requires_exact_bank_debit_amount(self):
+        source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        mismatched = self.target(
+            "reverse-bank-52", shop_name="Quenvale", receipt_date="2026-04-15", total_amount="37.42",
+            tx={"amount": "52.00", "booking_date": "2026-04-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.change(mismatched, document_kind="invoice")
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertNotIn("evidence_target", preview)
+        self.assertEqual((await self.attach(source, mismatched, version="0.73.0")).status, 409)
+
+        # Even if grouped on a 52.00 debit, a 37.42 gateway confirmation does not match the 52.00 debit.
+        grouped_target = self._add_receipt(
+            shop_name="Quenvale", receipt_date="2026-05-15", total_amount="37.42", forwarded_sender_domain=None,
+        )
+        grouped_other = self._add_receipt(
+            shop_name="Mistberry", receipt_date="2026-05-15", total_amount="14.58", forwarded_sender_domain=None,
+        )
+        group_id = str(uuid4())
+        account, payload = self.bank("reverse-group-52", "alice", amount="52.00", booking_date="2026-05-15")
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceiptLinkGroup(
+                id=group_id, owner="alice", account_id=account, entry_reference="reverse-group-52",
+                currency="PLN", tx_amount="52.00", credit_debit_indicator="DBIT", status="confirmed", version=1,
+                linked_fingerprint=financial_fingerprint(payload), linked_evidence="{}",
+                created_at=2_000_000.0, updated_at=2_000_000.0,
+            ))
+            session.flush()
+            session.add_all(db.BudgetReceiptLinkMember(group_id=group_id, receipt_id=member, owner="alice")
+                            for member in (grouped_target, grouped_other))
+        grouped_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-05-15", total_amount="37.4200",
+        )
+        self.assertNotIn("evidence_target", await self.detail(grouped_source, version="0.73.0"))
+        self.assertEqual((await self.attach(grouped_source, grouped_target, version="0.73.0")).status, 409)
+
+        # Forward (#365) path stays unchanged: a 37.42 merchant receipt still matches a 37.42 gateway target on 52.00.
+        fwd_source = self.source(shop_name="Quenvale", document_kind="invoice", receipt_date="2026-06-15")
+        fwd_target = self.gateway_target(
+            "forward-bank-52", payee_host="www.quenvale.pl", receipt_date="2026-06-15", total_amount="37.42",
+            tx={"amount": "52.00", "booking_date": "2026-06-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(fwd_source, version="0.73.0"))["evidence_target"]["receipt_id"], fwd_target)
+
     async def test_no_bank_data_only_counts_valid_dates(self):
         source = self.source()
         self.bank("invalid-date", "alice", amount="1.00", booking_date="2026-02-30")
