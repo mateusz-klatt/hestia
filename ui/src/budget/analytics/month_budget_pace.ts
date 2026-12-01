@@ -53,17 +53,19 @@ function dueDate(schedule: AnalyticsMortgageSchedule, period: string): string | 
 }
 
 const BANK_LOAN_INSURANCE_RE = new RegExp(
-  "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b.{0,24}\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN|MORTGAGE)\\b"
-  + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN|MORTGAGE)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
+  "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b.{0,24}\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b"
+  + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
 );
+const NON_INSTALMENT_FEE_RE = /\b(?:PROWIZJ\w*|OPLAT\w*|FEE|CHARGE)\b/;
 const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
 const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
-const LOAN_INSTALMENT_RE = /\b(?:RATA\s+KREDYTU|KREDYT\w*|POZYCZK\w*|LEASING|LOAN|MORTGAGE|HIPOTEK\w*)\b/;
+const LOAN_KEYWORDS_RE = /\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b/;
+const EXPLICIT_PAID_MORTGAGE_RE = /\bMORTGAGE\b/;
 const REF_TOKEN_RE = /[A-Z0-9]+(?:[./-][A-Z0-9]+)*/g;
 const REF_DATE_RE = /^(?:[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4})$/;
 const MAX_UNLINKED_LATE_DAYS = 10;
 
-type LoanDebitKind = "instalment" | "insurance" | "other_insurance" | null;
+type LoanDebitKind = "instalment" | "insurance" | "other" | null;
 
 function normalizeLoanText(value: string): string {
   return value.replace(/Ł/g, "L").replace(/ł/g, "l")
@@ -79,10 +81,17 @@ function normalizeLoanChars(value: string): string {
 function loanDebitKind(label: string): LoanDebitKind {
   const normalized = normalizeLoanText(label);
   if (BANK_LOAN_INSURANCE_RE.test(normalized)) return "insurance";
+  if (NON_INSTALMENT_FEE_RE.test(normalized)) return "other";
   if (BANK_INSTALMENT_RE.test(normalized)) return "instalment";
-  if (OTHER_INSURANCE_RE.test(normalized)) return "other_insurance";
-  if (LOAN_INSTALMENT_RE.test(normalized)) return "instalment";
+  if (OTHER_INSURANCE_RE.test(normalized)) return "other";
+  if (LOAN_KEYWORDS_RE.test(normalized)) return "instalment";
   return null;
+}
+
+function isExplicitPaidInstalmentLabel(label: string): boolean {
+  const kind = loanDebitKind(label);
+  if (kind === "instalment") return true;
+  return kind === null && EXPLICIT_PAID_MORTGAGE_RE.test(normalizeLoanText(label));
 }
 
 function hintMatchesScheduleRefLast4(hintLabel: string, refs: readonly MortgageMatchReference[]): boolean {
@@ -315,35 +324,96 @@ interface PaidIdentityEdge {
   scheduleId: string;
 }
 
-function candidateReferenceHashes(
+interface ReferenceAttribution {
+  hashes: string[];
+  ambiguous: boolean;
+}
+
+interface FutureItemMatch {
+  key: string;
+  hashes: string[];
+}
+
+function futureMatchesInFirstMonth(
   hint: AnalyticsRecurringHint,
   currency: string,
   futureMonths: readonly AnalyticsForecastMonth[],
-): string[] {
-  return matchingFutureRecurringItems(hint, currency, futureMonths)
-    .flatMap((item) => item.match_references?.map((ref) => ref.hash) ?? []);
+): FutureItemMatch[] {
+  for (let monthIndex = 0; monthIndex < futureMonths.length; monthIndex += 1) {
+    const month = futureMonths[monthIndex];
+    if (month === undefined) continue;
+    const expected = expectedDateInMonth(hint.last_date, month.month);
+    const matches: FutureItemMatch[] = [];
+    month.items.forEach((item, itemIndex) => {
+      if (item.source === "recurring"
+        && item.currency === currency
+        && item.expected_date === expected
+        && sameAmount(item.amount, hint.amount)
+        && labelMatchesForecast(hint.label, item.label)) {
+        matches.push({
+          key: `${String(monthIndex)}:${String(itemIndex)}`,
+          hashes: item.match_references?.map((ref) => ref.hash) ?? [],
+        });
+      }
+    });
+    if (matches.length > 0) return matches;
+  }
+  return [];
+}
+
+function buildReferenceAttributions(
+  hints: readonly AnalyticsRecurringHint[],
+  matchedHints: ReadonlySet<number>,
+  currency: string,
+  futureMonths: readonly AnalyticsForecastMonth[],
+): Map<number, ReferenceAttribution> {
+  const matchesByHint = new Map<number, FutureItemMatch[]>();
+  const claimsByItem = new Map<string, number>();
+  hints.forEach((hint, hintIndex) => {
+    if (matchedHints.has(hintIndex)) return;
+    const matches = futureMatchesInFirstMonth(hint, currency, futureMonths);
+    matchesByHint.set(hintIndex, matches);
+    for (const match of matches) {
+      claimsByItem.set(match.key, (claimsByItem.get(match.key) ?? 0) + 1);
+    }
+  });
+  const attributions = new Map<number, ReferenceAttribution>();
+  for (const [hintIndex, matches] of matchesByHint) {
+    if (matches.length === 0) {
+      attributions.set(hintIndex, { hashes: [], ambiguous: false });
+      continue;
+    }
+    const sole = matches[0];
+    if (matches.length > 1 || sole === undefined || (claimsByItem.get(sole.key) ?? 0) > 1) {
+      attributions.set(hintIndex, { hashes: [], ambiguous: true });
+    } else {
+      attributions.set(hintIndex, { hashes: sole.hashes, ambiguous: false });
+    }
+  }
+  return attributions;
 }
 
 function explicitPaidIdentityTier(
   schedule: AnalyticsMortgageSchedule,
   due: string,
   hint: AnalyticsRecurringHint,
-  candidateHashes: readonly string[],
+  attribution: ReferenceAttribution,
   otherScheduleHashes: ReadonlySet<string>,
 ): number | null {
   const refs = schedule.match_references ?? [];
   if (refs.length > 0) {
+    if (attribution.ambiguous) return null;
     const refHashes = new Set(refs.map((ref) => ref.hash));
-    // Full hashes take precedence: a disagreeing hash vetoes suffix fallback.
-    if (candidateHashes.length > 0) {
-      return candidateHashes.some((hash) => refHashes.has(hash)) ? 0 : null;
+    // Attributable full hashes take precedence: a disagreeing hash vetoes suffix fallback.
+    if (attribution.hashes.length > 0) {
+      return attribution.hashes.some((hash) => refHashes.has(hash)) ? 0 : null;
     }
     return hintMatchesScheduleRefLast4(hint.label, refs) ? 1 : null;
   }
-  if (candidateHashes.some((hash) => otherScheduleHashes.has(hash))) return null;
+  if (attribution.ambiguous || attribution.hashes.some((hash) => otherScheduleHashes.has(hash))) return null;
   if (!sameAmount(hint.amount, schedule.amount)) return null;
   if (normalizeLoanText(hint.label).trim() === normalizeLoanText(schedule.label).trim()) return 2;
-  if (loanDebitKind(hint.label) === "instalment" && daysBetween(hint.last_date, due) <= MAX_UNLINKED_LATE_DAYS) {
+  if (isExplicitPaidInstalmentLabel(hint.label) && daysBetween(hint.last_date, due) <= MAX_UNLINKED_LATE_DAYS) {
     return 3;
   }
   return null;
@@ -409,12 +479,13 @@ function pairExplicitPaidSchedules(
   const otherScheduleHashes = new Set(
     allEnabledSchedules.flatMap((schedule) => schedule.match_references?.map((ref) => ref.hash) ?? []),
   );
+  const attributions = buildReferenceAttributions(hints, matchedHints, currency, futureMonths);
   const byTier: [PaidIdentityEdge[], PaidIdentityEdge[], PaidIdentityEdge[], PaidIdentityEdge[]] = [[], [], [], []];
   hints.forEach((hint, hintIndex) => {
     if (matchedHints.has(hintIndex)) return;
-    const hashes = candidateReferenceHashes(hint, currency, futureMonths);
+    const attribution = attributions.get(hintIndex) ?? { hashes: [], ambiguous: false };
     for (const { schedule, due } of explicitPaidSchedules) {
-      const tier = explicitPaidIdentityTier(schedule, due, hint, hashes, otherScheduleHashes);
+      const tier = explicitPaidIdentityTier(schedule, due, hint, attribution, otherScheduleHashes);
       if (tier !== null) byTier[tier]?.push({ tier, hintIndex, scheduleId: schedule.id });
     }
   });

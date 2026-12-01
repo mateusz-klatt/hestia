@@ -344,6 +344,41 @@ describe("buildMonthPaceProjection", () => {
     expect(insuranceOnlyProj?.scheduledItems.map((item) => item.label)).toEqual(["Mieszkanie – rata + ubezpieczenie"]);
     expect(insuranceOnlyProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // 1b. A linked non-instalment fee (e.g. "LOAN SERVICE FEE") must NOT hide an unpaid mortgage step either.
+    const loanFeeProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "550", remaining: "9450" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-fee-only", label: "Home Loan", amount: "2000",
+              expected_date: "2026-11-15", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-fee-only", recurring_label: "LOAN SERVICE FEE ••••8877", amount: "50",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+            match_type: "linked", amount_delta: "-1950", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-fee-only", label: "Home Loan", amount: "2000", due_day: 15, paid_months: [],
+        })],
+        hints: [recurringHint({
+          label: "LOAN SERVICE FEE LOAN998877", label_source: "description", amount: "50",
+          occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(loanFeeProj?.scheduledItems.map((item) => item.label)).toEqual(["Home Loan"]);
+    expect(loanFeeProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     // 2. Rule-excluded (matching_only) instalment is recognized as paid (step removed) without subtracting
     // an amount that Month Budget never counted in summary.spent; paired expense instalment + excluded
     // insurance subtracts only the verified expense instalment.
@@ -507,6 +542,49 @@ describe("buildMonthPaceProjection", () => {
     );
     // Conflicting hash vetoes last4 fallback: both 2000 schedule and 2000 other loan stay separate -> discretionary 500.
     expect(conflictingHashProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
+    // 5b. A masked-label collision across two future forecast items (same amount, date, and last4)
+    // leaves hash attribution ambiguous so the wrong loan cannot inherit the schedule's hash.
+    const maskedCollisionProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "4500", remaining: "5500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [
+            { month: "2026-11", currencies: [], items: [] },
+            {
+              month: "2026-12",
+              currencies: [],
+              items: [
+                forecastItem({
+                  source: "recurring", schedule_id: null, label: "RATA KREDYTU NR ••••8877", amount: "2000",
+                  expected_date: "2026-12-13", confidence: "high", past_due: false,
+                  match_references: [{ hash: "hash-expected-loan", last4: "8877" }],
+                }),
+                forecastItem({
+                  source: "recurring", schedule_id: null, label: "RATA KREDYTU NR ••••8877", amount: "2000",
+                  expected_date: "2026-12-13", confidence: "high", past_due: false,
+                  match_references: [{ hash: "hash-other-loan", last4: "8877" }],
+                }),
+              ],
+            },
+          ],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-collision", label: "Rental Loan", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+          match_references: [{ hash: "hash-expected-loan", last4: "8877" }],
+        })],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR OTHER998877", label_source: "description", amount: "2000",
+          occurrence_count: 6, first_date: "2026-06-13", last_date: "2026-11-13", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    // Ambiguous masked-label collision leaves the hint unmatched -> 2000 schedule + 2000 hint -> discretionary 500.
+    expect(maskedCollisionProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
 
     // 6. A matching full reference hash pairs a variable-amount medium-confidence late-booked debit
     // and uses the observed debit amount (1985) under pass_through.
