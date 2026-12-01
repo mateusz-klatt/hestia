@@ -1182,11 +1182,13 @@ class RecurringProjectionTests(ProjectionCase):
         self.now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
 
         def link_receipt(ref, *, receipt_id, account="a", owner="owner", status="confirmed",
-                         shop_id=None, raw_name=None, evidence_for=None, linked_fingerprint=None):
+                         document_kind="invoice", shop_id=None, raw_name=None,
+                         evidence_for=None, linked_fingerprint=None):
             with self.sessions.begin() as session:
                 receipt = db.BudgetReceipt(
                     id=receipt_id, owner=owner, shop_id=shop_id, raw_shop_name=raw_name, status=status,
-                    source_kind="attachment", receipt_date="2026-10-12", total_amount="400",
+                    source_kind="attachment", document_kind=document_kind,
+                    receipt_date="2026-10-12", total_amount="400",
                     currency="PLN", payment_method="card", evidence_for_receipt_id=evidence_for,
                     linked_account_id=self.accounts[account], linked_entry_ref=ref,
                     linked_fingerprint=(self.fingerprint(account, ref) if linked_fingerprint is None
@@ -1240,6 +1242,18 @@ class RecurringProjectionTests(ProjectionCase):
             self.metadata("a", ref, {"creditor_name": "Synthetic Bank"})
             link_receipt(ref, receipt_id=f"rcpt-loan-{month}", raw_name="Receipt Loan Ignored")
 
+        # Non-invoice documents (document_kind="receipt" / "payment_confirmation") must never
+        # seed receipt-backed recurring fallback even on an exact monthly cadence.
+        for kind, prefix, merchant in (
+            ("receipt", "slip", "Retail Slip Store"),
+            ("payment_confirmation", "payconf", "Retail Confirmation Store"),
+        ):
+            for month, day in (("08", "2026-08-18"), ("09", "2026-09-18"), ("10", "2026-10-18")):
+                ref = f"{prefix}-{month}"
+                self.add_transaction("a", ref, amount="120.00", booking_date=day,
+                                     remittance_information=[f"POS {prefix} {month}"])
+                link_receipt(ref, receipt_id=f"rcpt-{prefix}-{month}", document_kind=kind, raw_name=merchant)
+
         # Non-confirmed and secondary-evidence receipts must be excluded.
         for idx, (day, status, evidence_for) in enumerate((
             ("2026-08-20", "needs_review", None),
@@ -1272,6 +1286,8 @@ class RecurringProjectionTests(ProjectionCase):
         self.assertEqual((grid_hint["label_source"], grid_hint["amount"], grid_hint["occurrence_count"],
                           grid_hint["distinct_months"]), ("counterparty_name", "395.2", 3, 3))
         self.assertNotIn("Northside Market", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Retail Slip Store", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Retail Confirmation Store", [h["label"] for h in after["hints"]])
         self.assertNotIn("Excluded Merchant", [h["label"] for h in after["hints"]])
         grid_forecast = next(item for item in fc_after["months"][0]["items"] if item["label"] == "GridPower Utility")
         self.assertEqual((grid_forecast["source"], grid_forecast["confidence"], grid_forecast["amount"]),
@@ -1338,7 +1354,7 @@ class RecurringProjectionTests(ProjectionCase):
             with self.sessions.begin() as session:
                 session.add(db.BudgetReceipt(
                     id=f"rcpt-{ref}", owner="owner", shop_id="shop-bank", raw_shop_name=None, status="confirmed",
-                    source_kind="attachment", receipt_date=day, total_amount=amount,
+                    source_kind="attachment", document_kind="invoice", receipt_date=day, total_amount=amount,
                     currency="PLN", payment_method="card", evidence_for_receipt_id=None,
                     linked_account_id=self.accounts["a"], linked_entry_ref=ref,
                     linked_fingerprint=self.fingerprint("a", ref), linked_evidence="{}",

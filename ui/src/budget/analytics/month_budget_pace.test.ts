@@ -221,6 +221,31 @@ describe("buildMonthPaceProjection", () => {
     // spent = 200 (paid medium recurring) + 500 (discretionary) -> discretionary = 500.
     expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
     expect(projection?.projectedMonthSpend).toEqual({ numerator: "17000", denominator: 10 });
+
+    // A same-amount medium-confidence recurring hint within 5 days of an unmarked mortgage must NOT
+    // mark the mortgage paid (step stays visible) and is counted once in recurring deductions.
+    const unmarkedMortgageCollision = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "700", remaining: "9300" },
+      }),
+      scheduleData({
+        forecast: forecastWith([forecastItem({
+          source: "mortgage", schedule_id: "mtg-unpaid-200", confidence: "scheduled", label: "Unpaid Mortgage",
+          amount: "200", expected_date: "2026-11-08", past_due: true,
+        })]),
+        schedules: [mortgageSchedule({
+          id: "mtg-unpaid-200", label: "Unpaid Mortgage", amount: "200", due_day: 8, paid_months: [],
+        })],
+        hints: [recurringHint({
+          label: "Synthetic Cloud", amount: "200", occurrence_count: 3, distinct_months: 3,
+          first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 23, max_gap_days: 35,
+        })],
+      }),
+    );
+    expect(unmarkedMortgageCollision?.scheduledItems.map((item) => item.label)).toEqual(["Unpaid Mortgage"]);
+    expect(unmarkedMortgageCollision?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {

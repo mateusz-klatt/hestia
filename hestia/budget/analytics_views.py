@@ -146,7 +146,7 @@ def _selected_query(model, owner):
 
 
 def _receipt_merchant_rows(session, owner):
-    """Primary confirmed receipt merchants linked to enabled owner accounts."""
+    """Primary confirmed invoice merchants linked to enabled owner accounts."""
     receipt = db.BudgetReceipt
     shop = db.BudgetShop
     return session.execute(
@@ -166,6 +166,7 @@ def _receipt_merchant_rows(session, owner):
             db.BudgetAccount.enabled,
             receipt.owner == owner,
             receipt.status == "confirmed",
+            receipt.document_kind == "invoice",
             receipt.linked_account_id.is_not(None),
             receipt.linked_entry_ref.is_not(None),
             receipt.linked_fingerprint.is_not(None),
@@ -199,7 +200,7 @@ def _unambiguous_receipt_merchants(rows, fingerprints):
 
 
 def _sync_receipt_merchants(session, owner, snapshot):
-    """Refresh unambiguous primary linked confirmed receipt merchants on a cached snapshot."""
+    """Refresh unambiguous primary linked confirmed invoice merchants on a cached snapshot."""
     fingerprints = {(row["account_id"], row["entry_reference"]): row["financial_fp"] for row in snapshot["transactions"]}
     merchants = _unambiguous_receipt_merchants(_receipt_merchant_rows(session, owner), fingerprints)
     if snapshot.get("receipt_merchants") != merchants:

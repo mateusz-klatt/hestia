@@ -1,6 +1,6 @@
 import { canonicalAmount, daysBetween, formatScaledBigInt, isScheduledForecastItem, parseScaledInt } from "./model";
 import type { AnalyticsForecast, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace, AnalyticsMonthlyBudgetRatio,
-  AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring } from "./model";
+  AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring, AnalyticsRecurringHint } from "./model";
 
 export interface MonthPaceScheduleData {
   forecast: AnalyticsForecast;
@@ -34,6 +34,10 @@ export interface MonthPaceProjection {
   exhaustionDay: number | null;
   scheduledItems: readonly ScheduledPaceItem[];
   points: readonly MonthPacePoint[];
+}
+
+function highConfidence(hint: AnalyticsRecurringHint): boolean {
+  return hint.occurrence_count >= 3 && hint.distinct_months >= 3 && hint.max_gap_days - hint.min_gap_days <= 7;
 }
 
 function sameAmount(left: string, right: string): boolean {
@@ -88,6 +92,7 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     && hint.last_date <= budget.evaluation_date);
   const edges: Edge[] = [];
   hints.forEach((hint, hintIndex) => {
+    if (!highConfidence(hint)) return;
     for (const { schedule, due } of schedules) {
       if (!sameAmount(hint.amount, schedule.amount)) continue;
       const distance = daysBetween(hint.last_date, due);
