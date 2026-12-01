@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, union_all
+from sqlalchemy import and_, case, delete, exists, false, func, literal, literal_column, or_, select, text, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -959,9 +959,10 @@ def _receipt_matches_merchant_label(row, label):
 
 
 def _gateway_merchant_label(source, target):
-    if source.gateway is not None or target.gateway is None:
+    if (source.gateway is None) == (target.gateway is None):
         return None
-    label = _merchant_domain_label(target.payee_host)
+    gateway, merchant = (source, target) if source.gateway is not None else (target, source)
+    label = _merchant_domain_label(gateway.payee_host)
     if label is None:
         return None
     if label not in _EVIDENCE_ORDER_PLATFORM_LABELS and (
@@ -969,7 +970,7 @@ def _gateway_merchant_label(source, target):
         or not merchant_tokens(label, None) - _EVIDENCE_PAYEE_DENYLIST
     ):
         return None
-    return label if _receipt_matches_merchant_label(source, label) else None
+    return label if _receipt_matches_merchant_label(merchant, label) else None
 
 
 def _shared_platform_payment_reference(session, source, target, source_order, target_order):
@@ -986,6 +987,13 @@ def _shared_platform_payment_reference(session, source, target, source_order, ta
     )) == 2
 
 
+def _matches_platform_peer(peer, label):
+    """Return whether an unlinked peer belongs to the given order platform label."""
+    if peer.gateway is None:
+        return _receipt_matches_merchant_label(peer, label)
+    return _merchant_domain_label(peer.payee_host) == label
+
+
 def _platform_evidence_matches(session, owner, source, target, label, source_order, target_order):
     if not _valid_date(target.receipt_date):
         return False
@@ -998,13 +1006,16 @@ def _platform_evidence_matches(session, owner, source, target, label, source_ord
     # Reserve the platform match against competing orders near either document.
     first = _shift_clamped(min(source_day, target_day), -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
     last = _shift_clamped(max(source_day, target_day), _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
-    peers = session.scalars(select(Receipt).where(
-        Receipt.owner == owner, Receipt.id != source.id, Receipt.currency == source.currency,
-        Receipt.receipt_kind == "purchase", Receipt.gateway.is_(None),
-        Receipt.linked_account_id.is_(None), Receipt.evidence_for_receipt_id.is_(None),
-        ~_receipt_grouped(owner, Receipt.id), Receipt.receipt_date.between(first, last),
-    ))
-    return not any(_positive_money(peer.total_amount) == amount and _receipt_matches_merchant_label(peer, label)
+    filters = [
+        Receipt.owner == owner, Receipt.id.not_in((source.id, target.id)), Receipt.currency == source.currency,
+        Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
+        Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
+        Receipt.receipt_date.between(first, last),
+    ]
+    if source.gateway is None:
+        filters.append(Receipt.gateway.is_(None))
+    peers = session.scalars(select(Receipt).where(*filters))
+    return not any(_positive_money(peer.total_amount) == amount and _matches_platform_peer(peer, label)
                    for peer in peers)
 
 
@@ -2493,8 +2504,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
             ))
 
         legacy_window = and_(Receipt.receipt_date.between(first, last), bank_in_window(first, last))
-        payee_host_window = and_(Receipt.gateway.is_not(None), Receipt.payee_host.is_not(None),
-                                 bank_in_window(host_first, host_last))
+        if source.gateway is None:
+            payee_host_window = and_(Receipt.gateway.is_not(None), Receipt.payee_host.is_not(None),
+                                     bank_in_window(host_first, host_last))
+        elif source.payee_host is not None:
+            payee_host_window = and_(Receipt.gateway.is_(None), bank_in_window(host_first, host_last))
+        else:
+            payee_host_window = false()
         targets = (
             select(Receipt, Transaction.payload_json, source_order.value, target_order.value,
                    source_payee.value, target_payee.value, legacy_window)

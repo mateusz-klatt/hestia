@@ -420,6 +420,184 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("evidence_target", preview)
         self.assertIsNone(preview["receipt"]["evidence_for_receipt_id"])
 
+    async def test_unlinked_gateway_confirmation_suggests_linked_merchant_sibling_and_forward_still_works(self):
+        # Forward direction: unlinked merchant order suggests confirmed gateway confirmation at D+1.
+        forward_source = self.source(shop_name="Quenvale", document_kind="payment_confirmation", receipt_date="2026-05-15")
+        forward_target = self.gateway_target(
+            "forward-gateway-d1", payee_host="www.quenvale.pl", receipt_date="2026-05-15",
+            tx={"booking_date": "2026-05-16", "remittance_information": ["Płatność kartą"]},
+        )
+        forward_preview = await self.detail(forward_source, version="0.73.0")
+        self.assertEqual(forward_preview["candidates"], [])
+        self.assertEqual(forward_preview["evidence_target"]["receipt_id"], forward_target)
+
+        # Reverse direction: unlinked gateway confirmation suggests confirmed merchant sibling at D+1.
+        source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        account, payload = self.bank(
+            "reverse-d1-card", "alice", amount="37.42", booking_date="2026-04-16",
+            remittance_information=["Płatność kartą"],
+        )
+        sibling = self.source(
+            shop_name="Quenvale", document_kind="invoice", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        # While the sibling invoice is still unlinked, it blocks exact debit theft and offers no evidence_target.
+        before_link = await self.detail(source, version="0.73.0")
+        self.assertEqual(before_link["candidates"], [])
+        self.assertNotIn("evidence_target", before_link)
+
+        self.change(
+            sibling, status="confirmed", payment_method="card", import_expires_at=None,
+            linked_account_id=account, linked_entry_ref="reverse-d1-card",
+            linked_fingerprint=financial_fingerprint(payload), linked_evidence="{}",
+        )
+        preview = await self.detail(source, version="0.73.0")
+        api_contract.BudgetReceiptDetailResult.model_validate(preview)
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"], {
+            "receipt_id": sibling, "version": 1, "raw_shop_name": "Quenvale", "receipt_date": "2026-04-15",
+        })
+
+        attached = await self.attach(source, sibling, version="0.73.0")
+        self.assertEqual(attached.status, 200, await attached.text())
+        attached_receipt = api_contract.BudgetReceiptConfirmResult.model_validate(await attached.json()).receipt
+        self.assertEqual((attached_receipt.evidence_for_receipt_id, attached_receipt.status), (sibling, "confirmed"))
+        sibling_detail = (await self.detail(sibling, version="0.73.0"))["receipt"]
+        self.assertEqual([item["receipt_id"] for item in sibling_detail["payment_evidence"]], [source])
+
+        # Reverse direction also matches merchant siblings via forwarded_sender_domain.
+        domain_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.mistberry.pl", receipt_date="2026-07-15",
+        )
+        domain_target = self.target(
+            "reverse-domain-d1", shop_name="Synth Legal Holdings", forwarded_sender_domain="orders.mistberry.pl",
+            receipt_date="2026-07-15", tx={"booking_date": "2026-07-16", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(domain_source, version="0.73.0"))["evidence_target"]["receipt_id"],
+                         domain_target)
+
+    async def test_reverse_gateway_confirmation_window_and_d13_rejection(self):
+        source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-04-15",
+        )
+        # D+3 bank debit and D-3 merchant receipt match symmetrically via payee_host_window.
+        within_window = self.target(
+            "reverse-d3", shop_name="Quenvale", receipt_date="2026-04-12",
+            tx={"booking_date": "2026-04-18", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], within_window)
+
+        # D+4 bank debit falls outside the ±3 payee_host window.
+        distant_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-06-15",
+        )
+        self.target(
+            "reverse-d4", shop_name="Quenvale", receipt_date="2026-06-15",
+            tx={"booking_date": "2026-06-19", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertNotIn("evidence_target", await self.detail(distant_source, version="0.73.0"))
+
+        # D+13 debit linked to a merchant invoice stays excluded (no candidates, no evidence_target).
+        d13_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-08-01",
+        )
+        d13_target = self.target(
+            "reverse-d13", shop_name="Quenvale", receipt_date="2026-08-01",
+            tx={"booking_date": "2026-08-14", "remittance_information": ["Płatność kartą"]},
+        )
+        self.change(d13_target, document_kind="invoice", due_date="2026-08-15")
+        d13_preview = await self.detail(d13_source, version="0.73.0")
+        self.assertEqual(d13_preview["candidates"], [])
+        self.assertNotIn("evidence_target", d13_preview)
+        self.assertEqual((await self.attach(d13_source, d13_target, version="0.73.0")).status, 409)
+
+        # Without payee_host on the gateway confirmation, D+3 does not widen beyond the ±2 legacy window.
+        no_host_source = self.source(
+            shop_name="Quenvale", document_kind="payment_confirmation", gateway="PayU",
+            payee_host=None, receipt_date="2026-09-15",
+        )
+        self.target(
+            "reverse-no-host-d3", shop_name="Quenvale", receipt_date="2026-09-18",
+            tx={"booking_date": "2026-09-18", "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertNotIn("evidence_target", await self.detail(no_host_source, version="0.73.0"))
+
+        # Cases B & C: two unlinked D-6/D-7 debits or no debit produce neither candidates nor evidence_target.
+        case_b_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-10-15",
+        )
+        for ref, day in (("d-6", "2026-10-09"), ("d-7", "2026-10-08")):
+            self.bank(ref, "alice", booking_date=day)
+        case_b_preview = await self.detail(case_b_source, version="0.73.0")
+        self.assertEqual(case_b_preview["candidates"], [])
+        self.assertNotIn("evidence_target", case_b_preview)
+
+        case_c_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.quenvale.pl", receipt_date="2026-11-15",
+        )
+        case_c_preview = await self.detail(case_c_source, version="0.73.0")
+        self.assertEqual(case_c_preview["candidates"], [])
+        self.assertNotIn("evidence_target", case_c_preview)
+
+    @mock.patch.object(receipt_store, "_EVIDENCE_ORDER_PLATFORM_LABELS", frozenset({"example-food"}))
+    async def test_reverse_food_platform_rejects_second_unlinked_same_amount_platform_payment(self):
+        source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.example-food.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        target = self.target(
+            "reverse-platform-d1", shop_name="Fern Room Bistro", forwarded_sender_domain="fern-room.example-food.pl",
+            receipt_date="2026-04-14", total_amount="37.42",
+            tx={"booking_date": "2026-04-15", "remittance_information": ["Płatność kartą"]},
+        )
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+
+        # Non-competing unlinked gateway receipts do not block the reverse platform match.
+        for overrides in (
+            {"owner": "bob", "submitted_by": "bob"},
+            {"receipt_date": "2026-04-20"},
+            {"total_amount": "37.4300"},
+            {"payee_host": "www.example-market.pl"},
+            {"payee_host": None},
+        ):
+            self.source(
+                shop_name="P24", document_kind="payment_confirmation", gateway="P24",
+                **({"receipt_date": "2026-04-15", "payee_host": "orders.example-food.pl"} | overrides),
+            )
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # A second unlinked same-amount platform gateway payment makes the target ambiguous for both.
+        peer_gateway = self.source(
+            shop_name="P24", document_kind="payment_confirmation", gateway="P24",
+            payee_host="orders.example-food.pl", receipt_date="2026-04-16", total_amount="37.4200",
+        )
+        for receipt_id in (source, peer_gateway):
+            with self.subTest(receipt_id=receipt_id):
+                ambiguous = await self.detail(receipt_id, version="0.73.0")
+                self.assertEqual(ambiguous["candidates"], [])
+                self.assertNotIn("evidence_target", ambiguous)
+                self.assertEqual((await self.attach(receipt_id, target, version="0.73.0")).status, 409)
+
+        # Clearing the competing gateway peer restores the match; an unlinked merchant platform peer blocks it again.
+        self.change(peer_gateway, total_amount="38.4200")
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+        self.source(
+            shop_name="Reed Cellar", document_kind="payment_confirmation", receipt_date="2026-04-15",
+            total_amount="37.4200", forwarded_sender_domain="reed-cellar.example-food.pl",
+        )
+        self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
+
     async def test_no_bank_data_only_counts_valid_dates(self):
         source = self.source()
         self.bank("invalid-date", "alice", amount="1.00", booking_date="2026-02-30")
