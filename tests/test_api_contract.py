@@ -72,6 +72,9 @@ class OpenApiArtifactTests(unittest.TestCase):
         for field in ("pln_estimate", "delta_pct"):
             self.assertNotIn(field, picker_item["required"])
             self.assertIn("0.78.0", picker_item["properties"].pop(field)["description"])
+        picker_result = schemas["BudgetReceiptTransactionSearchResult"]
+        self.assertNotIn("fx_unavailable", picker_result["required"])
+        self.assertIn("0.78.0", picker_result["properties"].pop("fx_unavailable")["description"])
         browser_picker = paths["/api/budget/receipts/transaction-search"]["post"]
         browser_picker["summary"] = "Find booked outflows in the owned receipt's currency for manual linking."
         device_picker = paths["/api/budget/receipts/device-token/transaction-search"]["post"]

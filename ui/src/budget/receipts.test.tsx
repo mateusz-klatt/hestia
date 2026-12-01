@@ -854,7 +854,7 @@ describe("manual bank transaction picker", () => {
     }));
   });
 
-  it("shows PLN estimates beside EUR debits and applies PLN amount overrides before manual confirmation", async () => {
+  it("shows PLN estimates beside EUR debits and applies amount overrides before manual confirmation", async () => {
     const source = receiptSummary({ currency: "EUR" });
     const clients = fakeClients([source], receiptDetail(source));
     const euro: ReceiptTransactionSearchItem = {
@@ -871,7 +871,7 @@ describe("manual bank transaction picker", () => {
     };
     const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>((request) => ok({
       items: request.amount_min === "200.25"
-        ? [euro, ...(request.amount_max === "205.50" ? [outOfWindow] : [])]
+        ? [outOfWindow]
         : [euro, pln],
       next_cursor: null,
     }));
@@ -891,14 +891,14 @@ describe("manual bank transaction picker", () => {
 
     const min = inputByName("amount_min", picker());
     const max = inputByName("amount_max", picker());
-    expect(min.closest("fieldset")?.querySelector("legend")?.textContent).toBe("Kwota w PLN");
+    expect(min.closest("fieldset")?.querySelector("legend")?.textContent).toBe("Kwota");
     expect(max.closest("fieldset")).toBe(min.closest("fieldset"));
     await typeInto(min, "200,25");
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ amount_min: "200.25" }));
     expect(rows()).toHaveLength(1);
     await typeInto(max, "205,50");
     expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ fx: true, amount_min: "200.25", amount_max: "205.50" }));
-    const result = rows()[1];
+    const result = rows()[0];
     if (result === undefined) throw new Error("PLN transaction outside the default window missing");
     expect(result.textContent).toMatch(/≈ 170,00 PLN wg NBP · Δ \+20\s*%/);
     await click(result);

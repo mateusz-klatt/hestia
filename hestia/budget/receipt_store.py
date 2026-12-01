@@ -43,7 +43,7 @@ from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_ord
 from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, is_pln_debit, receipt_conversion_fields,
                          write_receipt_conversion)
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
-from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, invoice_number_pattern,
+from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, has_exact_debit_peer, invoice_number_pattern,
                                   remittance_has_invoice_number, round_up_card_debit, rounded_up_candidates, rounding_delta,
                                   stored_rounding_delta)
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
@@ -1715,6 +1715,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     if suggestion is None:
                         continue
                     fx, deviation, published_mid, pln_match = suggestion
+                    if is_pln_debit(payload) and has_exact_debit_peer(
+                        self, session, owner, row, transaction, payload, tx_amount,
+                    ):
+                        continue
                     evidence["fx"] = fx_link_evidence(row, fx, published_mid)
                 token = self._candidate_token(
                     evidence, transaction.account_id, tx_row_id, id_match=id_hit and not invoice_id_hit and not cross_currency,
@@ -2077,7 +2081,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         fx_row = None
         if include_fx:
             fx_row = SimpleNamespace(**cleaned, id=row.id, card_last4=row.card_last4, fee_amount=row.fee_amount)
-        _, reference, _tx, payload, fingerprint, _cr, _db, stored, issued_as_id, rule, fx = self._resolve_bank_token_tx(
+        _, reference, tx, payload, fingerprint, _cr, _db, stored, issued_as_id, rule, fx = self._resolve_bank_token_tx(
             session, owner, link, expect_group=False, fx_row=fx_row,
             shop_name=normalize_shop_name(cleaned["raw_shop_name"]), raw_nip=cleaned["raw_nip"],
         )
@@ -2098,18 +2102,21 @@ class BudgetReceiptStore(BudgetHTTPStore):
         verified = self._verify_link(
             session, owner, cleaned, resolved, row.id, row=row, issued_as_id=issued_as_id, rule=rule, fx=fx,
         )
-        if fx and is_pln_debit(payload) and _json(stored)["fx"]["details"]["source"] == "nbp":
-            preview = _receipt_preview(row)
-            for key in ("raw_shop_name", "raw_nip", "receipt_kind", "receipt_date", "total_amount", "currency",
-                        "payment_method"):
-                setattr(preview, key, cleaned[key])
-            candidates = self._candidates(session, owner, preview, {}, include_receipt_id=row.id, include_fx=True)
-            if not any(
-                candidate["account_id"] == resolved["account_id"]
-                and candidate["entry_reference"] == link["entry_reference"]
-                and candidate.get("fx", {}).get("source") == "nbp"
-                for candidate in candidates
-            ):
+        if fx and is_pln_debit(payload):
+            if _json(stored)["fx"]["details"]["source"] == "nbp":
+                preview = _receipt_preview(row)
+                for key in ("raw_shop_name", "raw_nip", "receipt_kind", "receipt_date", "total_amount", "currency",
+                            "payment_method"):
+                    setattr(preview, key, cleaned[key])
+                candidates = self._candidates(session, owner, preview, {}, include_receipt_id=row.id, include_fx=True)
+                if not any(
+                    candidate["account_id"] == resolved["account_id"]
+                    and candidate["entry_reference"] == link["entry_reference"]
+                    and candidate.get("fx", {}).get("source") == "nbp"
+                    for candidate in candidates
+                ):
+                    raise ReceiptError("budget_receipt_stale_source", 409)
+            elif has_exact_debit_peer(self, session, owner, row, tx, payload, canonical_money(payload["amount"])):
                 raise ReceiptError("budget_receipt_stale_source", 409)
         if rule == "rounded_up":
             delta = rounding_delta(cleaned["total_amount"], canonical_money(payload["amount"]))

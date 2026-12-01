@@ -213,11 +213,12 @@ class ReceiptTransactionSearchTests(AnalyticsCase):
         self.assertEqual(rows[1]["amount_delta"], "2")
         for row in (rows[0], *rows[2:]):
             self.assertEqual((row["pln_estimate"], row["amount_delta"], row["includes_fee"]), ("400", None, False))
-        self.assertEqual([item["amount"] for item in search(amount_min="460.01", amount_max="461")["items"]],
-                         ["102", "460.01"])
-        self.assertEqual([item["amount"] for item in search(amount_min="461")["items"]], ["102"])
+        self.assertEqual([item["amount"] for item in search(amount_min="460.01", amount_max="461")["items"]], ["460.01"])
+        self.assertEqual(search(amount_min="461")["items"], [])
         self.assertEqual([item["amount"] for item in search(amount_max="380")["items"]],
-                         ["102", "380", "379.99", "100", "100"])
+                         ["102", "380", "379.99", "110", "100", "100"])
+        self.assertEqual([item["amount"] for item in search(amount_min="109", amount_max="380")["items"]],
+                         ["380", "379.99", "110"])
         self.assertEqual({item["amount"] for item in search(wide=True)["items"]},
                          {"379.99", "380", "400", "444", "460", "460.01", "102", "110"})
         self.assertEqual(search(account_id=self.accounts["foreign"])["items"], [])
@@ -592,6 +593,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
                 (self.alice_id, "pln-fx", "444", "PLN"),
                 (self.alice_id, "pln-override", "490", "PLN"),
                 (self.alice_id, "euro", "99", "EUR"),
+                (self.alice_id, "euro-override", "110", "EUR"),
                 (self.bob_id, "foreign-pln", "445", "PLN"),
             ):
                 self._add_transaction(session, account, ref, amount=amount, currency=currency,
@@ -607,7 +609,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertNotIn("delta_pct", same)
         rejected = await self._post("transaction-search", {**body, "fx": True}, version="0.77.0")
         self.assertEqual((rejected.status, (await rejected.json())["error"]), (400, "budget_receipt_invalid_request"))
-        legacy_device = await self._device_search(device, version="0.77.0", **body)
+        legacy_device = await self._device_search(device, version="0.77.0", wide=False, amount_min=None, **body)
         self.assertEqual(legacy_device.status, 200, await legacy_device.text())
         self.assertEqual(await legacy_device.json(), await legacy.json())
 
@@ -615,6 +617,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertEqual(current.status, 200, await current.text())
         result = await current.json()
         api_contract.BudgetReceiptTransactionSearchResult.model_validate(result)
+        self.assertNotIn("fx_unavailable", result)
         euro, pln = result["items"]
         self.assertEqual(euro, same)
         self.assertEqual((pln["currency"], pln["amount"], pln["pln_estimate"], pln["delta_pct"]),
@@ -637,7 +640,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertEqual(await legacy_range.json(), {"items": [], "next_cursor": None})
         widened = await self._post("transaction-search", {**body, **overrides}, version="0.78.0")
         self.assertEqual(widened.status, 200, await widened.text())
-        _, override = (await widened.json())["items"]
+        override, = (await widened.json())["items"]
         self.assertEqual((override["amount"], override["delta_pct"]), ("490", "22.5"))
 
         confirm = confirm_values(first, link={"transaction_id": pln["id"]})
@@ -646,6 +649,20 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
                          (409, "budget_receipt_stale_source"))
         with self.sessions.begin() as session:
             session.delete(session.get(db.AppMeta, nbp_quote_key("EUR", date(2026, 11, 30))))
+        no_quote_bounds = {"amount_min": "109", "amount_max": "110"}
+        fallback = await self._post("transaction-search", {**body, **no_quote_bounds}, version="0.78.0")
+        self.assertEqual(fallback.status, 200, await fallback.text())
+        fallback_result = await fallback.json()
+        self.assertTrue(api_contract.BudgetReceiptTransactionSearchResult.model_validate(fallback_result).fx_unavailable)
+        fallback_row, = fallback_result["items"]
+        self.assertEqual((fallback_row["currency"], fallback_row["amount"]), ("EUR", "110"))
+        legacy_fallback = await self._post("transaction-search", {**body, **no_quote_bounds}, version="0.77.0")
+        self.assertEqual(await legacy_fallback.json(), {"items": [fallback_row], "next_cursor": None})
+        device_fallback = await device_search(**no_quote_bounds)
+        self.assertEqual(device_fallback.status, 200, await device_fallback.text())
+        device_result = await device_fallback.json()
+        device_row, = device_result["items"]
+        self.assertEqual(device_result, {**fallback_result, "items": [{**fallback_row, "id": device_row["id"]}]})
         unavailable = await self._post("confirm", confirm, version="0.78.0")
         self.assertEqual((unavailable.status, (await unavailable.json())["error"]),
                          (409, "budget_receipt_stale_source"))
@@ -669,7 +686,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         self.assertEqual([(row["currency"], row["amount"]) for row in (await now_available.json())["items"]],
                          [("EUR", "99")])
         wider_device = await device_search(**overrides)
-        _, peer_override = (await wider_device.json())["items"]
+        peer_override, = (await wider_device.json())["items"]
         device_confirm = await self.client.post(
             device_token.CONFIRM_PATH, json=confirm_values(second, link={"transaction_id": peer_override["id"]}),
             headers=self._device_headers(device, "0.78.0"),

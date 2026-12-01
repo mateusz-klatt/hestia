@@ -15076,7 +15076,7 @@
                 "type": "null"
               }
             ],
-            "description": "Custom maximum. Any custom amount bound replaces the percentage range. From 0.78.0, applies to PLN amounts in FX searches.",
+            "description": "Custom maximum. Any custom amount bound replaces the percentage range. From 0.78.0, also applies to PLN amounts in FX searches.",
             "title": "Amount Max"
           },
           "amount_min": {
@@ -15090,7 +15090,7 @@
                 "type": "null"
               }
             ],
-            "description": "Custom minimum. Any custom amount bound replaces the percentage range. From 0.78.0, applies to PLN amounts in FX searches.",
+            "description": "Custom minimum. Any custom amount bound replaces the percentage range. From 0.78.0, also applies to PLN amounts in FX searches.",
             "title": "Amount Min"
           },
           "currency": {
@@ -15231,6 +15231,11 @@
       },
       "BudgetReceiptTransactionSearchResult": {
         "properties": {
+          "fx_unavailable": {
+            "description": "From 0.78.0, true when FX search was enabled but no cached PLN estimate was available. Only results in the receipt currency are returned.",
+            "title": "Fx Unavailable",
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/BudgetReceiptTransactionSearchItem"
@@ -31087,7 +31092,7 @@
     },
     "/api/budget/receipts/transaction-search": {
       "post": {
-        "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result. From 0.78.0, FX searches also include PLN debits from 95% to 115% of the receipt total converted at the receipt-date NBP rate, with optional PLN amount overrides.",
+        "description": "Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result. From 0.78.0, FX searches also include PLN debits from 95% to 115% of the receipt total converted at the receipt-date NBP rate, with optional amount overrides for both currencies.",
         "operationId": "searchBudgetReceiptTransactions",
         "parameters": [
           {

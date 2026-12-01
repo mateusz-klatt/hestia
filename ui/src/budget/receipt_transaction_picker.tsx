@@ -246,9 +246,7 @@ export function ReceiptTransactionPicker({
             </select>
           </label>
           <fieldset className="budget-receipt-picker-range">
-            <legend id={`${id}-amount`}>{fx
-              ? t("budget.receipts.transactionPickerPlnAmount")
-              : t("budget.transactions.amount")}</legend>
+            <legend id={`${id}-amount`}>{t("budget.transactions.amount")}</legend>
             <label>
               <span id={`${id}-amount-from`}>{t("budget.main.from")}</span>
               <input type="text" name="amount_min" inputMode="decimal" maxLength={80} value={amountFrom}

@@ -3306,10 +3306,10 @@ class BudgetReceiptTransactionSearchRequest(BaseModel):
         json_schema_extra=_OMIT)] = None
     amount_min: Annotated[_ReceiptTransactionAmount | None, Field(
         description="Custom minimum. Any custom amount bound replaces the percentage range. "
-                    "From 0.78.0, applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
+                    "From 0.78.0, also applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
     amount_max: Annotated[_ReceiptTransactionAmount | None, Field(
         description="Custom maximum. Any custom amount bound replaces the percentage range. "
-                    "From 0.78.0, applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
+                    "From 0.78.0, also applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
     date_from: Annotated[_ReceiptTransactionDay | None, Field(
         description="Omit or send null for 30 days before the receipt date, or 90 days before today (UTC) when undated.",
         json_schema_extra=_OMIT)] = None
@@ -3389,6 +3389,10 @@ class BudgetReceiptTransactionSearchResult(BaseModel):
     model_config = _READ
     items: list[BudgetReceiptTransactionSearchItem]
     next_cursor: str | None
+    fx_unavailable: Annotated[bool, Field(
+        description="From 0.78.0, true when FX search was enabled but no cached PLN estimate was available. "
+                    "Only results in the receipt currency are returned.",
+        json_schema_extra=_OMIT)] = None
 
 
 class BudgetReceiptListRequest(BaseModel):
@@ -5452,7 +5456,7 @@ def _receipt_paths():
                        "(most recent first without a receipt date). From 0.76.0, the sort defaults to date distance "
                        "and can be changed to amount. Confirm with link.transaction_id to link an available result. "
                        "From 0.78.0, FX searches also include PLN debits from 95% to 115% of the receipt total "
-                       "converted at the receipt-date NBP rate, with optional PLN amount overrides.",
+                       "converted at the receipt-date NBP rate, with optional amount overrides for both currencies.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
         "requestBody": search_request,
         "responses": responses,

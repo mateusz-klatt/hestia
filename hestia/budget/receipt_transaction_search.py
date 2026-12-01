@@ -74,7 +74,7 @@ def _amount_range(total, lower, upper):
         return tuple(format(value * multiplier / 100, "f") for multiplier in (lower, upper))
 
 
-def _filters(values, receipt, today, *, use_fx=False):
+def _filters(values, receipt, today):
     try:
         day = _date_filter(values.get("receipt_date") or receipt.receipt_date)
         anchor = date.fromisoformat(day) if day else today
@@ -92,8 +92,6 @@ def _filters(values, receipt, today, *, use_fx=False):
     fee_total = sum_money((total, fee)) if total is not None and fee is not None and compare_money(fee, "0") > 0 else None
     wide = values.get("wide", False)
     currency = receipt.currency or values.get("currency") or "PLN"
-    if use_fx and currency != "PLN":
-        minimum = maximum = None
     amounts = ((minimum, maximum),)
     if minimum is None and maximum is None and total is not None:
         lower, upper = (80, 120) if wide else (95, 105)
@@ -311,8 +309,8 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             owner = self._owner(session, owner, "budget.receipts.match", require_same_target=True)
             receipt = self._owned(session, owner, values["receipt_id"])
             now = self._now()
-            use_fx = include_picker_fx and values.get("fx", True)
-            filters = _filters(values, receipt, datetime.fromtimestamp(now, UTC).date(), use_fx=use_fx)
+            filters = _filters(values, receipt, datetime.fromtimestamp(now, UTC).date())
+            use_fx = include_picker_fx and values.get("fx", True) and filters.currency != "PLN"
             fx = _fx_filters(session, receipt, values, filters) if use_fx else None
             context = {"operation": "receipt-transaction-search", "owner": owner, "receipt": receipt.id,
                        "filters": json.dumps(filters, separators=(",", ":"))}
@@ -350,6 +348,8 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             if include_picker_details:
                 self._add_picker_details(session, owner, receipt, filters, page, items, include_linked=include_linked)
             result = {"items": items, "next_cursor": next_cursor}
+            if use_fx and fx is None:
+                result["fx_unavailable"] = True
         if self._device_id is not None:
             with self.transaction() as session:
                 write_device_audit(session, owner, self._device_id, "receipt_transaction_search", now)

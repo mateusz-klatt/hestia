@@ -161,6 +161,54 @@ class FXReceiptTests(fixture.AnalyticsCase):
         self.assertEqual(result["fx_link"], match["fx"])
         self.transport.assert_not_called()
 
+    def test_exact_pln_receipt_beats_market_match_and_stales_its_token(self):
+        self.bank(amount="450")
+        eur_id = self.receipt()
+        with self.sessions.begin() as session:
+            _cache(session)
+        detail = self.detail(eur_id)
+        market, = detail["candidates"]
+        self.assertEqual(market["match_strength"], "medium")
+        self.assertEqual(market["fx"]["quote"]["estimated_amount"], "400")
+
+        pln_id = self.receipt(currency="PLN", amount="450")
+        self.assertEqual(self.detail(eur_id)["candidates"], [])
+        pln_detail = self.detail(pln_id)
+        exact, = pln_detail["candidates"]
+        self.assertEqual(exact["entry_reference"], market["entry_reference"])
+        self.assertNotIn("fx", exact)
+        with self.assertRaisesRegex(ReceiptError, "budget_receipt_stale_source") as rejected:
+            self.receipts.confirm("owner", _values(detail, market), include_fx=True)
+        self.assertEqual(rejected.exception.status, 409)
+        self.assertTrue(self.receipts.confirm("owner", _values(pln_detail, exact), include_fx=True)["receipt"]["linked"])
+        self.transport.assert_not_called()
+
+    def test_pln_invoice_claims_a_debit_outside_the_fx_peer_window(self):
+        self.bank(amount="450")
+        eur_id = self.receipt()
+        with self.sessions.begin() as session:
+            _cache(session)
+            invoice_id = _receipt(session, currency="PLN", amount="450", day="2026-10-01")
+            invoice = session.get(db.BudgetReceipt, invoice_id)
+            invoice.document_kind, invoice.due_date = "invoice", "2026-11-15"
+
+        exact, = self.detail(invoice_id)["candidates"]
+        self.assertEqual(exact["amount"], "450")
+        self.assertNotIn("fx", exact)
+        self.assertEqual(self.detail(eur_id)["candidates"], [])
+
+    def test_exact_pln_receipt_also_stales_an_explicit_fx_token(self):
+        self.bank(amount="450", original=("EUR", "100"))
+        detail = self.detail(self.receipt())
+        explicit, = detail["candidates"]
+        self.assertEqual(explicit["fx"]["source"], "bank_original")
+        self.receipt(currency="PLN", amount="450", merchant="Unrelated Seller")
+
+        self.assertEqual(self.detail(detail["receipt"]["receipt_id"])["candidates"], [])
+        with self.assertRaisesRegex(ReceiptError, "budget_receipt_stale_source") as rejected:
+            self.receipts.confirm("owner", _values(detail, explicit), include_fx=True)
+        self.assertEqual(rejected.exception.status, 409)
+
     def test_pln_market_spread_needs_a_distinctive_remittance_token(self):
         self.bank(amount="444", remittance=["Card payment · EXAMPLE"])
         receipt_id = self.receipt()
@@ -612,7 +660,7 @@ class FXReceiptTests(fixture.AnalyticsCase):
         identifier = self.receipt()
         with self.sessions.begin() as session:
             _cache(session)
-            _receipt(session, currency="PLN", amount="408")
+            _receipt(session, currency="PLN", amount="409")
             _receipt(session, card_last4="1234")
             _receipt(session, day="2026-11-30")
             _receipt(session, merchant="Unrelated seller", amount="200")
