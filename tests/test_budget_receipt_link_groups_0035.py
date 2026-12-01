@@ -6,7 +6,7 @@ import unittest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import inspect, select
+from sqlalchemy import MetaData, Table, inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from hestia import db
@@ -60,7 +60,9 @@ class ReceiptLinkGroupsMigrationTests(unittest.TestCase):
             with prior.begin() as conn:
                 self._seed(conn)
                 self.before_schema = _schema(conn)
-                self.before_receipts = conn.execute(select(_RECEIPTS).order_by(_RECEIPTS.c.id)).all()
+                receipts_0034 = Table(_RECEIPTS.name, MetaData(), autoload_with=conn)
+                self.receipt_snapshot = select(receipts_0034).order_by(receipts_0034.c.id)
+                self.before_receipts = conn.execute(self.receipt_snapshot).all()
             db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0035"))
             with prior.connect() as conn:
                 self.receipt_group_schema = _schema(conn)
@@ -104,7 +106,7 @@ class ReceiptLinkGroupsMigrationTests(unittest.TestCase):
             self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), HEAD)
             upgraded_schema = _schema(conn)
             self.assertTrue(set(self.before_schema).issubset(self.receipt_group_schema))
-            self.assertEqual(conn.execute(select(_RECEIPTS).order_by(_RECEIPTS.c.id)).all(), self.before_receipts)
+            self.assertEqual(conn.execute(self.receipt_snapshot).all(), self.before_receipts)
             self.assertEqual(compare_metadata(MigrationContext.configure(conn), db.metadata), [])
             self.assertEqual(len([row for row in upgraded_schema if row.name.endswith(("_guard_insert", "_guard_update"))
                                   and "link_group_guard" in row.name]), 8)
@@ -115,7 +117,7 @@ class ReceiptLinkGroupsMigrationTests(unittest.TestCase):
             with prior.connect() as conn:
                 self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0034")
                 self.assertEqual(_schema(conn), self.before_schema)
-                self.assertEqual(conn.execute(select(_RECEIPTS).order_by(_RECEIPTS.c.id)).all(), self.before_receipts)
+                self.assertEqual(conn.execute(self.receipt_snapshot).all(), self.before_receipts)
                 self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
         finally:
             prior.dispose()

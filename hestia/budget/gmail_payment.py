@@ -13,6 +13,7 @@ import unicodedata
 from .gmail_address import canonical_domain
 from .gmail_invoice import _MONTHS, _SKIPPED_LINE, _line_pairs, _normalized_invoice_lines
 from .gmail_trust import PaymentProvider
+from .gmail_worker import PDF_TRUNCATION_MARKER
 from .receipt_parser import (MAX_LINE_CHARS, MAX_TEXT_BYTES, ReceiptError, _normalize_receipt_text,
                              canonical_money, fold_text, redact_digit_field, redact_pan)
 
@@ -46,16 +47,20 @@ class _RejectedPayment(ValueError):
     """An explicit rejection must not fall through to another MIME representation."""
 
 
-_MARKER = re.compile(
+_PAYMENT_REJECT_MARKER = re.compile(
     r"\b(?:dokończ\s+płatność|płatność\s+nie\s+została\s+(?:jeszcze\s+)?zakończona"
     r"|oczekuje\s+na\s+płatność|nie\s+opłacono"
     r"|payment\s+failed|unable\s+to\s+process|was\s+declined|nieudana\s+płatność"
-    r"|płatność\s+odrzucona|nie\s+udało\s+się\s+(?:pobrać|obciążyć)"
-    r"|czeka\s+na\s+odbiór"
+    r"|płatność\s+odrzucona|nie\s+udało\s+się\s+(?:pobrać|obciążyć))\b",
+    re.IGNORECASE,
+)
+_SHIPPING_MARKER = re.compile(
+    r"\b(?:czeka\s+na\s+odbiór"
     r"|gotowe\s+do\s+odbioru|potwierdzenie\s+odbioru|została\s+wysłana|wysłaliśmy"
     r"|shipped|out\s+for\s+delivery)\b",
     re.IGNORECASE,
 )
+_MARKER = re.compile(rf"(?:{_PAYMENT_REJECT_MARKER.pattern}|{_SHIPPING_MARKER.pattern})", re.IGNORECASE)
 # Only an affirmative merchant subject, optionally naming its shop or order number.
 _ORDER_CANCELLATION_SUBJECT = re.compile(
     r"(?:potwierdzenie anulowania zamówienia)(?: (?:nr\.? |#)[0-9][0-9-]{0,31})?"
@@ -339,12 +344,17 @@ _ENGLISH_MONTHS = dict(zip(
 _ENGLISH_MONTHS.update({month[:3]: number for month, number in _ENGLISH_MONTHS.items()})
 _POLISH_MONTHS = {month: int(number) for month, number in _MONTHS.items()}
 _POLISH_MONTHS.update({month[:3]: number for month, number in _POLISH_MONTHS.items()})
+_DAY_MONTHS = {**_ENGLISH_MONTHS, **_POLISH_MONTHS}
 
 
 def _following_values(lines: list[str]) -> list[str]:
     values = []
     following = ""
     for line in reversed(lines):
+        if line == PDF_TRUNCATION_MARKER:
+            values.append("")
+            following = ""
+            continue
         values.append(following)
         following = line or following
     return values[::-1]
@@ -693,7 +703,7 @@ def _parse_date(value: str) -> date | None:
     elif match := _NUMERIC_DATE.match(value):
         day, month, year = map(int, (match[1], match[3], match[4]))
     elif match := _POLISH_DATE.match(value):
-        day, month, year = int(match[1]), _POLISH_MONTHS.get(match[2].casefold(), 0), int(match[3])
+        day, month, year = int(match[1]), _DAY_MONTHS.get(match[2].casefold(), 0), int(match[3])
     elif match := _ENGLISH_DATE.match(value):
         day, month, year = int(match[2]), _ENGLISH_MONTHS.get(match[1].casefold(), 0), int(match[3])
     else:
@@ -931,18 +941,20 @@ def _shorten_url(match: re.Match[str]) -> str:
     return f"https://{host}/" if host else match[0]
 
 
-def _body_marker(line: str, provider: PaymentProvider | None) -> bool:
+def _body_marker(line: str, provider: PaymentProvider | None, *, allow_shipping: bool = False) -> bool:
     if len(line) > 120:
         return False
     line = _BULLET.sub("", line)
+    marker = _PAYMENT_REJECT_MARKER if allow_shipping else _MARKER
     started = provider != "autopay" and _AUTOPAY_REGISTERED_SUBJECT.match(line)
     return (not _BODY_FIELD.match(line)
-            and bool(_MARKER.search(line) or started or _REFUND_NOTICE.match(line))
+            and bool(marker.search(line) or started or _REFUND_NOTICE.match(line))
             and not _AMOUNT.search(line))
 
 
-def _subject_rejected(subject: str, provider: PaymentProvider | None) -> bool:
-    if _MARKER.search(subject) or _REFUND_SUBJECT.search(subject):
+def _subject_rejected(subject: str, provider: PaymentProvider | None, *, allow_shipping: bool = False) -> bool:
+    marker = _PAYMENT_REJECT_MARKER if allow_shipping else _MARKER
+    if marker.search(subject) or _REFUND_SUBJECT.search(subject):
         return True
     return bool(_STARTED.search(subject)) and not (provider == "autopay" and _AUTOPAY_REGISTERED_SUBJECT.match(subject))
 

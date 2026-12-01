@@ -981,6 +981,20 @@ describe("manual bank transaction picker", () => {
     expect(document.body.querySelector(".budget-receipt-picker")).toBeNull();
   });
 
+  it.each([
+    ["en", "Details", "Password-protected PDF"],
+    ["pl", "Szczegóły", "PDF zabezpieczony hasłem"],
+  ] as const)("shows the attachment review reason in the %s receipt drawer", async (locale, detailsLabel, reason) => {
+    const detail = receiptDetail({
+      status: "needs_review", document_kind: "invoice", source_kind: "attachment",
+      forwarded_manually: true, forwarded_sender_domain: "billing.example.test", review_reason: "encrypted_pdf",
+      receipt_date: null, total_amount: null, currency: null, payment_method: null, lines: [],
+    });
+    await renderReceipts(fakeClients([detail], detail), { locale });
+    await click(openDetailButton(0, detailsLabel));
+    expect(dialog().textContent).toContain(reason);
+  });
+
   it("uses the date and total typed on a partial forward and confirms through the same form", async () => {
     const detail = receiptDetail({
       document_kind: "invoice", source_kind: "email", forwarded_manually: true, raw_shop_name: "przekazane ręcznie",

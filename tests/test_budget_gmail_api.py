@@ -5,7 +5,9 @@ import hashlib
 import hmac
 import json
 import os
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -19,6 +21,7 @@ from sqlalchemy import select
 from hestia import api_contract, auth, db, store_sql, web
 from hestia.budget import gmail_api, gmail_config, receipt_api
 from hestia.budget.gmail_client import GmailClient
+from hestia.budget.gmail_worker import WorkerRejected
 from tests.test_budget_gmail_config import HMAC_KEY, MAILBOX, OAUTH_KEY, OAUTH_SECRET, REFRESH_TOKEN
 from tests.test_budget_gmail_sync import FakeClock, FakeGmailTransport
 
@@ -593,6 +596,64 @@ class GmailHTTPTests(IsolatedAsyncioTestCase):
         stored = Path(self.env["HESTIA_DB"]).read_bytes()
         for secret in (*messages, "Sensitive Subject", "billing@merchant.example.test", "sensitive-pdf-detail"):
             self.assertNotIn(secret.encode(), stored)
+
+    async def test_encrypted_forward_reason_is_private_versioned_and_skipped_on_retry(self):
+        os.environ[gmail_api.FLAG] = "1"
+        granted = await self.call("gmail-grant", json={"action": "enable", "expected_version": 1})
+        self.assertEqual(granted.status, 200)
+        locked_id = "synthetic-password-protected-forward"
+        fixture = Path(__file__).parent / "fixtures" / "gmail" / "manual_forward" / "invoice_pdf_attachment.eml"
+        locked_mail = BytesParser(policy=policy.default).parsebytes(fixture.read_bytes())
+        locked_mail.replace_header("From", MAILBOX)
+        self.transport.routes[("/messages", None)] = response_json(page_ids(locked_id))
+        self.transport.routes[(f"/messages/{locked_id}", None)] = _provider_message(locked_id, locked_mail)
+
+        def parse(kind, payload):
+            if kind == "pdf":
+                raise WorkerRejected(subcode="encrypted")
+            return payload.decode("utf-8")
+
+        self.worker.parse.side_effect = parse
+        runtime = gmail_api._Runtime()
+        await asyncio.to_thread(runtime.poll, lambda: True, lambda: _SESSION)
+        with self.sessions() as session:
+            source, = session.scalars(select(db.BudgetGmailMessage))
+            receipt = session.get(db.BudgetReceipt, source.receipt_id)
+            self.assertEqual((source.outcome, source.trust_path, source.rfc_message_id_hmac),
+                             ("imported", "owner_forward", None))
+            self.assertEqual((receipt.status, receipt.version, receipt.forwarded_manually, receipt.gmail_review_reason,
+                              receipt.total_amount, receipt.raw_ocr_text, receipt.linked_evidence, receipt.shop_id),
+                             ("needs_review", 1, 1, "encrypted_pdf", None, None, None, None))
+            receipt_id = receipt.id
+
+        route = receipt_api.PREFIX + "/detail"
+        params = {"receipt_id": receipt_id}
+        for version in ("0.78.0", "0.79.0"):
+            with self.subTest(version=version):
+                detail = await self.client.get(route, params=params,
+                                               headers=self.headers() | {"X-Hestia-Contract-Version": version})
+                self.assertEqual(detail.status, 200, await detail.text())
+                self.assert_private(detail)
+                payload = await detail.json()
+                api_contract.BudgetReceiptDetailResult.model_validate(payload)
+                if version == "0.79.0":
+                    self.assertEqual(payload["receipt"]["review_reason"], "encrypted_pdf")
+                else:
+                    self.assertNotIn("review_reason", payload["receipt"])
+
+        status = await (await self.call("gmail-status")).json()
+        self.assertEqual(status["parse_failed_reasons"], {"worker_rejected": 1})
+        self.worker.parse.reset_mock()
+        self.clock.now += 60
+        retry = await self.call("gmail-sync", json={"retry_parse_failed": True})
+        self.assertEqual(retry.status, 202, await retry.text())
+        await asyncio.to_thread(runtime.poll, lambda: True, lambda: _SESSION)
+        self.worker.parse.assert_not_called()
+        self.assertEqual(len(self.transport.requests(f"/messages/{locked_id}")), 2)
+        with self.sessions() as session:
+            receipt, = session.scalars(select(db.BudgetReceipt))
+            self.assertEqual((receipt.id, receipt.version, receipt.gmail_review_reason),
+                             (receipt_id, 1, "encrypted_pdf"))
 
     async def test_retry_parse_failed_route_and_cli_reprocess_failed_messages(self):
         os.environ[gmail_api.FLAG] = "1"

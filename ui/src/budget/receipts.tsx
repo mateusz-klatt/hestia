@@ -26,6 +26,7 @@ import {
   RECEIPT_PAGE_LIMIT,
   RECEIPT_PAYMENT_METHODS,
   RECEIPT_PAYMENT_METHOD_KEYS,
+  RECEIPT_REVIEW_REASON_KEYS,
   RECEIPT_SOURCE_KINDS,
   RECEIPT_SOURCE_KIND_KEYS,
   RECEIPT_STATUSES,
@@ -3434,6 +3435,9 @@ function ReceiptDetailDrawer({
                   {t("budget.receipts.forwardedManually", { domain: detail.forwarded_sender_domain })}
                 </p>
               ) : null}
+              {detail.review_reason == null ? null : (
+                <p className="budget-notice">{labelOf(RECEIPT_REVIEW_REASON_KEYS, detail.review_reason)}</p>
+              )}
 
               {evidenceTarget == null || api.attachReceiptEvidence === undefined || candidates.length > 0 ? null : (
                 <div className="budget-notice budget-entries-action">

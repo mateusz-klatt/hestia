@@ -145,7 +145,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.76.0: receipt transaction picker date ordering, signed day deltas and optional linked rows.
 # 0.77.0: PLN transaction search and manual linking for foreign-currency receipts.
 # 0.78.0: opt-in schedule coverage reasons and masked reference hashes on forecast rows.
-CONTRACT_VERSION = "0.78.0"
+# 0.79.0: optional review reason in Gmail-forward receipt details (migration 0039).
+CONTRACT_VERSION = "0.79.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -3601,6 +3602,9 @@ class BudgetReceiptFx(BaseModel):
 class BudgetReceiptDetail(BudgetReceiptSummary):
     lines: list[BudgetReceiptLine]
     payment_evidence: list[BudgetReceiptPaymentEvidence] = []
+    review_reason: Annotated[Literal["encrypted_pdf", "pdf_too_large", "invalid_pdf_mime", "pdf_parse_timeout"], Field(
+        default=None, json_schema_extra=_OMIT, description="Attachment issue on a Gmail forward in review, from 0.79.0.",
+    )] = None
     rounding_delta: Annotated[str | None, Field(
         default=None, json_schema_extra=_OMIT, description="Confirmed card round-up in receipt currency, from 0.68.0.",
     )] = None

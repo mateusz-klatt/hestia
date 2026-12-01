@@ -5,8 +5,11 @@ pypdf. Hestia uses the client for all live input.
 """
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Iterable, Iterator
 from html.parser import HTMLParser
 from io import BytesIO
+from itertools import chain, islice
 import logging
 import os
 from pathlib import Path
@@ -39,11 +42,16 @@ _PDF_WHITESPACE = b"\0\t\n\f\r "  # ISO 32000-1, Table 1
 _MAX_FLATE_PADDING_BYTES = 32
 MAX_TEXT_BYTES = 32 * 1024
 MAX_TEXT_LINES = 500
+_PDF_LAST_PAGE_BYTES = 8 * 1024
+_PDF_LAST_PAGE_LINES = 100
+PDF_TRUNCATION_MARKER = "--- [truncated] ---"
+_PDF_TRUNCATION_MARKER_BYTES = PDF_TRUNCATION_MARKER.encode("ascii")
 _MAX_REQUEST_BYTES = 11 * 1024 * 1024 // 2
 _MAX_RESPONSE_BYTES = 64 * 1024
 _KINDS = {"html": b"H", "text": b"T", "pdf": b"P"}
 _LIMITS = {b"H": MAX_HTML_BYTES, b"T": MAX_HTML_BYTES, b"P": MAX_PDF_BYTES}
-_DIAGNOSTIC_KINDS = frozenset(kind.lower() for kind in _LIMITS)
+_TRUNCATED_PDF_KIND = b"d"
+_DIAGNOSTIC_KINDS = frozenset(kind.lower() for kind in _LIMITS) | {_TRUNCATED_PDF_KIND}
 _REJECTION_SUBCODES = frozenset({
     "parser_rejected", "unsupported", "payload_type", "empty", "size", "mime", "encoding",
     "pages", "encrypted", "invalid_pdf", "stream_size", "pdf_limit", "pdf_recursion", "memory",
@@ -55,6 +63,7 @@ _HIDDEN = frozenset({"head", "script", "style", "noscript", "template", "iframe"
 _BLOCKS = frozenset({"div", "p", "table", "tr", "td", "th", "li", "ul", "ol", "article", "section",
                      "hr", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd"})
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
+_PDF_LINE = re.compile(r"(?!\Z)([^\r\n]*)(?:\r\n?|\n|$)")
 _REMOTE = re.compile(r"(?i)\b(?:https?:|cid:|javascript:|data:[a-z0-9/+.-]{0,128}[;,])\S*")
 _PARSER_WORKER_SEMAPHORE = threading.Semaphore(1)
 _FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "gmail"
@@ -68,9 +77,10 @@ _PDF_BENIGN_WARNINGS = frozenset({
 class WorkerUnavailable(RuntimeError):
     """Retryable parser transport or deadline failure."""
 
-    def __init__(self, *args, subcode: str = "transport"):
+    def __init__(self, *args, subcode: str = "transport", kind: str | None = None):
         super().__init__(*args)
         self.subcode = subcode if isinstance(subcode, str) and subcode in _TRANSPORT_SUBCODES else "transport"
+        self.kind = kind if kind in _KINDS else None
 
 
 class WorkerRejected(ValueError):
@@ -87,6 +97,17 @@ class PDFUnsupported(WorkerRejected):
     """The parser reported an unsupported PDF."""
 
     default_subcode = "unsupported"
+
+
+class ParsedText(str):
+    """Validated document text with the sidecar's truncation flag."""
+
+    truncated: bool
+
+    def __new__(cls, text: str, *, truncated: bool):
+        result = super().__new__(cls, text)
+        result.truncated = truncated
+        return result
 
 
 def _remaining(deadline: float) -> float:
@@ -134,7 +155,7 @@ def _validate_request(kind: bytes, payload: bytes) -> None:
         raise WorkerRejected(subcode="mime")
 
 
-def _validate_output(response: bytes) -> str:
+def _validate_output(response: bytes, *, allow_truncated: bool = False) -> ParsedText:
     if response == b"!":
         raise PDFUnsupported
     if response == b"-":
@@ -142,7 +163,8 @@ def _validate_output(response: bytes) -> str:
     subcode = _REJECTION_RESPONSES.get(response)
     if subcode is not None:
         raise WorkerRejected(subcode=subcode)
-    if not response.startswith(b"+") or len(response) > MAX_TEXT_BYTES + 1:
+    truncated = allow_truncated and response.startswith(b"~")
+    if not (truncated or response.startswith(b"+")) or len(response) > MAX_TEXT_BYTES + 1:
         raise WorkerUnavailable(subcode="protocol")
     try:
         text = response[1:].decode("utf-8")
@@ -152,7 +174,7 @@ def _validate_output(response: bytes) -> str:
         char != "\n" and unicodedata.category(char) in _CONTROL_CATEGORIES for char in text
     ):
         raise WorkerUnavailable(subcode="protocol")
-    return text
+    return ParsedText(text, truncated=truncated)
 
 
 class ReceiptParserWorker:
@@ -183,15 +205,22 @@ class ReceiptParserWorker:
         except WorkerUnavailable:
             return False
 
-    def parse(self, kind: str, payload: bytes) -> str:
+    def parse(self, kind: str, payload: bytes) -> ParsedText:
         code = _KINDS.get(kind, b"")
         _validate_request(code, payload)
         deadline = time.monotonic() + PARSE_TIMEOUT_SECONDS
-        response = self._exchange(code.lower() + payload, deadline=deadline)
-        if response == b"-":
-            # An older sidecar rejects the lowercase kind before parsing the document.
-            response = self._exchange(code + payload, deadline=deadline)
-        return _validate_output(response)
+        try:
+            if code == b"P":
+                response = self._exchange(_TRUNCATED_PDF_KIND + payload, deadline=deadline)
+                if response != b"-":
+                    return _validate_output(response, allow_truncated=True)
+            response = self._exchange(code.lower() + payload, deadline=deadline)
+            if response == b"-":
+                # Older sidecars reject unrecognized kinds before rendering.
+                response = self._exchange(code + payload, deadline=deadline)
+            return _validate_output(response)
+        except WorkerUnavailable as error:
+            raise WorkerUnavailable(*error.args, subcode=error.subcode, kind=kind) from None
 
 
 class _InvoiceHTML(HTMLParser):
@@ -240,6 +269,14 @@ def _bounded_text(raw: str, *, html: bool) -> bytes:
         raise WorkerRejected(subcode="text_lines")
     if html:
         text = _REMOTE.sub("", text)
+    normalized = _visible_text(text)
+    result = "\n".join(line.strip() for line in normalized.split("\n")).strip().encode("utf-8")
+    if len(result) > MAX_TEXT_BYTES:
+        raise WorkerRejected(subcode="text_size")
+    return result
+
+
+def _visible_text(text: str) -> str:
     visible = []
     combining_run = 0
     for char in text:
@@ -249,14 +286,90 @@ def _bounded_text(raw: str, *, html: bool) -> bytes:
         if combining_run > 8:
             raise WorkerRejected(subcode="combining_marks")
         visible.append(char)
-    normalized = unicodedata.normalize("NFC", "".join(visible))
-    result = "\n".join(line.strip() for line in normalized.split("\n")).strip().encode("utf-8")
-    if len(result) > MAX_TEXT_BYTES:
-        raise WorkerRejected(subcode="text_size")
-    return result
+    return unicodedata.normalize("NFC", "".join(visible))
 
 
-def _pdf_text(payload: bytes) -> bytes:
+def _pdf_page_lines(text: str) -> Iterator[bytes | None]:
+    for match in _PDF_LINE.finditer(text):
+        start, end = match.span(1)
+        if end - start > MAX_TEXT_BYTES:
+            yield None
+        else:
+            yield _visible_text(text[start:end].replace("\t", " ")).strip().encode("utf-8")
+
+
+def _pdf_line_prefix(lines: Iterable[bytes | None], *, max_lines: int = MAX_TEXT_LINES,
+                     max_bytes: int = MAX_TEXT_BYTES) -> tuple[list[bytes], bool]:
+    kept = []
+    for line in lines:
+        if line is None or len(kept) == max_lines or len(line) > max_bytes:
+            return kept, True
+        kept.append(line)
+        max_bytes -= len(line) + 1  # Include the following newline if another line fits.
+    return kept, False
+
+
+def _pdf_line_suffix(lines: Iterable[bytes | None], *, max_lines: int = MAX_TEXT_LINES,
+                     max_bytes: int = MAX_TEXT_BYTES) -> tuple[list[bytes], int]:
+    kept = deque()
+    remaining = max_bytes + 1  # The final line does not need a newline.
+    dropped = 0
+    for line in lines:
+        if line is None or len(line) > max_bytes:
+            dropped += len(kept) + 1
+            kept.clear()
+            remaining = max_bytes + 1
+            continue
+        size = len(line) + 1
+        while len(kept) == max_lines or size > remaining:
+            remaining += len(kept.popleft()) + 1
+            dropped += 1
+        kept.append(line)
+        remaining -= size
+    return list(kept), dropped
+
+
+def _extract_pdf_pages(pages) -> tuple[bytes, bool]:
+    front = []
+    front_truncated = False
+    front_bytes = MAX_TEXT_BYTES
+    last_text = ""
+    last_index = len(pages) - 1
+    for index, page in enumerate(pages):
+        # Also enforce stream limits on pages whose text will not be retained.
+        # pypdf's text extractor skips /Contents when resources are absent.
+        has_contents = page.get_contents() is not None
+        if index == last_index:
+            last_text = page.extract_text().strip()
+        elif not front_truncated:
+            if len(front) == MAX_TEXT_LINES or front_bytes <= 0:
+                front_truncated = has_contents
+                continue
+            text = page.extract_text().strip()
+            lines, front_truncated = _pdf_line_prefix(
+                _pdf_page_lines(text), max_lines=MAX_TEXT_LINES - len(front), max_bytes=front_bytes,
+            )
+            front.extend(lines)
+            front_bytes -= sum(len(line) + 1 for line in lines)
+
+    last, last_dropped = _pdf_line_suffix(_pdf_page_lines(last_text))
+    combined, overflow = _pdf_line_prefix(chain(front, last))
+    truncated = front_truncated or last_dropped > 0 or overflow
+    if truncated:
+        # Keep the document's opening summary and reserve room for its final payment box.
+        tail, tail_dropped = _pdf_line_suffix(last, max_lines=_PDF_LAST_PAGE_LINES, max_bytes=_PDF_LAST_PAGE_BYTES)
+        # A long single page can provide both the opening and closing lines.
+        head_lines = front or islice(_pdf_page_lines(last_text), last_dropped + tail_dropped)
+        marker_bytes = len(_PDF_TRUNCATION_MARKER_BYTES) + 1
+        head, _ = _pdf_line_prefix(
+            head_lines, max_lines=MAX_TEXT_LINES - len(tail) - 1,
+            max_bytes=MAX_TEXT_BYTES - sum(len(line) + 1 for line in tail) - marker_bytes,
+        )
+        combined = [*head, _PDF_TRUNCATION_MARKER_BYTES, *tail] if head else tail
+    return b"\n".join(combined).strip(), truncated
+
+
+def _pdf_text(payload: bytes) -> tuple[bytes, bool]:
     # These hooks are scoped to a single render in the disposable child. They
     # cover streams pypdf reads before it exposes any pages (xref and objects).
     from pypdf import PasswordType, PdfReader, apply_configuration, filters
@@ -384,17 +497,7 @@ def _pdf_text(payload: bytes) -> bytes:
             reader = EmptyUserPasswordReader(BytesIO(payload), strict=True)
             if len(reader.pages) > MAX_PDF_PAGES:
                 raise RejectPDF("pages")
-            pages = []
-            characters = 0
-            for page in reader.pages:
-                # pypdf's text extractor skips /Contents when resources are absent.
-                page.get_contents()
-                page_text = page.extract_text().strip()
-                characters += len(page_text)
-                if characters > MAX_TEXT_BYTES:
-                    raise RejectPDF("text_size")
-                if page_text:
-                    pages.append(page_text)
+            return _extract_pdf_pages(reader.pages)
     except RejectPDF as error:
         raise WorkerRejected(subcode=error.args[0]) from None
     except FileNotDecryptedError:
@@ -405,6 +508,8 @@ def _pdf_text(payload: bytes) -> bytes:
         raise WorkerRejected(subcode="pdf_recursion") from None
     except MemoryError:
         raise WorkerRejected(subcode="memory") from None
+    except WorkerRejected:
+        raise
     except Exception:
         raise WorkerRejected(subcode="invalid_pdf") from None
     finally:
@@ -415,16 +520,23 @@ def _pdf_text(payload: bytes) -> bytes:
         StreamObject.initialize_from_dictionary = staticmethod(initialize_stream)
         logger.handlers, logger.propagate = handlers, propagate
         logger.setLevel(level)
-    return _bounded_text("\n".join(pages), html=False)
+
+
+def _request_kind(code: bytes) -> bytes:
+    return b"P" if code == _TRUNCATED_PDF_KIND else code.upper()
 
 
 def _render(request: bytes) -> bytes:
     """Run only in the sidecar child or the bounded fixture subprocess."""
-    kind, payload = request[:1].upper(), request[1:]
+    code, payload = request[:1], request[1:]
+    kind = _request_kind(code)
     try:
         _validate_request(kind, payload)
         if kind == b"P":
-            return b"+" + _pdf_text(payload)
+            text, truncated = _pdf_text(payload)
+            if truncated:
+                return b"~" + text if code == _TRUNCATED_PDF_KIND else b"-text_size"
+            return b"+" + text
         text = payload.decode("utf-8")
         if kind == b"H":
             parser = _InvoiceHTML()
@@ -444,10 +556,10 @@ def _parser_child(listener: socket.socket, client: socket.socket, parent: socket
     client.close()
     parent.close()
     with writer:
-        # Lowercase kinds opt in to reason codes. Legacy clients keep their
-        # original reply format when the parser is deployed ahead of Hestia.
+        # Lowercase kinds opt in to reason codes, and 'd' additionally opts in
+        # to a truncation flag. Legacy clients keep their original reply format.
         kind = request[:1]
-        if kind.upper() == b"P":
+        if _request_kind(kind) == b"P":
             # Leave headroom for the supervisor under the 256 MiB cgroup cap.
             resource.setrlimit(resource.RLIMIT_AS, (_PDF_CHILD_ADDRESS_SPACE,) * 2)
         response = _render(request)

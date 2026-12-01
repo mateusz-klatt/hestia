@@ -1201,6 +1201,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         group_link = _group_links_for_receipts(session, row.owner, [row.id]).get(row.id)
         detail = {**self._summary(session, row, group_link=group_link), "lines": [_line_dict(line) for line in lines],
                   "payment_evidence": payment_evidence}
+        if row.gmail_review_reason is not None and row.status == "needs_review":
+            detail["review_reason"] = row.gmail_review_reason
         if self._extended_matching and self._match_allowed and row.status == "confirmed":
             delta = stored_rounding_delta(row.linked_evidence)
             if delta is not None:

@@ -163,6 +163,13 @@ export const RECEIPT_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
   draft: "budget.receipts.statuses.draft",
 };
 
+export const RECEIPT_REVIEW_REASON_KEYS: Readonly<Record<NonNullable<ReceiptDetail["review_reason"]>, MessageKey>> = {
+  encrypted_pdf: "budget.receipts.reviewReason.encryptedPdf",
+  pdf_too_large: "budget.receipts.reviewReason.pdfTooLarge",
+  invalid_pdf_mime: "budget.receipts.reviewReason.invalidPdfMime",
+  pdf_parse_timeout: "budget.receipts.reviewReason.pdfParseTimeout",
+};
+
 export const RECEIPT_DOC_KIND_KEYS: Readonly<Record<string, MessageKey>> = {
   receipt: "budget.receipts.documentKind.receipt",
   invoice: "budget.receipts.documentKind.invoice",

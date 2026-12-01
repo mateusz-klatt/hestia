@@ -60,7 +60,10 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.78.0")
+        self.assertEqual(document["info"]["version"], "0.79.0")
+        receipt_detail = schemas["BudgetReceiptDetail"]
+        self.assertNotIn("review_reason", receipt_detail["required"])
+        self.assertIn("0.79.0", receipt_detail["properties"].pop("review_reason")["description"])
         for schema, fields in (("Item", ("match_references",)), ("Deduplication", ("match_references", "reason"))):
             forecast_row = schemas["BudgetAnalyticsForecast" + schema]
             for field in fields:

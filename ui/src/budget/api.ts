@@ -52,6 +52,7 @@ const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" 
 const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
+const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.79.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -223,8 +224,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
       for (const fallback of [
-        ...(version === RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS
+        ...(version === RECEIPT_REVIEW_REASON_CONTRACT_HEADERS
           ? [
+            RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_FX_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_MATCH_RULE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
@@ -431,7 +433,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Reads one owned receipt, its line items, and needs_review link candidates when available. */
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
-      undefined, RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS),
+      undefined, RECEIPT_REVIEW_REASON_CONTRACT_HEADERS),
   /** Previews owner-private, conflict-free matches without changing any receipts. */
   receiptsBulkPreview: () =>
     post<ReceiptBulkPreviewResult>("receipts/bulk-preview", {}, RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS, false),
