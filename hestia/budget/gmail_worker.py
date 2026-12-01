@@ -360,13 +360,12 @@ def _extract_pdf_pages(pages) -> tuple[bytes, bool]:
         tail, tail_dropped = _pdf_line_suffix(last, max_lines=_PDF_LAST_PAGE_LINES, max_bytes=_PDF_LAST_PAGE_BYTES)
         # A long single page can provide both the opening and closing lines.
         head_lines = front or islice(_pdf_page_lines(last_text), last_dropped + tail_dropped)
-        marker_lines = 1 if tail else 0
-        marker_bytes = (len(_PDF_TRUNCATION_MARKER_BYTES) + 1) if tail else 0
+        marker_bytes = len(_PDF_TRUNCATION_MARKER_BYTES) + 1
         head, _ = _pdf_line_prefix(
-            head_lines, max_lines=MAX_TEXT_LINES - len(tail) - marker_lines,
+            head_lines, max_lines=MAX_TEXT_LINES - len(tail) - 1,
             max_bytes=MAX_TEXT_BYTES - sum(len(line) + 1 for line in tail) - marker_bytes,
         )
-        combined = [*head, _PDF_TRUNCATION_MARKER_BYTES, *tail] if head and tail else (head + tail)
+        combined = [*head, _PDF_TRUNCATION_MARKER_BYTES, *tail] if head else tail
     return b"\n".join(combined).strip(), truncated
 
 

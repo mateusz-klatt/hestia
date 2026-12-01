@@ -403,7 +403,7 @@ class TestGmailWorker(unittest.TestCase):
         blank_tail = _pdf_writer(_pdf_text(*itemisation, b"Overflow"), None)
         blank_response = worker._render(b"d" + _write_pdf(blank_tail))
         self.assertTrue(blank_response.startswith(b"~"))
-        self.assertNotIn(worker.PDF_TRUNCATION_MARKER.encode("ascii"), blank_response)
+        self.assertTrue(blank_response.endswith(b"\n" + worker.PDF_TRUNCATION_MARKER.encode("ascii")))
 
     def test_pdf_discards_text_without_skipping_stream_validation(self):
         itemisation = (b"Itemisation line",) * (worker.MAX_TEXT_LINES + 1)

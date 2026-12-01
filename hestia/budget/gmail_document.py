@@ -40,6 +40,7 @@ _OUT_OF_SCOPE = re.compile(r"^\s*(?:bilet(?:y|u|ów)?|tickets?|booking|rezerwacj
 _DOCUMENT = re.compile(r"faktura|invoice|receipt|rachunek|paragon|\bbilling\s+number\b", re.I)
 _REVIEW_DOCUMENT = re.compile(r"\bnr\.? faktury\b|" + _DOCUMENT.pattern, re.I)
 _GENERIC_SELLER = re.compile(r"^(?:billing|(?:summary|invoice|receipt|statement|faktura|rachunek|paragon)\b)", re.I)
+_BUYER_LABELS = rf"(?:{BUYER_PARTY_LABELS}|buyer|customer)(?:\s+nip)?|nip\s+(?:nabywcy|odbiorcy|klienta)"
 _LABELS = {
     "invoice": r"faktura(?:\s+vat)?\s+nr\.?|(?:faktura\s+)?numer faktury|invoice number|billing number|invoice(?=\s*#)",
     "receipt": r"receipt number|receipt(?=\s*#)|paragon(?:\s+nr\.?)?",
@@ -48,7 +49,7 @@ _LABELS = {
     "due": r"termin płatności|date due|payment due on",
     "seller": r"sprzedawca|merchant(?=\s*:)|seller(?=\s*:)|from(?=\s*:|\s*$)",
     "issuer": r"faktura wystawiona przez",
-    "buyer": BUYER_PARTY_LABELS,
+    "buyer": _BUYER_LABELS,
     "nip": r"nip",
     "total0": r"do zapłaty razem|razem do zapłaty",
     "total1": r"kwota do zapłaty|do zapłaty|amount due|total due",
@@ -64,7 +65,6 @@ def _label_pattern(labels):
 
 _LABEL = _label_pattern(_LABELS)
 # These aliases apply only to worker-rendered review PDFs with no supplier template.
-_REVIEW_BUYER = rf"(?:{BUYER_PARTY_LABELS}|buyer|customer)(?:\s+nip)?|nip\s+(?:nabywcy|odbiorcy|klienta)"
 _REVIEW_LABELS = {
     **_LABELS,
     "invoice": (
@@ -75,7 +75,6 @@ _REVIEW_LABELS = {
     "issue": _LABELS["issue"] + r"|issue date",
     "due": _LABELS["due"] + r"|zapłacić do|due date",
     "seller": _LABELS["seller"] + r"|wystawca",
-    "buyer": _REVIEW_BUYER,
     "nip": r"nip(?:\s+(?:sprzedawcy|wystawcy))?",
     "total2": _LABELS["total2"] + r"|razem brutto",
     "sale": r"data sprzedaży",
@@ -101,7 +100,7 @@ _EU_VAT_VALUE = re.compile(
     r"[\s-]*(?=[A-Z0-9 .-]*[0-9])[A-Z0-9 .-]+$", re.I | re.ASCII,
 )
 _SELLER_ADDRESS = re.compile(r"\s+ul\.|,\s*[0-9]{2}-[0-9]{3}\b", re.I)
-_BUYER_INLINE = re.compile(rf"\b(?:{_REVIEW_BUYER})\s*:", re.I)
+_BUYER_INLINE = re.compile(rf"\b(?:{_BUYER_LABELS})\s*:", re.I)
 _BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS}|buyer|customer)\b", re.I)
 _VAT_SUMMARY = re.compile(r"^(?:suma\s*:|wartość brutto\s*:?)\s*$", re.I)
 _VAT_COLUMN = re.compile(r"^(?:wartość\s+|kwota\s+)?(netto|podatek(?:\s+vat)?|vat|brutto)\s*:?\s*$", re.I)

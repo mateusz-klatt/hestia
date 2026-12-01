@@ -629,7 +629,11 @@ class GmailMessageProcessor:
             )
         except WorkerUnavailable:
             alternate = pending
+        if _is_hard_rejected(alternate):
+            return alternate
         first, second = result.payment, alternate.payment
+        if not (apple or first.items):
+            return result
         items = ()
         fx_fields = first.fx_fields
         if (second is not None and not (first.item_block_rejected or second.item_block_rejected)
@@ -653,8 +657,8 @@ class GmailMessageProcessor:
                 kind, part, subjects, pending, sender, message, apple=apple,
             )
             if not should_continue:
-                # Render a second shop representation only after the selected one yielded a complete table.
-                if kind == "text" and result.payment is not None and (apple or result.payment.items):
+                # Render a second shop representation after a complete table, or on manual forwards to catch HTML rejections.
+                if kind == "text" and result.payment is not None and (apple or result.payment.items or pending.review_only):
                     return self._reconcile_alternative_items(
                         result, message, pending, sender, subjects, inline_outer, apple)
                 return result

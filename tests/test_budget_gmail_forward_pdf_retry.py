@@ -374,6 +374,19 @@ class GmailForwardPdfRetryTests(TestCase):
         self.assertEqual((pay_pdf_rej.outcome, pay_pdf_rej.invoice, pay_pdf_rej.payment),
                          ("skipped_non_receipt", None, None))
 
+        for key, html_body, expected_outcome in (
+            ("pay-html-proforma", "<p>Pro forma</p><p>Kwota do zapłaty: 50,00 PLN</p>", "skipped_non_receipt"),
+            ("pay-html-clean", "<p>Kwota do zapłaty: 50,00 PLN</p>", "imported"),
+        ):
+            inner_alt = _email("billing@studio.example.test", "Kwota do zapłaty: 50,00 PLN",
+                               rfc_id=f"<{key}-inner@example.test>")
+            inner_alt.add_alternative(html_body, subtype="html")
+            outer_alt = _email(_OWNER_MAILBOX, "Forwarding", rfc_id=f"<{key}-outer@example.test>")
+            outer_alt.add_attachment(inner_alt)
+            with self.subTest(alt=key):
+                alt_res = run_msg(key, outer_alt, proc=pay_proc)
+                self.assertEqual(alt_res.outcome, expected_outcome)
+
     def test_html_worker_timeout_during_forward_retry_is_not_labeled_pdf_parse_timeout(self):
         html_inner = _email("billing@studio.example.test", "<html><body>Example</body></html>",
                             subtype="html", rfc_id="<html-timeout-inner@example.test>")
