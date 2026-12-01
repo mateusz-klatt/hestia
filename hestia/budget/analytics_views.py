@@ -150,7 +150,13 @@ def _receipt_merchant_rows(session, owner):
     receipt = db.BudgetReceipt
     shop = db.BudgetShop
     return session.execute(
-        select(receipt.linked_account_id, receipt.linked_entry_ref, shop.name, receipt.raw_shop_name)
+        select(
+            receipt.linked_account_id,
+            receipt.linked_entry_ref,
+            receipt.linked_fingerprint,
+            shop.name,
+            receipt.raw_shop_name,
+        )
         .join(db.BudgetAccount, receipt.linked_account_id == db.BudgetAccount.id)
         .join(db.BudgetConnection, db.BudgetAccount.connection_id == db.BudgetConnection.id)
         .outerjoin(shop, and_(shop.id == receipt.shop_id, shop.owner == owner))
@@ -162,21 +168,22 @@ def _receipt_merchant_rows(session, owner):
             receipt.status == "confirmed",
             receipt.linked_account_id.is_not(None),
             receipt.linked_entry_ref.is_not(None),
+            receipt.linked_fingerprint.is_not(None),
             receipt.evidence_for_receipt_id.is_(None),
         )
         .order_by(receipt.linked_account_id, receipt.linked_entry_ref, receipt.id)
     ).all()
 
 
-def _unambiguous_receipt_merchants(rows):
-    """Resolve one cleaned merchant name per transaction; ignore conflicting names."""
+def _unambiguous_receipt_merchants(rows, fingerprints):
+    """Resolve one cleaned merchant name per transaction; ignore stale or conflicting names."""
     from .recurring import _clean_label
 
     resolved = {}
     ambiguous = set()
-    for account_id, entry_reference, shop_name, raw_shop_name in rows:
+    for account_id, entry_reference, linked_fingerprint, shop_name, raw_shop_name in rows:
         key = (account_id, entry_reference)
-        if key in ambiguous:
+        if not linked_fingerprint or fingerprints.get(key) != linked_fingerprint or key in ambiguous:
             continue
         cleaned = (_clean_label(shop_name) if shop_name else "") or (_clean_label(raw_shop_name) if raw_shop_name else "")
         if not cleaned:
@@ -193,7 +200,8 @@ def _unambiguous_receipt_merchants(rows):
 
 def _sync_receipt_merchants(session, owner, snapshot):
     """Refresh unambiguous primary linked confirmed receipt merchants on a cached snapshot."""
-    merchants = _unambiguous_receipt_merchants(_receipt_merchant_rows(session, owner))
+    fingerprints = {(row["account_id"], row["entry_reference"]): row["financial_fp"] for row in snapshot["transactions"]}
+    merchants = _unambiguous_receipt_merchants(_receipt_merchant_rows(session, owner), fingerprints)
     if snapshot.get("receipt_merchants") != merchants:
         snapshot["receipt_merchants"] = merchants
         snapshot.pop("_recurring", None)
@@ -477,6 +485,16 @@ def _candidates(snapshot, blocked, reserved):
         raise AnalyticsError() from None
 
 
+def _receipt_merchant_fallback(row, key, receipt_merchants):
+    merchant = receipt_merchants.get(key)
+    if merchant is None:
+        return None
+    title = normalized_loan_label(" ".join(row["_match_texts"]["description"].split()))
+    if loan_debit_kind(title) in ("instalment", "insurance"):
+        return None
+    return merchant
+
+
 def _recurring_hints(snapshot, loan_rows=None):
     from .recurring import RecurringEntry, RecurringInputError, _clean_label, detect_recurring_charges
 
@@ -503,7 +521,7 @@ def _recurring_hints(snapshot, loan_rows=None):
                     revived.add(key)
                 kind = row["_default_kind"]
         if not prefer_remittance and not (creditor and _clean_label(creditor)):
-            creditor = receipt_merchants.get(key)
+            creditor = _receipt_merchant_fallback(row, key, receipt_merchants)
         entries.append(RecurringEntry(
             owner=snapshot["owner"],
             account_id=row["account_id"],

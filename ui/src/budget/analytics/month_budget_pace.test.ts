@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { forecastItem, forecastOf, monthlyBudgetOf, monthlyBudgetPace, mortgageSchedule, mortgagesOf,
-  recurringHint, recurringOf } from "./fixtures";
+import { forecastDeduplication, forecastItem, forecastOf, monthlyBudgetOf, monthlyBudgetPace,
+  mortgageSchedule, mortgagesOf, recurringHint, recurringOf } from "./fixtures";
 import type { AnalyticsForecastItem, AnalyticsMonthlyBudget } from "./model";
 import { buildMonthPaceProjection } from "./month_budget_pace";
 import type { MonthPaceScheduleData } from "./month_budget_pace";
@@ -197,7 +197,7 @@ describe("buildMonthPaceProjection", () => {
     expect(projection?.projectedMonthSpend).toEqual({ numerator: "5000", denominator: 10 });
   });
 
-  it("accounts for paid medium recurring hints without falsely matching unmarked mortgages", () => {
+  it("keeps unrelated medium and 3-month recurring bills separate from mortgages unless forecast deduplicates them", () => {
     const current = budget({
       cutoff: "2026-11-10",
       evaluation_date: "2026-11-10",
@@ -224,8 +224,24 @@ describe("buildMonthPaceProjection", () => {
       label: "Unmarked Mortgage", approximate: false, estimated: false, overdue: true,
     });
 
-    // When a mortgage IS explicitly marked paid in paid_months, a same-amount medium hint pairs 1:1 (no double subtraction).
-    const explicitPaid = buildMonthPaceProjection(
+    // An unrelated 3-month tight-gap utility of the same amount within 5 days must NOT hide an unmarked mortgage
+    // without an authoritative forecast deduplication.
+    const tightThreeMonthHint = recurringHint({
+      label: "Northside HOA", amount: "300", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 28, max_gap_days: 33,
+    });
+    const unmarkedWithTightUtility = buildMonthPaceProjection(current, scheduleData({
+      forecast: forecastWith([forecastItem({
+        schedule_id: "mtg-unmarked", label: "Unmarked Mortgage", amount: "300", expected_date: "2026-11-05", past_due: true,
+      })]),
+      schedules: [unmarkedMortgage],
+      hints: [tightThreeMonthHint],
+    }));
+    expect(unmarkedWithTightUtility?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(unmarkedWithTightUtility?.scheduledItems.map((item) => item.label)).toEqual(["Unmarked Mortgage"]);
+
+    // Without forecast deduplication, a marked-paid mortgage must NOT absorb an unrelated medium recurring debit.
+    const explicitPaidWithUnrelatedMedium = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-10",
         evaluation_date: "2026-11-10",
@@ -236,23 +252,251 @@ describe("buildMonthPaceProjection", () => {
         hints: [mediumPaidHint],
       }),
     );
-    expect(explicitPaid?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
-    expect(explicitPaid?.scheduledItems).toEqual([]);
+    expect(explicitPaidWithUnrelatedMedium?.dailyRate).toEqual({ numerator: "200", denominator: 10 });
+    expect(explicitPaidWithUnrelatedMedium?.scheduledItems).toEqual([]);
 
-    // A regular 3-month tight-gap hint (<= 7 days spread) has high confidence and pairs an unmarked mortgage within 5 days.
-    const tightThreeMonthHint = recurringHint({
-      label: "Northside HOA", amount: "300", occurrence_count: 3, distinct_months: 3,
-      first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 28, max_gap_days: 33,
-    });
-    const matchedHigh = buildMonthPaceProjection(current, scheduleData({
-      forecast: forecastWith([forecastItem({
-        schedule_id: "mtg-unmarked", label: "Unmarked Mortgage", amount: "300", expected_date: "2026-11-05", past_due: true,
-      })]),
+    // With an authoritative forecast deduplication, even a medium-confidence mortgage debit suppresses the
+    // unmarked schedule and pairs 1:1 without double subtraction.
+    const dedupedMedium = buildMonthPaceProjection(current, scheduleData({
+      forecast: {
+        months: [{
+          month: "2026-11",
+          currencies: [],
+          items: [forecastItem({
+            schedule_id: "mtg-unmarked", label: "Unmarked Mortgage", amount: "300",
+            expected_date: "2026-11-05", past_due: true,
+          })],
+        }],
+        deduplications: [forecastDeduplication({
+          schedule_id: "mtg-unmarked", recurring_label: "GridPower Utility", amount: "300",
+          matched_due_date: "2026-11-05", last_observed_date: "2026-11-05", day_distance: 0, account_stale: false,
+        })],
+      },
       schedules: [unmarkedMortgage],
-      hints: [tightThreeMonthHint],
+      hints: [mediumPaidHint],
     }));
-    expect(matchedHigh?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
-    expect(matchedHigh?.scheduledItems).toEqual([]);
+    expect(dedupedMedium?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(dedupedMedium?.scheduledItems).toEqual([]);
+  });
+
+  it("reconciles variable-amount, paired, and bank-creditor loans via forecast deduplications under pass_through", () => {
+    // Variable-amount loan debit (1985 vs 2000 schedule) with masked loan reference and 100% rent pass_through.
+    const variableBudget = budget({
+      cutoff: "2026-11-12",
+      evaluation_date: "2026-11-12",
+      summary: { start_budget: "10000", spent: "600", remaining: "9400" },
+      pass_through: {
+        rent_category_id: "cat-rent",
+        mortgage_category_id: "cat-mortgage",
+        rent_received: "1985",
+        mortgage_debits: "1985",
+        mortgage_refunds: "0",
+        unapplied_mortgage_refunds: "0",
+        matched: "1985",
+        unapplied_rent: "0",
+        uncovered_mortgage: "0",
+      },
+    });
+    const variableProj = buildMonthPaceProjection(variableBudget, scheduleData({
+      forecast: {
+        months: [{
+          month: "2026-11",
+          currencies: [],
+          items: [forecastItem({
+            schedule_id: "mtg-var", label: "Rental Loan", amount: "2000",
+            expected_date: "2026-11-10", past_due: true,
+          })],
+        }],
+        deduplications: [forecastDeduplication({
+          schedule_id: "mtg-var", recurring_label: "RATA KREDYTU NR ••••8877", amount: "1985",
+          matched_due_date: "2026-11-10", last_observed_date: "2026-11-10", day_distance: 0,
+          match_type: "inferred", amount_delta: "-15", account_stale: false,
+        })],
+      },
+      schedules: [mortgageSchedule({ id: "mtg-var", amount: "2000", due_day: 10, paid_months: [] })],
+      hints: [recurringHint({
+        label: "RATA KREDYTU NR LOAN998877", label_source: "description", amount: "1985",
+        occurrence_count: 3, distinct_months: 3, first_date: "2026-09-10", last_date: "2026-11-10",
+        min_gap_days: 30, max_gap_days: 31,
+      })],
+    }));
+    // Rent covered the 1985 debit completely -> discretionary remains all 600, mortgage is no longer stepped.
+    expect(variableProj?.dailyRate).toEqual({ numerator: "600", denominator: 12 });
+    expect(variableProj?.scheduledItems).toEqual([]);
+
+    // Bank-creditor hint ("Synthetic Bank") matched to a remittance-titled inferred loan deduplication,
+    // while an unrelated same-date same-amount utility projected in 2026-12 stays in recurringAmounts.
+    const creditorMismatchProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "2600", remaining: "7400" },
+        pass_through: {
+          rent_category_id: "cat-rent",
+          mortgage_category_id: "cat-mortgage",
+          rent_received: "1985",
+          mortgage_debits: "1985",
+          mortgage_refunds: "0",
+          unapplied_mortgage_refunds: "0",
+          matched: "1985",
+          unapplied_rent: "0",
+          uncovered_mortgage: "0",
+        },
+      }),
+      scheduleData({
+        forecast: {
+          months: [
+            { month: "2026-11", currencies: [], items: [] },
+            {
+              month: "2026-12",
+              currencies: [],
+              items: [forecastItem({
+                source: "recurring", schedule_id: null, label: "Office Co-Op", amount: "1985",
+                expected_date: "2026-12-10", confidence: "high", past_due: false,
+              })],
+            },
+          ],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-bank", recurring_label: "RATA KREDYTU NR ••••3456", amount: "1985",
+            matched_due_date: "2026-11-10", last_observed_date: "2026-11-10", day_distance: 0,
+            match_type: "inferred", amount_delta: "-15", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-bank", amount: "2000", due_day: 10, paid_months: ["2026-11"] })],
+        hints: [
+          recurringHint({
+            label: "Office Co-Op", label_source: "counterparty_name", amount: "1985",
+            occurrence_count: 6, first_date: "2026-06-10", last_date: "2026-11-10",
+            min_gap_days: 30, max_gap_days: 31,
+          }),
+          recurringHint({
+            label: "Synthetic Bank", label_source: "counterparty_name", amount: "1985",
+            occurrence_count: 6, first_date: "2026-06-10", last_date: "2026-11-10",
+            min_gap_days: 30, max_gap_days: 31,
+          }),
+        ],
+      }),
+    );
+    // spent = 0 (covered Synthetic Bank loan) + 1985 (Office Co-Op) + 615 (discretionary) -> discretionary = 615.
+    expect(creditorMismatchProj?.dailyRate).toEqual({ numerator: "615", denominator: 15 });
+
+    // Paired instalment (833) + insurance (100) for one schedule (1000) sums observed 933 once, not 1000.
+    const pairedProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-20",
+        evaluation_date: "2026-11-20",
+        summary: { start_budget: "10000", spent: "1433", remaining: "8567" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [
+            forecastDeduplication({
+              schedule_id: "mtg-pair", recurring_label: "RATA KREDYTU NR ••••0001", amount: "833",
+              matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
+              match_type: "inferred", amount_delta: "-67", account_stale: false,
+            }),
+            forecastDeduplication({
+              schedule_id: "mtg-pair", recurring_label: "SKŁADKA MIESIĘCZNA BEZP KREDYT ••••0001", amount: "100",
+              matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+              match_type: "inferred", amount_delta: "-67", account_stale: false,
+            }),
+          ],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-pair", amount: "1000", due_day: 15, paid_months: ["2026-11"] })],
+        hints: [
+          recurringHint({
+            label: "RATA KREDYTU NR 91000001", label_source: "description", amount: "833",
+            occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15",
+            min_gap_days: 30, max_gap_days: 31,
+          }),
+          recurringHint({
+            label: "SKŁADKA MIESIĘCZNA BEZP KREDYT 92000001", label_source: "description", amount: "100",
+            occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16",
+            min_gap_days: 30, max_gap_days: 31,
+          }),
+        ],
+      }),
+    );
+    expect(pairedProj?.dailyRate).toEqual({ numerator: "500", denominator: 20 });
+  });
+
+  it("handles cross-month forecast deduplications without hiding current-month due items or over-subtracting", () => {
+    // Late-booked prior month instalment (due 2026-10-31, booked 2026-11-02) nets via pass_through
+    // without hiding November's own 2026-11-30 mortgage schedule.
+    const latePriorProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "500", remaining: "9500" },
+        pass_through: {
+          rent_category_id: "cat-rent",
+          mortgage_category_id: "cat-mortgage",
+          rent_received: "2000",
+          mortgage_debits: "2000",
+          mortgage_refunds: "0",
+          unapplied_mortgage_refunds: "0",
+          matched: "2000",
+          unapplied_rent: "0",
+          uncovered_mortgage: "0",
+        },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-eom", label: "Month-End Loan", amount: "2000",
+              expected_date: "2026-11-30", past_due: false,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-eom", recurring_label: "RATA KREDYTU NR ••••4321", amount: "2000",
+            matched_due_date: "2026-10-31", last_observed_date: "2026-11-02", day_distance: 2,
+            match_type: "linked", amount_delta: "0", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-eom", amount: "2000", due_day: 31, paid_months: ["2026-10"] })],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR LOAN54321", label_source: "description", amount: "2000",
+          occurrence_count: 6, first_date: "2026-06-02", last_date: "2026-11-02",
+          min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(latePriorProj?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(latePriorProj?.scheduledItems.map((item) => item.label)).toEqual(["Month-End Loan"]);
+
+    // Early-paid current month instalment (due 2026-11-01, paid 2026-10-31) suppresses the 2026-11-01 step
+    // without subtracting schedule.amount from November's spending.
+    const earlyPaidProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-first", label: "First-of-Month Loan", amount: "2000",
+              expected_date: "2026-11-01", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-first", recurring_label: "RATA KREDYTU NR ••••1111", amount: "2000",
+            matched_due_date: "2026-11-01", last_observed_date: "2026-10-31", day_distance: 1,
+            match_type: "linked", amount_delta: "0", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-first", amount: "2000", due_day: 1, paid_months: ["2026-11"] })],
+      }),
+    );
+    expect(earlyPaidProj?.dailyRate).toEqual({ numerator: "2500", denominator: 10 });
+    expect(earlyPaidProj?.scheduledItems).toEqual([]);
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {

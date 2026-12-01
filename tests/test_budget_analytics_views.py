@@ -1146,19 +1146,31 @@ class RecurringProjectionTests(ProjectionCase):
         self.assert_invalid(lambda: self.store.recurring("owner"))
 
     def test_unambiguous_receipt_merchants_normalization_and_conflict_dropping(self):
+        fingerprints = {
+            ("a", "tx-shop"): "fp-shop",
+            ("a", "tx-raw"): "fp-raw",
+            ("a", "tx-blank"): "fp-blank",
+            ("a", "tx-agree"): "fp-agree",
+            ("a", "tx-conflict"): "fp-conflict",
+            ("a", "tx-stale-only"): "fp-current",
+        }
         rows = [
-            ("a", "tx-shop", "  GridPower\tUtility ", "Ignored Raw"),
-            ("a", "tx-raw", "   ", "Northside HOA"),
-            ("a", "tx-blank", None, "   "),
-            ("a", "tx-agree", "GridPower Utility", None),
-            ("a", "tx-agree", None, "gridpower  utility"),
-            ("a", "tx-conflict", "GridPower Utility", None),
-            ("a", "tx-conflict", "WaterWorks", None),
-            ("a", "tx-conflict", "GridPower Utility", None),
+            ("a", "tx-shop", "fp-stale-conflict", "Stale Conflict Ignored", None),
+            ("a", "tx-shop", "fp-shop", "  GridPower\tUtility ", "Ignored Raw"),
+            ("a", "tx-raw", "fp-raw", "   ", "Northside HOA"),
+            ("a", "tx-blank", "fp-blank", None, "   "),
+            ("a", "tx-agree", "fp-agree", "GridPower Utility", None),
+            ("a", "tx-agree", "fp-agree", None, "gridpower  utility"),
+            ("a", "tx-conflict", "fp-conflict", "GridPower Utility", None),
+            ("a", "tx-conflict", "fp-conflict", "WaterWorks", None),
+            ("a", "tx-conflict", "fp-conflict", "GridPower Utility", None),
+            ("a", "tx-stale-only", "fp-wrong", "Stale Merchant", None),
+            ("a", "tx-missing-key", "fp-any", "Missing Transaction", None),
+            ("a", "tx-missing-key", None, "Null Fingerprint", None),
         ]
-        self.assertEqual(views._unambiguous_receipt_merchants([]), {})
+        self.assertEqual(views._unambiguous_receipt_merchants([], fingerprints), {})
         self.assertEqual(
-            views._unambiguous_receipt_merchants(rows),
+            views._unambiguous_receipt_merchants(rows, fingerprints),
             {
                 ("a", "tx-shop"): "GridPower Utility",
                 ("a", "tx-raw"): "Northside HOA",
@@ -1170,14 +1182,16 @@ class RecurringProjectionTests(ProjectionCase):
         self.now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
 
         def link_receipt(ref, *, receipt_id, account="a", owner="owner", status="confirmed",
-                         shop_id=None, raw_name=None, evidence_for=None):
+                         shop_id=None, raw_name=None, evidence_for=None, linked_fingerprint=None):
             with self.sessions.begin() as session:
                 receipt = db.BudgetReceipt(
                     id=receipt_id, owner=owner, shop_id=shop_id, raw_shop_name=raw_name, status=status,
                     source_kind="attachment", receipt_date="2026-10-12", total_amount="400",
                     currency="PLN", payment_method="card", evidence_for_receipt_id=evidence_for,
                     linked_account_id=self.accounts[account], linked_entry_ref=ref,
-                    linked_fingerprint=self.fingerprint(account, ref), linked_evidence="{}",
+                    linked_fingerprint=(self.fingerprint(account, ref) if linked_fingerprint is None
+                                        else linked_fingerprint),
+                    linked_evidence="{}",
                     version=1, created_at=self.now, updated_at=self.now,
                 )
                 session.add(receipt)
@@ -1274,11 +1288,81 @@ class RecurringProjectionTests(ProjectionCase):
         self.assertNotIn("GridPower Utility", [h["label"] for h in renamed["hints"]])
         self.assertIn("Northside HOA", [item["label"] for item in fc_renamed["months"][0]["items"]])
 
-        # Unconfirming one receipt immediately drops the 2-month remainder.
+        # A stale linked_fingerprint immediately disqualifies the receipt on a warm cache.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, "rcpt-util-10").linked_fingerprint = "0" * 64
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            stale = self.store.recurring("owner", currency="PLN")
+            fc_stale = self.store.forecast("owner", months="1", currency="PLN")
+        self.assertNotIn("Northside HOA", [h["label"] for h in stale["hints"]])
+        self.assertNotIn("Northside HOA", [item["label"] for item in fc_stale["months"][0]["items"]])
+
+        # Restoring the matching fingerprint restores the hint; unconfirming drops it again.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, "rcpt-util-10").linked_fingerprint = self.fingerprint("a", "util-10")
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            restored = self.store.recurring("owner", currency="PLN")
+        self.assertIn("Northside HOA", [h["label"] for h in restored["hints"]])
+
         with self.sessions.begin() as session:
             session.get(db.BudgetReceipt, "rcpt-util-10").status = "needs_review"
         dropped = self.store.recurring("owner", currency="PLN")
         self.assertNotIn("Northside HOA", [h["label"] for h in dropped["hints"]])
+
+    def test_blank_creditor_variable_loan_keeps_title_over_linked_receipt_for_forecast_and_candidates(self):
+        self.now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
+        schedule = self.store.save_mortgage_schedule(
+            "owner",
+            label="Synthetic Home Loan",
+            amount="2000",
+            currency="PLN",
+            due_day=10,
+            start_date="2026-08-01",
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=True,
+            expected_version=0,
+        )
+        with self.sessions.begin() as session:
+            session.add(db.BudgetShop(
+                id="shop-bank", owner="owner", name="Synthetic Bank",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+        for ref, day, amount in (
+            ("varloan-08", "2026-08-10", "1980.00"),
+            ("varloan-09", "2026-09-10", "2010.00"),
+            ("varloan-10", "2026-10-10", "1995.00"),
+        ):
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=["RATA KREDYTU NR LOAN998877"])
+            with self.sessions.begin() as session:
+                session.add(db.BudgetReceipt(
+                    id=f"rcpt-{ref}", owner="owner", shop_id="shop-bank", raw_shop_name=None, status="confirmed",
+                    source_kind="attachment", receipt_date=day, total_amount=amount,
+                    currency="PLN", payment_method="card", evidence_for_receipt_id=None,
+                    linked_account_id=self.accounts["a"], linked_entry_ref=ref,
+                    linked_fingerprint=self.fingerprint("a", ref), linked_evidence="{}",
+                    version=1, created_at=self.now, updated_at=self.now,
+                ))
+
+        recurring = self.store.recurring("owner", currency="PLN")
+        self.assertEqual(len(recurring["hints"]), 1)
+        self.assertEqual(recurring["hints"][0]["label"], "RATA KREDYTU NR LOAN998877")
+        self.assertEqual(recurring["hints"][0]["label_source"], "description")
+
+        candidates = self.store.mortgage_reference_candidates("owner")["candidates"]
+        self.assertEqual([(item["last4"], item["label"]) for item in candidates],
+                         [("8877", "RATA KREDYTU NR ••••8877")])
+
+        projected = self.store.forecast("owner", months="1", currency="PLN")
+        api_contract.BudgetAnalyticsForecast.model_validate(projected)
+        self.assertEqual(
+            [(row["schedule_id"], row["recurring_label"], row["amount"], row["match_type"])
+             for row in projected["deduplications"]],
+            [(schedule["id"], "RATA KREDYTU NR ••••8877", "1995", "inferred")],
+        )
+        self.assertEqual([(item["source"], item["schedule_id"]) for item in projected["months"][0]["items"]],
+                         [("mortgage", schedule["id"])])
 
 
 class ForecastProjectionTests(ProjectionCase):
