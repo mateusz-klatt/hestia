@@ -1842,6 +1842,141 @@ export function ReceiptsView({
   }, [cancelSearchDebounce]);
 
   const title = t("budget.receipts.title");
+  const gmailStatusGenRef = useRef(0);
+  const gmailStatusRef = useRef<ReceiptGmailStatus | null>(null);
+  const gmailSyncBaselineRef = useRef<{ lastSyncAt: number | null; awaitCompletion: boolean }>({
+    lastSyncAt: null,
+    awaitCompletion: false,
+  });
+
+  const loadGmailStatus = useCallback(async () => {
+    const statusFn = receiptsApi.receiptsGmailStatus;
+    if (!gmailRetrySupported || statusFn === undefined || listStateRef.current.kind === "disabled") return;
+    const gen = ++gmailStatusGenRef.current;
+    const result = await statusFn();
+    if (!mounted.current || gen !== gmailStatusGenRef.current) return;
+    if (!result.ok) {
+      if (result.error !== "budget_receipt_gmail_mailbox_mismatch") onAccessLoss(result);
+      if (result.status === 404 || result.status === 403 || result.status === 503) {
+        gmailStatusRef.current = null;
+        gmailSyncBaselineRef.current.awaitCompletion = false;
+        setGmailStatus(null);
+      }
+      return;
+    }
+    const prev = gmailStatusRef.current;
+    if (prev !== null && prev.grant_generation === result.data.grant_generation && result.data.version < prev.version) {
+      return;
+    }
+    gmailStatusRef.current = result.data;
+    setGmailNow(Date.now());
+    setGmailStatus(result.data);
+    if (result.data.sync_phase !== "idle") {
+      gmailSyncBaselineRef.current.awaitCompletion = true;
+    } else if (
+      gmailSyncBaselineRef.current.awaitCompletion
+      && ((prev !== null && prev.sync_phase !== "idle")
+        || result.data.last_sync_at !== gmailSyncBaselineRef.current.lastSyncAt)
+    ) {
+      gmailSyncBaselineRef.current.awaitCompletion = false;
+      gmailSyncBaselineRef.current.lastSyncAt = result.data.last_sync_at;
+      setGmailNotice((current) => (current?.key === "budget.receipts.gmailRetryQueued" ? null : current));
+      void quietRefetchLoadedRange();
+    }
+  }, [gmailRetrySupported, onAccessLoss, quietRefetchLoadedRange, receiptsApi]);
+
+  const receiptsDisabled = listState.kind === "disabled";
+  useEffect(() => {
+    if (!gmailRetrySupported || receiptsDisabled) {
+      gmailStatusRef.current = null;
+      gmailSyncBaselineRef.current.awaitCompletion = false;
+      setGmailStatus(null);
+      return undefined;
+    }
+    void loadGmailStatus();
+    return () => {
+      gmailStatusGenRef.current += 1;
+    };
+  }, [gmailRetrySupported, loadGmailStatus, receiptsDisabled, revision]);
+
+  const effectiveGmailCooldownUntil = Math.max(gmailCooldownUntil, (gmailStatus?.backoff_until ?? 0) * 1000);
+  const gmailCooldownActive = effectiveGmailCooldownUntil > gmailNow;
+  const gmailEligible = gmailRetrySupported && !receiptsDisabled && isGmailRetryEligible(gmailStatus);
+  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle";
+
+  useEffect(() => {
+    if (!gmailCooldownActive) return undefined;
+    const delay = Math.max(50, effectiveGmailCooldownUntil - gmailNow);
+    const timer = setTimeout(() => {
+      if (!mounted.current) return;
+      setGmailNow(Date.now());
+      if (gmailSyncBaselineRef.current.awaitCompletion) {
+        void loadGmailStatus();
+      }
+    }, delay);
+    return () => { clearTimeout(timer); };
+  }, [effectiveGmailCooldownUntil, gmailCooldownActive, gmailNow, loadGmailStatus]);
+
+  useEffect(() => {
+    if (!gmailEligible || !gmailSyncActive) return undefined;
+    const timer = setTimeout(() => {
+      if (mounted.current) void loadGmailStatus();
+    }, 15_000);
+    return () => { clearTimeout(timer); };
+  }, [gmailEligible, gmailSyncActive, gmailStatus, loadGmailStatus]);
+
+  const triggerGmailRetry = useCallback(async () => {
+    const syncFn = receiptsApi.receiptsGmailSync;
+    if (syncFn === undefined || gmailRetryBusy) return;
+    if (receiptsApi.isAuthorizationLocked?.() === true) {
+      setGmailNotice({ kind: "error", key: "budget.main.serverChanged" });
+      return;
+    }
+    // Invalidate any in-flight status read so an older snapshot cannot overwrite the POST result.
+    gmailStatusGenRef.current += 1;
+    setGmailRetryBusy(true);
+    setGmailNotice(null);
+    try {
+      const result = await syncFn({ retry_parse_failed: true });
+      if (!mounted.current) return;
+      if (!result.ok) {
+        if (result.error !== "budget_receipt_gmail_mailbox_mismatch" && onAccessLoss(result)) return;
+        if (result.status === 404) {
+          gmailStatusRef.current = null;
+          gmailSyncBaselineRef.current.awaitCompletion = false;
+          setGmailStatus(null);
+          setGmailNotice(null);
+          return;
+        }
+        const now = Date.now();
+        if (result.status === 429) {
+          setGmailNow(now);
+          setGmailCooldownUntil((current) => Math.max(current, now + GMAIL_RETRY_COOLDOWN_MS));
+          setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryCooldown" });
+        } else {
+          setGmailNotice({ kind: "error", key: "budget.receipts.gmailRetryError" });
+        }
+        void loadGmailStatus();
+        return;
+      }
+      const now = Date.now();
+      setGmailNow(now);
+      setGmailCooldownUntil(now + GMAIL_RETRY_COOLDOWN_MS);
+      gmailSyncBaselineRef.current = {
+        lastSyncAt: gmailStatusRef.current?.last_sync_at ?? null,
+        awaitCompletion: true,
+      };
+      setGmailStatus((current) => {
+        if (current === null) return null;
+        const next = { ...current, sync_phase: result.data.sync_phase, version: result.data.version };
+        gmailStatusRef.current = next;
+        return next;
+      });
+      setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryQueued" });
+    } finally {
+      if (mounted.current) setGmailRetryBusy(false);
+    }
+  }, [gmailRetryBusy, loadGmailStatus, onAccessLoss, receiptsApi]);
 
   if (listState.kind === "disabled") {
     return (
@@ -1872,51 +2007,7 @@ export function ReceiptsView({
   const anyPending = pendingMap.size > 0;
   const bulkBusy = bulkRunning || drawerActionBusy !== null || groupControllerTarget !== null;
   const bulkControlsDisabled = bulkBusy || anyPending;
-  const gmailStatusGenRef = useRef(0);
-
-  const loadGmailStatus = useCallback(async () => {
-    const statusFn = receiptsApi.receiptsGmailStatus;
-    if (!gmailRetrySupported || statusFn === undefined) return;
-    const gen = ++gmailStatusGenRef.current;
-    const result = await statusFn();
-    if (!mounted.current || gen !== gmailStatusGenRef.current) return;
-    if (!result.ok) {
-      if (result.error !== "mailbox_mismatch") onAccessLoss(result);
-      if (result.status === 404 || result.status === 403 || result.status === 503) {
-        setGmailStatus(null);
-      }
-      return;
-    }
-    setGmailNow(Date.now());
-    setGmailStatus(result.data);
-  }, [gmailRetrySupported, onAccessLoss, receiptsApi]);
-
-  useEffect(() => {
-    if (!gmailRetrySupported) {
-      setGmailStatus(null);
-      return undefined;
-    }
-    void loadGmailStatus();
-    return () => {
-      gmailStatusGenRef.current += 1;
-    };
-  }, [gmailRetrySupported, loadGmailStatus, revision]);
-
-  const effectiveGmailCooldownUntil = Math.max(gmailCooldownUntil, (gmailStatus?.backoff_until ?? 0) * 1000);
-  const gmailCooldownActive = effectiveGmailCooldownUntil > gmailNow;
-
-  useEffect(() => {
-    if (!gmailCooldownActive) return undefined;
-    const delay = Math.max(50, effectiveGmailCooldownUntil - gmailNow);
-    const timer = setTimeout(() => {
-      if (mounted.current) setGmailNow(Date.now());
-    }, delay);
-    return () => { clearTimeout(timer); };
-  }, [effectiveGmailCooldownUntil, gmailCooldownActive, gmailNow]);
-
-  const gmailEligible = gmailRetrySupported && isGmailRetryEligible(gmailStatus);
   const hasUnparsedStubs = listState.kind === "ready" && listState.rows.some(isUnparsedManualForwardStub);
-  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle";
   const showGmailRetry = gmailEligible && (
     hasGmailParseFailures(gmailStatus)
     || hasUnparsedStubs
@@ -1929,47 +2020,6 @@ export function ReceiptsView({
     || gmailStatus?.attention === "identity_mismatch"
     || bulkControlsDisabled
     || selectedId !== null;
-
-  const triggerGmailRetry = useCallback(async () => {
-    const syncFn = receiptsApi.receiptsGmailSync;
-    if (syncFn === undefined || gmailRetryBusy) return;
-    if (receiptsApi.isAuthorizationLocked?.() === true) {
-      setGmailNotice({ kind: "error", key: "budget.main.serverChanged" });
-      return;
-    }
-    setGmailRetryBusy(true);
-    setGmailNotice(null);
-    try {
-      const result = await syncFn({ retry_parse_failed: true });
-      if (!mounted.current) return;
-      if (!result.ok) {
-        if (result.error !== "mailbox_mismatch" && onAccessLoss(result)) return;
-        const now = Date.now();
-        if (result.status === 429) {
-          setGmailNow(now);
-          setGmailCooldownUntil((current) => Math.max(current, now + GMAIL_RETRY_COOLDOWN_MS));
-          setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryCooldown" });
-        } else if (result.status === 409 && result.error === "budget_receipt_gmail_sync_busy") {
-          setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryRunning" });
-        } else {
-          setGmailNotice({ kind: "error", key: "budget.receipts.gmailRetryError" });
-        }
-        void loadGmailStatus();
-        return;
-      }
-      const now = Date.now();
-      setGmailNow(now);
-      setGmailCooldownUntil(now + GMAIL_RETRY_COOLDOWN_MS);
-      setGmailStatus((current) => (current === null ? null : {
-        ...current,
-        sync_phase: result.data.sync_phase,
-        version: result.data.version,
-      }));
-      setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryQueued" });
-    } finally {
-      if (mounted.current) setGmailRetryBusy(false);
-    }
-  }, [gmailRetryBusy, loadGmailStatus, onAccessLoss, receiptsApi]);
 
   const openBulkPreview = (scope: ReceiptBulkScope, trigger: HTMLButtonElement) => {
     cancelSearchDebounce();

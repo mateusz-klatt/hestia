@@ -323,8 +323,12 @@ class GmailMessageProcessor:
         sender = payment_sender_for(original.raw_items(), getattr(self.settings, "payment_senders", ()))
         document_sender = payment_sender_for(original.raw_items(), getattr(self.settings, "document_senders", ()))
         merchant = (document_sender or sender).merchant if document_sender or sender else domain[:128]
+        inline_html = (
+            None if outer_envelopes or _has_rfc822_attachment(outer) or outer.get_body(("plain",)) is None
+            else outer.get_body(("html",))
+        )
         document = discover_document(self, original, pending, review_merchant=merchant,
-                                     attachment_envelopes=(outer, *outer_envelopes))
+                                     attachment_envelopes=(outer, *outer_envelopes), inline_html=inline_html)
         if document.review_reason is None and (
             document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
             or document.parse_failed_reason == "multiple_documents"
@@ -734,7 +738,10 @@ class GmailMessageProcessor:
             if imported.outcome != pending.outcome and document_failure.review_reason is None:
                 document_failure = imported
         if self.discover_documents:
-            discovered = discover_document(self, inner, pending, attachment_envelopes=(outer,))
+            inline_html = (
+                None if attached or outer.get_body(("plain",)) is None else outer.get_body(("html",))
+            )
+            discovered = discover_document(self, inner, pending, attachment_envelopes=(outer,), inline_html=inline_html)
             if discovered is not None and discovered.review_reason is None:
                 return discovered
         if document_failure.outcome != pending.outcome and document_failure.review_reason is None:

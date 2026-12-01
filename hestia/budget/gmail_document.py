@@ -11,7 +11,7 @@ from .analytics_core import canonical_money
 from .gmail_invoice import _normalized_invoice_lines, _parse_nip, _safe_field
 from .gmail_respect import settlement_items
 from .gmail_payment import (
-    _AMOUNT, _MONEY_NUMBER, _REVIEW_AMOUNT, _REVIEW_CURRENCY, _following_values, _parse_amount, _parse_date,
+    _AMOUNT, _REVIEW_AMOUNT, _REVIEW_CURRENCY, _following_values, _parse_amount, _parse_date,
     _RejectedPayment, _strip_emphasis, purchase_payment_scope,
 )
 from .gmail_worker import PDF_TRUNCATION_MARKER
@@ -40,7 +40,8 @@ _HARD_REJECT = re.compile(r"wyciąg|zestawienie operacji|statement of account|hi
 _CORRECTION_REJECT = re.compile(r"korekta|korygując|credit note", re.I)
 _FOOTER_REJECT = re.compile(r"skierowanie|recepta|e-zwolnienie|wynik badania|newsletter", re.I)
 _FOOTER_HEADING = re.compile(
-    r"^\s*(?:skierowanie|e-?recepta|recepta|e-zwolnienie|wynik(?:i)?\s+badan\w*|newsletter)\b", re.I,
+    r"^\s*(?:skierowanie|e-?recepta|recepta|e-zwolnienie|wynik(?:i)?\s+badan\w*|newsletter)"
+    r"(?:\s*(?:[:#-]|\bnr\.?\s*\S+))?\s*$", re.I,
 )
 _CONDITIONAL_LINE = re.compile(r"^\s*(?:if|jeśli|jesli|jeżeli|jezeli|w przypadku)\b", re.I)
 _REJECT = re.compile(
@@ -120,8 +121,14 @@ _SETTLEMENT = re.compile(r"\bfaktura rozliczeniowa\b", re.I)
 _SETTLEMENT_NUMBER = re.compile(r"^nr\.\s*(\S+)\s+z\s+dnia\s*:\s*(.*)$", re.I)
 _LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./-])[0-9]{1,2}\1[0-9]{4})(?![0-9])")
 _CITY_DATE = re.compile(r"^[^\W\d_][^\d,;:]{0,40},?\s+(.+)$")
+_DECIMAL_MONEY_NUMBER = (
+    r"(?:[1-9][0-9]{0,2}(?: ++[0-9]{3})++[.,][0-9]{2}"
+    r"|[1-9][0-9]{0,2}(?:,[0-9]{3})++\.[0-9]{2}"
+    r"|[1-9][0-9]{0,2}(?:\.[0-9]{3})++,[0-9]{2}"
+    r"|[0-9]++[.,][0-9]{2})"
+)
 _INLINE_TRIPLE = re.compile(
-    rf"^\s*({_MONEY_NUMBER})\s+({_MONEY_NUMBER})\s+({_MONEY_NUMBER})\s*({_REVIEW_CURRENCY})(?!\w|[.,][0-9])\s*$",
+    rf"^\s*({_DECIMAL_MONEY_NUMBER})\s+({_DECIMAL_MONEY_NUMBER})\s+({_DECIMAL_MONEY_NUMBER})\s*({_REVIEW_CURRENCY})(?!\w|[.,][0-9])\s*$",
     re.I,
 )
 _SELLER_BUYER = re.compile(r"^sprzedawca\s*:\s*nabywca\s*:?\s*$", re.I)
@@ -156,10 +163,15 @@ def _review_rejected(lines: list[str], joined: str) -> tuple[bool, bool]:
         return True, False
     if any(_CORRECTION_REJECT.search(line) and not _CONDITIONAL_LINE.match(line) for line in lines if line):
         return True, False
-    nonempty = [line for line in lines if line]
-    if any(_FOOTER_HEADING.match(line) for line in nonempty[:3]):
+    if any(_FOOTER_HEADING.match(line) for line in lines if line):
         return True, False
-    return False, bool(_FOOTER_REJECT.search(joined))
+    footer_match = _FOOTER_REJECT.search(joined)
+    if footer_match is None:
+        return False, False
+    heading_match = _REVIEW_DOCUMENT.search(joined)
+    if heading_match is None or footer_match.start() < heading_match.start():
+        return True, False
+    return False, True
 
 
 def _is_excluded_total(line: str, value: str, *, review_invoice: bool) -> bool:

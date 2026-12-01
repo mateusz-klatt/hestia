@@ -5420,19 +5420,31 @@ describe("ReceiptsView", () => {
       vi.useRealTimers();
     }
 
-    // Disabled with running notice when sync_phase !== "idle".
-    const activeSync = fakeClients([receiptSummary()]);
-    activeSync.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ sync_phase: "full_resync", parse_failed_reasons: { other: 1 } })));
-    activeSync.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "full_resync" as const, version: 2 }));
-    await renderReceipts(activeSync, { locale: "en" });
-    expect(button("Re-parsing…").disabled).toBe(true);
-    expect(document.body.textContent).toContain("Gmail sync is already in progress.");
+    // Disabled with running notice when sync_phase !== "idle", and refreshes list when worker finishes.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const activeSync = fakeClients([receiptSummary()]);
+      const statusMock = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "full_resync", version: 2, parse_failed_reasons: { other: 1 } }) })
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 3, last_sync_at: 1_700_000_500, parse_failed_reasons: { other: 1 } }) });
+      activeSync.rApi.receiptsGmailStatus = statusMock;
+      activeSync.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "full_resync" as const, version: 2 }));
+      await renderReceipts(activeSync, { locale: "en" });
+      expect(button("Re-parsing…").disabled).toBe(true);
+      expect(document.body.textContent).toContain("Gmail sync is already in progress.");
+      const listCallsBefore = (activeSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length;
+      await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      expect(button("Retry parsing").disabled).toBe(false);
+      expect((activeSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(listCallsBefore);
+    } finally {
+      vi.useRealTimers();
+    }
 
-    // Handles 429 cooldown and 403 mailbox_mismatch without triggering access loss.
+    // Handles 403 budget_receipt_gmail_mailbox_mismatch without access loss, 429 cooldown, and silent 404 hide.
     const errClients = fakeClients([receiptSummary()]);
     errClients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ parse_failed_reasons: { other: 1 } })));
     errClients.rApi.receiptsGmailSync = vi.fn()
-      .mockResolvedValueOnce({ ok: false as const, status: 403, error: "mailbox_mismatch" })
+      .mockResolvedValueOnce({ ok: false as const, status: 403, error: "budget_receipt_gmail_mailbox_mismatch" })
       .mockResolvedValueOnce({ ok: false as const, status: 429, error: "budget_receipt_gmail_cooldown" });
     const accessLoss = vi.fn(() => false);
     await renderReceipts(errClients, { locale: "en", onAccessLoss: accessLoss });
@@ -5443,5 +5455,24 @@ describe("ReceiptsView", () => {
     await click(button("Retry parsing"));
     expect(document.body.textContent).toContain("Please wait before retrying Gmail parsing again.");
     expect(button("Retry parsing").disabled).toBe(true);
+  });
+
+  it("hides Gmail retry parsing silently on sync 404 without leaving an alert", async () => {
+    const goneClients = fakeClients([receiptSummary()]);
+    goneClients.rApi.receiptsGmailStatus = vi.fn(() => ok({
+      enabled: true, configured: true, grant_status: "active" as const, grant_generation: 1, version: 1,
+      sync_phase: "idle" as const, attention: null, last_sync_at: 1_700_000_000, next_sync_at: 1_700_003_600,
+      backoff_until: 0, failures: 0, last_http_status: null, last_error: null, pending_imported_count: 1,
+      batch_processed_count: 0, parse_failed_reasons: { other: 1 },
+      google_revoke_url: "https://myaccount.google.com/linkedapps" as const,
+      google_revoke_affects_calendar_sync: true as const,
+    }));
+    goneClients.rApi.receiptsGmailSync = vi.fn().mockResolvedValueOnce({
+      ok: false as const, status: 404, error: "budget_receipts_gmail_disabled",
+    });
+    await renderReceipts(goneClients, { locale: "en" });
+    await click(button("Retry parsing"));
+    expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Retry parsing")).toBe(false);
+    expect(document.body.textContent).not.toContain("Could not queue Gmail re-parsing.");
   });
 });

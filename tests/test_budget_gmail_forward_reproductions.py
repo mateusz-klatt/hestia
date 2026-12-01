@@ -272,9 +272,10 @@ class GmailForwardReproductionTests(TestCase):
         self.assertEqual((conflict.outcome, conflict.parse_failed_reason, conflict.parse_failed_subcode),
                          ("parse_failed", "multiple_documents", "multiple_documents"))
 
-        # A shipping marker in the HTML alternative clears an earlier plain review-body candidate.
-        def shipping_html_clears_review_body(outer):
+        # A shipping marker in the HTML alternative clears an earlier plain review-body candidate while keeping PDF precedence.
+        def shipping_html_with_pdf(outer):
             inner = next(outer.iter_attachments()).get_payload(0)
+            pdf = next(inner.iter_attachments()).get_payload(decode=True)
             plain_text = (
                 "Faktura\nNr faktury: BODY-2\nWystawca: Fixture Vendor\n"
                 "Data wystawienia: 2026-11-20\nRazem brutto: 10,00 PLN\n"
@@ -282,9 +283,116 @@ class GmailForwardReproductionTests(TestCase):
             inner.clear_content()
             inner.set_content(plain_text)
             inner.add_alternative(f"<pre>{escape(plain_text)}\nPaczka została wysłana.</pre>", subtype="html")
+            inner.add_attachment(pdf, maintype="application", subtype="pdf", filename="invoice.pdf")
 
-        shipped, _ = self.process("invoice_rfc822_pdf", transform=shipping_html_clears_review_body)
-        self.assertEqual((shipped.outcome, shipped.invoice), ("skipped_non_receipt", None))
+        pdf_after_shipping, _ = self.process("invoice_rfc822_pdf", transform=shipping_html_with_pdf)
+        self.assertEqual((pdf_after_shipping.outcome, pdf_after_shipping.source_kind,
+                          pdf_after_shipping.invoice.invoice_number),
+                         ("imported", "attachment", "SYN-PDF-2026-17"))
+
+        # PDF without an explicit Seller line still wins over a review body on the hinted manual-forward pass.
+        from tests.test_budget_gmail_worker import _pdf_text, _pdf_writer, _write_pdf
+
+        def sellerless_pdf_with_review_body(outer):
+            outer.get_body().set_content(
+                "---------- Forwarded message ---------\n"
+                "From: Billing <accounts@vendor.example.test>\n"
+                "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                "Subject: Your invoice\n\n"
+                "Faktura\nNr faktury: BODY-FALLBACK-9\nWystawca: Body Merchant\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 99,00 PLN\n"
+            )
+            pdf_no_seller = _write_pdf(_pdf_writer(_pdf_text(
+                b"Faktura VAT PDF-REAL-1", b"Data wystawienia: 2026-11-20", b"Do zaplaty: 19,27 PLN",
+                b"Razem brutto: 19,27 PLN",
+            )))
+            next(outer.iter_attachments()).set_content(
+                pdf_no_seller, maintype="application", subtype="pdf", filename="invoice.pdf",
+            )
+
+        hinted_pdf, _ = self.process("invoice_pdf_attachment", transform=sellerless_pdf_with_review_body,
+                                     settings=replace(_SETTINGS, require_sender_authentication=False))
+        self.assertEqual((hinted_pdf.outcome, hinted_pdf.source_kind, hinted_pdf.invoice.invoice_number),
+                         ("imported", "attachment", "PDF-REAL-1"))
+
+        # Strict vs relaxed body conflicts and inline HTML alternative conflicts fail closed as multiple_documents.
+        def strict_vs_relaxed_bodies(outer):
+            inner = next(outer.iter_attachments()).get_payload(0)
+            strict_plain = (
+                "Invoice number: STRICT-1\nSeller: Fixture Vendor\n"
+                "Date of issue: 2026-11-20\nTotal amount: 10.00 PLN\n"
+            )
+            relaxed_html = (
+                "<p>Faktura</p><p>Nr faktury: RELAX-1</p><p>Wystawca: Fixture Vendor</p>"
+                "<p>Data wystawienia: 2026-11-20</p><p>Razem brutto: 20,00 PLN</p>"
+            )
+            inner.clear_content()
+            inner.set_content(strict_plain)
+            inner.add_alternative(relaxed_html, subtype="html")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            strict_relaxed, _ = self.process("invoice_rfc822_pdf", transform=strict_vs_relaxed_bodies)
+        self.assertEqual((strict_relaxed.outcome, strict_relaxed.parse_failed_reason),
+                         ("parse_failed", "multiple_documents"))
+
+        def relaxed_then_strict_bodies(outer):
+            inner = next(outer.iter_attachments()).get_payload(0)
+            relaxed_plain = (
+                "Faktura\nNr faktury: RELAX-2\nWystawca: Fixture Vendor\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 10,00 PLN\n"
+            )
+            strict_html = (
+                "<p>Invoice number: STRICT-2</p><p>Seller: Fixture Vendor</p>"
+                "<p>Date of issue: 2026-11-20</p><p>Total amount: 20.00 PLN</p>"
+            )
+            inner.clear_content()
+            inner.set_content(relaxed_plain)
+            inner.add_alternative(strict_html, subtype="html")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            relaxed_strict, _ = self.process("invoice_rfc822_pdf", transform=relaxed_then_strict_bodies)
+        self.assertEqual((relaxed_strict.outcome, relaxed_strict.parse_failed_reason),
+                         ("parse_failed", "multiple_documents"))
+
+        def inline_html_conflict(outer):
+            plain = outer.get_body()
+            header = (
+                "---------- Forwarded message ---------\n"
+                "From: Billing <billing@vendor.example.test>\n"
+                "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                "Subject: Dokument\n\n"
+            )
+            plain_body = (
+                "Faktura\nNr faktury: INLINE-1\nWystawca: Fixture Vendor\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 10,00 PLN\n"
+            )
+            html_body = plain_body.replace("10,00 PLN", "25,00 PLN")
+            plain.set_content(header + plain_body)
+            plain.add_alternative(f"<pre>{escape(header + html_body)}</pre>", subtype="html")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            inline_conflict, _ = self.process("invoice_html_without_fields", transform=inline_html_conflict)
+        self.assertEqual((inline_conflict.outcome, inline_conflict.parse_failed_reason),
+                         ("parse_failed", "multiple_documents"))
+
+        def inline_html_without_marker(outer):
+            plain = outer.get_body()
+            header = (
+                "---------- Forwarded message ---------\n"
+                "From: Billing <billing@vendor.example.test>\n"
+                "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                "Subject: Dokument\n\n"
+            )
+            plain_body = (
+                "Faktura\nNr faktury: INLINE-2\nWystawca: Fixture Vendor\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 15,00 PLN\n"
+            )
+            plain.set_content(header + plain_body)
+            plain.add_alternative("<p>Plain cover note without marker.</p>", subtype="html")
+
+        inline_ok, _ = self.process("invoice_html_without_fields", transform=inline_html_without_marker)
+        self.assertEqual((inline_ok.outcome, inline_ok.invoice.invoice_number, inline_ok.invoice.amount),
+                         ("imported", "INLINE-2", "15"))
 
     def test_no_fields_logs_highest_priority_fixed_stage_for_pdfs_and_bodies(self):
         from tests.test_budget_gmail_worker import _pdf_text, _pdf_writer, _write_pdf

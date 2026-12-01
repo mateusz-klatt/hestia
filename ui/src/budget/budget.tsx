@@ -377,7 +377,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     expectedReceiptEpoch = receiptEpochRef.current,
   ): boolean => {
     if (!result.ok && result.status === 403
-        && result.error !== "budget_disabled" && result.error !== "mailbox_mismatch") {
+        && result.error !== "budget_disabled" && result.error !== "budget_receipt_gmail_mailbox_mismatch") {
       if (expectedReceiptEpoch !== receiptEpochRef.current) return false;
       if (listing) {
         receiptUnavailableRef.current = true;

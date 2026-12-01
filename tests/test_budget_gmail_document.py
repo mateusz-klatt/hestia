@@ -625,6 +625,7 @@ Zapłacono: 12,30 zł
             ("inline_junk_gap", "Data wystawienia: 20.11.2026\nRazem: 100,00 PLN + 23,00 PLN = 123,00 PLN"),
             ("inline_neg_amount", "Data wystawienia: 20.11.2026\nRazem: -100,00 PLN 23,00 PLN 123,00 PLN"),
             ("inline_triple_bad_sum", "Data wystawienia: 20.11.2026\nRazem: 100,00 10,00 123,00 PLN"),
+            ("inline_grouped_integer_not_split", "Data wystawienia: 20.11.2026\nRazem: 100 200 300 PLN"),
         ):
             with self.subTest(case=label):
                 self.assertIsNone(extract_document(
@@ -650,6 +651,8 @@ Zapłacono: 12,30 zł
             ("bank_statement", base + "Wyciąg z rachunku", "rejected"),
             ("credit_note", base + "Faktura korygująca nr FK/1", "rejected"),
             ("footer_heading", "Recepta\n" + base, "rejected"),
+            ("late_footer_heading", base + "\n\n\n\nRecepta nr 1", "rejected"),
+            ("footer_before_heading", "Zapisz się na nasz newsletter.\n" + base, "rejected"),
             ("unnumbered_footer", "Receipt\nDate of issue: 2026-11-20\nTotal: 10,00 PLN\nNewsletter footer", "rejected"),
             ("out_of_scope", "Bilet kolejowy\n" + base, "rejected"),
             ("missing_heading", "Hello from vendor", "heading"),
