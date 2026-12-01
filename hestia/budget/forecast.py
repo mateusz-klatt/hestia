@@ -53,6 +53,7 @@ _INFERRED_MAX_MATCH_DISTANCE = 3
 _SCHEDULE_INSURANCE = re.compile(r"\b(?:UBEZPIECZENI[A-Z]*|INSURANCE)\b")
 _PAIR_AMOUNT_TOLERANCE = Fraction(5, 100)
 _FIRST_MONTH = 1900 * 12
+_LINKED_HISTORY_START = "1900-01-01"
 _LAST_MONTH = 9999 * 12 + 11
 # Prefer complete Polish and compact forms, then uppercase print forms, before
 # the loose spaced form. This keeps ordinary trailing words out of common matches.
@@ -860,8 +861,10 @@ def _due_match(schedule, active, match_type):
     first_month = max(_FIRST_MONTH, observed_month - 1)
     last_month = min(_LAST_MONTH, observed_month + 1)
     max_distance = _INFERRED_MAX_MATCH_DISTANCE if match_type == "inferred" else _MAX_MATCH_DISTANCE
+    # The owner linked this series to the loan, so instalments paid before tracking began still identify it.
+    dates = replace(schedule, start_date=_LINKED_HISTORY_START) if match_type == "linked" else schedule
     for number in range(first_month, last_month + 1):
-        due = _due_date(schedule, _month_name(number))
+        due = _due_date(dates, _month_name(number))
         if due is None:
             continue
         distance = abs((active.last_date - date.fromisoformat(due)).days)
@@ -891,15 +894,16 @@ def _same_debit_window(first, second):
 
 
 def _linked_by_schedule(linked):
-    # A cross-claimed series or several linked series of the same kind require owner review.
+    # A cross-claimed series, two linked instalments or links spread over debit windows require owner review.
     blocked = {match.schedule.schedule_id for rows in linked.values() if len(rows) > 1 for match in rows}
     by_schedule = defaultdict(list)
     for rows in linked.values():
         if len(rows) == 1:
             by_schedule[rows[0].schedule.schedule_id].append(rows[0])
     for schedule_id, rows in by_schedule.items():
-        roles = {row.active.loan_kind in ("insurance", "other_insurance") for row in rows}
-        if len(rows) != len(roles) or (len(rows) == 2 and not _same_debit_window(*rows)):
+        instalments = sum(row.active.loan_kind == "instalment" for row in rows)
+        # The owner may link an instalment with several premiums debited together, such as loan and life cover.
+        if instalments > 1 or not all(_same_debit_window(rows[0], row) for row in rows[1:]):
             blocked.add(schedule_id)
     return {key: rows for key, rows in by_schedule.items() if key not in blocked}, blocked
 
@@ -1102,7 +1106,7 @@ def _select_matches(linked, pairs, inferred, exact):
                 and match.schedule.schedule_id not in occupied_schedules]
     # A series a rule excluded only explains a schedule that no projected series could explain.
     projected = [match for match in inferred if not match.active.hint.matching_only]
-    explained = {match.schedule.schedule_id for match in projected}
+    explained = {match.schedule.schedule_id for match in chain(projected, exact) if not match.active.hint.matching_only}
     matches.extend(_unique_inferred(projected))
     matches.extend(_unique_inferred([match for match in inferred if match.active.hint.matching_only
                                      and match.schedule.schedule_id not in explained]))

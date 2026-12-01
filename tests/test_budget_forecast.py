@@ -429,6 +429,23 @@ class BudgetForecastTests(unittest.TestCase):
         for reference in (first, second, bank_insurance_reference):
             self.assertNotIn(reference, json.dumps(result, ensure_ascii=False))
 
+    def test_link_covers_a_schedule_registered_after_the_last_observed_instalment(self):
+        reference = "TESTLN1234"
+        label = f"RATA KREDYTU NR {reference}"
+        linked = _schedule("linked", due_day=5, start_date="2026-12-01", amount="100",
+                           match_references=[_match_reference(reference)])
+        unlinked = replace(linked, schedule_id="unlinked", match_references=[])
+        hint = _hint(label, last_date="2026-11-05", amount="100")
+        result = _forecast(evaluation_date="2026-12-01", schedules=[linked], hints=[hint], months=2)
+        self.assertEqual([(row["match_type"], row["matched_due_date"], row["day_distance"])
+                          for row in result["deduplications"]], [("linked", "2026-11-05", 0)])
+        self.assertEqual([[item["source"] for item in month["items"]] for month in result["months"]],
+                         [["mortgage"], ["mortgage"]])
+        # Without the owner's link the start date still bounds inferred matching.
+        result = _forecast(evaluation_date="2026-12-01", schedules=[unlinked], hints=[hint], months=1)
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual({item["source"] for item in result["months"][0]["items"]}, {"mortgage", "recurring"})
+
     def test_link_checks_reference_currency_and_due_window(self):
         reference = "TESTLN1234"
         label = f"RATA KREDYTU NR {reference}"

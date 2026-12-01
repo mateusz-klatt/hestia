@@ -167,6 +167,33 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
                 (match,) = result["deduplications"]
                 self.assertEqual(match["recurring_label"], "SKLADKA POLISA A")
 
+    def test_rule_excluded_instalment_cannot_take_a_schedule_from_a_projected_exact_match(self):
+        schedule = _schedule("loan", label="Rata", amount="100")
+        projected = _hint("SYNTHETIC MONTHLY DEBIT", amount="100")
+        excluded = _hint("RATA KREDYTU", amount="95", matching_only=True)
+        for hints in ([projected, excluded], [excluded, projected]):
+            with self.subTest(first=hints[0].label):
+                result = _forecast(schedules=[schedule], hints=hints, months=1)
+                self.assertEqual(result["totals"][0]["total"], "100")
+                (match,) = result["deduplications"]
+                self.assertEqual(match["recurring_label"], "SYNTHETIC MONTHLY DEBIT")
+
+    def test_owner_may_link_an_instalment_with_several_premiums_in_one_debit_window(self):
+        references = ("TESTLN1234", "INSURE5678", "LIFECOVER9012")
+        schedule = _schedule("loan", label="Rata", amount="130",
+                             match_references=[_match_reference(reference) for reference in references])
+        hints = [_hint(f"RATA KREDYTU NR {references[0]}", amount="100"),
+                 _hint(f"SKŁADKA BEZP KREDYT {references[1]}", amount="20"),
+                 _hint(f"SKŁADKA OCHR ŻYCIA {references[2]}", amount="10")]
+        result = _forecast(schedules=[schedule], hints=hints, months=1)
+        self.assertEqual(result["totals"][0]["total"], "130")
+        self.assertEqual(len(result["deduplications"]), 3)
+        for blocked in ([hints[0], _hint(f"RATA KREDYTU NR {references[1]}", amount="20")],
+                        [hints[0], replace(hints[1], account_ids=("other",))]):
+            with self.subTest(blocked=blocked[1].label):
+                result = _forecast(schedules=[schedule], hints=blocked, months=1)
+                self.assertEqual(result["deduplications"], [])
+
     def test_rule_excluded_premium_completes_a_pair_with_a_projected_instalment(self):
         schedule = _schedule("loan", label="Rata + ubezpieczenie", amount="100")
         installment = _hint("RATA KREDYTU NR 91000001", amount="80")
