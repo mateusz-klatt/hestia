@@ -598,6 +598,59 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("evidence_target", await self.detail(source, version="0.73.0"))
         self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
 
+    @mock.patch.object(receipt_store, "_EVIDENCE_ORDER_PLATFORM_LABELS", frozenset({"example-food"}))
+    async def test_platform_same_day_exact_total_rejects_conflicting_order_references(self):
+        order_one = digest(self._HMAC_SECRET, ORDER_REFERENCE_DOMAIN, "DEMO-421111")
+        order_two = digest(self._HMAC_SECRET, ORDER_REFERENCE_DOMAIN, "DEMO-422222")
+
+        # Reverse direction: confirmation for DEMO-421111 must not attach to same-day receipt for DEMO-422222.
+        source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host="www.example-food.pl", receipt_date="2026-04-15", total_amount="37.4200",
+        )
+        target = self.target(
+            "platform-conflict-rev", shop_name="Fern Room Bistro", forwarded_sender_domain="fern-room.example-food.pl",
+            receipt_date="2026-04-15", total_amount="37.42",
+            tx={"booking_date": "2026-04-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.add_payment_provenance(_payment_order_key, order_one, source)
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key=_payment_strong_order_key(source), value=order_one))
+        # When only one side carries an order reference, the same-day exact-total match still applies.
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        self.add_payment_provenance(_payment_order_key, order_two, target)
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key=_payment_strong_order_key(target), value=order_two))
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertNotIn("evidence_target", preview)
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
+
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, _payment_order_key(target)).value = order_one
+            session.get(db.AppMeta, _payment_strong_order_key(target)).value = order_one
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+
+        # Forward direction: same-day exact-total match also rejects differing order references.
+        fwd_source = self.source(
+            shop_name="Fern Room Bistro", document_kind="payment_confirmation",
+            forwarded_sender_domain="fern-room.example-food.pl", receipt_date="2026-05-15", total_amount="37.4200",
+        )
+        fwd_target = self.gateway_target(
+            "platform-conflict-fwd", payee_host="www.example-food.pl", receipt_date="2026-05-15",
+            total_amount="37.42", tx={"booking_date": "2026-05-15", "remittance_information": ["Płatność kartą"]},
+        )
+        self.add_payment_provenance(_payment_order_key, order_one, fwd_source)
+        self.add_payment_provenance(_payment_order_key, order_two, fwd_target)
+        with self.sessions.begin() as session:
+            session.add_all((
+                db.AppMeta(key=_payment_strong_order_key(fwd_source), value=order_one),
+                db.AppMeta(key=_payment_strong_order_key(fwd_target), value=order_two),
+            ))
+        self.assertNotIn("evidence_target", await self.detail(fwd_source, version="0.73.0"))
+        self.assertEqual((await self.attach(fwd_source, fwd_target, version="0.73.0")).status, 409)
+
     async def test_no_bank_data_only_counts_valid_dates(self):
         source = self.source()
         self.bank("invalid-date", "alice", amount="1.00", booking_date="2026-02-30")

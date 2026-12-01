@@ -997,6 +997,8 @@ def _matches_platform_peer(peer, label):
 def _platform_evidence_matches(session, owner, source, target, label, source_order, target_order):
     if not _valid_date(target.receipt_date):
         return False
+    if source_order and target_order and source_order != target_order:
+        return False
     source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
     amount = canonical_money(source.total_amount)
     close_exact = abs((source_day - target_day).days) <= 1 and amount == _positive_money(target.total_amount)
