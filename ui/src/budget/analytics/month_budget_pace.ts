@@ -61,10 +61,7 @@ const INSURANCE_OR_FEE_RE = new RegExp(
   + "|PROWIZJ\\w*|OPLAT\\w*|FEE|CHARGE)\\b",
 );
 const INTEREST_RE = /\b(?:ODSETK\w*|INTEREST)\b/;
-const INTEREST_ONLY_RE = new RegExp(
-  "\\b(?:RAT[AY]\\s+ODSETKOW\\w*|SPLAT[AY]\\s+ODSETEK"
-  + "|ODSETK\\w*\\s+(?:KARNE|ZA\\s+ZWLOKE|OD\\s+KREDYTU)|INTEREST\\s+ONLY)\\b",
-);
+const PRINCIPAL_RE = /\b(?:KAPITAL\w*|PRINCIPAL)\b/;
 const INSTALMENT_REPAYMENT_RE = new RegExp(
   "\\b(?:(?:RATA|RATY|SPLATA|SPLATY)\\s+(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)"
   + "|(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)\\s+(?:RATA|RATY|SPLATA|SPLATY)"
@@ -87,26 +84,22 @@ function normalizeLoanChars(value: string): string {
   return normalizeLoanText(value).replace(/[^A-Z0-9]/g, "");
 }
 
+function isNonInstalmentDebit(normalized: string): boolean {
+  if (BANK_LOAN_INSURANCE_RE.test(normalized) || INSURANCE_OR_FEE_RE.test(normalized)) return true;
+  // Any title mentioning interest requires positive principal-repayment wording.
+  return INTEREST_RE.test(normalized) && !PRINCIPAL_RE.test(normalized);
+}
+
 function isInstalmentRepaymentTitle(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (BANK_LOAN_INSURANCE_RE.test(normalized)
-    || INSURANCE_OR_FEE_RE.test(normalized)
-    || INTEREST_ONLY_RE.test(normalized)) {
-    return false;
-  }
+  if (isNonInstalmentDebit(normalized)) return false;
   return INSTALMENT_REPAYMENT_RE.test(normalized);
 }
 
 function isExplicitPaidInstalmentLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (BANK_LOAN_INSURANCE_RE.test(normalized)
-    || INSURANCE_OR_FEE_RE.test(normalized)
-    || INTEREST_ONLY_RE.test(normalized)) {
-    return false;
-  }
-  if (INSTALMENT_REPAYMENT_RE.test(normalized)) return true;
-  if (INTEREST_RE.test(normalized)) return false;
-  return EXPLICIT_PAID_LOAN_RE.test(normalized);
+  if (isNonInstalmentDebit(normalized)) return false;
+  return INSTALMENT_REPAYMENT_RE.test(normalized) || EXPLICIT_PAID_LOAN_RE.test(normalized);
 }
 
 function hintMatchesScheduleRefLast4(hintLabel: string, refs: readonly MortgageMatchReference[]): boolean {

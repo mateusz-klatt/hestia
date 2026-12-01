@@ -414,6 +414,42 @@ describe("buildMonthPaceProjection", () => {
     expect(loanInterestProj?.scheduledItems.map((item) => item.label)).toEqual(["Home Loan"]);
     expect(loanInterestProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // Interest-only debits that still use "repayment" wording ("Mortgage interest repayment")
+    // also require positive principal evidence before hiding a step or pairing explicit paid_months.
+    const mortgageInterestRepaymentProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "800", remaining: "9200" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-int-rep", label: "Home Loan", amount: "2000",
+              expected_date: "2026-11-15", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-int-rep", recurring_label: "Mortgage interest repayment ••••8877", amount: "300",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+            match_type: "linked", amount_delta: "-1700", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-int-rep", label: "Home Loan", amount: "2000", due_day: 15, paid_months: [],
+        })],
+        hints: [recurringHint({
+          label: "Mortgage interest repayment LOAN998877", label_source: "description", amount: "300",
+          occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(mortgageInterestRepaymentProj?.scheduledItems.map((item) => item.label)).toEqual(["Home Loan"]);
+    expect(mortgageInterestRepaymentProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     // 1d. An explicit combined principal-and-interest repayment ("RATA KREDYTU – KAPITAŁ I ODSETKI")
     // DOES recognize the instalment as paid and removes the mortgage step without double-counting.
     const combinedRepaymentProj = buildMonthPaceProjection(
