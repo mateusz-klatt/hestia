@@ -212,6 +212,7 @@ class PendingMessage:
     card_required: bool = False
     fx_fields: dict | None = None
     parse_failed_subcode: str | None = None
+    parse_failed_stage: str | None = None
     review_reason: str | None = None
 
     @property

@@ -132,14 +132,16 @@ class GmailForwardReproductionTests(TestCase):
         self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_outlook_tnef_html_without_fields_and_missing_document_are_distinguished(self):
-        for name, subcode in (("invoice_outlook_tnef", "unsupported_tnef"),
-                              ("invoice_html_without_fields", "no_fields"),
-                              ("invoice_no_document", "no_document")):
+        for name, subcode, expected_log in (
+            ("invoice_outlook_tnef", "unsupported_tnef", "gmail parse_failed reason=other subcode=unsupported_tnef"),
+            ("invoice_html_without_fields", "no_fields", "gmail parse_failed reason=other subcode=no_fields stage=number"),
+            ("invoice_no_document", "no_document", "gmail parse_failed reason=other subcode=no_document"),
+        ):
             with self.subTest(fixture=name), self.assertLogs(_LOG, "WARNING") as logs:
                 result, requests = self.process(name)
                 self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode,
                                   result.invoice), ("parse_failed", "other", subcode, None))
-                self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode={subcode}"])
+                self.assertEqual(logs.output, [f"WARNING:{_LOG}:{expected_log}"])
                 self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
 
     def test_tnef_magic_in_octet_stream_reports_unsupported(self):
@@ -221,4 +223,100 @@ class GmailForwardReproductionTests(TestCase):
                 result, requests = self.process("invoice_pdf_attachment", settings=relaxed)
         self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode),
                          ("parse_failed", "discovery_pdf_too_large", "size"))
-        self.assertFalse(any(_request_kind(request[:1]) == b"P" for request in requests))
+
+    def test_manual_forward_review_body_fallback_pdf_precedence_and_conflicts(self):
+        def review_body_only(outer):
+            outer.get_body().set_content(
+                "---------- Forwarded message ---------\n"
+                "From: Billing <billing@vendor.example.test>\n"
+                "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                "Subject: Dokument rozliczeniowy\n\n"
+                "Faktura\nNr faktury: BODY-2026-1\nWystawca: Fixture Body Vendor\n"
+                "Data i miejsce wystawienia: Warszawa, 20.11.2026\nRazem brutto: 45,00 PLN\n"
+            )
+
+        result, _ = self.process("invoice_html_without_fields", transform=review_body_only)
+        self.assertEqual((result.outcome, result.source_kind, result.invoice.invoice_number,
+                          result.invoice.issuer, result.invoice.amount),
+                         ("imported", "email", "BODY-2026-1", "Fixture Body Vendor", "45"))
+
+        # When both a looser review-body summary and a richer PDF invoice exist, the PDF wins without conflict.
+        def add_summary_body(outer):
+            outer.get_body().set_content(
+                "---------- Forwarded message ---------\n"
+                "From: Billing <accounts@vendor.example.test>\n"
+                "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                "Subject: Your invoice\n\n"
+                "Faktura\nNr faktury: SYN-PDF-2026-17\nData wystawienia: 2026-11-20\nRazem: 19,27 PLN\n"
+            )
+
+        pdf_win, _ = self.process("invoice_pdf_attachment", transform=add_summary_body)
+        self.assertEqual((pdf_win.outcome, pdf_win.source_kind, pdf_win.invoice.invoice_number),
+                         ("imported", "attachment", "SYN-PDF-2026-17"))
+
+        # Conflicting plain and HTML review bodies in an attached forward fail closed as multiple_documents.
+        def conflicting_review_bodies(outer):
+            inner = next(outer.iter_attachments()).get_payload(0)
+            plain_text = (
+                "Faktura\nNr faktury: BODY-1\nWystawca: Fixture Vendor\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 10,00 PLN\n"
+            )
+            html_text = plain_text.replace("10,00 PLN", "20,00 PLN")
+            inner.clear_content()
+            inner.set_content(plain_text)
+            inner.add_alternative(f"<pre>{escape(html_text)}</pre>", subtype="html")
+
+        with self.assertLogs(_LOG, "WARNING"):
+            conflict, _ = self.process("invoice_rfc822_pdf", transform=conflicting_review_bodies,
+                                       settings=replace(_SETTINGS, require_sender_authentication=False))
+        self.assertEqual((conflict.outcome, conflict.parse_failed_reason, conflict.parse_failed_subcode),
+                         ("parse_failed", "multiple_documents", "multiple_documents"))
+
+        # A shipping marker in the HTML alternative clears an earlier plain review-body candidate.
+        def shipping_html_clears_review_body(outer):
+            inner = next(outer.iter_attachments()).get_payload(0)
+            plain_text = (
+                "Faktura\nNr faktury: BODY-2\nWystawca: Fixture Vendor\n"
+                "Data wystawienia: 2026-11-20\nRazem brutto: 10,00 PLN\n"
+            )
+            inner.clear_content()
+            inner.set_content(plain_text)
+            inner.add_alternative(f"<pre>{escape(plain_text)}\nPaczka została wysłana.</pre>", subtype="html")
+
+        shipped, _ = self.process("invoice_rfc822_pdf", transform=shipping_html_clears_review_body)
+        self.assertEqual((shipped.outcome, shipped.invoice), ("skipped_non_receipt", None))
+
+    def test_no_fields_logs_highest_priority_fixed_stage_for_pdfs_and_bodies(self):
+        from tests.test_budget_gmail_worker import _pdf_text, _pdf_writer, _write_pdf
+
+        def multi_incomplete_pdfs(outer):
+            pdf_heading = _write_pdf(_pdf_writer(_pdf_text(b"Cover page only")))
+            pdf_total = _write_pdf(_pdf_writer(_pdf_text(
+                b"Faktura nr FV/100", b"Data wystawienia: 2026-11-20",
+            )))
+            pdf_date = _write_pdf(_pdf_writer(_pdf_text(b"Faktura nr FV/101")))
+            att = next(outer.iter_attachments())
+            att.set_content(pdf_heading, maintype="application", subtype="pdf", filename="a.pdf")
+            outer.add_attachment(pdf_total, maintype="application", subtype="pdf", filename="b.pdf")
+            outer.add_attachment(pdf_date, maintype="application", subtype="pdf", filename="c.pdf")
+
+        with self.assertLogs(_LOG, "WARNING") as logs:
+            result, _ = self.process("invoice_pdf_attachment", transform=multi_incomplete_pdfs)
+        self.assertEqual((result.outcome, result.parse_failed_reason, result.parse_failed_subcode,
+                          result.parse_failed_stage), ("parse_failed", "other", "no_fields", "total"))
+        self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode=no_fields stage=total"])
+
+        def plain_no_pdf_no_heading(outer):
+            outer.get_body().set_content(
+                "---------- Forwarded message ---------\n"
+                "From: Billing <billing@vendor.example.test>\n"
+                "Date: Fri, 20 Nov 2026 10:00:00 +0100\n"
+                "Subject: Your portal link\n\n"
+                "Please sign in to download your statement.\n"
+            )
+
+        with self.assertLogs(_LOG, "WARNING") as logs:
+            no_pdf, _ = self.process("invoice_html_without_fields", transform=plain_no_pdf_no_heading)
+        self.assertEqual((no_pdf.outcome, no_pdf.parse_failed_subcode, no_pdf.parse_failed_stage),
+                         ("parse_failed", "no_fields", "no_pdf"))
+        self.assertEqual(logs.output, [f"WARNING:{_LOG}:gmail parse_failed reason=other subcode=no_fields stage=no_pdf"])

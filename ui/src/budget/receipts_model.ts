@@ -28,6 +28,9 @@ export type ReceiptDetailResult = Omit<Schemas["BudgetReceiptDetailResult"], "gr
   group_candidates?: ReceiptGroupCandidate[] | null;
 };
 export type ReceiptListResult = Schemas["BudgetReceiptListResult"];
+export type ReceiptGmailStatus = Schemas["BudgetReceiptGmailStatus"];
+export type ReceiptGmailSyncRequest = Partial<Schemas["BudgetReceiptGmailSyncRequest"]>;
+export type ReceiptGmailSyncResult = Schemas["BudgetReceiptGmailSyncResult"];
 export type ReceiptLinkGroupRef = Schemas["BudgetReceiptLinkGroupRef"];
 export type ReceiptGroupDetailResult = Schemas["BudgetReceiptGroupDetailResult"];
 
@@ -136,6 +139,23 @@ export type ReceiptLineKind = ReceiptLineInput["line_kind"];
 
 export function isReceiptGrouped(receipt: Pick<ReceiptSummary, "link_group">): boolean {
   return receipt.link_group != null;
+}
+
+export const GMAIL_RETRY_COOLDOWN_MS = 60_000;
+
+export function hasGmailParseFailures(status: ReceiptGmailStatus | null): boolean {
+  if (status === null) return false;
+  return Object.values(status.parse_failed_reasons).some((count) => count > 0);
+}
+
+export function isUnparsedManualForwardStub(
+  receipt: Pick<ReceiptSummary, "forwarded_manually" | "status" | "total_amount">,
+): boolean {
+  return receipt.forwarded_manually && receipt.status === "needs_review" && receipt.total_amount === null;
+}
+
+export function isGmailRetryEligible(status: ReceiptGmailStatus | null): boolean {
+  return status !== null && status.enabled && status.configured && status.grant_status === "active";
 }
 
 export const RECEIPT_STATUSES: readonly ReceiptStatus[] = ["imported", "needs_review", "confirmed", "draft"];

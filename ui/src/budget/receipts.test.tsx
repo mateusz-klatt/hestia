@@ -5352,4 +5352,96 @@ describe("ReceiptsView", () => {
       styleEl.remove();
     }
   });
+
+  it("shows Gmail retry parsing only when active and configured with failures or stubs, respects cooldown and sync_phase", async () => {
+    const gmailStatus = (overrides: Partial<import("./receipts_model").ReceiptGmailStatus> = {}): import("./receipts_model").ReceiptGmailStatus => ({
+      enabled: true,
+      configured: true,
+      grant_status: "active",
+      grant_generation: 1,
+      version: 1,
+      sync_phase: "idle",
+      attention: null,
+      last_sync_at: 1_700_000_000,
+      next_sync_at: 1_700_003_600,
+      backoff_until: 0,
+      failures: 0,
+      last_http_status: null,
+      last_error: null,
+      pending_imported_count: 1,
+      batch_processed_count: 0,
+      parse_failed_reasons: {},
+      google_revoke_url: "https://myaccount.google.com/linkedapps",
+      google_revoke_affects_calendar_sync: true,
+      ...overrides,
+    });
+
+    // Hidden when active with zero failures and zero unparsed manual-forward stubs.
+    const cleanClients = fakeClients([receiptSummary()]);
+    cleanClients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus()));
+    cleanClients.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
+    await renderReceipts(cleanClients, { locale: "pl" });
+    expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Ponów parsowanie")).toBe(false);
+
+    // Hidden when unconfigured or disabled.
+    const unconfigured = fakeClients([receiptSummary()]);
+    unconfigured.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ configured: false, parse_failed_reasons: { other: 2 } })));
+    unconfigured.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
+    await renderReceipts(unconfigured, { locale: "pl" });
+    expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Ponów parsowanie")).toBe(false);
+
+    // Shown for unparsed manual-forward stub; clicking queues retry_parse_failed and arms 60s cooldown.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date("2026-12-01T18:00:00Z"));
+      const stub = receiptSummary({
+        status: "needs_review",
+        forwarded_manually: true,
+        forwarded_sender_domain: "billing.example.test",
+        raw_shop_name: "przekazane ręcznie",
+        total_amount: null,
+        receipt_date: null,
+        currency: null,
+      });
+      const clients = fakeClients([stub]);
+      clients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus()));
+      const syncMock = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
+      clients.rApi.receiptsGmailSync = syncMock;
+      await renderReceipts(clients, { locale: "pl" });
+      const retryBtn = button("Ponów parsowanie");
+      expect(retryBtn.disabled).toBe(false);
+      await click(retryBtn);
+      expect(syncMock).toHaveBeenCalledExactlyOnceWith({ retry_parse_failed: true });
+      expect(document.body.textContent).toContain("Ponowne parsowanie zostało zlecone");
+      expect(retryBtn.disabled).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(60_000); await Promise.resolve(); });
+      expect(retryBtn.disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Disabled with running notice when sync_phase !== "idle".
+    const activeSync = fakeClients([receiptSummary()]);
+    activeSync.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ sync_phase: "full_resync", parse_failed_reasons: { other: 1 } })));
+    activeSync.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "full_resync" as const, version: 2 }));
+    await renderReceipts(activeSync, { locale: "en" });
+    expect(button("Re-parsing…").disabled).toBe(true);
+    expect(document.body.textContent).toContain("Gmail sync is already in progress.");
+
+    // Handles 429 cooldown and 403 mailbox_mismatch without triggering access loss.
+    const errClients = fakeClients([receiptSummary()]);
+    errClients.rApi.receiptsGmailStatus = vi.fn(() => ok(gmailStatus({ parse_failed_reasons: { other: 1 } })));
+    errClients.rApi.receiptsGmailSync = vi.fn()
+      .mockResolvedValueOnce({ ok: false as const, status: 403, error: "mailbox_mismatch" })
+      .mockResolvedValueOnce({ ok: false as const, status: 429, error: "budget_receipt_gmail_cooldown" });
+    const accessLoss = vi.fn(() => false);
+    await renderReceipts(errClients, { locale: "en", onAccessLoss: accessLoss });
+    accessLoss.mockClear();
+    await click(button("Retry parsing"));
+    expect(accessLoss).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Could not queue Gmail re-parsing.");
+    await click(button("Retry parsing"));
+    expect(document.body.textContent).toContain("Please wait before retrying Gmail parsing again.");
+    expect(button("Retry parsing").disabled).toBe(true);
+  });
 });

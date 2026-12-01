@@ -376,7 +376,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     listing = false,
     expectedReceiptEpoch = receiptEpochRef.current,
   ): boolean => {
-    if (!result.ok && result.status === 403 && result.error !== "budget_disabled") {
+    if (!result.ok && result.status === 403
+        && result.error !== "budget_disabled" && result.error !== "mailbox_mismatch") {
       if (expectedReceiptEpoch !== receiptEpochRef.current) return false;
       if (listing) {
         receiptUnavailableRef.current = true;
@@ -429,8 +430,11 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       }
       return result;
     };
+    const ownReceiptsAccess = authorization?.own_budget?.can_use_receipts === true;
     const fetchReceiptLinkGroupDetail = effectiveReceiptsApi.fetchReceiptLinkGroupDetail?.bind(effectiveReceiptsApi);
     const receiptsBulkPreview = effectiveReceiptsApi.receiptsBulkPreview?.bind(effectiveReceiptsApi);
+    const receiptsGmailStatus = ownReceiptsAccess ? effectiveReceiptsApi.receiptsGmailStatus?.bind(effectiveReceiptsApi) : undefined;
+    const receiptsGmailSync = ownReceiptsAccess ? effectiveReceiptsApi.receiptsGmailSync?.bind(effectiveReceiptsApi) : undefined;
     const searchReceiptTransactions = effectiveReceiptsApi.searchReceiptTransactions?.bind(effectiveReceiptsApi);
     const receiptGroupCandidates = effectiveReceiptsApi.receiptGroupCandidates?.bind(effectiveReceiptsApi);
     const linkReceiptGroup = effectiveReceiptsApi.linkReceiptGroup?.bind(effectiveReceiptsApi);
@@ -442,6 +446,13 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       receiptDetail: (receiptId) => runWithGate(() => effectiveReceiptsApi.receiptDetail(receiptId), false, false),
       ...(receiptsBulkPreview === undefined ? {} : {
         receiptsBulkPreview: () => runWithGate(receiptsBulkPreview, false),
+      }),
+      ...(receiptsGmailStatus === undefined ? {} : {
+        receiptsGmailStatus: () => runWithGate(receiptsGmailStatus, false, false),
+      }),
+      ...(receiptsGmailSync === undefined ? {} : {
+        receiptsGmailSync: (request: Parameters<typeof receiptsGmailSync>[0]) =>
+          runWithGate(() => receiptsGmailSync(request), true, false),
       }),
       ...(searchReceiptTransactions === undefined ? {} : {
         searchReceiptTransactions: (request: Parameters<typeof searchReceiptTransactions>[0]) =>
@@ -468,7 +479,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       deleteReceipt: (request) => runWithGate(() => effectiveReceiptsApi.deleteReceipt(request), true, false),
       isAuthorizationLocked: () => authorizationLockedRef.current || api.isAuthorizationLocked() || (effectiveReceiptsApi.isAuthorizationLocked?.() ?? false),
     };
-  }, [effectiveReceiptsApi, principal, receiptBarrier, api]);
+  }, [effectiveReceiptsApi, principal, receiptBarrier, api, authorization?.own_budget?.can_use_receipts]);
   const canManageDevices = deviceAccess && !deviceUnavailable && authorization?.own_budget?.can_manage_devices === true;
 
   // Poll only while a job is queued/running and the view is visible; reload stored data once it settles.

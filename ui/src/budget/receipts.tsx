@@ -3,6 +3,7 @@
 // never putting receipt fields into GET query strings).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../i18n";
+import type { MessageKey } from "../i18n/locales/en";
 import type { BudgetResult } from "./api";
 import { labelOf } from "./analytics/model";
 import { currencySymbol, formatAmount, formatEstimate } from "./model";
@@ -17,6 +18,7 @@ import { LinkedTransactionIndicator } from "./receipt_link_indicator";
 import { ReceiptTransactionPicker, transactionPickerDescription } from "./receipt_transaction_picker";
 import {
   EMPTY_RECEIPT_FILTER,
+  GMAIL_RETRY_COOLDOWN_MS,
   RECEIPT_DOCUMENT_KINDS,
   RECEIPT_DOC_KIND_KEYS,
   RECEIPT_KINDS,
@@ -49,14 +51,17 @@ import {
   findNextUnconfirmedReceiptId,
   hasActiveReceiptFilter,
   hasClientSideFilter,
+  hasGmailParseFailures,
   hasMatchingFieldsChanged,
   hasReceiptFieldOrLineEdits,
   isBulkPreviewSelectable,
+  isGmailRetryEligible,
   isGroupMemberEligible,
   isReceiptDraftDirty,
   isReceiptGrouped,
   isRedactedValue,
   isStaleCursorError,
+  isUnparsedManualForwardStub,
   keepCandidateBinding,
   keepEvidenceMatches,
   merchantBulkGroups,
@@ -90,6 +95,7 @@ import type {
   ReceiptEvidenceTarget,
   ReceiptFilter,
   ReceiptFx,
+  ReceiptGmailStatus,
   ReceiptGroupCandidate,
   ReceiptGroupDetailResult,
   ReceiptLineEditField,
@@ -543,7 +549,13 @@ export function ReceiptsView({
   const [modalSession, setModalSession] = useState(0);
   const [bulkTarget, setBulkTarget] = useState<{ scope: ReceiptBulkScope; trigger: HTMLButtonElement } | null>(null);
   const [bulkRunning, setBulkRunning] = useState(false);
+  const [gmailStatus, setGmailStatus] = useState<ReceiptGmailStatus | null>(null);
+  const [gmailRetryBusy, setGmailRetryBusy] = useState(false);
+  const [gmailCooldownUntil, setGmailCooldownUntil] = useState(0);
+  const [gmailNow, setGmailNow] = useState(() => Date.now());
+  const [gmailNotice, setGmailNotice] = useState<{ kind: "info" | "error"; key: MessageKey } | null>(null);
   const bulkPreviewAvailable = certainMatchesSupported && receiptsApi.receiptsBulkPreview !== undefined;
+  const gmailRetrySupported = receiptsApi.receiptsGmailStatus !== undefined && receiptsApi.receiptsGmailSync !== undefined;
 
   const mounted = useRef(true);
   const listGeneration = useRef(0);
@@ -1860,6 +1872,104 @@ export function ReceiptsView({
   const anyPending = pendingMap.size > 0;
   const bulkBusy = bulkRunning || drawerActionBusy !== null || groupControllerTarget !== null;
   const bulkControlsDisabled = bulkBusy || anyPending;
+  const gmailStatusGenRef = useRef(0);
+
+  const loadGmailStatus = useCallback(async () => {
+    const statusFn = receiptsApi.receiptsGmailStatus;
+    if (!gmailRetrySupported || statusFn === undefined) return;
+    const gen = ++gmailStatusGenRef.current;
+    const result = await statusFn();
+    if (!mounted.current || gen !== gmailStatusGenRef.current) return;
+    if (!result.ok) {
+      if (result.error !== "mailbox_mismatch") onAccessLoss(result);
+      if (result.status === 404 || result.status === 403 || result.status === 503) {
+        setGmailStatus(null);
+      }
+      return;
+    }
+    setGmailNow(Date.now());
+    setGmailStatus(result.data);
+  }, [gmailRetrySupported, onAccessLoss, receiptsApi]);
+
+  useEffect(() => {
+    if (!gmailRetrySupported) {
+      setGmailStatus(null);
+      return undefined;
+    }
+    void loadGmailStatus();
+    return () => {
+      gmailStatusGenRef.current += 1;
+    };
+  }, [gmailRetrySupported, loadGmailStatus, revision]);
+
+  const effectiveGmailCooldownUntil = Math.max(gmailCooldownUntil, (gmailStatus?.backoff_until ?? 0) * 1000);
+  const gmailCooldownActive = effectiveGmailCooldownUntil > gmailNow;
+
+  useEffect(() => {
+    if (!gmailCooldownActive) return undefined;
+    const delay = Math.max(50, effectiveGmailCooldownUntil - gmailNow);
+    const timer = setTimeout(() => {
+      if (mounted.current) setGmailNow(Date.now());
+    }, delay);
+    return () => { clearTimeout(timer); };
+  }, [effectiveGmailCooldownUntil, gmailCooldownActive, gmailNow]);
+
+  const gmailEligible = gmailRetrySupported && isGmailRetryEligible(gmailStatus);
+  const hasUnparsedStubs = listState.kind === "ready" && listState.rows.some(isUnparsedManualForwardStub);
+  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle";
+  const showGmailRetry = gmailEligible && (
+    hasGmailParseFailures(gmailStatus)
+    || hasUnparsedStubs
+    || gmailSyncActive
+    || gmailNotice !== null
+  );
+  const gmailRetryDisabled = gmailRetryBusy
+    || gmailSyncActive
+    || gmailCooldownActive
+    || gmailStatus?.attention === "identity_mismatch"
+    || bulkControlsDisabled
+    || selectedId !== null;
+
+  const triggerGmailRetry = useCallback(async () => {
+    const syncFn = receiptsApi.receiptsGmailSync;
+    if (syncFn === undefined || gmailRetryBusy) return;
+    if (receiptsApi.isAuthorizationLocked?.() === true) {
+      setGmailNotice({ kind: "error", key: "budget.main.serverChanged" });
+      return;
+    }
+    setGmailRetryBusy(true);
+    setGmailNotice(null);
+    try {
+      const result = await syncFn({ retry_parse_failed: true });
+      if (!mounted.current) return;
+      if (!result.ok) {
+        if (result.error !== "mailbox_mismatch" && onAccessLoss(result)) return;
+        const now = Date.now();
+        if (result.status === 429) {
+          setGmailNow(now);
+          setGmailCooldownUntil((current) => Math.max(current, now + GMAIL_RETRY_COOLDOWN_MS));
+          setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryCooldown" });
+        } else if (result.status === 409 && result.error === "budget_receipt_gmail_sync_busy") {
+          setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryRunning" });
+        } else {
+          setGmailNotice({ kind: "error", key: "budget.receipts.gmailRetryError" });
+        }
+        void loadGmailStatus();
+        return;
+      }
+      const now = Date.now();
+      setGmailNow(now);
+      setGmailCooldownUntil(now + GMAIL_RETRY_COOLDOWN_MS);
+      setGmailStatus((current) => (current === null ? null : {
+        ...current,
+        sync_phase: result.data.sync_phase,
+        version: result.data.version,
+      }));
+      setGmailNotice({ kind: "info", key: "budget.receipts.gmailRetryQueued" });
+    } finally {
+      if (mounted.current) setGmailRetryBusy(false);
+    }
+  }, [gmailRetryBusy, loadGmailStatus, onAccessLoss, receiptsApi]);
 
   const openBulkPreview = (scope: ReceiptBulkScope, trigger: HTMLButtonElement) => {
     cancelSearchDebounce();
@@ -1896,14 +2006,35 @@ export function ReceiptsView({
           <h4>{title}</h4>
           <p className="budget-muted">{t("budget.receipts.intro")}</p>
         </div>
-        {bulkPreviewAvailable ? (
-          <button type="button" className="budget-primary"
-            disabled={listState.kind !== "ready" || bulkControlsDisabled || selectedId !== null}
-            onClick={(event) => { openBulkPreview({ kind: "all" }, event.currentTarget); }}>
-            {t("budget.receipts.certainMatchesTitle")}
-          </button>
+        {showGmailRetry || bulkPreviewAvailable ? (
+          <div className="budget-actions">
+            {showGmailRetry ? (
+              <button type="button"
+                disabled={gmailRetryDisabled}
+                onClick={() => { void triggerGmailRetry(); }}>
+                {gmailRetryBusy || gmailSyncActive
+                  ? t("budget.receipts.gmailRetrying")
+                  : t("budget.receipts.gmailRetry")}
+              </button>
+            ) : null}
+            {bulkPreviewAvailable ? (
+              <button type="button" className="budget-primary"
+                disabled={listState.kind !== "ready" || bulkControlsDisabled || selectedId !== null}
+                onClick={(event) => { openBulkPreview({ kind: "all" }, event.currentTarget); }}>
+                {t("budget.receipts.certainMatchesTitle")}
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </header>
+      {gmailEligible && gmailSyncActive ? (
+        <p className="budget-notice" role="status">{t("budget.receipts.gmailRetryRunning")}</p>
+      ) : gmailNotice !== null ? (
+        <p className={gmailNotice.kind === "error" ? "budget-error" : "budget-notice"}
+          role={gmailNotice.kind === "error" ? "alert" : "status"}>
+          {t(gmailNotice.key)}
+        </p>
+      ) : null}
 
       <form className="budget-range" onSubmit={(event) => { event.preventDefault(); commitFilter(draftRef.current); }}>
         <label>

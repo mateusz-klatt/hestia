@@ -11,7 +11,8 @@ from .analytics_core import canonical_money
 from .gmail_invoice import _normalized_invoice_lines, _parse_nip, _safe_field
 from .gmail_respect import settlement_items
 from .gmail_payment import (
-    _AMOUNT, _following_values, _parse_amount, _parse_date, _RejectedPayment, _strip_emphasis, purchase_payment_scope,
+    _AMOUNT, _MONEY_NUMBER, _REVIEW_AMOUNT, _REVIEW_CURRENCY, _following_values, _parse_amount, _parse_date,
+    _RejectedPayment, _strip_emphasis, purchase_payment_scope,
 )
 from .gmail_worker import PDF_TRUNCATION_MARKER
 from .receipt_parser import BUYER_PARTY_LABELS, MAX_TEXT_BYTES, ReceiptError
@@ -35,7 +36,16 @@ class ImportedDocument:
     fx_fields: dict | None = field(default=None, compare=False)
 
 
-_REJECT = re.compile(r"wyciąg|zestawienie operacji|statement of account|historia rachunku|skierowanie|recepta|e-zwolnienie|wynik badania|newsletter|korekta|korygując|credit note", re.I)
+_HARD_REJECT = re.compile(r"wyciąg|zestawienie operacji|statement of account|historia rachunku", re.I)
+_CORRECTION_REJECT = re.compile(r"korekta|korygując|credit note", re.I)
+_FOOTER_REJECT = re.compile(r"skierowanie|recepta|e-zwolnienie|wynik badania|newsletter", re.I)
+_FOOTER_HEADING = re.compile(
+    r"^\s*(?:skierowanie|e-?recepta|recepta|e-zwolnienie|wynik(?:i)?\s+badan\w*|newsletter)\b", re.I,
+)
+_CONDITIONAL_LINE = re.compile(r"^\s*(?:if|jeśli|jesli|jeżeli|jezeli|w przypadku)\b", re.I)
+_REJECT = re.compile(
+    rf"{_HARD_REJECT.pattern}|{_FOOTER_REJECT.pattern}|{_CORRECTION_REJECT.pattern}", re.I,
+)
 _OUT_OF_SCOPE = re.compile(r"^\s*(?:bilet(?:y|u|ów)?|tickets?|booking|rezerwacja|rezerwacji)\b", re.I | re.M)
 _DOCUMENT = re.compile(r"faktura|invoice|receipt|rachunek|paragon|\bbilling\s+number\b", re.I)
 _REVIEW_DOCUMENT = re.compile(r"\bnr\.? faktury\b|" + _DOCUMENT.pattern, re.I)
@@ -64,19 +74,36 @@ def _label_pattern(labels):
 
 
 _LABEL = _label_pattern(_LABELS)
-# These aliases apply only to worker-rendered review PDFs with no supplier template.
+_INVOICE_COPY_SUFFIX = re.compile(
+    r"\s+\(?(?:oryginał|duplikat|kopia|original|copy|duplicate)\)?$", re.I,
+)
+_INVOICE_Z_DNIA = re.compile(r"\s+z\s+dnia\s*:?\s*(.+)$", re.I)
+_INCLUSIVE_VAT = re.compile(r"\b(?:z\s+vat|incl(?:uding)?\.?\s+vat)\b", re.I)
+# These aliases apply only to worker-rendered review documents with no supplier template.
 _REVIEW_LABELS = {
     **_LABELS,
     "invoice": (
         _LABELS["invoice"]
-        + r"|nr\.? faktury|invoice no\.?|rachunek\s+nr\.?"
-        + r"|faktura(?:\s+vat)?(?=\s*(?::\s*|\s+)[A-Z./-]*[0-9][A-Z0-9./-]*\s*$)"
+        + r"|nr\.? faktury|invoice no\.?|rachunek\s+nr\.?|numer\s+dokumentu|nr\.?\s+dokumentu"
+        + r"|faktura(?:\s+vat)?(?=\s*(?::\s*|\s+)[A-Z./-]*[0-9][A-Z0-9./-]*"
+        + r"(?:\s+\(?(?:oryginał|duplikat|kopia|original|copy|duplicate)\)?)?\s*$)"
     ),
-    "issue": _LABELS["issue"] + r"|issue date",
+    "issue": (
+        r"data\s+wystawienia\s*(?:i|/)\s*sprzedaży|data\s+i\s+miejsce\s+wystawienia"
+        + r"|data\s+dokumentu|wystawiono(?:\s+dnia)?|issue date|"
+        + _LABELS["issue"]
+    ),
     "due": _LABELS["due"] + r"|zapłacić do|due date",
     "seller": _LABELS["seller"] + r"|wystawca",
     "nip": r"nip(?:\s+(?:sprzedawcy|wystawcy))?",
-    "total2": _LABELS["total2"] + r"|razem brutto",
+    "total1": _LABELS["total1"] + r"|suma do zapłaty|łącznie do zapłaty|wartość do zapłaty|pozostało do zapłaty",
+    "total2": (
+        r"kwota\s+brutto\s*\(\s*z\s+vat\s*\)|brutto\s+z\s+vat"
+        + r"|razem\s*(?:\(\s*)?(?:brutto|z\s+vat)(?:\s*\))?"
+        + r"|total\s*(?:\(\s*incl(?:uding)?\.?\s+vat\s*\)|incl(?:uding)?\.?\s+vat)"
+        + r"|łączna kwota|ogółem brutto|należność ogółem|"
+        + _LABELS["total2"]
+    ),
     "sale": r"data sprzedaży",
     "total_summary": r"razem",
 }
@@ -91,7 +118,12 @@ _KNOWN_HEADER = re.compile(r"^(?:identyfikator płatności|tax|vat id|nr vat|nip
 _CURRENCY_LABEL = re.compile(r"^w\s+(PLN|EUR|USD|GBP)\b\s*:?\s*(.*)$", re.I)
 _SETTLEMENT = re.compile(r"\bfaktura rozliczeniowa\b", re.I)
 _SETTLEMENT_NUMBER = re.compile(r"^nr\.\s*(\S+)\s+z\s+dnia\s*:\s*(.*)$", re.I)
-_LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./])[0-9]{1,2}\1[0-9]{4})(?![0-9])")
+_LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./-])[0-9]{1,2}\1[0-9]{4})(?![0-9])")
+_CITY_DATE = re.compile(r"^[^\W\d_][^\d,;:]{0,40},?\s+(.+)$")
+_INLINE_TRIPLE = re.compile(
+    rf"^\s*({_MONEY_NUMBER})\s+({_MONEY_NUMBER})\s+({_MONEY_NUMBER})\s*({_REVIEW_CURRENCY})(?!\w|[.,][0-9])\s*$",
+    re.I,
+)
 _SELLER_BUYER = re.compile(r"^sprzedawca\s*:\s*nabywca\s*:?\s*$", re.I)
 _INLINE_NIP = re.compile(r"\bNIP\s*:\s*((?:PL)?[0-9][0-9 -]{8,16}[0-9])", re.I)
 _EU_VAT_LABEL = re.compile(r"^(?:(?:nip\s+ue|vat\s*id|nr\s+vat)\b|ue\s*:)", re.I)
@@ -106,9 +138,70 @@ _VAT_SUMMARY = re.compile(r"^(?:suma\s*:|wartość brutto\s*:?)\s*$", re.I)
 _VAT_COLUMN = re.compile(r"^(?:wartość\s+|kwota\s+)?(netto|podatek(?:\s+vat)?|vat|brutto)\s*:?\s*$", re.I)
 
 
-def _document_date(value: str):
+def _parse_date_token(value: str, *, review_invoice: bool = False):
     match = _LEADING_DATE.match(value)
-    return _parse_date(match.group() if match else value)
+    return _parse_date(match.group() if match else value, allow_us=review_invoice)
+
+
+def _document_date(value: str, *, review_invoice: bool = False):
+    parsed = _parse_date_token(value, review_invoice=review_invoice)
+    if parsed is None and review_invoice and (city := _CITY_DATE.fullmatch(value)):
+        parsed = _parse_date_token(city[1], review_invoice=True)
+    return parsed
+
+
+def _review_rejected(lines: list[str], joined: str) -> tuple[bool, bool]:
+    """Return (hard_rejected, has_footer_term) for review-mode document extraction."""
+    if _HARD_REJECT.search(joined):
+        return True, False
+    if any(_CORRECTION_REJECT.search(line) and not _CONDITIONAL_LINE.match(line) for line in lines if line):
+        return True, False
+    nonempty = [line for line in lines if line]
+    if any(_FOOTER_HEADING.match(line) for line in nonempty[:3]):
+        return True, False
+    return False, bool(_FOOTER_REJECT.search(joined))
+
+
+def _is_excluded_total(line: str, value: str, *, review_invoice: bool) -> bool:
+    if review_invoice:
+        line = _INCLUSIVE_VAT.sub("", line)
+        value = _INCLUSIVE_VAT.sub("", value)
+    return bool(_EXCLUDED.search(line) or _EXCLUDED.search(value))
+
+
+def _clean_review_invoice(value: str, fields: dict[str, list[str]]) -> str:
+    cleaned = _INVOICE_COPY_SUFFIX.sub("", value).strip()
+    if z_dnia := _INVOICE_Z_DNIA.search(cleaned):
+        date_part = z_dnia[1].strip()
+        if _document_date(date_part, review_invoice=True) is not None:
+            fields.setdefault("issue", []).append(date_part)
+        cleaned = _INVOICE_COPY_SUFFIX.sub("", cleaned[:z_dnia.start()]).strip()
+    return cleaned
+
+
+def _inline_summary_total(value: str) -> str | None:
+    """Select the gross column of an inline net + VAT = gross triple after Razem."""
+    matches = list(_REVIEW_AMOUNT.finditer(value))
+    if len(matches) == 3:
+        spans = [(0, matches[0].start()), (matches[0].end(), matches[1].start()),
+                 (matches[1].end(), matches[2].start()), (matches[2].end(), len(value))]
+        if all(not value[start:end].strip() for start, end in spans):
+            try:
+                (net, net_cur), (vat, vat_cur), (gross, gross_cur) = (
+                    _parse_amount(match.group(0), allow_ascii_zl=True) for match in matches
+                )
+            except _RejectedPayment:
+                return None
+            if net_cur == vat_cur == gross_cur and net + vat == gross:
+                return matches[2].group(0)
+    elif triple := _INLINE_TRIPLE.fullmatch(value):
+        net_raw, vat_raw, gross_raw, currency = triple.groups()
+        (net, _), (vat, _), (gross, _) = (
+            _parse_amount(f"{raw} {currency}", allow_ascii_zl=True) for raw in (net_raw, vat_raw, gross_raw)
+        )
+        if net + vat == gross:
+            return f"{gross_raw} {currency}"
+    return None
 
 
 def _table_fields(lines: list[str], fields: dict[str, list[str]], label: re.Pattern[str] = _LABEL) -> set[int]:
@@ -140,13 +233,14 @@ def _table_fields(lines: list[str], fields: dict[str, list[str]], label: re.Patt
     return headers
 
 
-def _amount_run(values: Iterable[str], *, amount_only: bool = False) -> list[str]:
+def _amount_run(values: Iterable[str], *, amount_only: bool = False, allow_ascii_zl: bool = False) -> list[str]:
+    pattern = _REVIEW_AMOUNT if allow_ascii_zl else _AMOUNT
     candidates = []
     for value in values:
-        if _EXCLUDED.search(value) or (amount_only and not _AMOUNT.fullmatch(_strip_emphasis(value))):
+        if _EXCLUDED.search(value) or (amount_only and not pattern.fullmatch(_strip_emphasis(value))):
             break
         try:
-            parsed = _parse_amount(value)
+            parsed = _parse_amount(value, allow_ascii_zl=allow_ascii_zl)
         except _RejectedPayment:
             break
         if parsed is None:
@@ -158,14 +252,16 @@ def _amount_run(values: Iterable[str], *, amount_only: bool = False) -> list[str
 def _summary_total(values: Iterable[str]) -> str | None:
     """Accept one unambiguous total or a verified net + VAT = gross triple after standalone Razem."""
     items = list(islice(values, 4))
-    amounts = _amount_run(items, amount_only=True)
+    amounts = _amount_run(items, amount_only=True, allow_ascii_zl=True)
     if len(amounts) < len(items) and items[len(amounts)] == PDF_TRUNCATION_MARKER:
         return None
     if len(amounts) == 1:
         return amounts[0]
     if len(amounts) == 3:
-        (net, net_cur), (vat, vat_cur), (gross, gross_cur) = (_parse_amount(amount) for amount in amounts)
-        if net_cur == vat_cur == gross_cur and net >= 0 and vat >= 0 and net + vat == gross:
+        (net, net_cur), (vat, vat_cur), (gross, gross_cur) = (
+            _parse_amount(amount, allow_ascii_zl=True) for amount in amounts
+        )
+        if net_cur == vat_cur == gross_cur and net + vat == gross:
             return amounts[2]
     return None
 
@@ -187,7 +283,7 @@ def _trim_seller(value: str, buyer_inline: re.Pattern[str],
     return _SELLER_ADDRESS.split(value, maxsplit=1)[0].strip(), nip[1] if nip else None, saw_buyer
 
 
-def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
+def _vat_totals(lines: list[str], *, allow_ascii_zl: bool = False) -> tuple[dict[int, str], set[int]]:
     """Select the gross column of a vertical VAT summary, never its net column."""
     nonempty = [(index, line) for index, line in enumerate(lines) if line]
     totals, headers = {}, set()
@@ -208,7 +304,7 @@ def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
                 continue
             selected = gross[0]
         else:
-            candidates = _amount_run(value for _, value in following)
+            candidates = _amount_run((value for _, value in following), allow_ascii_zl=allow_ascii_zl)
             if len(candidates) < 2:
                 continue
             selected = len(candidates) - 1
@@ -217,25 +313,40 @@ def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
 
 
 def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool = False,
-                     pdf: bool = False, review_invoice: bool = False) -> ImportedDocument | None:
+                     pdf: bool = False, review_invoice: bool = False,
+                     stage_out: list[str] | None = None) -> ImportedDocument | None:
     """Return a document only if the labelled values are safe and unambiguous."""
-    if not isinstance(text, str) or len(text) > MAX_TEXT_BYTES:
+    def fail(stage: str) -> None:
+        if stage_out is not None:
+            stage_out.append(stage)
         return None
+
+    if not isinstance(text, str) or len(text) > MAX_TEXT_BYTES:
+        return fail("heading")
     try:
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
-            return None
+            return fail("heading")
         lines = _normalized_invoice_lines(text)
     except (ReceiptError, UnicodeEncodeError):
-        return None
+        return fail("heading")
     joined = "\n".join(lines)
-    heading = _REVIEW_DOCUMENT if review_invoice else _DOCUMENT
-    if _REJECT.search(joined) or _OUT_OF_SCOPE.search(joined) or not heading.search(joined):
-        return None
+    if review_invoice:
+        hard_rejected, has_footer_term = _review_rejected(lines, joined)
+        if hard_rejected or _OUT_OF_SCOPE.search(joined):
+            return fail("rejected")
+        if not _REVIEW_DOCUMENT.search(joined):
+            return fail("heading")
+    else:
+        has_footer_term = False
+        if _REJECT.search(joined) or _OUT_OF_SCOPE.search(joined):
+            return fail("rejected")
+        if not _DOCUMENT.search(joined):
+            return fail("heading")
     labels = _REVIEW_LABELS if review_invoice else _LABELS
     label = _REVIEW_LABEL if review_invoice else _LABEL
     fields: dict[str, list[str]] = {}
     table_headers = _table_fields(lines, fields, label)
-    vat_totals, vat_headers = _vat_totals(lines)
+    vat_totals, vat_headers = _vat_totals(lines, allow_ascii_zl=review_invoice)
     seller_block = False
     buyer_seen = False
     following_values = _following_values(lines)
@@ -263,7 +374,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             seller_block = False
             buyer_seen = True
             if not following or label.match(following):
-                return None
+                return fail("seller")
             fields.setdefault("seller", []).append(following)
             seller_index = next(i for i in range(index + 1, len(lines)) if lines[i])
             for nip_index in range(seller_index + 1, len(lines)):
@@ -305,16 +416,21 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         if key == "nip" and not seller_block and " " not in match.group("nip"):
             continue
         value = match.group("value")
-        if key == "total_summary" and not value:
-            value = _summary_total(filter(None, islice(lines, index + 1, None)))
+        if key == "total_summary":
             if not value:
-                continue
+                value = _summary_total(filter(None, islice(lines, index + 1, None)))
+                if not value:
+                    continue
+            elif (inline := _inline_summary_total(value)) is not None:
+                value = inline
         if not value and index not in vat_totals and (
             not following or label.match(following) or _KNOWN_HEADER.match(following)
             or _VAT_COLUMN.fullmatch(following)
         ):
             continue
         value = (vat_totals.get(index) or value or following).strip()
+        if key == "invoice" and review_invoice:
+            value = _clean_review_invoice(value, fields)
         if key == "seller":
             # A buyer label on the same line terminates the seller block.
             value, inline_nip, saw_buyer = _trim_seller(value, _BUYER_INLINE, _BUYER_PARTY_WORD)
@@ -323,7 +439,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
                 buyer_seen = True
             if inline_nip:
                 fields.setdefault("nip", []).append(inline_nip)
-        if key.startswith("total") and (_EXCLUDED.search(line) or _EXCLUDED.search(value)):
+        if key.startswith("total") and _is_excluded_total(line, value, review_invoice=review_invoice):
             continue
         if key.startswith("total") and (currency := _CURRENCY_LABEL.fullmatch(value)):
             value = f"{currency[1]} {currency[2] or following}"
@@ -346,29 +462,31 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     number = one_number("invoice")
     receipt_number = one_number("receipt")
     paragon_number = one_number("paragon")
+    if has_footer_term and number is None:
+        return fail("rejected")
     if ((fields.get("invoice") and number is None) or (fields.get("receipt") and receipt_number is None)
             or (fields.get("paragon") and paragon_number is None)
             or (receipt_number and paragon_number and receipt_number != paragon_number)):
-        return None
+        return fail("number")
     receipt_number = receipt_number or paragon_number
     number = number or receipt_number
     kind = "receipt" if receipt_number or _RECEIPT_HEADING.search(joined) or (
         not fields.get("invoice") and _PARAGON.search(joined)) else "invoice"
     if number is None and (kind != "receipt" or not allow_unnumbered_receipt):
-        return None
+        return fail("number")
     dates = {}
     if "issue" not in fields and "sale" in fields:
         fields["issue"] = fields["sale"]
     for key in ("issue", "due", "paid_date"):
         values = fields.get(key, [])
-        parsed = {_document_date(value) for value in values}
+        parsed = {_document_date(value, review_invoice=review_invoice) for value in values}
         if values and (None in parsed or len(parsed) != 1):
-            return None
+            return fail("date")
         dates[key] = next(iter(parsed)).isoformat() if parsed else None
     if dates["issue"] is None and kind == "receipt":
         dates["issue"] = dates["paid_date"]
     if dates["issue"] is None:
-        return None
+        return fail("date")
     total = None
     zero_due = False
     for key in ("total0", "total1", "total2", "total_summary", "total3"):
@@ -377,24 +495,30 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         values = fields.get(key, [])
         if values:
             try:
-                parsed = {_parse_amount(value, labelled=True) for value in values}
+                parsed = {
+                    _parse_amount(
+                        value, labelled=True, allow_ascii_zl=review_invoice,
+                        allow_parenthesized_trailing=review_invoice,
+                    )
+                    for value in values
+                }
             except _RejectedPayment:
-                return None
+                return fail("total")
             if None in parsed or len(parsed) != 1:
-                return None
+                return fail("total")
             total = parsed.pop()
             if total[0] == 0 and key in ("total0", "total1"):
                 zero_due = True
                 total = None
                 continue
             if not Decimal(0) < total[0] <= Decimal("1000000"):
-                return None
+                return fail("total")
             break
     if total is None:
-        return None
+        return fail("total")
     sellers = fields.get("seller", []) or fields.get("issuer", [])
     if len(set(sellers)) > 1:
-        return None
+        return fail("seller")
     seller = sellers[0] if sellers else merchant
     # Stripe documents often have a seller heading before their labelled fields.
     if not sellers and re.search(r"invoice number|receipt number|billing number", joined, re.I):
@@ -405,7 +529,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
                 seller = safe_first
     seller = _safe_field(seller.strip()) if isinstance(seller, str) else None
     if not seller or len(seller) > 128:
-        return None
+        return fail("seller")
     nips = set()
     for value in fields.get("nip", []):
         parsed = _parse_nip(value)

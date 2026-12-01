@@ -60,10 +60,23 @@ def _body_reversal(line):
                 or (not _CONDITIONAL.match(line) and _REVERSAL_STATUS.search(line)))
 
 
-def _extract_purchase(text, *, pdf=False, merchant="", review_pdf=False):
+_STAGE_PRIORITY = {"heading": 1, "rejected": 2, "number": 3, "date": 4, "total": 5, "seller": 6}
+
+
+def _better_stage(current: str | None, candidate: str) -> str:
+    return candidate if current is None or _STAGE_PRIORITY[candidate] > _STAGE_PRIORITY[current] else current
+
+
+def _no_fields_stage(pdf_stage: str | None, body_stage: str | None) -> str:
+    if pdf_stage is not None:
+        return pdf_stage
+    return body_stage if body_stage not in (None, "heading") else "no_pdf"
+
+
+def _extract_purchase(text, *, pdf=False, merchant="", review_pdf=False, stage_out=None):
     invoice = extract_invoice(text) if review_pdf else None
     document = extract_document(text, merchant=merchant, allow_unnumbered_receipt=True, pdf=pdf,
-                                review_invoice=review_pdf and invoice is None)
+                                review_invoice=review_pdf and invoice is None, stage_out=stage_out)
     if document is not None:
         return document
     if not review_pdf:
@@ -133,6 +146,10 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
     payment_lines = []
     body_failure = None
     encrypted = None
+    review_body_selected = None
+    review_body_conflict = False
+    pdf_stage = None
+    body_stage = None
     for kind, part, _ in parts:
         try:
             payload = _document_payload(kind, part, decoded=pdf_payloads.get(part))
@@ -167,11 +184,33 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
         if body_shipping:
             shipping_notice = True
             selected = None
+            review_body_selected = None
+            review_body_conflict = False
         payment_lines.extend(lines)
         if (attachments_only or shipping_notice) and not pdf:
             continue
-        document = _extract_purchase(text, pdf=pdf, merchant=review_merchant or "", review_pdf=pdf and pending.review_only)
+        stages: list[str] = []
+        document = _extract_purchase(
+            text, pdf=pdf, merchant=review_merchant or "", review_pdf=pdf and pending.review_only, stage_out=stages,
+        )
+        if document is None and pending.review_only and not pdf:
+            body_stages: list[str] = []
+            body_doc = _extract_purchase(
+                text, pdf=False, merchant=review_merchant or "", review_pdf=True, stage_out=body_stages,
+            )
+            if body_doc is not None:
+                if review_body_selected is not None and body_doc != review_body_selected:
+                    review_body_conflict = True
+                else:
+                    review_body_selected = body_doc
+            else:
+                body_stage = _better_stage(body_stage, body_stages[-1])
+            continue
         if document is None:
+            if pdf:
+                pdf_stage = _better_stage(pdf_stage, stages[-1])
+            else:
+                body_stage = _better_stage(body_stage, stages[-1])
             continue
         if selected is not None and document != selected:
             return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
@@ -181,6 +220,11 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
             selected = replace(selected, items=())
         if pdf:
             source_kind = "attachment"
+    if selected is None:
+        if review_body_conflict:
+            return None if review_merchant is None else _parse_failed(pending, "multiple_documents")
+        if review_body_selected is not None:
+            selected = review_body_selected
     if selected is None:
         if encrypted is not None:
             return encrypted
@@ -192,7 +236,9 @@ def discover_document(processor, message, pending, *, attachment_envelopes=(), a
             return body_failure
         if _has_tnef_attachment(message, *attachment_envelopes):
             return _parse_failed(pending, "other", "unsupported_tnef")
-        return _parse_failed(pending, "other", "no_fields" if payment_lines else "no_document")
+        if payment_lines:
+            return _parse_failed(pending, "other", "no_fields", stage=_no_fields_stage(pdf_stage, body_stage))
+        return _parse_failed(pending, "other", "no_document")
     last4, payment_method = purchase_payment_scope(payment_lines)
     selected = replace(selected, card_last4=last4, payment_method=payment_method)
     return replace(processor._document_result(message, pending, selected, source_kind), card_required=review_merchant is None)
