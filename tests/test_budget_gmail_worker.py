@@ -396,9 +396,14 @@ class TestGmailWorker(unittest.TestCase):
                           autospec=True) as extract:
             response = worker._render(b"d" + _write_pdf(writer))
         self.assertTrue(response.startswith(b"~"))
+        self.assertIn(worker.PDF_TRUNCATION_MARKER.encode("ascii"), response)
         self.assertTrue(response.endswith(b"\nTotal: 10 PLN"))
         self.assertEqual([call.args[0].indirect_reference.idnum for call in extract.call_args_list],
                          [writer.pages[i].indirect_reference.idnum for i in (0, 2)])
+        blank_tail = _pdf_writer(_pdf_text(*itemisation, b"Overflow"), None)
+        blank_response = worker._render(b"d" + _write_pdf(blank_tail))
+        self.assertTrue(blank_response.startswith(b"~"))
+        self.assertNotIn(worker.PDF_TRUNCATION_MARKER.encode("ascii"), blank_response)
 
     def test_pdf_discards_text_without_skipping_stream_validation(self):
         itemisation = (b"Itemisation line",) * (worker.MAX_TEXT_LINES + 1)

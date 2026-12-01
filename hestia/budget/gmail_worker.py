@@ -44,6 +44,8 @@ MAX_TEXT_BYTES = 32 * 1024
 MAX_TEXT_LINES = 500
 _PDF_LAST_PAGE_BYTES = 8 * 1024
 _PDF_LAST_PAGE_LINES = 100
+PDF_TRUNCATION_MARKER = "--- [truncated] ---"
+_PDF_TRUNCATION_MARKER_BYTES = PDF_TRUNCATION_MARKER.encode("ascii")
 _MAX_REQUEST_BYTES = 11 * 1024 * 1024 // 2
 _MAX_RESPONSE_BYTES = 64 * 1024
 _KINDS = {"html": b"H", "text": b"T", "pdf": b"P"}
@@ -75,9 +77,10 @@ _PDF_BENIGN_WARNINGS = frozenset({
 class WorkerUnavailable(RuntimeError):
     """Retryable parser transport or deadline failure."""
 
-    def __init__(self, *args, subcode: str = "transport"):
+    def __init__(self, *args, subcode: str = "transport", kind: str | None = None):
         super().__init__(*args)
         self.subcode = subcode if isinstance(subcode, str) and subcode in _TRANSPORT_SUBCODES else "transport"
+        self.kind = kind if kind in _KINDS else None
 
 
 class WorkerRejected(ValueError):
@@ -206,15 +209,18 @@ class ReceiptParserWorker:
         code = _KINDS.get(kind, b"")
         _validate_request(code, payload)
         deadline = time.monotonic() + PARSE_TIMEOUT_SECONDS
-        if code == b"P":
-            response = self._exchange(_TRUNCATED_PDF_KIND + payload, deadline=deadline)
-            if response != b"-":
-                return _validate_output(response, allow_truncated=True)
-        response = self._exchange(code.lower() + payload, deadline=deadline)
-        if response == b"-":
-            # Older sidecars reject unrecognized kinds before rendering.
-            response = self._exchange(code + payload, deadline=deadline)
-        return _validate_output(response)
+        try:
+            if code == b"P":
+                response = self._exchange(_TRUNCATED_PDF_KIND + payload, deadline=deadline)
+                if response != b"-":
+                    return _validate_output(response, allow_truncated=True)
+            response = self._exchange(code.lower() + payload, deadline=deadline)
+            if response == b"-":
+                # Older sidecars reject unrecognized kinds before rendering.
+                response = self._exchange(code + payload, deadline=deadline)
+            return _validate_output(response)
+        except WorkerUnavailable as error:
+            raise WorkerUnavailable(*error.args, subcode=error.subcode, kind=kind) from None
 
 
 class _InvoiceHTML(HTMLParser):
@@ -348,17 +354,20 @@ def _extract_pdf_pages(pages) -> tuple[bytes, bool]:
 
     last, last_dropped = _pdf_line_suffix(_pdf_page_lines(last_text))
     combined, overflow = _pdf_line_prefix(chain(front, last))
-    if overflow or last_dropped:
+    truncated = front_truncated or last_dropped > 0 or overflow
+    if truncated:
         # Keep the document's opening summary and reserve room for its final payment box.
         tail, tail_dropped = _pdf_line_suffix(last, max_lines=_PDF_LAST_PAGE_LINES, max_bytes=_PDF_LAST_PAGE_BYTES)
         # A long single page can provide both the opening and closing lines.
         head_lines = front or islice(_pdf_page_lines(last_text), last_dropped + tail_dropped)
+        marker_lines = 1 if tail else 0
+        marker_bytes = (len(_PDF_TRUNCATION_MARKER_BYTES) + 1) if tail else 0
         head, _ = _pdf_line_prefix(
-            head_lines, max_lines=MAX_TEXT_LINES - len(tail),
-            max_bytes=MAX_TEXT_BYTES - sum(len(line) + 1 for line in tail),
+            head_lines, max_lines=MAX_TEXT_LINES - len(tail) - marker_lines,
+            max_bytes=MAX_TEXT_BYTES - sum(len(line) + 1 for line in tail) - marker_bytes,
         )
-        combined = head + tail
-    return b"\n".join(combined).strip(), front_truncated or last_dropped > 0 or overflow
+        combined = [*head, _PDF_TRUNCATION_MARKER_BYTES, *tail] if head and tail else (head + tail)
+    return b"\n".join(combined).strip(), truncated
 
 
 def _pdf_text(payload: bytes) -> tuple[bytes, bool]:

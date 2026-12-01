@@ -73,8 +73,6 @@ ENCRYPTED_PDF = "encrypted_pdf"
 _FORWARD_FAILURE_REASONS = {
     ("discovery_pdf_too_large", "size"): "pdf_too_large",
     ("worker_rejected", "mime"): "invalid_pdf_mime",
-    ("worker_rejected", "timeout"): "pdf_parse_timeout",
-    ("worker_crash", "timeout"): "pdf_parse_timeout",
 }
 PARSE_FAILED_REASONS = (
     "charset_error",
@@ -1044,7 +1042,10 @@ class GmailStore(BudgetStore):
             log.warning("gmail parse_failed reason=%s subcode=%s", reason, item.parse_failed_subcode or subcode)
         if outcome == "parse_failed":
             source.created_at = now
-            receipt.gmail_review_reason = _FORWARD_FAILURE_REASONS.get((reason, item.parse_failed_subcode or subcode))
+            receipt.gmail_review_reason = (
+                item.review_reason
+                or _FORWARD_FAILURE_REASONS.get((reason, item.parse_failed_subcode or subcode))
+            )
         _add_failed_reasons(new_reasons, outcome, reason, item.diagnostic_reason)
         source.outcome = outcome
         if outcome == "imported":

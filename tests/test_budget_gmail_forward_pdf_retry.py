@@ -18,6 +18,7 @@ from hestia.budget.gmail_store import (
     _gateway_ref_key, _payment_order_key, _payment_payee_key, _payment_sender_key, digest,
 )
 from hestia.budget.gmail_sync import GmailSync
+from hestia.budget.gmail_trust import PaymentSender
 from hestia.budget.gmail_worker import MAX_TEXT_LINES, ReceiptParserWorker, WorkerUnavailable, _render
 from tests.test_budget_gmail_message import _email, _metadata, _raw
 from tests.test_budget_gmail_sync import FakeClock, FakeGmailTransport, OWNER, SETTINGS, page, response
@@ -305,3 +306,90 @@ class GmailForwardPdfRetryTests(TestCase):
             with self.subTest(rejected=key):
                 result = process(key, message)
                 self.assertEqual((result.outcome, result.invoice), ("skipped_non_receipt", None))
+
+    def test_configured_sender_forwards_honour_hard_rejections(self):
+        invoice_pdf = _pdf(_generic_pl("SYN-DOC-1"))
+        strict_pdf = _pdf((
+            "Faktura VAT nr SYN-STRICT-1", "Sprzedawca: Example Studio",
+            "Data wystawienia: 20.11.2026", "Do zapłaty: 123,45 PLN",
+        ))
+        rejected_pdf = _pdf((
+            "Faktura VAT nr SYN-DOC-REJ", "Sprzedawca: Example Studio",
+            "Data wystawienia: 20.11.2026", "Do zapłaty: 123,45 PLN", "Payment failed",
+        ))
+        settings = replace(
+            self.settings,
+            sender_allowlist=("billing@studio.example.test",),
+            document_senders=(PaymentSender("@studio.example.test", "Example Studio"),),
+            payment_senders=(PaymentSender("@studio.example.test", "Example Studio"),),
+        )
+        processor = GmailMessageProcessor(settings, self.worker, discover_documents=True)
+        run = self.client.run(OWNER, 1, settings.credentials, lambda: None)
+
+        def run_msg(key, message):
+            self._route(key, message)
+            with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
+                return processor.process(run, key, "c" * 64)
+
+        for key, message in (
+            ("cancelled-subject-review-pdf", _forward("cancelled-subject-review-pdf", invoice_pdf,
+                                                      original_subject="Potwierdzenie anulowania zamówienia")),
+            ("failed-body-review-pdf", _forward("failed-body-review-pdf", invoice_pdf, original="Payment failed")),
+            ("rejected-strict-pdf", _forward("rejected-strict-pdf", rejected_pdf)),
+            ("proforma-payment-body", _forward(
+                "proforma-payment-body", None,
+                original="Pro forma\nKwota do zapłaty: 50,00 PLN",
+            )),
+        ):
+            with self.subTest(rejected=key):
+                result = run_msg(key, message)
+                self.assertEqual((result.outcome, result.invoice, result.payment), ("skipped_non_receipt", None, None))
+
+        self.assertEqual(run_msg("strict-ok", _forward("strict-ok", strict_pdf)).invoice.invoice_number, "SYN-STRICT-1")
+        self.assertEqual(run_msg("review-ok", _forward("review-ok", invoice_pdf)).invoice.invoice_number, "SYN-DOC-1")
+
+        supplier_settings = replace(self.settings, sender_allowlist=("billing@studio.example.test",))
+        supplier_proc = GmailMessageProcessor(supplier_settings, self.worker, discover_documents=True)
+        self._route("supplier-proforma", _forward("supplier-proforma", None, original="Pro forma\nDo zapłaty: 10 PLN"))
+        with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
+            sup_res = supplier_proc.process(run, "supplier-proforma", "d" * 64)
+        self.assertEqual((sup_res.outcome, sup_res.invoice), ("skipped_non_receipt", None))
+
+        pay_settings = replace(self.settings, payment_senders=(PaymentSender("@studio.example.test", "Example Studio"),))
+        pay_proc = GmailMessageProcessor(pay_settings, self.worker, discover_documents=True)
+        self._route("pay-proforma", _forward("pay-proforma", None, original="Pro forma\nKwota do zapłaty: 50,00 PLN"))
+        with patch.object(self.worker, "_exchange", side_effect=lambda request, **_: _render(request)):
+            pay_res = pay_proc.process(run, "pay-proforma", "e" * 64)
+        self.assertEqual((pay_res.outcome, pay_res.payment), ("skipped_non_receipt", None))
+
+    def test_html_worker_timeout_during_forward_retry_is_not_labeled_pdf_parse_timeout(self):
+        html_inner = _email("billing@studio.example.test", "<html><body>Example</body></html>",
+                            subtype="html", rfc_id="<html-timeout-inner@example.test>")
+        html_outer = _email(_OWNER_MAILBOX, "Forwarding", rfc_id="<html-timeout-outer@example.test>")
+        html_outer.add_attachment(html_inner)
+        ok_msg = _forward("ok-after-html", _pdf(_generic_pl("SYN-OK-1")))
+        self.transport.routes["/messages", None] = response(page("html-timeout", "ok-after-html"))
+        self._route("html-timeout", html_outer)
+        self._route("ok-after-html", ok_msg)
+        sync = GmailSync(self.settings, self.store, self.client, self.processor, self.path)
+        sync.transition(OWNER, 1, "active")
+        hashes, receipt_ids = self._stub_ids(("html-timeout", "ok-after-html"), "ok-after-html")
+        with self.sessions.begin() as session:
+            receipt = session.get(db.BudgetReceipt, receipt_ids["ok-after-html"])
+            receipt.total_amount = receipt.receipt_date = None
+
+        def exchange(request, **_):
+            if request == b"?":
+                return b"+"
+            if request[:1].lower() == b"h":
+                raise WorkerUnavailable(subcode="timeout")
+            return _render(request)
+
+        with patch.object(self.worker, "_exchange", side_effect=exchange), self.assertLogs("hestia.budget", "WARNING"):
+            self.clock.now += 60
+            sync.schedule(OWNER, retry_parse_failed=True)
+            sync.sync(OWNER, poll=True)
+        with self.sessions() as session:
+            source = session.get(db.BudgetGmailMessage, (OWNER, hashes["html-timeout"]))
+            receipt = session.get(db.BudgetReceipt, receipt_ids["html-timeout"])
+            self.assertEqual((source.outcome, receipt.gmail_review_reason), ("parse_failed", None))

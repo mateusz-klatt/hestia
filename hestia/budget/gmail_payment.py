@@ -13,6 +13,7 @@ import unicodedata
 from .gmail_address import canonical_domain
 from .gmail_invoice import _MONTHS, _SKIPPED_LINE, _line_pairs, _normalized_invoice_lines
 from .gmail_trust import PaymentProvider
+from .gmail_worker import PDF_TRUNCATION_MARKER
 from .receipt_parser import (MAX_LINE_CHARS, MAX_TEXT_BYTES, ReceiptError, _normalize_receipt_text,
                              canonical_money, fold_text, redact_digit_field, redact_pan)
 
@@ -350,6 +351,10 @@ def _following_values(lines: list[str]) -> list[str]:
     values = []
     following = ""
     for line in reversed(lines):
+        if line == PDF_TRUNCATION_MARKER:
+            values.append("")
+            following = ""
+            continue
         values.append(following)
         following = line or following
     return values[::-1]

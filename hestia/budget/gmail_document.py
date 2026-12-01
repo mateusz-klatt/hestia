@@ -13,6 +13,7 @@ from .gmail_respect import settlement_items
 from .gmail_payment import (
     _AMOUNT, _following_values, _parse_amount, _parse_date, _RejectedPayment, _strip_emphasis, purchase_payment_scope,
 )
+from .gmail_worker import PDF_TRUNCATION_MARKER
 from .receipt_parser import BUYER_PARTY_LABELS, MAX_TEXT_BYTES, ReceiptError
 
 
@@ -63,7 +64,7 @@ def _label_pattern(labels):
 
 _LABEL = _label_pattern(_LABELS)
 # These aliases apply only to worker-rendered review PDFs with no supplier template.
-_REVIEW_BUYER = rf"{BUYER_PARTY_LABELS}|(?:buyer|customer) NIP|buyer|nip (?:nabywcy|odbiorcy|klienta)"
+_REVIEW_BUYER = rf"(?:{BUYER_PARTY_LABELS}|buyer|customer)(?:\s+nip)?|nip\s+(?:nabywcy|odbiorcy|klienta)"
 _REVIEW_LABELS = {
     **_LABELS,
     "invoice": (
@@ -75,7 +76,7 @@ _REVIEW_LABELS = {
     "due": _LABELS["due"] + r"|zapłacić do|due date",
     "seller": _LABELS["seller"] + r"|wystawca",
     "buyer": _REVIEW_BUYER,
-    "nip": r"nip(?: (?:sprzedawcy|wystawcy))?",
+    "nip": r"nip(?:\s+(?:sprzedawcy|wystawcy))?",
     "total2": _LABELS["total2"] + r"|razem brutto",
     "sale": r"data sprzedaży",
     "total_summary": r"razem",
@@ -100,8 +101,10 @@ _EU_VAT_VALUE = re.compile(
     r"[\s-]*(?=[A-Z0-9 .-]*[0-9])[A-Z0-9 .-]+$", re.I | re.ASCII,
 )
 _SELLER_ADDRESS = re.compile(r"\s+ul\.|,\s*[0-9]{2}-[0-9]{3}\b", re.I)
-_BUYER_INLINE = re.compile(rf"\b(?:{BUYER_PARTY_LABELS})\s*:", re.I)
+_BUYER_INLINE = re.compile(rf"\b(?:{BUYER_PARTY_LABELS})(?:\s+nip)?\s*:", re.I)
 _REVIEW_BUYER_INLINE = re.compile(rf"\b(?:{_REVIEW_BUYER})\s*:", re.I)
+_BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS})\b", re.I)
+_REVIEW_BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS}|buyer|customer)\b", re.I)
 _VAT_SUMMARY = re.compile(r"^(?:suma\s*:|wartość brutto\s*:?)\s*$", re.I)
 _VAT_COLUMN = re.compile(r"^(?:wartość\s+|kwota\s+)?(netto|podatek(?:\s+vat)?|vat|brutto)\s*:?\s*$", re.I)
 
@@ -131,7 +134,7 @@ def _table_fields(lines: list[str], fields: dict[str, list[str]], label: re.Patt
         values = following[1:]
         if values and _TABLE_OTHER.fullmatch(values[0][1]):
             values = values[1:]
-        if len(values) < 2 or any(label.match(value) or _KNOWN_HEADER.match(value)
+        if len(values) < 2 or any(value == PDF_TRUNCATION_MARKER or label.match(value) or _KNOWN_HEADER.match(value)
                                   or _VAT_COLUMN.fullmatch(value) for _, value in values[:2]):
             continue
         fields.setdefault("invoice", []).append(values[0][1])
@@ -155,6 +158,35 @@ def _amount_run(values: Iterable[str], *, amount_only: bool = False) -> list[str
     return candidates
 
 
+def _summary_total(values: Iterable[str]) -> str | None:
+    """Accept one unambiguous total or a verified net + VAT = gross triple after standalone Razem."""
+    amounts = _amount_run(values, amount_only=True)
+    if len(amounts) == 1:
+        return amounts[0]
+    if len(amounts) == 3:
+        (net, net_cur), (vat, vat_cur), (gross, gross_cur) = (_parse_amount(amount) for amount in amounts)
+        if net_cur == vat_cur == gross_cur and net >= 0 and vat >= 0 and net + vat == gross:
+            return amounts[2]
+    return None
+
+
+def _trim_seller(value: str, buyer_inline: re.Pattern[str],
+                 buyer_party: re.Pattern[str]) -> tuple[str, str | None, bool]:
+    """Return (seller, inline_nip, saw_buyer), stopping before any buyer boundary."""
+    buyer = buyer_inline.search(value)
+    if (inline_nip := _INLINE_NIP.search(value)) and (
+        party := buyer_party.search(value, 0, inline_nip.start())
+    ):
+        if buyer is None or party.start() < buyer.start():
+            buyer = party
+    saw_buyer = buyer is not None
+    if buyer:
+        value = value[:buyer.start()]
+    nip = _INLINE_NIP.search(value)
+    value = re.split(r"\bNIP\s*:", value, maxsplit=1, flags=re.I)[0]
+    return _SELLER_ADDRESS.split(value, maxsplit=1)[0].strip(), nip[1] if nip else None, saw_buyer
+
+
 def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
     """Select the gross column of a vertical VAT summary, never its net column."""
     nonempty = [(index, line) for index, line in enumerate(lines) if line]
@@ -172,6 +204,8 @@ def _vat_totals(lines: list[str]) -> tuple[dict[int, str], set[int]]:
             if len(gross) != 1 or not any(name == "netto" for _, name in columns) or len(following) < len(columns):
                 continue
             candidates = [value for _, value in following[:len(columns)]]
+            if PDF_TRUNCATION_MARKER in candidates:
+                continue
             selected = gross[0]
         else:
             candidates = _amount_run(value for _, value in following)
@@ -203,6 +237,7 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     table_headers = _table_fields(lines, fields, label)
     vat_totals, vat_headers = _vat_totals(lines)
     buyer_inline = _REVIEW_BUYER_INLINE if review_invoice else _BUYER_INLINE
+    buyer_party = _REVIEW_BUYER_PARTY_WORD if review_invoice else _BUYER_PARTY_WORD
     seller_block = False
     buyer_seen = False
     following_values = _following_values(lines)
@@ -213,6 +248,10 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
     )
     previous = ""
     for index, (line, following) in enumerate(zip(lines, following_values)):
+        if line == PDF_TRUNCATION_MARKER:
+            seller_block = False
+            previous = ""
+            continue
         prior = previous
         if line:
             previous = line
@@ -269,10 +308,9 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
             continue
         value = match.group("value")
         if key == "total_summary" and not value:
-            amounts = _amount_run(filter(None, islice(lines, index + 1, None)), amount_only=True)
-            if not amounts:
+            value = _summary_total(filter(None, islice(lines, index + 1, None)))
+            if not value:
                 continue
-            value = amounts[-1]
         if not value and index not in vat_totals and (
             not following or label.match(following) or _KNOWN_HEADER.match(following)
             or _VAT_COLUMN.fullmatch(following)
@@ -281,16 +319,12 @@ def extract_document(text: str, *, merchant: str, allow_unnumbered_receipt: bool
         value = (vat_totals.get(index) or value or following).strip()
         if key == "seller":
             # A buyer label on the same line terminates the seller block.
-            buyer = buyer_inline.search(value)
-            if buyer:
-                value = value[:buyer.start()]
+            value, inline_nip, saw_buyer = _trim_seller(value, buyer_inline, buyer_party)
+            if saw_buyer:
                 seller_block = False
                 buyer_seen = True
-            nip = _INLINE_NIP.search(value)
-            if nip:
-                fields.setdefault("nip", []).append(nip[1])
-            value = re.split(r"\bNIP\s*:", value, maxsplit=1, flags=re.I)[0]
-            value = _SELLER_ADDRESS.split(value, maxsplit=1)[0].strip()
+            if inline_nip:
+                fields.setdefault("nip", []).append(inline_nip)
         if key.startswith("total") and (_EXCLUDED.search(line) or _EXCLUDED.search(value)):
             continue
         if key.startswith("total") and (currency := _CURRENCY_LABEL.fullmatch(value)):

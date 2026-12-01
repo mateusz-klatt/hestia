@@ -381,6 +381,8 @@ class GmailMessageProcessor:
         return settlement_items(_normalized_invoice_lines(text), invoice.issuer, invoice.invoice_number, invoice.amount)
 
     def _invoice(self, message, pending):
+        from .gmail_discovery import _lines_rejection
+
         # This is the authenticated direct envelope or the original selected by the forward trust gate.
         sender_domain = forward_sender_domain(message) or ""
         failure = pending
@@ -397,6 +399,10 @@ class GmailMessageProcessor:
             except WorkerRejected as error:
                 failure = _worker_failure(pending, error)
                 continue
+            if pending.review_only and _lines_rejection(
+                [line.strip() for line in text.splitlines()], allow_shipping=kind != "pdf",
+            )[0]:
+                return pending
             invoice = extract_invoice(text)
             if invoice is not None and any(
                 domain_matches(sender_domain, domain) for domain in _ISSUER_SENDER_DOMAINS.get(invoice.issuer, ())
@@ -413,6 +419,8 @@ class GmailMessageProcessor:
     def _document(self, message, pending, sender, *, attachment_envelopes=(), forwarded=False, manual=False,
                   allow_undated_template=False):
         """Read trusted PDFs once, rejecting multiple distinct document numbers."""
+        from .gmail_discovery import _lines_rejection
+
         selected = None
         selected_template = None
         failure = pending
@@ -435,6 +443,10 @@ class GmailMessageProcessor:
                 failure = _parse_failed(pending, "pdf_no_text")
                 no_text = True
                 continue
+            if pending.review_only and _lines_rejection(
+                [line.strip() for line in text.splitlines()], allow_shipping=False,
+            )[0]:
+                return pending
             invoice = extract_invoice(text)
             if invoice is not None:
                 if not any(domain_matches(sender_domain, domain)
@@ -447,7 +459,7 @@ class GmailMessageProcessor:
                                             invoice.currency, invoice.issue_date, invoice.due_date, "invoice", False, None,
                                             self._respect_items(message, invoice, "pdf", text, pending))
             else:
-                document = extract_document(text, merchant=sender.merchant, pdf=True, review_invoice=pending.review_only)
+                document = extract_document(text, merchant=sender.merchant, pdf=True)
             if document is None:
                 continue
             document = replace(document, fx_fields=receipt_conversion_fields(text) or None)
@@ -527,6 +539,12 @@ class GmailMessageProcessor:
             text = cut
         if not text.strip():
             return pending, True, True
+        from .gmail_discovery import _lines_rejection
+
+        if pending.review_only and _lines_rejection(
+            [line.strip() for line in text.splitlines()], allow_shipping=False,
+        )[0]:
+            return pending, False, False
         inspected = inspect_payment(text, subjects=subjects, merchant=sender.merchant, gateway=sender.gateway,
                                     provider=sender.provider)
         if inspected.missing_total:
@@ -652,7 +670,7 @@ class GmailMessageProcessor:
         return pending
 
     def _parse_forward_content(self, inner, outer, pending, *, attached):
-        from .gmail_discovery import discover_document
+        from .gmail_discovery import _subject_rejection, discover_document
 
         sender = payment_sender_for(inner.raw_items(), getattr(self.settings, "payment_senders", ()))
         document_sender = payment_sender_for(inner.raw_items(), getattr(self.settings, "document_senders", ()))
@@ -665,8 +683,7 @@ class GmailMessageProcessor:
             if _imported_fields(imported) or imported.parse_failed_reason == "multiple_documents":
                 return imported
             document_failure = imported
-        # A cancellation notice cannot supply purchase fields, even when it names a gateway.
-        if any(confirms_order_cancellation(str(subject)) for subject in inner.get_all("Subject", ())):
+        if _subject_rejection(inner.get_all("Subject", ()), review_only=True)[0]:
             return pending
         if exact_supplier:
             imported = self._invoice(inner, pending)
@@ -828,9 +845,10 @@ class GmailMessageProcessor:
         except WorkerUnavailable as error:
             worker_ready = self.ready()
             reason = "worker_crash" if worker_ready else "worker_rejected"
-            raise MessageParserUnavailable(
-                _parse_failed(pending, reason, error.subcode), worker_ready=worker_ready,
-            ) from None
+            failed = _parse_failed(pending, reason, error.subcode)
+            if pending.review_only and error.subcode == "timeout" and error.kind == "pdf":
+                failed = replace(failed, review_reason="pdf_parse_timeout")
+            raise MessageParserUnavailable(failed, worker_ready=worker_ready) from None
         if result.outcome == _PARSE_FAILED:
             log.warning("gmail parse_failed reason=%s subcode=%s",
                         result.parse_failed_reason, result.parse_failed_subcode)
