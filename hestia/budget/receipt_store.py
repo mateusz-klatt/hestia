@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, union_all
+from sqlalchemy import and_, case, delete, exists, false, func, literal, literal_column, or_, select, text, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -959,9 +959,10 @@ def _receipt_matches_merchant_label(row, label):
 
 
 def _gateway_merchant_label(source, target):
-    if source.gateway is not None or target.gateway is None:
+    if (source.gateway is None) == (target.gateway is None):
         return None
-    label = _merchant_domain_label(target.payee_host)
+    gateway, merchant = (source, target) if source.gateway is not None else (target, source)
+    label = _merchant_domain_label(gateway.payee_host)
     if label is None:
         return None
     if label not in _EVIDENCE_ORDER_PLATFORM_LABELS and (
@@ -969,7 +970,7 @@ def _gateway_merchant_label(source, target):
         or not merchant_tokens(label, None) - _EVIDENCE_PAYEE_DENYLIST
     ):
         return None
-    return label if _receipt_matches_merchant_label(source, label) else None
+    return label if _receipt_matches_merchant_label(merchant, label) else None
 
 
 def _shared_platform_payment_reference(session, source, target, source_order, target_order):
@@ -986,25 +987,49 @@ def _shared_platform_payment_reference(session, source, target, source_order, ta
     )) == 2
 
 
-def _platform_evidence_matches(session, owner, source, target, label, source_order, target_order):
+def _conflicting_strong_order_reference(session, source, target, source_order, target_order):
+    if not source_order or not target_order or source_order == target_order:
+        return False
+    return session.scalar(select(func.count()).select_from(AppMeta).where(
+        or_(
+            and_(AppMeta.key == _payment_strong_order_key(source.id), AppMeta.value == source_order),
+            and_(AppMeta.key == _payment_strong_order_key(target.id), AppMeta.value == target_order),
+        ),
+    )) == 2
+
+
+def _matches_host_peer(peer, label):
+    """Return whether an unlinked peer belongs to the given payee host label."""
+    if peer.gateway is None:
+        return _receipt_matches_merchant_label(peer, label)
+    return _merchant_domain_label(peer.payee_host) == label
+
+
+def _host_evidence_matches(session, owner, source, target, label, source_order, target_order, *, platform):
     if not _valid_date(target.receipt_date):
+        return False
+    if _conflicting_strong_order_reference(session, source, target, source_order, target_order):
         return False
     source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
     amount = canonical_money(source.total_amount)
-    close_exact = abs((source_day - target_day).days) <= 1 and amount == _positive_money(target.total_amount)
-    if not close_exact and not _shared_platform_payment_reference(session, source, target, source_order, target_order):
-        return False
+    if platform:
+        close_exact = abs((source_day - target_day).days) <= 1 and amount == _positive_money(target.total_amount)
+        if not close_exact and not _shared_platform_payment_reference(session, source, target, source_order, target_order):
+            return False
 
-    # Reserve the platform match against competing orders near either document.
+    # Reserve the host match against competing unlinked orders or confirmations near either document.
     first = _shift_clamped(min(source_day, target_day), -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
     last = _shift_clamped(max(source_day, target_day), _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
-    peers = session.scalars(select(Receipt).where(
-        Receipt.owner == owner, Receipt.id != source.id, Receipt.currency == source.currency,
-        Receipt.receipt_kind == "purchase", Receipt.gateway.is_(None),
-        Receipt.linked_account_id.is_(None), Receipt.evidence_for_receipt_id.is_(None),
-        ~_receipt_grouped(owner, Receipt.id), Receipt.receipt_date.between(first, last),
-    ))
-    return not any(_positive_money(peer.total_amount) == amount and _receipt_matches_merchant_label(peer, label)
+    filters = [
+        Receipt.owner == owner, Receipt.id.not_in((source.id, target.id)), Receipt.currency == source.currency,
+        Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
+        Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
+        Receipt.receipt_date.between(first, last),
+    ]
+    if source.gateway is None:
+        filters.append(Receipt.gateway.is_(None))
+    peers = session.scalars(select(Receipt).where(*filters))
+    return not any(_positive_money(peer.total_amount) == amount and _matches_host_peer(peer, label)
                    for peer in peers)
 
 
@@ -1042,6 +1067,20 @@ def _related_evidence(source, target, payload, source_order, target_order, sourc
         if (payment_is_linked or providers & _payment_descriptors(bank_text)) and merchant_words <= bank_words:
             return True
     return False
+
+
+def _exact_debit_payload(raw_payload, currency, total):
+    try:
+        payload = _json(raw_payload)
+        if (not isinstance(payload, dict) or payload.get("status") != "BOOK"
+                or payload.get("currency") != currency
+                or payload.get("credit_debit_indicator") != "DBIT"
+                or canonical_money(payload.get("amount")) != total):
+            return None
+        financial_fingerprint(payload)
+    except (AnalyticsError, ValueError, TypeError, RecursionError):
+        return None
+    return payload
 
 
 class BudgetReceiptStore(BudgetHTTPStore):
@@ -1503,23 +1542,31 @@ class BudgetReceiptStore(BudgetHTTPStore):
             tx_key = (tx.account_id, tx.entry_reference)
             if tx_key in (debit_key, linked_key):
                 continue
-            try:
-                payload = _json(tx.payload_json)
-                if (payload.get("status") != "BOOK" or payload.get("currency") != row.currency
-                        or payload.get("credit_debit_indicator") != "DBIT"
-                        or canonical_money(payload.get("amount")) != total):
-                    continue
-                financial_fingerprint(payload)
-            except (AnalyticsError, ValueError, TypeError, RecursionError):
-                continue
-            exact_debits[tx_key] = payload
+            payload = _exact_debit_payload(tx.payload_json, row.currency, total)
+            if payload is not None:
+                exact_debits[tx_key] = payload
         return exact_debits
+
+    def _has_unlinked_exact_debit(self, session, owner, scoped, currency, total, start, end):
+        for tx, _ in self._candidate_rows(
+            session, owner, date_probe=_indexed_date_probe(scoped, [(start, end)]),
+        ):
+            payload = _exact_debit_payload(tx.payload_json, currency, total)
+            if payload is not None and any(
+                _valid_date(val) and start <= date.fromisoformat(val) <= end
+                for val in map(payload.get, _BANK_DATE_FIELDS)
+            ):
+                return True
+        return False
 
     def _related_payment_evidence(self, session, owner, source, target, payload, source_order, target_order,
                                   source_payee, target_payee, *, within_legacy_window=True, target_is_linked=True):
         label = _gateway_merchant_label(source, target)
-        if label in _EVIDENCE_ORDER_PLATFORM_LABELS:
-            return _platform_evidence_matches(session, owner, source, target, label, source_order, target_order)
+        platform = label in _EVIDENCE_ORDER_PLATFORM_LABELS
+        if platform or (label is not None and source.gateway is not None):
+            return _host_evidence_matches(
+                session, owner, source, target, label, source_order, target_order, platform=platform,
+            )
         return label is not None or (within_legacy_window and _related_evidence(
             source, target, payload, source_order, target_order, source_payee, target_payee, self._ref_hmac_secret,
             target_is_linked=target_is_linked,
@@ -2478,10 +2525,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
             return None
         scoped, _ = self._scope_accounts(session, owner, source)
         day = date.fromisoformat(source.receipt_date)
-        first = _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS).isoformat()
-        last = _shift_clamped(day, _SUGGESTION_WINDOW_DAYS).isoformat()
-        host_first = _shift_clamped(day, -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
-        host_last = _shift_clamped(day, _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+        first_day = _shift_clamped(day, -_SUGGESTION_WINDOW_DAYS)
+        last_day = _shift_clamped(day, _SUGGESTION_WINDOW_DAYS)
+        host_first_day = _shift_clamped(day, -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS)
+        host_last_day = _shift_clamped(day, _EVIDENCE_PAYEE_HOST_WINDOW_DAYS)
+        first, last = first_day.isoformat(), last_day.isoformat()
+        host_first, host_last = host_first_day.isoformat(), host_last_day.isoformat()
         amount = canonical_money(source.total_amount)
         source_order, target_order, source_payee, target_payee = (aliased(AppMeta) for _ in range(4))
         tx_account = func.coalesce(Receipt.linked_account_id, ReceiptLinkGroup.account_id)
@@ -2495,8 +2544,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
             ))
 
         legacy_window = and_(Receipt.receipt_date.between(first, last), bank_in_window(first, last))
-        payee_host_window = and_(Receipt.gateway.is_not(None), Receipt.payee_host.is_not(None),
-                                 bank_in_window(host_first, host_last))
+        if source.gateway is None:
+            payee_host_window = and_(Receipt.gateway.is_not(None), Receipt.payee_host.is_not(None),
+                                     bank_in_window(host_first, host_last))
+        elif source.payee_host is not None:
+            payee_host_window = and_(Receipt.gateway.is_(None), bank_in_window(host_first, host_last))
+        else:
+            payee_host_window = false()
         targets = (
             select(Receipt, Transaction.payload_json, source_order.value, target_order.value,
                    source_payee.value, target_payee.value, legacy_window)
@@ -2533,7 +2587,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             except (ValueError, RecursionError):
                 continue
             bank_amount = _positive_money(payload.get("amount"))
-            if bank_amount is None or amount not in (bank_amount, _positive_money(target.total_amount)):
+            allowed_amounts = (bank_amount,) if source.gateway is not None else (
+                bank_amount, _positive_money(target.total_amount),
+            )
+            if bank_amount is None or amount not in allowed_amounts:
                 continue
             if not self._related_payment_evidence(
                 session, owner, source, target, payload, source_order_ref, target_order_ref,
@@ -2543,6 +2600,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if match is not None:
                 return None
             match = target
+        if match is not None and source.gateway is not None:
+            start, end = (host_first_day, host_last_day) if source.payee_host is not None else (first_day, last_day)
+            if self._has_unlinked_exact_debit(session, owner, scoped, source.currency, amount, start, end):
+                return None
         return match
 
     def attach_evidence(self, owner, values):
