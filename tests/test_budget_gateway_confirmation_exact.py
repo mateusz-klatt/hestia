@@ -148,6 +148,26 @@ class GatewayConfirmationExactTests(AnalyticsCase):
                 self.assertEqual(merchant_detail["candidates"], [])
                 self.assertNotIn("evidence_target", merchant_detail)
 
+    def test_payment_confirmation_only_wins_over_one_related_merchant_receipt(self):
+        confirmation = self.add_receipt(gateway="PayU")
+        merchant = self.add_receipt(document_kind="receipt")
+        self.add_debit("same-shop-debit")
+
+        self.assert_exact(confirmation, "same-shop-debit")
+        self.assertEqual(self.detail(merchant)["candidates"], [])
+
+        second_purchase = self.add_receipt(document_kind="receipt", day=_DAY + timedelta(days=1))
+        for identifier in (confirmation, merchant, second_purchase):
+            self.assertEqual(self.detail(identifier)["candidates"], [])
+
+    def test_same_shop_invoice_blocks_payment_confirmation_exact_debit(self):
+        confirmation = self.add_receipt(gateway="PayU")
+        invoice = self.add_receipt(document_kind="invoice")
+        self.add_debit("invoice-debit")
+
+        self.assertEqual(self.detail(confirmation)["candidates"], [])
+        self.assertEqual(self.detail(invoice)["candidates"], [])
+
     def test_gateway_confirmation_wins_over_merchant_confirmation_and_merchant_can_be_evidence(self):
         gateway = self.add_receipt(gateway="PayU")
         merchant = self.add_receipt()

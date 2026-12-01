@@ -1525,7 +1525,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     def _prefers_payment_confirmation(self, session, owner, row, peer, payload, bank_distance):
         if (row.document_kind != "payment_confirmation" or getattr(row, "source_kind", None) != "email"
-                or row.status != "imported" or peer.source_kind != "email" or peer.status != "imported"):
+                or row.status != "imported" or peer.source_kind != "email" or peer.status != "imported"
+                or peer.document_kind == "invoice"):
             return False
         if peer.document_kind == "payment_confirmation" and (row.gateway is None or peer.gateway is not None):
             return False
@@ -1573,6 +1574,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         peers = chain.from_iterable(session.scalars(peer_query.where(dates)) for dates in (outlier_dates, bounded_dates))
         account_id, _ = debit_key
         purchase_debits = None
+        skipped_peers = 0
         for peer in peers:
             if _positive_money(peer.total_amount) != total:
                 continue
@@ -1582,8 +1584,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             scope, _ = self._scope_accounts(session, owner, peer)
             if account_id not in scope:
                 continue
-            # Related imported documents can be attached after the payment confirmation is linked.
+            # Only one related imported document can safely yield to the payment confirmation.
             if self._prefers_payment_confirmation(session, owner, row, peer, payload, distance):
+                skipped_peers += 1
+                if skipped_peers > 1:
+                    return True
                 continue
             # Another debit may be in this receipt's window or account scope only.
             if peer.document_kind == "invoice":
