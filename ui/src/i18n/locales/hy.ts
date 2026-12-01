@@ -1497,6 +1497,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Պլանավորված վճարումներ",
   "budget.monthBudget.overdue": "ուշացած",
   "budget.monthBudget.upcoming": "առաջիկա",
+  "budget.monthBudget.approximate": "գնահատված",
   "budget.monthBudget.exhaustionMarker": "Սպառում ~օր {day}",
   "budget.monthBudget.incompleteMonth": "Թերի ամիս",
   "budget.monthBudget.currentMonth": "Ընթացիկ ամիս",

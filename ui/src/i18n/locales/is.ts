@@ -1496,6 +1496,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Áætlaðar greiðslur",
   "budget.monthBudget.overdue": "í vanskilum",
   "budget.monthBudget.upcoming": "væntanlegt",
+  "budget.monthBudget.approximate": "áætlað",
   "budget.monthBudget.exhaustionMarker": "Uppurið ~dagur {day}",
   "budget.monthBudget.incompleteMonth": "Ófullur mánuður",
   "budget.monthBudget.currentMonth": "Núverandi mánuður",

@@ -172,20 +172,87 @@ describe("buildMonthPaceProjection", () => {
     expect(eur?.dailyRate).toEqual({ numerator: "4000", denominator: 10 });
   });
 
-  it("leaves medium recurring and category-baseline estimates in the trend", () => {
+  it("steps medium recurring items as approximate while leaving category-baseline estimates in the trend", () => {
     const medium = forecastItem({
-      source: "recurring", schedule_id: null, confidence: "medium", amount: "200", expected_date: "2026-11-20",
+      source: "recurring", schedule_id: null, confidence: "medium", label: "GridPower Utility",
+      amount: "200", expected_date: "2026-11-20",
     });
     const baseline = {
-      ...forecastItem({ amount: "300", expected_date: "2026-11-21" }),
+      ...forecastItem({ amount: "300", expected_date: "2026-11-21", confidence: "estimated" }),
       source: "category_baseline",
     } as unknown as AnalyticsForecastItem;
     const projection = buildMonthPaceProjection(budget(), scheduleData({
       forecast: forecastWith([medium, baseline]),
     }));
 
-    expect(projection?.scheduledItems).toEqual([]);
-    expect(projection?.projectedMonthSpend).toEqual({ numerator: "3000", denominator: 10 });
+    expect(projection?.scheduledItems).toEqual([{
+      label: "GridPower Utility",
+      amount: "200",
+      expectedDate: "2026-11-20",
+      stepDay: 20,
+      overdue: false,
+      estimated: true,
+      approximate: true,
+    }]);
+    expect(projection?.projectedMonthSpend).toEqual({ numerator: "5000", denominator: 10 });
+  });
+
+  it("accounts for paid medium recurring hints without falsely matching unmarked mortgages", () => {
+    const current = budget({
+      cutoff: "2026-11-10",
+      evaluation_date: "2026-11-10",
+      summary: { start_budget: "10000", spent: "800", remaining: "9200" },
+    });
+    // Irregular gap spread (> 7 days) => medium confidence.
+    const mediumPaidHint = recurringHint({
+      label: "GridPower Utility", amount: "300", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 23, max_gap_days: 34,
+    });
+    const unmarkedMortgage = mortgageSchedule({ id: "mtg-unmarked", amount: "300", due_day: 5, paid_months: [] });
+    const projection = buildMonthPaceProjection(current, scheduleData({
+      forecast: forecastWith([forecastItem({
+        schedule_id: "mtg-unmarked", label: "Unmarked Mortgage", amount: "300", expected_date: "2026-11-05", past_due: true,
+      })]),
+      schedules: [unmarkedMortgage],
+      hints: [mediumPaidHint],
+    }));
+
+    // Medium hint is subtracted from discretionary trend (800 - 300 = 500) AND does not suppress the unmarked mortgage.
+    expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(projection?.scheduledItems).toHaveLength(1);
+    expect(projection?.scheduledItems[0]).toMatchObject({
+      label: "Unmarked Mortgage", approximate: false, estimated: false, overdue: true,
+    });
+
+    // When a mortgage IS explicitly marked paid in paid_months, a same-amount medium hint pairs 1:1 (no double subtraction).
+    const explicitPaid = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-10",
+        evaluation_date: "2026-11-10",
+        summary: { start_budget: "10000", spent: "800", remaining: "9200" },
+      }),
+      scheduleData({
+        schedules: [mortgageSchedule({ id: "mtg-paid-med", amount: "300", due_day: 5, paid_months: ["2026-11"] })],
+        hints: [mediumPaidHint],
+      }),
+    );
+    expect(explicitPaid?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(explicitPaid?.scheduledItems).toEqual([]);
+
+    // A regular 3-month tight-gap hint (<= 7 days spread) has high confidence and pairs an unmarked mortgage within 5 days.
+    const tightThreeMonthHint = recurringHint({
+      label: "Northside HOA", amount: "300", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 28, max_gap_days: 33,
+    });
+    const matchedHigh = buildMonthPaceProjection(current, scheduleData({
+      forecast: forecastWith([forecastItem({
+        schedule_id: "mtg-unmarked", label: "Unmarked Mortgage", amount: "300", expected_date: "2026-11-05", past_due: true,
+      })]),
+      schedules: [unmarkedMortgage],
+      hints: [tightThreeMonthHint],
+    }));
+    expect(matchedHigh?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(matchedHigh?.scheduledItems).toEqual([]);
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {

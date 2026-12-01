@@ -1495,6 +1495,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Pagos programados",
   "budget.monthBudget.overdue": "vencido",
   "budget.monthBudget.upcoming": "próximo",
+  "budget.monthBudget.approximate": "estimado",
   "budget.monthBudget.exhaustionMarker": "Agotamiento ~día {day}",
   "budget.monthBudget.incompleteMonth": "Mes incompleto",
   "budget.monthBudget.currentMonth": "Mes actual",

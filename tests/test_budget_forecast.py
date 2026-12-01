@@ -266,7 +266,7 @@ class BudgetForecastTests(unittest.TestCase):
         })
         self.assertEqual(november["items"][2], {
             "source": "recurring", "schedule_id": None, "label": "disabled debit", "amount": "300", "currency": "PLN",
-            "expected_date": "2026-11-20", "confidence": "medium", "past_due": False, "account_stale": True,
+            "expected_date": "2026-11-20", "confidence": "high", "past_due": False, "account_stale": True,
         })
 
     def test_prior_overdue_instalments_count_once_per_schedule(self):
@@ -526,7 +526,7 @@ class BudgetForecastTests(unittest.TestCase):
     def test_permutations_preserve_total_order_even_when_displayed_fields_tie(self):
         schedules = [_schedule("b"), _schedule("a"), _schedule("eur", currency="EUR")]
         hints = [_hint("duplicate"),
-                 _hint("same item", amount="20", label_source="description"),
+                 _hint("same item", amount="20", label_source="description", min_gap_days=23, max_gap_days=31),
                  _hint("same item", amount="20", occurrence_count=6),
                  _hint("equal distance", amount="99", last_date="2026-10-14")]
         result = _forecast(hints=hints, schedules=schedules)
@@ -537,6 +537,21 @@ class BudgetForecastTests(unittest.TestCase):
             rng.shuffle(schedules)
             rng.shuffle(hints)
             self.assertEqual(_forecast(hints=hints, schedules=schedules), result)
+
+    def test_recurring_confidence_requires_three_months_and_tight_gap_spread(self):
+        cases = (
+            ("tight-3m", {"occurrence_count": 3, "distinct_months": 3, "min_gap_days": 24, "max_gap_days": 31}, "high"),
+            ("wide-3m", {"occurrence_count": 3, "distinct_months": 3, "min_gap_days": 23, "max_gap_days": 31}, "medium"),
+            ("short-2occ", {"occurrence_count": 2, "distinct_months": 2, "min_gap_days": 30, "max_gap_days": 30}, "medium"),
+            ("short-2months", {"occurrence_count": 3, "distinct_months": 2, "min_gap_days": 25, "max_gap_days": 30}, "medium"),
+            ("utility-4m", {"occurrence_count": 4, "distinct_months": 4, "min_gap_days": 28, "max_gap_days": 33}, "high"),
+        )
+        hints = [_hint(name, amount="120", last_date="2026-10-12", **fields) for name, fields, _ in cases]
+        result = _forecast(evaluation_date="2026-11-01", months=1, hints=hints)
+        by_label = {item["label"]: item["confidence"] for item in result["months"][0]["items"]}
+        for name, _, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(by_label[name], expected)
 
     def test_dedup_adjacent_months_and_supported_date_bounds(self):
         result = _forecast(evaluation_date="2026-10-22", schedules=[_schedule("next due month", due_day=1)],

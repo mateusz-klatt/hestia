@@ -1157,7 +1157,11 @@ def _project_month(month, evaluation_date, schedules, hints, pending_schedule_li
         if month <= hint.last_date[:7]:
             continue
         expected = date(year, month_number, min(active.last_date.day, last_day)).isoformat()
-        high_confidence = hint.occurrence_count >= 6 and hint.max_gap_days - hint.min_gap_days <= 7
+        high_confidence = (
+            hint.occurrence_count >= 3
+            and hint.distinct_months >= 3
+            and hint.max_gap_days - hint.min_gap_days <= 7
+        )
         tie_breaker = (hint.normalized_label, hint.label_source, hint.first_date, hint.last_date, hint.account_ids)
         items.append(({
             "source": "recurring", "schedule_id": None, "label": hint.label, "amount": active.amount,

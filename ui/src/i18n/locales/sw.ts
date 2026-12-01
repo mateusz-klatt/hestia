@@ -1496,6 +1496,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Malipo yaliyopangwa",
   "budget.monthBudget.overdue": "imechelewa",
   "budget.monthBudget.upcoming": "inayokuja",
+  "budget.monthBudget.approximate": "imekadiriwa",
   "budget.monthBudget.exhaustionMarker": "Inaisha ~siku ya {day}",
   "budget.monthBudget.incompleteMonth": "Mwezi ambao haujakamilika",
   "budget.monthBudget.currentMonth": "Mwezi wa sasa",

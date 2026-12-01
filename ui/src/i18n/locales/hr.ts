@@ -1499,6 +1499,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Zakazana plaćanja",
   "budget.monthBudget.overdue": "dospjelo",
   "budget.monthBudget.upcoming": "nadolazeće",
+  "budget.monthBudget.approximate": "procijenjeno",
   "budget.monthBudget.exhaustionMarker": "Iscrpljenje ~dan {day}",
   "budget.monthBudget.incompleteMonth": "Nepotpun mjesec",
   "budget.monthBudget.currentMonth": "Tekući mjesec",

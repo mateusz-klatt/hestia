@@ -1145,6 +1145,141 @@ class RecurringProjectionTests(ProjectionCase):
         self.metadata("a", "bad-meta", {"creditor_name": "x" * 1025})
         self.assert_invalid(lambda: self.store.recurring("owner"))
 
+    def test_unambiguous_receipt_merchants_normalization_and_conflict_dropping(self):
+        rows = [
+            ("a", "tx-shop", "  GridPower\tUtility ", "Ignored Raw"),
+            ("a", "tx-raw", "   ", "Northside HOA"),
+            ("a", "tx-blank", None, "   "),
+            ("a", "tx-agree", "GridPower Utility", None),
+            ("a", "tx-agree", None, "gridpower  utility"),
+            ("a", "tx-conflict", "GridPower Utility", None),
+            ("a", "tx-conflict", "WaterWorks", None),
+            ("a", "tx-conflict", "GridPower Utility", None),
+        ]
+        self.assertEqual(views._unambiguous_receipt_merchants([]), {})
+        self.assertEqual(
+            views._unambiguous_receipt_merchants(rows),
+            {
+                ("a", "tx-shop"): "GridPower Utility",
+                ("a", "tx-raw"): "Northside HOA",
+                ("a", "tx-agree"): "GridPower Utility",
+            },
+        )
+
+    def test_receipt_backed_recurring_fallback_precedence_exclusions_and_cache_refresh(self):
+        self.now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
+
+        def link_receipt(ref, *, receipt_id, account="a", owner="owner", status="confirmed",
+                         shop_id=None, raw_name=None, evidence_for=None):
+            with self.sessions.begin() as session:
+                receipt = db.BudgetReceipt(
+                    id=receipt_id, owner=owner, shop_id=shop_id, raw_shop_name=raw_name, status=status,
+                    source_kind="attachment", receipt_date="2026-10-12", total_amount="400",
+                    currency="PLN", payment_method="card", evidence_for_receipt_id=evidence_for,
+                    linked_account_id=self.accounts[account], linked_entry_ref=ref,
+                    linked_fingerprint=self.fingerprint(account, ref), linked_evidence="{}",
+                    version=1, created_at=self.now, updated_at=self.now,
+                )
+                session.add(receipt)
+
+        with self.sessions.begin() as session:
+            session.add(db.BudgetShop(
+                id="shop-gridpower", owner="owner", name="GridPower Utility",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+            session.add(db.BudgetShop(
+                id="shop-market", owner="owner", name="Northside Market",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+
+        # Three monthly utility debits with varying remittance refs and missing/blank bank creditor_name.
+        utility_rows = (
+            ("util-08", "2026-08-12", "412.50", ["FV/2026/08/1001"]),
+            ("util-09", "2026-09-14", "478.90", ["FV/2026/09/2042"]),
+            ("util-10", "2026-10-12", "395.20", ["FV/2026/10/3088"]),
+        )
+        for ref, day, amount, remittance in utility_rows:
+            self.add_transaction("a", ref, amount=amount, booking_date=day, remittance_information=remittance)
+        self.metadata("a", "util-09", {"creditor_name": "   "})
+
+        # Bank creditor_name takes precedence over linked receipt merchant when non-blank.
+        for month, day in (("08", "2026-08-15"), ("09", "2026-09-15"), ("10", "2026-10-15")):
+            ref = f"bank-cred-{month}"
+            self.add_transaction("a", ref, amount="75.00", booking_date=day, remittance_information=[f"Ref {month}"])
+            self.metadata("a", ref, {"creditor_name": "Bank Provided Utility"})
+            link_receipt(ref, receipt_id=f"rcpt-bank-{month}", raw_name="Receipt Override Ignored")
+
+        # Frequent retail receipts (short 0-22d gaps) must never become a recurring hint.
+        for idx, (day, amount) in enumerate((
+            ("2026-08-03", "64.10"), ("2026-08-11", "48.20"), ("2026-08-22", "91.50"),
+            ("2026-09-02", "53.40"), ("2026-09-14", "77.80"), ("2026-10-03", "61.90"),
+        )):
+            ref = f"market-{idx}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day, remittance_information=[f"POS {idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-market-{idx}", shop_id="shop-market")
+
+        # Loan remittance preference overrides creditor and must not fall back to linked receipt merchant.
+        for month, day in (("08", "2026-08-10"), ("09", "2026-09-10"), ("10", "2026-10-10")):
+            ref = f"loan-{month}"
+            self.add_transaction("a", ref, amount="1200.00", booking_date=day,
+                                 remittance_information=["RATA KREDYTU NR LOAN123456"])
+            self.metadata("a", ref, {"creditor_name": "Synthetic Bank"})
+            link_receipt(ref, receipt_id=f"rcpt-loan-{month}", raw_name="Receipt Loan Ignored")
+
+        # Non-confirmed and secondary-evidence receipts must be excluded.
+        for idx, (day, status, evidence_for) in enumerate((
+            ("2026-08-20", "needs_review", None),
+            ("2026-09-20", "confirmed", "rcpt-bank-08"),
+            ("2026-10-20", "confirmed", None),
+        )):
+            ref = f"excl-rcpt-{idx}"
+            self.add_transaction("a", ref, amount="88.00", booking_date=day, remittance_information=[f"NoMatch {idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-excl-{idx}", status=status,
+                         raw_name="Excluded Merchant", evidence_for=evidence_for)
+
+        # Warm the cached projection BEFORE linking the utility receipts.
+        before = self.store.recurring("owner", currency="PLN")
+        self.assertEqual([h["label"] for h in before["hints"]], ["Bank Provided Utility", "Synthetic Bank"])
+        fc_before = self.store.forecast("owner", months="1", currency="PLN")
+        self.assertEqual([item["label"] for item in fc_before["months"][0]["items"]],
+                         ["RATA KREDYTU NR ••••3456", "Bank Provided Utility"])
+
+        # Linking primary confirmed receipts refreshes recurring & forecast without rebuilding projection_snapshot.
+        link_receipt("util-08", receipt_id="rcpt-util-08", shop_id="shop-gridpower")
+        link_receipt("util-09", receipt_id="rcpt-util-09", shop_id="shop-gridpower")
+        link_receipt("util-10", receipt_id="rcpt-util-10", raw_name="GridPower Utility")
+
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            after = self.store.recurring("owner", currency="PLN")
+            fc_after = self.store.forecast("owner", months="1", currency="PLN")
+        api_contract.BudgetAnalyticsRecurring.model_validate(after)
+        api_contract.BudgetAnalyticsForecast.model_validate(fc_after)
+        grid_hint = next(h for h in after["hints"] if h["label"] == "GridPower Utility")
+        self.assertEqual((grid_hint["label_source"], grid_hint["amount"], grid_hint["occurrence_count"],
+                          grid_hint["distinct_months"]), ("counterparty_name", "395.2", 3, 3))
+        self.assertNotIn("Northside Market", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Excluded Merchant", [h["label"] for h in after["hints"]])
+        grid_forecast = next(item for item in fc_after["months"][0]["items"] if item["label"] == "GridPower Utility")
+        self.assertEqual((grid_forecast["source"], grid_forecast["confidence"], grid_forecast["amount"]),
+                         ("recurring", "high", "395.2"))
+
+        # Renaming BudgetShop immediately refreshes recurring & forecast caches.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetShop, "shop-gridpower").name = "Northside HOA"
+            session.get(db.BudgetReceipt, "rcpt-util-10").shop_id = "shop-gridpower"
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            renamed = self.store.recurring("owner", currency="PLN")
+            fc_renamed = self.store.forecast("owner", months="1", currency="PLN")
+        self.assertIn("Northside HOA", [h["label"] for h in renamed["hints"]])
+        self.assertNotIn("GridPower Utility", [h["label"] for h in renamed["hints"]])
+        self.assertIn("Northside HOA", [item["label"] for item in fc_renamed["months"][0]["items"]])
+
+        # Unconfirming one receipt immediately drops the 2-month remainder.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, "rcpt-util-10").status = "needs_review"
+        dropped = self.store.recurring("owner", currency="PLN")
+        self.assertNotIn("Northside HOA", [h["label"] for h in dropped["hints"]])
+
 
 class ForecastProjectionTests(ProjectionCase):
     def setUp(self):

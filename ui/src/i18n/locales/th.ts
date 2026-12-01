@@ -1497,6 +1497,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "การชำระตามกำหนด",
   "budget.monthBudget.overdue": "เกินกำหนด",
   "budget.monthBudget.upcoming": "ยังไม่ถึงกำหนด",
+  "budget.monthBudget.approximate": "ประมาณการ",
   "budget.monthBudget.exhaustionMarker": "งบหมด ~วันที่ {day}",
   "budget.monthBudget.incompleteMonth": "ข้อมูลเดือนไม่ครบ",
   "budget.monthBudget.currentMonth": "เดือนปัจจุบัน",

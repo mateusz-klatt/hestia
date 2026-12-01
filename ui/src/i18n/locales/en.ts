@@ -1539,6 +1539,7 @@ const en = {
   "budget.monthBudget.scheduledStepsColumn": "Scheduled payments",
   "budget.monthBudget.overdue": "overdue",
   "budget.monthBudget.upcoming": "upcoming",
+  "budget.monthBudget.approximate": "estimated",
   "budget.monthBudget.exhaustionMarker": "Exhaustion ~day {day}",
   "budget.monthBudget.incompleteMonth": "Incomplete month",
   "budget.monthBudget.currentMonth": "Current month",

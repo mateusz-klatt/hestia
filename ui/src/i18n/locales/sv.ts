@@ -1495,6 +1495,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Planerade betalningar",
   "budget.monthBudget.overdue": "förfallen",
   "budget.monthBudget.upcoming": "kommande",
+  "budget.monthBudget.approximate": "uppskattat",
   "budget.monthBudget.exhaustionMarker": "Slut ~dag {day}",
   "budget.monthBudget.incompleteMonth": "Ofullständig månad",
   "budget.monthBudget.currentMonth": "Aktuell månad",

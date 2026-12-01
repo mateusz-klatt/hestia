@@ -1496,6 +1496,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "پرداخت‌های زمان‌بندی‌شده",
   "budget.monthBudget.overdue": "سررسید گذشته",
   "budget.monthBudget.upcoming": "پیش رو",
+  "budget.monthBudget.approximate": "برآوردی",
   "budget.monthBudget.exhaustionMarker": "اتمام ~روز {day}",
   "budget.monthBudget.incompleteMonth": "ماه ناقص",
   "budget.monthBudget.currentMonth": "ماه جاری",

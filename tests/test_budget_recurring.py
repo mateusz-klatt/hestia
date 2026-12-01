@@ -903,6 +903,46 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         with self.assertRaises(RecurringInputError):
             _key(("only-one",))
 
+    def test_variable_monthly_utility_series_and_frequent_retail_rejection(self):
+        utility = [
+            _entry("u1", "2026-07-12", amount="412.50", counterparty_name="GridPower Utility",
+                   description="Invoice 2026/07/001"),
+            _entry("u2", "2026-08-14", amount="478.90", counterparty_name="GridPower Utility",
+                   description="Invoice 2026/08/002"),
+            _entry("u3", "2026-09-12", amount="395.20", counterparty_name="GridPower Utility",
+                   description="Invoice 2026/09/003"),
+            _entry("u4", "2026-10-13", amount="449.10", counterparty_name="GridPower Utility",
+                   description="Invoice 2026/10/004"),
+        ]
+        hints = detect_recurring_charges("owner", utility, {"acc-1"})
+        self.assertEqual(len(hints), 1)
+        self.assertEqual((hints[0].label, hints[0].label_source, hints[0].amount,
+                          hints[0].occurrence_count, hints[0].distinct_months),
+                         ("GridPower Utility", "counterparty_name", "449.1", 4, 4))
+        self.assertLessEqual(hints[0].max_gap_days - hints[0].min_gap_days, 7)
+
+        retail_clusters = (
+            [
+                _entry("r1", "2026-07-04", amount="82.10", counterparty_name="Northside Market"),
+                _entry("r2", "2026-07-18", amount="45.30", counterparty_name="Northside Market"),
+                _entry("r3", "2026-08-03", amount="91.20", counterparty_name="Northside Market"),
+                _entry("r4", "2026-09-04", amount="77.40", counterparty_name="Northside Market"),
+            ],
+            [
+                _entry("w1", "2026-07-02", amount="61.00", counterparty_name="Northside Market"),
+                _entry("w2", "2026-07-09", amount="74.50", counterparty_name="Northside Market"),
+                _entry("w3", "2026-07-17", amount="53.20", counterparty_name="Northside Market"),
+                _entry("w4", "2026-07-25", amount="88.40", counterparty_name="Northside Market"),
+                _entry("w5", "2026-08-03", amount="69.10", counterparty_name="Northside Market"),
+                _entry("w6", "2026-08-12", amount="92.00", counterparty_name="Northside Market"),
+                _entry("w7", "2026-08-21", amount="58.70", counterparty_name="Northside Market"),
+                _entry("w8", "2026-09-01", amount="81.30", counterparty_name="Northside Market"),
+            ],
+        )
+        for cluster in retail_clusters:
+            with self.subTest(size=len(cluster)):
+                self.assertEqual(detect_recurring_charges("owner", cluster, {"acc-1"}), ())
+
 
 if __name__ == "__main__":
     unittest.main()

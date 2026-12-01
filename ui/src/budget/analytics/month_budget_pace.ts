@@ -15,6 +15,7 @@ export interface ScheduledPaceItem {
   stepDay: number;
   overdue: boolean;
   estimated: boolean;
+  approximate: boolean;
 }
 
 export interface MonthPacePoint {
@@ -36,7 +37,9 @@ export interface MonthPaceProjection {
 }
 
 function highConfidence(hint: AnalyticsRecurringHint): boolean {
-  return hint.occurrence_count >= 6 && hint.max_gap_days - hint.min_gap_days <= 7;
+  return hint.occurrence_count >= 3
+    && hint.distinct_months >= 3
+    && hint.max_gap_days - hint.min_gap_days <= 7;
 }
 
 function sameAmount(left: string, right: string): boolean {
@@ -88,10 +91,10 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     .filter((entry): entry is { schedule: AnalyticsMortgageSchedule; due: string } => entry.due !== null);
   const hints = data.recurring.hints.filter((hint) => hint.currency === currency
     && hint.last_date.startsWith(`${period}-`)
-    && hint.last_date <= budget.evaluation_date
-    && highConfidence(hint));
+    && hint.last_date <= budget.evaluation_date);
   const edges: Edge[] = [];
   hints.forEach((hint, hintIndex) => {
+    if (!highConfidence(hint)) return;
     for (const { schedule, due } of schedules) {
       if (!sameAmount(hint.amount, schedule.amount)) continue;
       const distance = daysBetween(hint.last_date, due);
@@ -110,8 +113,9 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   for (const { schedule } of schedules) {
     if (schedule.paid_months.includes(period)) paidScheduleIds.add(schedule.id);
   }
-  // A mortgage explicitly marked paid in paid_months may have booked > 5 days from its due date;
-  // pair it 1:1 with a same-amount unmatched hint in this period so it is not subtracted twice.
+  // A mortgage explicitly marked paid in paid_months may have booked > 5 days from its due date
+  // or have medium recurring confidence; pair it 1:1 with a same-amount unmatched hint in this
+  // period so it is not subtracted twice.
   const latePaidEdges: Edge[] = [];
   hints.forEach((hint, hintIndex) => {
     if (matchedHints.has(hintIndex)) return;
@@ -134,7 +138,7 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
 }
 
 function hasKnownDueDate(source: string, confidence: string): boolean {
-  return source === "mortgage" || (source === "recurring" && confidence === "high");
+  return source === "mortgage" || (source === "recurring" && (confidence === "high" || confidence === "medium"));
 }
 
 function scheduledItems(budget: AnalyticsMonthlyBudget, data: MonthPaceScheduleData | undefined,
@@ -153,6 +157,7 @@ function scheduledItems(budget: AnalyticsMonthlyBudget, data: MonthPaceScheduleD
         stepDay: overdue ? cutoffDay : Number(item.expected_date.slice(8, 10)),
         overdue,
         estimated: !isScheduledForecastItem(item),
+        approximate: item.source === "recurring" && item.confidence === "medium",
       };
     })
     .sort((a, b) => a.stepDay - b.stepDay || a.expectedDate.localeCompare(b.expectedDate)

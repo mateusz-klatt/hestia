@@ -145,6 +145,61 @@ def _selected_query(model, owner):
         db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled, model.owner == owner)
 
 
+def _receipt_merchant_rows(session, owner):
+    """Primary confirmed receipt merchants linked to enabled owner accounts."""
+    receipt = db.BudgetReceipt
+    shop = db.BudgetShop
+    return session.execute(
+        select(receipt.linked_account_id, receipt.linked_entry_ref, shop.name, receipt.raw_shop_name)
+        .join(db.BudgetAccount, receipt.linked_account_id == db.BudgetAccount.id)
+        .join(db.BudgetConnection, db.BudgetAccount.connection_id == db.BudgetConnection.id)
+        .outerjoin(shop, and_(shop.id == receipt.shop_id, shop.owner == owner))
+        .where(
+            db.BudgetAccount.owner == owner,
+            db.BudgetConnection.owner == owner,
+            db.BudgetAccount.enabled,
+            receipt.owner == owner,
+            receipt.status == "confirmed",
+            receipt.linked_account_id.is_not(None),
+            receipt.linked_entry_ref.is_not(None),
+            receipt.evidence_for_receipt_id.is_(None),
+        )
+        .order_by(receipt.linked_account_id, receipt.linked_entry_ref, receipt.id)
+    ).all()
+
+
+def _unambiguous_receipt_merchants(rows):
+    """Resolve one cleaned merchant name per transaction; ignore conflicting names."""
+    from .recurring import _clean_label
+
+    resolved = {}
+    ambiguous = set()
+    for account_id, entry_reference, shop_name, raw_shop_name in rows:
+        key = (account_id, entry_reference)
+        if key in ambiguous:
+            continue
+        cleaned = (_clean_label(shop_name) if shop_name else "") or (_clean_label(raw_shop_name) if raw_shop_name else "")
+        if not cleaned:
+            continue
+        normalized = cleaned.casefold()
+        existing = resolved.get(key)
+        if existing is None:
+            resolved[key] = (cleaned, normalized)
+        elif existing[1] != normalized:
+            del resolved[key]
+            ambiguous.add(key)
+    return {key: display for key, (display, _) in resolved.items()}
+
+
+def _sync_receipt_merchants(session, owner, snapshot):
+    """Refresh unambiguous primary linked confirmed receipt merchants on a cached snapshot."""
+    merchants = _unambiguous_receipt_merchants(_receipt_merchant_rows(session, owner))
+    if snapshot.get("receipt_merchants") != merchants:
+        snapshot["receipt_merchants"] = merchants
+        snapshot.pop("_recurring", None)
+        snapshot.pop("_forecast_recurring", None)
+
+
 def _auxiliary(session, owner, accounts, metadata_rows):
     identities = {account.id: [] for account in accounts}
     identity_state = []
@@ -423,11 +478,12 @@ def _candidates(snapshot, blocked, reserved):
 
 
 def _recurring_hints(snapshot, loan_rows=None):
-    from .recurring import RecurringEntry, RecurringInputError, detect_recurring_charges
+    from .recurring import RecurringEntry, RecurringInputError, _clean_label, detect_recurring_charges
 
     entries = []
     revived = set()
     loan_rows = {} if loan_rows is None else loan_rows
+    receipt_merchants = snapshot.get("receipt_merchants") or {}
     for row in snapshot["transactions"]:
         payload, metadata = row["payload"], row["metadata"] or {}
         # A one-off label is real spending and not a commitment, so it cannot seed a hint.
@@ -446,6 +502,8 @@ def _recurring_hints(snapshot, loan_rows=None):
                 if kind != "expense":
                     revived.add(key)
                 kind = row["_default_kind"]
+        if not prefer_remittance and not (creditor and _clean_label(creditor)):
+            creditor = receipt_merchants.get(key)
         entries.append(RecurringEntry(
             owner=snapshot["owner"],
             account_id=row["account_id"],
@@ -1247,6 +1305,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         currency = _currency(currency)
         with _read_lock, self._read(owner) as session:
             snapshot = self._projection(session, owner)
+            _sync_receipt_merchants(session, owner, snapshot)
             hints = _snapshot_recurring(snapshot)
             if currency is not None:
                 hints = tuple(item for item in hints if item.currency == currency)
@@ -1258,7 +1317,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
     def mortgage_reference_candidates(self, owner):
         """List distinct masked references from the owner's recurring hints."""
         with _read_lock, self._read(owner) as session:
-            hints = _snapshot_recurring(self._projection(session, owner))
+            snapshot = self._projection(session, owner)
+            _sync_receipt_merchants(session, owner, snapshot)
+            hints = _snapshot_recurring(snapshot)
             candidates = {}
             for hint in hints:
                 for candidate in loan_reference_candidates(hint.label):
@@ -1391,6 +1452,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             with _read_lock, self._read(owner) as session:
                 evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
                 snapshot = self._projection(session, owner)
+                _sync_receipt_merchants(session, owner, snapshot)
                 schedules = self._forecast_schedules(session, owner)
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)

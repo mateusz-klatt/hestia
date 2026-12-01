@@ -1496,6 +1496,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Plăți programate",
   "budget.monthBudget.overdue": "restant",
   "budget.monthBudget.upcoming": "viitor",
+  "budget.monthBudget.approximate": "estimat",
   "budget.monthBudget.exhaustionMarker": "Epuizare ~ziua {day}",
   "budget.monthBudget.incompleteMonth": "Lună incompletă",
   "budget.monthBudget.currentMonth": "Luna curentă",

@@ -189,7 +189,10 @@ function scheduledItemLabel(
   const formatted = item.estimated
     ? formatEstimate(item.amount, currency, locale)
     : formatAmount(item.amount, currency, locale);
-  return `${date} · ${item.label} · ${formatted} · ${status}`;
+  const parts = [date, item.label, formatted];
+  if (item.approximate) parts.push(t("budget.monthBudget.approximate"));
+  parts.push(status);
+  return parts.join(" · ");
 }
 
 function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, scheduleError, locale }: {

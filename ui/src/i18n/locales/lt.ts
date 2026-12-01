@@ -1496,6 +1496,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Suplanuoti mokėjimai",
   "budget.monthBudget.overdue": "pradelsta",
   "budget.monthBudget.upcoming": "artėja",
+  "budget.monthBudget.approximate": "apytiksliai",
   "budget.monthBudget.exhaustionMarker": "Baigsis apie {day} dieną",
   "budget.monthBudget.incompleteMonth": "Nepilnas mėnuo",
   "budget.monthBudget.currentMonth": "Dabartinis mėnuo",
