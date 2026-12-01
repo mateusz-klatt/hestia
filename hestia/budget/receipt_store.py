@@ -1715,7 +1715,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     if suggestion is None:
                         continue
                     fx, deviation, published_mid, pln_match = suggestion
-                    if is_pln_debit(payload) and has_exact_debit_peer(
+                    # Bulk preview still counts FX evidence as a reason not to offer an automatic link.
+                    if not uncapped and is_pln_debit(payload) and has_exact_debit_peer(
                         self, session, owner, row, transaction, payload, tx_amount,
                     ):
                         continue
