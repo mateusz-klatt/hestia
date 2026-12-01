@@ -188,6 +188,11 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
         result = _forecast(schedules=[schedule], hints=hints, months=1)
         self.assertEqual(result["totals"][0]["total"], "130")
         self.assertEqual(len(result["deduplications"]), 3)
+        # Several links cover the schedule; an unlinked premium in the same window stays projected in any order.
+        unlinked = _hint("SKŁADKA BEZP KREDYT NR 92000009", amount="6")
+        for order in (hints + [unlinked], [unlinked] + hints[::-1]):
+            result = _forecast(schedules=[schedule], hints=order, months=1)
+            self.assertEqual(result["totals"][0]["total"], "136")
         for blocked in ([hints[0], _hint(f"RATA KREDYTU NR {references[1]}", amount="20")],
                         [hints[0], replace(hints[1], account_ids=("other",))]):
             with self.subTest(blocked=blocked[1].label):

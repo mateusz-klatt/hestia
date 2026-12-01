@@ -441,6 +441,14 @@ class BudgetForecastTests(unittest.TestCase):
                           for row in result["deduplications"]], [("linked", "2026-11-05", 0)])
         self.assertEqual([[item["source"] for item in month["items"]] for month in result["months"]],
                          [["mortgage"], ["mortgage"]])
+        # A link reaches back one month only: a series paid well before a later start keeps projecting.
+        later = replace(linked, start_date="2027-02-01")
+        result = _forecast(evaluation_date="2026-12-01", schedules=[later], hints=[hint], months=2)
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual([[item["source"] for item in month["items"]] for month in result["months"]],
+                         [["recurring"], ["recurring"]])
+        self.assertEqual(forecast._linked_start("2027-01-01"), "2026-12-01")
+        self.assertEqual(forecast._linked_start("0001-01-15"), "0001-01-15")
         # Without the owner's link the start date still bounds inferred matching.
         result = _forecast(evaluation_date="2026-12-01", schedules=[unlinked], hints=[hint], months=1)
         self.assertEqual(result["deduplications"], [])

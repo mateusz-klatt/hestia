@@ -53,7 +53,6 @@ _INFERRED_MAX_MATCH_DISTANCE = 3
 _SCHEDULE_INSURANCE = re.compile(r"\b(?:UBEZPIECZENI[A-Z]*|INSURANCE)\b")
 _PAIR_AMOUNT_TOLERANCE = Fraction(5, 100)
 _FIRST_MONTH = 1900 * 12
-_LINKED_HISTORY_START = "1900-01-01"
 _LAST_MONTH = 9999 * 12 + 11
 # Prefer complete Polish and compact forms, then uppercase print forms, before
 # the loose spaced form. This keeps ordinary trailing words out of common matches.
@@ -856,13 +855,20 @@ def _within_inferred_amount(hint_amount, schedule_amount):
     return compare_money(_amount_delta(hint_amount, schedule_amount).removeprefix("-"), tolerance) <= 0
 
 
+def _linked_start(start_date):
+    start = date.fromisoformat(start_date)
+    year, month = (start.year, start.month - 1) if start.month > 1 else (start.year - 1, 12)
+    return start_date if year < 1 else date(year, month, 1).isoformat()
+
+
 def _due_match(schedule, active, match_type):
     observed_month = _month_number(active.last_date)
     first_month = max(_FIRST_MONTH, observed_month - 1)
     last_month = min(_LAST_MONTH, observed_month + 1)
     max_distance = _INFERRED_MAX_MATCH_DISTANCE if match_type == "inferred" else _MAX_MATCH_DISTANCE
-    # The owner linked this series to the loan, so instalments paid before tracking began still identify it.
-    dates = replace(schedule, start_date=_LINKED_HISTORY_START) if match_type == "linked" else schedule
+    # The owner linked this series to the loan, so the instalment paid in the month before tracking began
+    # still identifies it. A later start leaves the series projected until the schedule takes over.
+    dates = replace(schedule, start_date=_linked_start(schedule.start_date)) if match_type == "linked" else schedule
     for number in range(first_month, last_month + 1):
         due = _due_date(dates, _month_name(number))
         if due is None:
@@ -940,7 +946,7 @@ def _pair_candidates(candidates, linked, reserved, used):
     streams = []
     for schedule_id, rows in candidates.items():
         anchors = linked.get(schedule_id, ())
-        if schedule_id in used or len(anchors) == 2:
+        if schedule_id in used or len(anchors) > 1:
             continue
         available = [row for row in rows if row.active.key not in reserved]
         available.extend(anchors)
