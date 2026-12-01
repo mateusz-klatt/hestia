@@ -58,6 +58,7 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
 );
 const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
 const FEE_OR_CHARGE_RE = /\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*|FEES?|CHARGES?)\b/;
+const INTEREST_RE = /\b(?:ODSETK[A-Z]*|INTEREST)\b/;
 const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
 const EXPLICIT_INSTALMENT_AUDIT_RE = new RegExp(
   "\\b(?:RATA|SPLATA)\\s+(?:KREDYTU|POZYCZKI)\\b"
@@ -81,6 +82,10 @@ function isFeeOrChargeLabel(label: string): boolean {
   return FEE_OR_CHARGE_RE.test(normalizeLoanText(label));
 }
 
+function isInterestLabel(label: string): boolean {
+  return INTEREST_RE.test(normalizeLoanText(label));
+}
+
 function isInsuranceLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
   if (BANK_LOAN_INSURANCE_RE.test(normalized)) return true;
@@ -90,7 +95,9 @@ function isInsuranceLabel(label: string): boolean {
 
 function isExplicitInstalmentAuditLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (FEE_OR_CHARGE_RE.test(normalized) || BANK_LOAN_INSURANCE_RE.test(normalized)) return false;
+  if (FEE_OR_CHARGE_RE.test(normalized) || BANK_LOAN_INSURANCE_RE.test(normalized) || INTEREST_RE.test(normalized)) {
+    return false;
+  }
   return EXPLICIT_INSTALMENT_AUDIT_RE.test(normalized);
 }
 
@@ -284,7 +291,13 @@ interface LoanDedupGroup {
   allInferred: boolean;
   hasInstalmentLeg: boolean;
   hasExplicitInstalmentLeg: boolean;
+  hasInterestLeg: boolean;
   allObservedInPeriod: boolean;
+}
+
+interface GuardedGroupInfo {
+  allObservedInPeriod: boolean;
+  hasExplicitInstalmentLeg: boolean;
 }
 
 function groupLoanDedups(
@@ -300,12 +313,14 @@ function groupLoanDedups(
       allInferred: true,
       hasInstalmentLeg: false,
       hasExplicitInstalmentLeg: false,
+      hasInterestLeg: false,
       allObservedInPeriod: true,
     };
     group.amounts.push(dedup.amount);
     if (dedup.match_type !== "inferred") group.allInferred = false;
     if (!isInsuranceLabel(dedup.recurring_label)) group.hasInstalmentLeg = true;
     if (isExplicitInstalmentAuditLabel(dedup.recurring_label)) group.hasExplicitInstalmentLeg = true;
+    if (isInterestLabel(dedup.recurring_label)) group.hasInterestLeg = true;
     if (!dedup.last_observed_date.startsWith(`${period}-`)) group.allObservedInPeriod = false;
     groups.set(key, group);
   }
@@ -316,31 +331,52 @@ function classifyLoanGroups(
   dedups: readonly AnalyticsForecastDeduplication[],
   scheduleAmounts: ReadonlyMap<string, string>,
   period: string,
-): { validGroups: Set<string>; guardedGroups: Map<string, boolean> } {
+): { validGroups: Set<string>; guardedGroups: Map<string, GuardedGroupInfo> } {
   // Validate linked and inferred legs together per (schedule_id, matched_due_date): require at
   // least one non-insurance leg so standalone premiums never displace an instalment, keep
   // linked+inferred pairs within 10% together under pass_through, and route out-of-tolerance
-  // groups to guarded reconciliation only when the audit explicitly identifies an instalment
-  // (preventing small same-loan auxiliary debits from suppressing the nominal fallback).
+  // non-interest groups to guarded reconciliation so terse variable payments are not double-deducted
+  // while cross-month fallback suppression still requires an explicit instalment label.
   const validGroups = new Set<string>();
-  const guardedGroups = new Map<string, boolean>();
+  const guardedGroups = new Map<string, GuardedGroupInfo>();
   for (const [key, group] of groupLoanDedups(dedups, period)) {
     if (!group.hasInstalmentLeg) continue;
     const expected = scheduleAmounts.get(group.scheduleId);
     if (expected === undefined) continue;
     if (group.allInferred || withinInferredAmount(group.amounts, expected)) {
       validGroups.add(key);
-    } else if (group.hasExplicitInstalmentLeg) {
-      guardedGroups.set(key, group.allObservedInPeriod);
+    } else if (!group.hasInterestLeg) {
+      guardedGroups.set(key, {
+        allObservedInPeriod: group.allObservedInPeriod,
+        hasExplicitInstalmentLeg: group.hasExplicitInstalmentLeg,
+      });
     }
   }
   return { validGroups, guardedGroups };
 }
 
+function routeGuardedDedup(
+  dedup: AnalyticsForecastDeduplication,
+  info: GuardedGroupInfo,
+  inPeriodDue: boolean,
+  inPeriodObserved: boolean,
+  explicitPaidIds: ReadonlySet<string>,
+  dedupCoveredSchedules: Set<string>,
+  guardedPeriodDedups: AnalyticsForecastDeduplication[],
+): void {
+  const isMarkedCurrent = inPeriodDue && explicitPaidIds.has(dedup.schedule_id);
+  // Suppress the nominal fallback without a current-month hint only when the audit explicitly
+  // identifies an instalment (never for small same-loan auxiliary debits like ANEKS).
+  if (isMarkedCurrent && info.hasExplicitInstalmentLeg) dedupCoveredSchedules.add(dedup.schedule_id);
+  if (inPeriodObserved && (info.hasExplicitInstalmentLeg || isMarkedCurrent)) {
+    guardedPeriodDedups.push(dedup);
+  }
+}
+
 function partitionLoanDedups(
   loanDedups: readonly AnalyticsForecastDeduplication[],
   validGroups: ReadonlySet<string>,
-  guardedGroups: ReadonlyMap<string, boolean>,
+  guardedGroups: ReadonlyMap<string, GuardedGroupInfo>,
   period: string,
   activeScheduleIds: ReadonlySet<string>,
   explicitPaidIds: ReadonlySet<string>,
@@ -367,9 +403,14 @@ function partitionLoanDedups(
         dedupCoveredSchedules.add(dedup.schedule_id);
       }
       if (inPeriodObserved) validPeriodDedups.push(dedup);
-    } else if (guardedGroups.has(key)) {
-      if (inPeriodDue && explicitPaidIds.has(dedup.schedule_id)) dedupCoveredSchedules.add(dedup.schedule_id);
-      if (inPeriodObserved) guardedPeriodDedups.push(dedup);
+      continue;
+    }
+    const guardedInfo = guardedGroups.get(key);
+    if (guardedInfo !== undefined) {
+      routeGuardedDedup(
+        dedup, guardedInfo, inPeriodDue, inPeriodObserved, explicitPaidIds,
+        dedupCoveredSchedules, guardedPeriodDedups,
+      );
     }
   }
   return { validCoveredSchedules, dedupCoveredSchedules, validPeriodDedups, guardedPeriodDedups };
@@ -380,8 +421,9 @@ interface GuardedReconciliationContext {
   currency: string;
   scheduleAmounts: ReadonlyMap<string, string>;
   explicitPaidIds: ReadonlySet<string>;
-  guardedGroups: ReadonlyMap<string, boolean>;
+  guardedGroups: ReadonlyMap<string, GuardedGroupInfo>;
   validCoveredSchedules: ReadonlySet<string>;
+  dedupCoveredSchedules: Set<string>;
   hints: readonly AnalyticsRecurringHint[];
   matchedHints: Set<number>;
   verifiedMortgageAmounts: string[];
@@ -406,11 +448,10 @@ function reconcileGuardedDedups(
     ctx.matchedHints.add(edge.hintIndex);
     ctx.verifiedMortgageAmounts.push(hint.amount);
     const key = `${dedup.schedule_id}|${dedup.matched_due_date}`;
-    if (!dedup.matched_due_date.startsWith(`${ctx.period}-`)
-      || !ctx.explicitPaidIds.has(dedup.schedule_id)
-      || ctx.guardedGroups.get(key) !== true) {
-      continue;
-    }
+    const info = ctx.guardedGroups.get(key);
+    if (!dedup.matched_due_date.startsWith(`${ctx.period}-`) || !ctx.explicitPaidIds.has(dedup.schedule_id)) continue;
+    ctx.dedupCoveredSchedules.add(dedup.schedule_id);
+    if (info?.allObservedInPeriod !== true) continue;
     const entry = observedByGroup.get(key) ?? { scheduleId: dedup.schedule_id, amounts: [] };
     entry.amounts.push(hint.amount);
     observedByGroup.set(key, entry);
@@ -464,7 +505,7 @@ function reconcileForecastDeduplications(
   }
   reconcileGuardedDedups(guardedPeriodDedups, {
     period, currency, scheduleAmounts, explicitPaidIds, guardedGroups, validCoveredSchedules,
-    hints, matchedHints, verifiedMortgageAmounts, guardedGapAmounts, futureMonths,
+    dedupCoveredSchedules, hints, matchedHints, verifiedMortgageAmounts, guardedGapAmounts, futureMonths,
   });
   return { verifiedMortgageAmounts, guardedGapAmounts, matchedHints, dedupCoveredSchedules };
 }
@@ -610,13 +651,14 @@ function applyScheduleHashGroup(
   const amounts = scheduleEdges.map((edge) => ctx.hints[edge.hintIndex]?.amount ?? "0");
   const inRange = withinInferredAmount(amounts, expected);
   const isExplicitPaid = ctx.explicitPaidIds.has(scheduleId);
-  const hasExplicitInstalmentLeg = scheduleEdges.some((edge) => {
+  const hasInterestLeg = scheduleEdges.some((edge) => {
     const label = ctx.hints[edge.hintIndex]?.label;
-    return label !== undefined && isExplicitInstalmentAuditLabel(label);
+    return label !== undefined && isInterestLabel(label);
   });
-  // Require an explicit instalment label outside 10% so small same-loan auxiliary debits stay
-  // separate, while guarded variable instalments never double-subtract observed + nominal.
-  if (!inRange && (!isExplicitPaid || !hasExplicitInstalmentLeg)) return;
+  // Keep out-of-tolerance interest-only debits separate, while reconciling terse variable
+  // full-hash debits on marked-paid schedules via the guarded path so observed + nominal are
+  // never both subtracted.
+  if (!inRange && (!isExplicitPaid || hasInterestLeg)) return;
   ctx.pairedSchedules.add(scheduleId);
   for (const edge of scheduleEdges) {
     ctx.claimedHints.add(edge.hintIndex);
