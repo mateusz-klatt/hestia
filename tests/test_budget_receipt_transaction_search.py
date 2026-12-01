@@ -599,19 +599,19 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
 
         device = await self._device()
         body = {"receipt_id": first["receipt_id"], "sort": "amount"}
-        legacy = await self._post("transaction-search", body, version="0.76.0")
+        legacy = await self._post("transaction-search", body, version="0.77.0")
         self.assertEqual(legacy.status, 200, await legacy.text())
         same, = (await legacy.json())["items"]
         self.assertEqual(same["currency"], "EUR")
         self.assertNotIn("pln_estimate", same)
         self.assertNotIn("delta_pct", same)
-        rejected = await self._post("transaction-search", {**body, "fx": True}, version="0.76.0")
+        rejected = await self._post("transaction-search", {**body, "fx": True}, version="0.77.0")
         self.assertEqual((rejected.status, (await rejected.json())["error"]), (400, "budget_receipt_invalid_request"))
-        legacy_device = await self._device_search(device, version="0.76.0", **body)
+        legacy_device = await self._device_search(device, version="0.77.0", **body)
         self.assertEqual(legacy_device.status, 200, await legacy_device.text())
         self.assertEqual(await legacy_device.json(), await legacy.json())
 
-        current = await self._post("transaction-search", body, version="0.77.0")
+        current = await self._post("transaction-search", body, version="0.78.0")
         self.assertEqual(current.status, 200, await current.text())
         result = await current.json()
         api_contract.BudgetReceiptTransactionSearchResult.model_validate(result)
@@ -623,46 +623,46 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         async def device_search(**extra):
             return await self.client.post(
                 device_token.TRANSACTION_SEARCH_PATH, json={**body, "receipt_id": second["receipt_id"], **extra},
-                headers=self._device_headers(device, "0.77.0"),
+                headers=self._device_headers(device, "0.78.0"),
             )
 
         same_owner = await device_search(fx=True)
         self.assertEqual(same_owner.status, 200, await same_owner.text())
         _, peer_pln = (await same_owner.json())["items"]
         self.assertEqual(peer_pln, {**pln, "id": peer_pln["id"]})
-        opted_out = await self._post("transaction-search", {**body, "fx": False}, version="0.77.0")
+        opted_out = await self._post("transaction-search", {**body, "fx": False}, version="0.78.0")
         self.assertEqual(await opted_out.json(), await legacy.json())
         overrides = {"amount_min": "489.5", "amount_max": "490"}
-        legacy_range = await self._post("transaction-search", {**body, **overrides}, version="0.76.0")
+        legacy_range = await self._post("transaction-search", {**body, **overrides}, version="0.77.0")
         self.assertEqual(await legacy_range.json(), {"items": [], "next_cursor": None})
-        widened = await self._post("transaction-search", {**body, **overrides}, version="0.77.0")
+        widened = await self._post("transaction-search", {**body, **overrides}, version="0.78.0")
         self.assertEqual(widened.status, 200, await widened.text())
         _, override = (await widened.json())["items"]
         self.assertEqual((override["amount"], override["delta_pct"]), ("490", "22.5"))
 
         confirm = confirm_values(first, link={"transaction_id": pln["id"]})
-        legacy_confirm = await self._post("confirm", confirm, version="0.76.0")
+        legacy_confirm = await self._post("confirm", confirm, version="0.77.0")
         self.assertEqual((legacy_confirm.status, (await legacy_confirm.json())["error"]),
                          (409, "budget_receipt_stale_source"))
         with self.sessions.begin() as session:
             session.delete(session.get(db.AppMeta, nbp_quote_key("EUR", date(2026, 11, 30))))
-        unavailable = await self._post("confirm", confirm, version="0.77.0")
+        unavailable = await self._post("confirm", confirm, version="0.78.0")
         self.assertEqual((unavailable.status, (await unavailable.json())["error"]),
                          (409, "budget_receipt_stale_source"))
         with self.sessions.begin() as session:
             _cache_eur(session, mid="4.01")
-        stale = await self._post("confirm", confirm, version="0.77.0")
+        stale = await self._post("confirm", confirm, version="0.78.0")
         self.assertEqual((stale.status, (await stale.json())["error"]), (409, "budget_receipt_stale_source"))
         with self.sessions.begin() as session:
             _cache_eur(session)
-        successful = await self._post("confirm", confirm, version="0.77.0")
+        successful = await self._post("confirm", confirm, version="0.78.0")
         self.assertEqual(successful.status, 200, await successful.text())
         linked = (await successful.json())["receipt"]
         self.assertEqual((linked["currency"], linked["linked_account_id"]), ("EUR", self.alice_id))
 
         peer_confirm = confirm_values(second, link={"transaction_id": peer_pln["id"]})
         already_linked = await self.client.post(device_token.CONFIRM_PATH, json=peer_confirm,
-                                               headers=self._device_headers(device, "0.77.0"))
+                                               headers=self._device_headers(device, "0.78.0"))
         self.assertEqual((already_linked.status, (await already_linked.json())["error"]),
                          (409, "budget_receipt_tx_already_linked"))
         now_available = await device_search()
@@ -672,7 +672,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
         _, peer_override = (await wider_device.json())["items"]
         device_confirm = await self.client.post(
             device_token.CONFIRM_PATH, json=confirm_values(second, link={"transaction_id": peer_override["id"]}),
-            headers=self._device_headers(device, "0.77.0"),
+            headers=self._device_headers(device, "0.78.0"),
         )
         self.assertEqual(device_confirm.status, 200, await device_confirm.text())
         self.assertEqual((await device_confirm.json())["receipt"]["linked_account_id"], self.alice_id)
@@ -848,7 +848,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
             session.get(db.BudgetReceiptDeviceToken, wrong_scope["token_id"]).issued_permissions = json.dumps([
                 "budget.view",
             ])
-        picker_filters = {"version": "0.77.0", "sort": "date", "include_linked": True, "fx": True}
+        picker_filters = {"version": "0.78.0", "sort": "date", "include_linked": True, "fx": True}
         response = await self._device_search(allowed, **picker_filters)
         self.assertEqual(response.status, 200, await response.text())
         item, = (await response.json())["items"]

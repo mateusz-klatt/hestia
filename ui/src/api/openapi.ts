@@ -1715,7 +1715,7 @@ export interface paths {
         put?: never;
         /**
          * Find booked outflows for manual receipt linking with a receipt-review device token.
-         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner. From 0.77.0, the browser picker's FX search and manual linking are also available.
+         * @description Send the receipt-review device token as an Authorization bearer. Requires the owner's budget.receipts.match grant. Uses the browser picker's account scope, sort and pagination. Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and include_linked options are available. Evidence offers also require budget.receipts.edit and a device token issued to the ledger owner. From 0.78.0, the browser picker's FX search and manual linking are also available.
          */
         post: operations["searchBudgetReceiptDeviceTransactions"];
         delete?: never;
@@ -1975,7 +1975,7 @@ export interface paths {
         put?: never;
         /**
          * Find booked outflows for manual linking to an owned receipt.
-         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result. From 0.77.0, FX searches also include PLN debits from 95% to 115% of the receipt total converted at the receipt-date NBP rate, with optional PLN amount overrides.
+         * @description Browser owner and budget.receipts.match required. Searches stored transactions only. Percentage filters also consider the receipt total plus any positive gateway fee. Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date (most recent first without a receipt date). From 0.76.0, the sort defaults to date distance and can be changed to amount. Confirm with link.transaction_id to link an available result. From 0.78.0, FX searches also include PLN debits from 95% to 115% of the receipt total converted at the receipt-date NBP rate, with optional PLN amount overrides.
          */
         post: operations["searchBudgetReceiptTransactions"];
         delete?: never;
@@ -7533,7 +7533,7 @@ export interface components {
             date_delta_days?: number;
             /**
              * Delta Pct
-             * @description From 0.77.0, the signed percentage difference between the debit and the PLN estimate. Present on FX search rows.
+             * @description From 0.78.0, the signed percentage difference between the debit and the PLN estimate. Present on FX search rows.
              */
             delta_pct?: string;
             /** Id */
@@ -7550,7 +7550,7 @@ export interface components {
             linked_to?: components["schemas"]["BudgetReceiptTransactionReceiptLink"] | components["schemas"]["BudgetReceiptTransactionReservation"] | null;
             /**
              * Pln Estimate
-             * @description From 0.77.0, the receipt total converted to PLN at the receipt-date NBP rate. Present on FX search rows.
+             * @description From 0.78.0, the receipt total converted to PLN at the receipt-date NBP rate. Present on FX search rows.
              */
             pln_estimate?: string;
             /** Title */
@@ -7562,12 +7562,12 @@ export interface components {
             account_id?: string | null;
             /**
              * Amount Max
-             * @description Custom maximum. Any custom amount bound replaces the percentage range. From 0.77.0, applies to PLN amounts in FX searches.
+             * @description Custom maximum. Any custom amount bound replaces the percentage range. From 0.78.0, applies to PLN amounts in FX searches.
              */
             amount_max?: string | null;
             /**
              * Amount Min
-             * @description Custom minimum. Any custom amount bound replaces the percentage range. From 0.77.0, applies to PLN amounts in FX searches.
+             * @description Custom minimum. Any custom amount bound replaces the percentage range. From 0.78.0, applies to PLN amounts in FX searches.
              */
             amount_min?: string | null;
             /**
@@ -7589,7 +7589,7 @@ export interface components {
             date_to?: string | null;
             /**
              * Fx
-             * @description From 0.77.0, also search PLN debits for foreign-currency receipts with an NBP quote. Defaults to true. Set false to use the amount bounds in the receipt currency.
+             * @description From 0.78.0, also search PLN debits for foreign-currency receipts with an NBP quote. Defaults to true. Set false to use the amount bounds in the receipt currency.
              */
             fx?: boolean;
             /**

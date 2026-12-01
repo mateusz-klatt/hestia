@@ -143,8 +143,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.74.0: owner-scoped receipt device evidence suggestions and attachment.
 # 0.75.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
 # 0.76.0: receipt transaction picker date ordering, signed day deltas and optional linked rows.
-# 0.77.0: PLN transaction search and manual linking for foreign-currency receipts.
-CONTRACT_VERSION = "0.77.0"
+# 0.78.0: PLN transaction search and manual linking for foreign-currency receipts.
+CONTRACT_VERSION = "0.78.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -3306,10 +3306,10 @@ class BudgetReceiptTransactionSearchRequest(BaseModel):
         json_schema_extra=_OMIT)] = None
     amount_min: Annotated[_ReceiptTransactionAmount | None, Field(
         description="Custom minimum. Any custom amount bound replaces the percentage range. "
-                    "From 0.77.0, applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
+                    "From 0.78.0, applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
     amount_max: Annotated[_ReceiptTransactionAmount | None, Field(
         description="Custom maximum. Any custom amount bound replaces the percentage range. "
-                    "From 0.77.0, applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
+                    "From 0.78.0, applies to PLN amounts in FX searches.", json_schema_extra=_OMIT)] = None
     date_from: Annotated[_ReceiptTransactionDay | None, Field(
         description="Omit or send null for 30 days before the receipt date, or 90 days before today (UTC) when undated.",
         json_schema_extra=_OMIT)] = None
@@ -3332,7 +3332,7 @@ class BudgetReceiptTransactionSearchRequest(BaseModel):
                     "Reuse the same sort and filters with the cursor.",
         json_schema_extra=_OMIT)] = "date"
     fx: Annotated[bool, Field(
-        description="From 0.77.0, also search PLN debits for foreign-currency receipts with an NBP quote. "
+        description="From 0.78.0, also search PLN debits for foreign-currency receipts with an NBP quote. "
                     "Defaults to true. Set false to use the amount bounds in the receipt currency.",
         json_schema_extra=_OMIT)] = True
 
@@ -3378,10 +3378,10 @@ class BudgetReceiptTransactionSearchItem(BaseModel):
         description="From 0.76.0. Occupied rows cannot be selected for manual linking. Null for available rows.",
         json_schema_extra=_OMIT)] = None
     pln_estimate: Annotated[str, Field(
-        description="From 0.77.0, the receipt total converted to PLN at the receipt-date NBP rate. "
+        description="From 0.78.0, the receipt total converted to PLN at the receipt-date NBP rate. "
                     "Present on FX search rows.", pattern=r"^[0-9]+(?:\.[0-9]+)?$", json_schema_extra=_OMIT)] = None
     delta_pct: Annotated[str, Field(
-        description="From 0.77.0, the signed percentage difference between the debit and the PLN estimate. "
+        description="From 0.78.0, the signed percentage difference between the debit and the PLN estimate. "
                     "Present on FX search rows.", pattern=r"^-?[0-9]+(?:\.[0-9]+)?$", json_schema_extra=_OMIT)] = None
 
 
@@ -5451,7 +5451,7 @@ def _receipt_paths():
                        "Before 0.76.0, results sort by absolute amount difference, then by distance from the receipt date "
                        "(most recent first without a receipt date). From 0.76.0, the sort defaults to date distance "
                        "and can be changed to amount. Confirm with link.transaction_id to link an available result. "
-                       "From 0.77.0, FX searches also include PLN debits from 95% to 115% of the receipt total "
+                       "From 0.78.0, FX searches also include PLN debits from 95% to 115% of the receipt total "
                        "converted at the receipt-date NBP rate, with optional PLN amount overrides.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.67.0."}],
         "requestBody": search_request,
@@ -5465,7 +5465,7 @@ def _receipt_paths():
                        "Confirm with link.transaction_id to link a result. From 0.76.0 the same sort and "
                        "include_linked options are available. Evidence offers also require budget.receipts.edit "
                        "and a device token issued to the ledger owner. "
-                       "From 0.77.0, the browser picker's FX search and manual linking are also available.",
+                       "From 0.78.0, the browser picker's FX search and manual linking are also available.",
         "parameters": [{**contract_version, "required": True, "description": "Available from 0.71.0."}],
         "requestBody": search_request,
         "responses": {
