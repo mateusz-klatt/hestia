@@ -1,8 +1,6 @@
 # Protocol captures + analysis artifacts (your own local recordings)
 captures/
-*.pcap
-*.pcapng
-*.pcap.*
+*.pcap*
 flows/
 
 # Python
@@ -25,8 +23,9 @@ htmlcov/
 .playwright-mcp/
 
 # Runtime state — never checked in. A bare `python -m hestia` defaults to the
-# working dir when JSON state is saved; under Docker they live on the bind-mounted
-# data/ volume (HESTIA_REGISTRY / HESTIA_AUTOMATIONS point at /data/).
+# working dir when JSON state is saved; with the stock Docker Compose
+# configuration they live on the bind-mounted data/ volume
+# (HESTIA_REGISTRY / HESTIA_AUTOMATIONS point at /data/).
 registry.json
 automations.json
 data/

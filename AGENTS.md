@@ -24,14 +24,14 @@ If `AGENTS.local.md` exists in the repository root, read it before anything else
   - **Python 3.14 `sysmon` fallback:** If local `coverage.py` under default `sys.monitoring` reports spurious or unrelated branch misses, run the measurement step with `COVERAGE_CORE=ctrace python -m coverage run -m unittest discover -s tests` before `python -m coverage report --fail-under=100`; GitHub CI is the authoritative reference.
   - Keep temporary virtualenvs and test-runner directories out of checkouts (`.gitignore` excludes `.tmp_pytest/`, `.pytest-runner/`, `.pytest-venv/`).
 - **UI (`cd ui`):** Must pass `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test`, and `npm run build` (matching `.github/workflows/ci.yml`).
-- **File modes:** Use mode `0644` by default for non-executable tracked and changed files (never `0600`) — `Dockerfile` copies `hestia/`, `ui/`, `tools/klima.ir`, and root build inputs into a non-root (`USER 1000:1000`) image. Before committing or pushing, check tracked and new non-ignored files with `git ls-files -co --exclude-standard -z | xargs -0 sh -c 'for f do [ -e "$f" ] && find "$f" -prune -type f ! -perm 0644; done' _`. (Host-side runtime secret/config files outside the repo use `0400`/`0600` owned by UID `1000`.)
+- **File modes:** Use mode `0644` by default for non-executable tracked and changed files (`0755` only for intentional executables, never `0600`) — `Dockerfile` copies `hestia/`, `tools/klima.ir`, and root build inputs (and builds `ui/` in `ui-build`, copying `ui/dist/` into the runtime image) for a non-root (`USER 1000:1000`) container. Before committing or pushing, verify tracked and new non-ignored files with `git ls-files -co --exclude-standard -z | xargs -0 sh -c 'rc=0; for f do if [ -f "$f" ] && [ ! -L "$f" ]; then if [ -x "$f" ]; then exp=0755; else exp=0644; fi; if [ -n "$(find "./$f" -prune ! -perm "$exp")" ]; then printf "%s\n" "$f"; rc=1; fi; fi; done; exit "$rc"' _` (must exit `0` with no output). (Host-side runtime secret/config files outside the repo use `0400`/`0600` owned by UID `1000`.)
 
 ## Git, Worktrees & PR Discipline
 
 - **`master` is PR-only** (protected by the `master` ruleset; auto-merge is disabled at the repository level). By agent policy, always squash-merge (even though GitHub allows merge/squash/rebase). Work in separate git worktrees/branches (one PR per topic) and remove worktrees and branches only after confirming `gh pr view <N> --json state` is `MERGED`.
 - **Merge gates:**
   - CI checks (`.github/workflows/ci.yml`): `tests · 100% coverage · SonarCloud` (required by the `master` ruleset) and `ui · typecheck · lint · test · build`.
-  - Quality Gate: `SonarCloud Code Analysis` Quality Gate passing and GitHub Code Quality error-free; by stricter repo/agent policy (matching `.coveragerc` `fail_under = 100`), require `0` new Sonar issues and 100% coverage on new code.
+  - Quality Gate: `SonarCloud Code Analysis` Quality Gate passing (configured for >=80% new-code coverage and quality ratings) and GitHub Code Quality error-free; by stricter agent policy, also require `0` new Sonar issues and 100% coverage on new code.
   - Cross-family review: an `APPROVE` verdict from a reviewer whose model family differs from the implementer's.
 - **Merge command:** Squash merge pinned to the reviewed head SHA: `gh pr merge <N> --squash --match-head-commit <sha>`.
 - **Commit trailers & PR footers:** Follow recent `git log` conventions: end commit messages with `Co-Authored-By:` (and `Claude-Session:` when applicable), and keep PR descriptions concise (summary, contract/migration impact, verification).
@@ -51,7 +51,7 @@ If `AGENTS.local.md` exists in the repository root, read it before anything else
 
 - **Synthetic test data only:** Never include real personal, household, or financial data, real names/merchants/amounts/account numbers, real hostnames/IPs/paths/emails, credentials, or tokens in code, tests, fixtures, docs, logs, or PR text. Use synthetic domains (`*.example.test`, `hestia.example`), synthetic IDs/checksums, and isolated temporary SQLite databases.
 - **English-only repository content:** Write code, comments, commit messages, docs, and PR/issue text in English (aside from intentional UI localization catalogs and guides under `ui/src/i18n/`, such as `ui/src/i18n/locales/` and `ui/src/i18n/glossary.md`, plus documented locale-specific parser fixtures/patterns).
-- **No secrets or runtime state:** Never commit `.env`, `docker-compose.override.yml`, `data/`, `registry.json`, `automations.json`, packet captures (`*.pcap`, `*.pcapng`, `*.pcap.*`, `captures/`, `flows/`), `AGENTS.local.md`, or credentials.
+- **No secrets or runtime state:** Never commit `.env`, `docker-compose.override.yml`, `data/`, `registry.json`, `automations.json`, packet captures (`*.pcap*`, `captures/`, `flows/`), `AGENTS.local.md`, or credentials.
 
 ## Releases
 
