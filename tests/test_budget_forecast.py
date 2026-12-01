@@ -447,8 +447,20 @@ class BudgetForecastTests(unittest.TestCase):
         self.assertEqual(result["deduplications"], [])
         self.assertEqual([[item["source"] for item in month["items"]] for month in result["months"]],
                          [["recurring"], ["recurring"]])
-        self.assertEqual(forecast._linked_start("2027-01-01"), "2026-12-01")
-        self.assertEqual(forecast._linked_start("0001-01-15"), "0001-01-15")
+        # A start after the month's due day reaches back from the first scheduled instalment, so the
+        # December instalment stays visible; the link takes over once that debit is booked.
+        mid_month = replace(linked, start_date="2026-12-20")
+        result = _forecast(evaluation_date="2026-12-01", schedules=[mid_month], hints=[hint], months=2)
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual([[item["source"] for item in month["items"]] for month in result["months"]],
+                         [["recurring"], ["mortgage", "recurring"]])
+        booked = replace(hint, last_date="2026-12-05")
+        result = _forecast(evaluation_date="2026-12-21", schedules=[mid_month], hints=[booked], months=2)
+        self.assertEqual([row["matched_due_date"] for row in result["deduplications"]], ["2026-12-05"])
+        self.assertEqual(forecast._linked_start(replace(linked, start_date="2027-01-01")), "2026-12-01")
+        self.assertEqual(forecast._linked_start(replace(linked, start_date="2026-12-31")), "2026-12-01")
+        self.assertEqual(forecast._linked_start(replace(linked, start_date="2027-03-01")), "2027-02-01")
+        self.assertEqual(forecast._linked_start(replace(linked, start_date="1900-01-01")), "1900-01-01")
         # Without the owner's link the start date still bounds inferred matching.
         result = _forecast(evaluation_date="2026-12-01", schedules=[unlinked], hints=[hint], months=1)
         self.assertEqual(result["deduplications"], [])

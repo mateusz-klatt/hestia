@@ -855,10 +855,14 @@ def _within_inferred_amount(hint_amount, schedule_amount):
     return compare_money(_amount_delta(hint_amount, schedule_amount).removeprefix("-"), tolerance) <= 0
 
 
-def _linked_start(start_date):
-    start = date.fromisoformat(start_date)
-    year, month = (start.year, start.month - 1) if start.month > 1 else (start.year - 1, 12)
-    return start_date if year < 1 else date(year, month, 1).isoformat()
+def _linked_start(schedule):
+    # Reach back one month from the first scheduled instalment, never from a mid-month start.
+    start = date.fromisoformat(schedule.start_date)
+    if _due_date(schedule, schedule.start_date[:7]) is None:
+        return start.replace(day=1).isoformat()
+    if start.month > 1:
+        return date(start.year, start.month - 1, 1).isoformat()
+    return schedule.start_date if start.year == 1900 else date(start.year - 1, 12, 1).isoformat()
 
 
 def _due_match(schedule, active, match_type):
@@ -868,7 +872,7 @@ def _due_match(schedule, active, match_type):
     max_distance = _INFERRED_MAX_MATCH_DISTANCE if match_type == "inferred" else _MAX_MATCH_DISTANCE
     # The owner linked this series to the loan, so the instalment paid in the month before tracking began
     # still identifies it. A later start leaves the series projected until the schedule takes over.
-    dates = replace(schedule, start_date=_linked_start(schedule.start_date)) if match_type == "linked" else schedule
+    dates = replace(schedule, start_date=_linked_start(schedule)) if match_type == "linked" else schedule
     for number in range(first_month, last_month + 1):
         due = _due_date(dates, _month_name(number))
         if due is None:
