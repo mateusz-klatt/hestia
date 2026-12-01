@@ -639,6 +639,7 @@ export const RULE_PRIORITY_MAX = 10000;
 export const SPENDING_LIMIT_AMOUNT_MAX = 80;
 export const DEFAULT_WARNING_PERCENT = 80;
 export const MORTGAGE_LABEL_MAX = 256;
+export const MAX_MATCH_REFERENCES = 16;
 export const DEFAULT_REMIND_DAYS_BEFORE = 5;
 
 export type CategoryCreateRequest = Schemas["BudgetAnalyticsCategoryCreateRequest"];
@@ -809,6 +810,22 @@ export function validMortgageLabel(value: string): boolean {
   const trimmed = value.trim();
   if (trimmed === "" || codePointLength(trimmed) > MORTGAGE_LABEL_MAX || FORBIDDEN_LABEL_CHAR.test(trimmed)) return false;
   return codePointLength(trimmed.normalize("NFC")) <= MORTGAGE_LABEL_MAX;
+}
+
+export function mortgageScheduleUpdate(schedule: AnalyticsMortgageSchedule): MortgageSaveRequest {
+  return {
+    schedule_id: schedule.id,
+    label: schedule.label,
+    amount: schedule.amount,
+    currency: schedule.currency,
+    due_day: schedule.due_day,
+    start_date: schedule.start_date,
+    end_date: schedule.end_date,
+    remind_days_before: schedule.remind_days_before,
+    destination_kind: schedule.destination_kind,
+    enabled: schedule.enabled,
+    expected_version: schedule.version,
+  };
 }
 
 /** Exact integer text in [min, max], rejecting decimals and non-digits. */

@@ -2058,6 +2058,15 @@
             "title": "Last Observed Date",
             "type": "string"
           },
+          "match_references": {
+            "description": "Masked references for this series, available from 0.78.0.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMortgageMatchReference"
+            },
+            "maxItems": 16,
+            "title": "Match References",
+            "type": "array"
+          },
           "match_type": {
             "enum": [
               "linked",
@@ -2068,6 +2077,11 @@
           },
           "matched_due_date": {
             "title": "Matched Due Date",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Coverage reason with the schedule ID, available from 0.78.0.",
+            "title": "Reason",
             "type": "string"
           },
           "recurring_label": {
@@ -2142,6 +2156,15 @@
             "maxLength": 256,
             "title": "Label",
             "type": "string"
+          },
+          "match_references": {
+            "description": "Masked references on the first projected row of this recurring series, available from 0.78.0.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMortgageMatchReference"
+            },
+            "maxItems": 16,
+            "title": "Match References",
+            "type": "array"
           },
           "past_due": {
             "title": "Past Due",
@@ -19352,7 +19375,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.77.0"
+    "version": "0.78.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -21140,7 +21163,7 @@
             }
           },
           {
-            "description": "Opt in to mortgage match references and forecast matching audit fields from 0.64.0.",
+            "description": "Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

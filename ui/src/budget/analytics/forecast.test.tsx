@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import { account } from "../fixtures";
-import { categoryList, forecastCurrencyTotal, forecastDeduplication, forecastItem, forecastOf, mortgageSchedule, mortgagesOf } from "./fixtures";
+import { categoryList, forecastCurrencyTotal, forecastDeduplication, forecastItem, forecastOf, mortgageSaved,
+  mortgageSchedule, mortgagesOf } from "./fixtures";
 import { ForecastView } from "./forecast";
 import { ANALYTICS_ERROR } from "./model";
 import type { AnalyticsForecast, AnalyticsMortgages } from "./model";
@@ -33,6 +34,7 @@ function fakeApi() {
   return {
     forecast: vi.fn<BudgetApi["forecast"]>().mockResolvedValue(ok(forecastOf())),
     mortgages: vi.fn<BudgetApi["mortgages"]>().mockResolvedValue(ok(mortgagesOf())),
+    saveMortgage: vi.fn<BudgetApi["saveMortgage"]>().mockResolvedValue(ok({ schedule: mortgageSaved() })),
     categories: vi.fn<BudgetApi["categories"]>().mockResolvedValue(ok({ categories: categoryList })),
   };
 }
@@ -98,10 +100,10 @@ async function update(change: () => void): Promise<void> {
 }
 
 async function show(api: ReturnType<typeof fakeApi>, locale = "en-US", onAccessLoss: (result: AccessResult) => boolean = () => false,
-  onOpenMortgages: () => void = () => undefined): Promise<void> {
+  onOpenMortgages: () => void = () => undefined, canLinkSchedules = true): Promise<void> {
   await loadLocale(locale.startsWith("pl") ? "pl" : "en");
   await update(() => {
-    root.render(<ForecastView api={api} accounts={accounts} locale={locale} revision={0}
+    root.render(<ForecastView api={api} accounts={accounts} locale={locale} revision={0} canLinkSchedules={canLinkSchedules}
       onAccessLoss={onAccessLoss} onOpenMortgages={onOpenMortgages} />);
   });
 }
@@ -141,15 +143,15 @@ describe("ForecastView", () => {
       locale: "en-US",
       disclaimer: "Estimated upcoming commitments based on your mortgage schedules and monthly recurring expense patterns (at least three occurrences). This is an estimate only — not a guarantee, cashflow balance forecast, or prediction of variable spending.",
       scheduled: "Scheduled", estimated: "Estimated", unmarked: "Unmarked", stale: "Account not up to date",
-      merged: "Merged with instalment",
+      merged: "Merged with instalment", covered: "Covered by loan schedule",
     },
     {
       locale: "pl-PL",
       disclaimer: "Szacunek nadchodzących zobowiązań na podstawie Twoich harmonogramów hipotecznych i powtarzalnych wydatków miesięcznych (co najmniej trzy wystąpienia). To wyłącznie szacunek — nie gwarancja, prognoza salda ani przewidywanie wydatków zmiennych.",
       scheduled: "Zaplanowana", estimated: "Szacowana", unmarked: "Nieoznaczona", stale: "Konto nieaktualne",
-      merged: "Połączono z ratą",
+      merged: "Połączono z ratą", covered: "pokryte przez harmonogram kredytu",
     },
-  ])("renders the estimate disclaimer and each status chip in $locale", async ({ locale, disclaimer, scheduled, estimated, unmarked, stale, merged }) => {
+  ])("renders the estimate disclaimer and each status chip in $locale", async ({ locale, disclaimer, scheduled, estimated, unmarked, stale, merged, covered }) => {
     const api = fakeApi();
     api.forecast.mockResolvedValue(ok(populatedForecast()));
     await show(api, locale);
@@ -167,6 +169,7 @@ describe("ForecastView", () => {
     expect(details.open).toBe(true);
     expect(details.textContent).toContain("Synthetic Bank Mortgage");
     expect(details.textContent).toContain("Synthetic Home Loan");
+    expect(details.textContent).toContain(covered);
     expect(details.textContent).toContain("2026-10-15");
     expect(details.textContent).toContain("2026-10-16");
     expect(details.querySelector(".budget-chip")?.textContent).toBe(stale);
@@ -188,6 +191,85 @@ describe("ForecastView", () => {
     expect(audit?.textContent).toContain("Amount difference −12.50 PLN");
     expect(audit?.textContent).toContain("Amount difference 0.50 PLN");
     expect(audit?.textContent).toContain("Inferred match");
+  });
+
+  it("links a recurring debit to an enabled schedule in the same currency and refreshes the forecast", async () => {
+    const api = fakeApi();
+    const reference = { hash: "a".repeat(64), last4: "0001" };
+    const oldReference = { hash: "b".repeat(64), last4: "0002" };
+    const recurring = forecastItem({
+      source: "recurring", schedule_id: null, confidence: "high", label: "RATA KREDYTU NR ••••0001",
+      match_references: [reference],
+    });
+    const base = withItem("Kredyt syntetyczny", "PLN");
+    const unlinked = {
+      ...base,
+      months: base.months.map((month) => month.month === base.start_month ? { ...month, items: [recurring] } : month),
+    };
+    api.forecast.mockResolvedValueOnce(ok(unlinked)).mockResolvedValueOnce(ok({
+      ...base,
+      deduplications: [forecastDeduplication({ recurring_label: recurring.label, match_type: "linked" })],
+    }));
+    api.mortgages.mockResolvedValue(ok(mortgagesOf([
+      mortgageSchedule({ version: 7, match_references: [oldReference] }),
+      mortgageSchedule({ id: "foreign", currency: "EUR" }),
+      mortgageSchedule({ id: "disabled", enabled: false }),
+    ], [], { match_references_supported: true })));
+    await show(api, "pl-PL");
+
+    expect(api.mortgages).not.toHaveBeenCalled();
+    await update(() => { button("Powiąż z harmonogramem").click(); });
+    const picker = select("Wybierz harmonogram");
+    expect([...picker.options].map((option) => option.value)).toEqual(["", "mtg-1"]);
+    expect(button("Zapisz harmonogram").disabled).toBe(true);
+    await choose(picker, "mtg-1");
+    await update(() => { button("Zapisz harmonogram").click(); });
+
+    expect(api.saveMortgage).toHaveBeenCalledExactlyOnceWith({
+      schedule_id: "mtg-1", label: "Synthetic Home Loan", amount: "2450.5", currency: "PLN", due_day: 10,
+      start_date: "2026-01-01", end_date: null, remind_days_before: 5, destination_kind: "owner_inbox",
+      enabled: true, expected_version: 7, match_references: [oldReference, reference],
+    });
+    expect(api.forecast).toHaveBeenCalledTimes(2);
+    expect(host.querySelector("section.budget-month")?.textContent).not.toContain(recurring.label);
+    expect(host.textContent).toContain("Powiązano płatność z harmonogramem.");
+    expect(host.textContent).toContain("pokryte przez harmonogram kredytu");
+  });
+
+  it("lets owners pin an inferred audit match with an explicit reference", async () => {
+    const api = fakeApi();
+    const references = [{ hash: "c".repeat(64), last4: "0003" }, { hash: "d".repeat(64), last4: "0004" }];
+    api.forecast.mockResolvedValueOnce(ok(forecastOf({ deduplications: [
+      forecastDeduplication({ match_type: "inferred", match_references: references }),
+      forecastDeduplication({ match_type: "linked", match_references: references }),
+    ] })));
+    api.mortgages.mockResolvedValue(ok(mortgagesOf([mortgageSchedule()], [], { match_references_supported: true })));
+    await show(api);
+    const audit = requireElement(host.querySelector("details"), "audit");
+    await update(() => { requireElement(audit.querySelector("summary"), "audit summary").click(); });
+
+    expect(audit.querySelectorAll("button")).toHaveLength(1);
+    await update(() => { button("Link to schedule").click(); });
+    expect(select("Choose a schedule").value).toBe("mtg-1");
+    expect(button("Save schedule").disabled).toBe(true);
+    const referencePicker = select("Choose a loan reference");
+    expect([...referencePicker.options].map((option) => option.text)).toEqual(["—", "••••0003", "••••0004"]);
+    await choose(referencePicker, "1");
+    await update(() => { button("Save schedule").click(); });
+    expect(api.saveMortgage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      schedule_id: "mtg-1", match_references: [references[1]],
+    }));
+  });
+
+  it("keeps the audit read-only without budget edit permission", async () => {
+    const api = fakeApi();
+    api.forecast.mockResolvedValue(ok(forecastOf({ deduplications: [
+      forecastDeduplication({ match_type: "inferred", match_references: [{ hash: "a".repeat(64), last4: "A001" }] }),
+    ] })));
+    await show(api, "en-US", undefined, undefined, false);
+
+    expect(host.querySelector("details button")).toBeNull();
+    expect(host.textContent).toContain("Covered by loan schedule");
   });
 
   it.each([

@@ -14,6 +14,7 @@ from multidict import MultiDict
 from hestia import api_contract, db, web
 from hestia.budget import analytics_api, analytics_core, analytics_views, config, forecast, month_budget, runtime
 from hestia.budget.analytics_core import financial_fingerprint
+from hestia.budget.loan_references import extract_reference_hashes
 from hestia.budget.normalize import AccountSnapshot, Snapshot
 from hestia.budget.recurring import RecurringHint, RecurringOccurrence
 from tests import test_budget_api as fixture
@@ -319,6 +320,54 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(alice["stale_account_ids"], [])
         self.assertIsNone(alice["ledger_as_of"])
         self.assertTrue(alice["freshness_stale"])
+
+    async def test_forecast_schedule_link_fields_are_opt_in_and_save_with_existing_contract(self):
+        body = self.bodies()["mortgage-save"] | {"label": "Synthetic mortgage", "amount": "100"}
+        response = await self.post("mortgage-save", body)
+        self.assertEqual(response.status, 200)
+        schedule = (await response.json())["schedule"]
+        first = "RATA KREDYTU NR 91000001"
+        second = "RATA KREDYTU NR 91000002"
+        hints = tuple(RecurringHint(label, label.lower(), "description", amount, "PLN", "monthly", 3, 3,
+                                    "2026-08-15", "2026-10-15", 30, 31, (self.alice_id,), ())
+                      for label, amount in ((first, "100"), (second, "200")))
+        references = [{"hash": next(iter(extract_reference_hashes(label))), "last4": label[-4:]}
+                      for label in (first, second)]
+        header = "X-Hestia-Contract-Version"
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc).timestamp()
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now), \
+             mock.patch.object(analytics_views, "_snapshot_recurring", return_value=hints):
+            for version in (None, "0.64.0", "0.76.0", "0.77.0", "0.78.0"):
+                with self.subTest(version=version):
+                    headers = self.headers()
+                    if version is not None:
+                        headers[header] = version
+                    response = await self.get("forecast", params={"months": "1"}, headers=headers)
+                    self.assertEqual(response.status, 200)
+                    result = await response.json()
+                    api_contract.BudgetAnalyticsForecast.model_validate(result)
+                    (covered,) = result["deduplications"]
+                    recurring = next(row for row in result["months"][0]["items"] if row["source"] == "recurring")
+                    if version == "0.78.0":
+                        self.assertEqual(covered["reason"], f"covered by schedule {schedule['id']}")
+                        self.assertEqual(covered["match_references"], [references[0]])
+                        self.assertEqual(recurring["match_references"], [references[1]])
+                    else:
+                        self.assertNotIn("reason", covered)
+                        self.assertNotIn("match_references", covered)
+                        self.assertNotIn("match_references", recurring)
+                    self.assertNotIn("91000001", json.dumps(result))
+                    self.assertNotIn("91000002", json.dumps(result))
+
+            response = await self.post("mortgage-save", body | {
+                "schedule_id": schedule["id"], "expected_version": schedule["version"],
+                "match_references": [references[1]],
+            }, headers=self.headers(origin=True) | {header: "0.64.0"})
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["schedule"]["match_references"], [references[1]])
+            result = await (await self.get("forecast", headers=self.headers() | {header: "0.78.0"})).json()
+            (covered,) = result["deduplications"]
+            self.assertEqual((covered["match_type"], covered["amount"]), ("linked", "200"))
 
     def insert_forecast_schedules(self, count, **changes):
         with self.sessions.begin() as session:

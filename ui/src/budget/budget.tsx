@@ -817,6 +817,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onAccessLoss={barrier} />
       ) : shownView === "forecast" ? (
         <ForecastView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
+          canLinkSchedules={authorization?.own_budget?.permissions.includes("budget.edit") === true}
           onAccessLoss={barrier} onOpenMortgages={() => { openAuthorizedView("mortgages"); }} />
       ) : shownView === "quarantine" ? (
         <QuarantineView api={api} accounts={accounts} connections={connections} revision={revision}

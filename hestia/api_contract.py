@@ -144,7 +144,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.75.0: opt-in weak similar-amount receipt candidates with signed PLN differences.
 # 0.76.0: receipt transaction picker date ordering, signed day deltas and optional linked rows.
 # 0.77.0: PLN transaction search and manual linking for foreign-currency receipts.
-CONTRACT_VERSION = "0.77.0"
+# 0.78.0: opt-in schedule coverage reasons and masked reference hashes on forecast rows.
+CONTRACT_VERSION = "0.78.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -2988,6 +2989,12 @@ class BudgetAnalyticsForecastDeduplication(BaseModel):
     amount_delta: Annotated[str, Field(
         json_schema_extra=_OMIT, description="Signed decimal bank amount minus schedule amount, available from 0.64.0.",
     )] = None
+    reason: Annotated[str, Field(
+        json_schema_extra=_OMIT, description="Coverage reason with the schedule ID, available from 0.78.0.",
+    )] = None
+    match_references: Annotated[_MortgageMatchReferences, Field(
+        json_schema_extra=_OMIT, description="Masked references for this series, available from 0.78.0.",
+    )] = None
 
 
 class BudgetAnalyticsForecastItem(BaseModel):
@@ -3002,6 +3009,10 @@ class BudgetAnalyticsForecastItem(BaseModel):
     confidence: Literal["scheduled", "high", "medium", "estimated"]
     past_due: bool
     account_stale: bool
+    match_references: Annotated[_MortgageMatchReferences, Field(
+        json_schema_extra=_OMIT,
+        description="Masked references on the first projected row of this recurring series, available from 0.78.0.",
+    )] = None
 
 
 class BudgetAnalyticsForecastMonth(BaseModel):
@@ -5861,7 +5872,11 @@ def _analytics_paths():
         }]),
         ("quarantine", "getBudgetAnalyticsQuarantine", "BudgetAnalyticsQuarantine",
          [_budget_query("account_id", description="Optional owned local account ID filter."), quarantine_contract_version]),
-        ("forecast", "getBudgetAnalyticsForecast", "BudgetAnalyticsForecast", [horizon, currency, mortgage_contract_version]),
+        ("forecast", "getBudgetAnalyticsForecast", "BudgetAnalyticsForecast", [horizon, currency, {
+            **mortgage_contract_version,
+            "description": mortgage_contract_version["description"]
+                           + " Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0.",
+        }]),
         ("monthly-budget", "getBudgetAnalyticsMonthlyBudget", "BudgetAnalyticsMonthlyBudget",
          [month_optional, month_currency]),
         ("monthly-budget/charts", "getBudgetAnalyticsMonthlyBudgetCharts", "BudgetAnalyticsMonthlyBudgetCharts",

@@ -43,6 +43,7 @@ const UNCATEGORISED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.72.0" } a
 const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61.0" } as const;
 const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
+const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
 const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
@@ -245,7 +246,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   }
 
   function readVersionedAnalytics<T>(target: URL, contractHeaders: Record<string, string>,
-    body?: object): Promise<BudgetResult<T>> {
+    body?: object, legacyVersion?: string): Promise<BudgetResult<T>> {
     const init: RequestInit = body === undefined
       ? { headers: contractHeaders }
       : {
@@ -254,13 +255,17 @@ export function createBudgetApi(expectedActor: string | null = null) {
         body: JSON.stringify(body),
       };
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
-      const result = await request<T>(finalTarget, finalInit);
-      if (result.ok || result.status !== 400 || result.error !== "budget_analytics_contract_version_invalid"
-        || finalInit.signal?.aborted) return result;
-      // Older servers reject newer versions before handling these read-only requests.
-      const headers = new Headers(finalInit.headers);
-      headers.delete(RECEIPT_CONTRACT_HEADER);
-      return request<T>(finalTarget, { ...finalInit, headers });
+      let result = await request<T>(finalTarget, finalInit);
+      for (const version of legacyVersion === undefined ? [undefined] : [legacyVersion, undefined]) {
+        if (result.ok || result.status !== 400 || result.error !== "budget_analytics_contract_version_invalid"
+          || finalInit.signal?.aborted) return result;
+        // Older servers reject newer versions before handling these read-only requests.
+        const headers = new Headers(finalInit.headers);
+        if (version === undefined) headers.delete(RECEIPT_CONTRACT_HEADER);
+        else headers.set(RECEIPT_CONTRACT_HEADER, version);
+        result = await request<T>(finalTarget, { ...finalInit, headers });
+      }
+      return result;
     });
   }
 
@@ -388,7 +393,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
     { headers: MORTGAGE_REFERENCES_CONTRACT_HEADERS }),
   /** Read-only estimate of scheduled and recurring commitments, with exact per-currency totals. */
   forecast: (months?: number, currency?: string) =>
-    readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), MORTGAGE_REFERENCES_CONTRACT_HEADERS),
+    readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), FORECAST_LINK_CONTRACT_HEADERS,
+      undefined, MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     call<AnalyticsMonthlyBudget>(url("analytics/monthly-budget", { period, currency })),

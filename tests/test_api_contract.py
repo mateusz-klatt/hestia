@@ -60,7 +60,16 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.77.0")
+        self.assertEqual(document["info"]["version"], "0.78.0")
+        for schema, fields in (("Item", ("match_references",)), ("Deduplication", ("match_references", "reason"))):
+            forecast_row = schemas["BudgetAnalyticsForecast" + schema]
+            for field in fields:
+                self.assertNotIn(field, forecast_row["required"])
+                self.assertIn("0.78.0", forecast_row["properties"].pop(field)["description"])
+        forecast_parameters = paths["/api/budget/analytics/forecast"]["get"]["parameters"]
+        forecast_header = next(parameter for parameter in forecast_parameters if parameter["in"] == "header")
+        self.assertIn("0.78.0", forecast_header["description"])
+        forecast_header["description"] = forecast_header["description"].partition(" Opt in to schedule")[0]
         picker_request = schemas["BudgetReceiptTransactionSearchRequest"]
         self.assertNotIn("fx", picker_request["required"])
         self.assertIn("0.77.0", picker_request["properties"].pop("fx")["description"])

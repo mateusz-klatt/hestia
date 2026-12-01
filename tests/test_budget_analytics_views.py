@@ -1162,6 +1162,144 @@ class ForecastProjectionTests(ProjectionCase):
                     "destination_kind": "owner_inbox", "enabled": True, "expected_version": 0}
         return self.store.save_mortgage_schedule("owner", **(defaults | overrides))
 
+    def test_forecast_dedupes_three_variable_loans_with_separate_insurance_before_and_after_rules_disabled(self):
+        expected_audits = []
+        schedules = []
+        category = self.store.create_category("owner", "Synthetic loan instalments")["id"]
+        specific = self.rule(category=category, value="RATA KREDYTU NR", priority=10)
+        broad = self.rule(value="RATA KREDYTU", priority=20)
+        exclusion = self.rule(value="BEZP KREDYT", kind="excluded", priority=10)
+        loan_specs = (
+            ("Mieszkanie", "1000", 888, "100"),
+            ("Druga nieruchomość", "1300", 1074, "200"),
+            ("Samochód", "1650", 1311, "300"),
+        )
+        for index, (name, amount, installment, insurance) in enumerate(loan_specs, start=1):
+            schedule = self.add_schedule(f"{name} – rata + ubezpieczenie", amount=amount, start_date="2025-03-01")
+            schedules.append(schedule["id"])
+            expected_audits.extend((
+                (schedule["id"], f"RATA KREDYTU NR ••••{index:04d}", str(installment - 55)),
+                (schedule["id"], f"SKŁADKA MIESIĘCZNA BEZP KREDYT ••••{index:04d}", insurance),
+            ))
+            for occurrence in range(20):
+                year, month = divmod(2025 * 12 + 2 + occurrence, 12)
+                # The last debit is outside the 5% window. The other observations put the median inside it.
+                variation = -55 if occurrence == 19 else (occurrence % 5 - 2) * 9
+                observed_amount = str(installment + variation)
+                installment_key = f"installment-{index}-{occurrence}"
+                insurance_key = f"insurance-{index}-{occurrence}"
+                self.add_transaction("a", installment_key, amount=observed_amount,
+                                     booking_date=f"{year:04d}-{month + 1:02d}-15",
+                                     remittance_information=[f"RATA KREDYTU NR {91000000 + index}"])
+                self.add_transaction("a", insurance_key, amount=insurance,
+                                     booking_date=f"{year:04d}-{month + 1:02d}-16",
+                                     remittance_information=[f"SKŁADKA MIESIĘCZNA BEZP KREDYT {92000000 + index}"])
+                self.metadata("a", installment_key, {"creditor_name": "Synthetic Bank"})
+                self.metadata("a", insurance_key, {"creditor_name": "Synthetic Bank"})
+
+        self.add_hint("SKŁADKA MIESIĘCZNA BEZP KREDYT 93000004", account="foreign", amount="100", day=16)
+        foreign = self.store.forecast("other", months="1")
+        self.assertEqual([(row["source"], row["label"]) for row in foreign["months"][0]["items"]],
+                         [("recurring", "SKŁADKA MIESIĘCZNA BEZP KREDYT ••••0004")])
+        self.assertEqual(self.output("installment-1-19")["effective"],
+                         {"kind": "expense", "category_id": category, "source": "rule", "rule_id": specific})
+        self.assertEqual(self.output("insurance-1-19")["effective"]["kind"], "excluded")
+        categorized = self.store.forecast("owner", months="2", include_schedule_links=True)
+        with mock.patch.object(views, "_recurring_hints", side_effect=AssertionError("forecast loan cache missed")):
+            self.assertEqual(self.store.forecast("owner", months="2", include_schedule_links=True), categorized)
+        with self.sessions.begin() as session:
+            for rule_id in (specific, broad, exclusion):
+                session.get(db.BudgetRule, rule_id).enabled = False
+        self.assertEqual(self.output("installment-1-19")["effective"],
+                         {"kind": "expense", "category_id": None, "source": "default", "rule_id": None})
+        self.assertEqual(self.output("insurance-1-19")["effective"]["kind"], "expense")
+        uncategorized = self.store.forecast("owner", months="2", include_schedule_links=True)
+
+        for projected in (categorized, uncategorized):
+            api_contract.BudgetAnalyticsForecast.model_validate(projected)
+            self.assertEqual(projected["summary"]["deduped_recurring_count"], 6)
+            self.assertCountEqual([(row["schedule_id"], row["recurring_label"], row["amount"])
+                                   for row in projected["deduplications"]], expected_audits)
+            self.assertTrue(all(row["reason"] == f"covered by schedule {row['schedule_id']}"
+                                for row in projected["deduplications"]))
+            for month in projected["months"]:
+                self.assertCountEqual([(row["source"], row["schedule_id"]) for row in month["items"]],
+                                      [("mortgage", schedule_id) for schedule_id in schedules])
+        for field in ("deduplications", "months", "totals"):
+            self.assertEqual(categorized[field], uncategorized[field])
+
+    def test_forecast_dedupes_a_loan_identified_by_creditor_with_or_without_exclusion_rule(self):
+        schedule = self.add_schedule("Synthetic leasing", amount="100")
+        rule = self.rule(field="counterparty_name", value="LEASING", kind="excluded")
+        for month in (8, 9, 10):
+            reference = f"lease-{month}"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=["Synthetic monthly debit"])
+            self.metadata("a", reference, {"creditor_name": "SYNTHETIC LEASING"})
+
+        self.assertEqual(self.output("lease-10")["effective"]["rule_id"], rule)
+        self.assertEqual(self.store.recurring("owner")["total_hints"], 0)
+        with_rule = self.store.forecast("owner", months="1")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetRule, rule).enabled = False
+        self.assertEqual(self.output("lease-10")["effective"]["kind"], "expense")
+        self.assertEqual(self.store.recurring("owner")["total_hints"], 1)
+        without_rule = self.store.forecast("owner", months="1")
+
+        self.assertEqual(with_rule["months"], without_rule["months"])
+        self.assertEqual(with_rule["deduplications"], without_rule["deduplications"])
+        self.assertEqual([(row["schedule_id"], row["recurring_label"], row["match_type"])
+                          for row in with_rule["deduplications"]], [(schedule["id"], "SYNTHETIC LEASING", "inferred")])
+        self.assertEqual([row["source"] for row in with_rule["months"][0]["items"]], ["mortgage"])
+
+    def test_unmatched_rule_excluded_loan_neither_projects_nor_blocks_a_baseline(self):
+        category = self._power_category(tuple((month, "60") for month in range(5, 11)))
+        self.rule(field="counterparty_name", value="LEASING", kind="excluded", category=category["id"])
+        for month in (8, 9, 10):
+            reference = f"synthetic-lease-{month}"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=["Synthetic monthly debit"])
+            self.metadata("a", reference, {"creditor_name": "SYNTHETIC LEASING"})
+        self.assertEqual(self.output("synthetic-lease-10")["effective"]["kind"], "excluded")
+
+        config = json.dumps({"owner": {"category_ids": [category["id"]], "history_months": 6}})
+        with mock.patch.dict(os.environ, {forecast.FORECAST_CONFIG_ENV: config}):
+            result = self.store.forecast("owner", months="1")
+        self.assertEqual(result["summary"]["baseline_conflicts"], [])
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual([(item["source"], item["amount"]) for item in result["months"][0]["items"]],
+                         [("category_baseline", "60")])
+
+    def test_one_rule_excluded_row_keeps_the_rest_of_a_loan_series_projected(self):
+        self.rule(field="description", value="SYNTHETIC SKIP", kind="excluded")
+        for month in range(5, 11):
+            reference = f"synthetic-lease-{month}"
+            title = "Synthetic monthly debit SYNTHETIC SKIP" if month == 5 else "Synthetic monthly debit"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=[title])
+            self.metadata("a", reference, {"creditor_name": "SYNTHETIC LEASING"})
+        self.assertEqual(self.output("synthetic-lease-5")["effective"]["kind"], "excluded")
+        self.assertEqual(self.output("synthetic-lease-6")["effective"]["kind"], "expense")
+
+        result = self.store.forecast("owner", months="1")
+        self.assertEqual(result["deduplications"], [])
+        self.assertEqual([(item["source"], item["amount"]) for item in result["months"][0]["items"]],
+                         [("recurring", "95")])
+
+    def test_repeated_forecast_does_not_rescan_transactions_without_loan_rows(self):
+        self.add_hint("Synthetic plan", amount="15")
+        evaluate = forecast.evaluate_forecast
+
+        def evaluate_without_lock(**params):
+            self.assertFalse(views._read_lock.locked())
+            return evaluate(**params)
+
+        with mock.patch.object(forecast, "evaluate_forecast", side_effect=evaluate_without_lock):
+            first = self.store.forecast("owner", months="1")
+        with mock.patch.object(views, "_loan_remittance_preference", side_effect=AssertionError("loan scan repeated")):
+            self.assertEqual(self.store.forecast("owner", months="1"), first)
+        self.assertEqual(first["totals"][0]["total"], "15")
+
     def test_policy_renewal_retains_all_evidence_and_forecasts_only_the_latest_premium(self):
         for month in range(5, 11):
             amount, title = ("145.58", "Składka") if month <= 7 else ("143.40", "Odnowienie ubezpieczenia")

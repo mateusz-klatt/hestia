@@ -129,6 +129,8 @@ class RecurringHint:
     account_ids: tuple[str, ...]
     evidence: tuple[RecurringOccurrence, ...]
     rule_version: int = RULE_VERSION
+    observed_amounts: tuple[str, ...] = ()
+    matching_only: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -319,6 +321,7 @@ def _build_hint(currency, cluster):
         max_gap_days=max(gaps),
         account_ids=tuple(sorted({item.occurrence.account_id for item in cluster})),
         evidence=tuple(item.occurrence for item in cluster),
+        observed_amounts=tuple(item.amount for item in cluster),
     )
 
 
