@@ -60,8 +60,18 @@ const INSURANCE_OR_FEE_RE = new RegExp(
   "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY"
   + "|PROWIZJ\\w*|OPLAT\\w*|FEE|CHARGE)\\b",
 );
-const INTEREST_RE = /\b(?:ODSETK\w*|INTEREST)\b/;
-const PRINCIPAL_RE = /\b(?:KAPITAL\w*|PRINCIPAL)\b/;
+const INTEREST_RE = /\b(?:ODSET(?:K\w*|EK)|INTEREST)\b/;
+const INTEREST_ONLY_RE = new RegExp(
+  "\\b(?:RAT[AY]\\s+ODSETKOW\\w*|SPLAT[AY]\\s+ODSETEK|INTEREST[\\s-]+ONLY"
+  + "|BEZ\\s+KAPITALU|PRINCIPAL\\s+(?:DEFERRED|HOLIDAY|WAIVED|SUSPENDED|GRACE)|KARENCJ\\w*)\\b",
+);
+const COMBINED_PRINCIPAL_INTEREST_RE = new RegExp(
+  "\\b(?:KAPITAL\\w*\\s*(?:I|ORAZ|\\+|/|-)\\s*ODSET(?:K\\w*|EK)"
+  + "|ODSET(?:K\\w*|EK)\\s*(?:I|ORAZ|\\+|/|-)\\s*KAPITAL\\w*"
+  + "|KAPITALOWO[\\s-]+ODSETKOW\\w*"
+  + "|PRINCIPAL\\s*(?:AND|&|\\+|/)\\s*INTEREST"
+  + "|INTEREST\\s*(?:AND|&|\\+|/)\\s*PRINCIPAL)\\b",
+);
 const INSTALMENT_REPAYMENT_RE = new RegExp(
   "\\b(?:(?:RATA|RATY|SPLATA|SPLATY)\\s+(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)"
   + "|(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)\\s+(?:RATA|RATY|SPLATA|SPLATY)"
@@ -85,9 +95,13 @@ function normalizeLoanChars(value: string): string {
 }
 
 function isNonInstalmentDebit(normalized: string): boolean {
-  if (BANK_LOAN_INSURANCE_RE.test(normalized) || INSURANCE_OR_FEE_RE.test(normalized)) return true;
-  // Any title mentioning interest requires positive principal-repayment wording.
-  return INTEREST_RE.test(normalized) && !PRINCIPAL_RE.test(normalized);
+  if (BANK_LOAN_INSURANCE_RE.test(normalized)
+    || INSURANCE_OR_FEE_RE.test(normalized)
+    || INTEREST_ONLY_RE.test(normalized)) {
+    return true;
+  }
+  // Any title mentioning interest requires explicit combined principal-and-interest wording.
+  return INTEREST_RE.test(normalized) && !COMBINED_PRINCIPAL_INTEREST_RE.test(normalized);
 }
 
 function isInstalmentRepaymentTitle(label: string): boolean {
