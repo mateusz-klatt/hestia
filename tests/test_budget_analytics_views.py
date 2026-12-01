@@ -1242,6 +1242,25 @@ class RecurringProjectionTests(ProjectionCase):
             self.metadata("a", ref, {"creditor_name": "Synthetic Bank"})
             link_receipt(ref, receipt_id=f"rcpt-loan-{month}", raw_name="Receipt Loan Ignored")
 
+        # Twice-monthly invoiced shopping (5th & 20th across 3 months -> 2 cadence lanes for one
+        # merchant) and single-lane invoices with >50% amount spread must NOT produce recurring hints.
+        for idx, (day, amount) in enumerate((
+            ("2026-08-05", "100.00"), ("2026-09-05", "105.00"), ("2026-10-05", "102.00"),
+            ("2026-08-20", "110.00"), ("2026-09-20", "115.00"), ("2026-10-20", "112.00"),
+        )):
+            ref = f"twicemonth-{idx}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=[f"INV/2M/{idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-2m-{idx}", raw_name="Twice Monthly Supply")
+
+        for idx, (day, amount) in enumerate((
+            ("2026-08-16", "100.00"), ("2026-09-16", "200.00"), ("2026-10-16", "120.00"),
+        )):
+            ref = f"widespread-{idx}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=[f"INV/SPREAD/{idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-spread-{idx}", raw_name="Wide Spread Retail")
+
         # Non-invoice documents (document_kind="receipt" / "payment_confirmation") must never
         # seed receipt-backed recurring fallback even on an exact monthly cadence.
         for kind, prefix, merchant in (
@@ -1286,6 +1305,8 @@ class RecurringProjectionTests(ProjectionCase):
         self.assertEqual((grid_hint["label_source"], grid_hint["amount"], grid_hint["occurrence_count"],
                           grid_hint["distinct_months"]), ("counterparty_name", "395.2", 3, 3))
         self.assertNotIn("Northside Market", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Twice Monthly Supply", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Wide Spread Retail", [h["label"] for h in after["hints"]])
         self.assertNotIn("Retail Slip Store", [h["label"] for h in after["hints"]])
         self.assertNotIn("Retail Confirmation Store", [h["label"] for h in after["hints"]])
         self.assertNotIn("Excluded Merchant", [h["label"] for h in after["hints"]])

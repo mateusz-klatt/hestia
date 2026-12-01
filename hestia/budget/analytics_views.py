@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import base64
 from calendar import monthrange
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
 import hashlib
 import hmac
 import json
@@ -486,14 +487,35 @@ def _candidates(snapshot, blocked, reserved):
         raise AnalyticsError() from None
 
 
-def _receipt_merchant_fallback(row, key, receipt_merchants):
+def _receipt_merchant_fallback(row, key, receipt_merchants, receipt_seeded):
     merchant = receipt_merchants.get(key)
     if merchant is None:
         return None
     title = normalized_loan_label(" ".join(row["_match_texts"]["description"].split()))
     if loan_debit_kind(title) in ("instalment", "insurance"):
         return None
+    receipt_seeded.add(key)
     return merchant
+
+
+def _invoice_hint_amounts_bounded(observed_amounts):
+    amounts = [Fraction(value) for value in observed_amounts]
+    return max(amounts) * 2 <= min(amounts) * 3
+
+
+def _filter_invoice_backed_hints(hints, receipt_seeded):
+    if not receipt_seeded:
+        return hints
+    lane_counts = Counter((hint.account_ids, hint.currency, hint.normalized_label) for hint in hints)
+    filtered = []
+    for hint in hints:
+        if any((item.account_id, item.entry_reference) in receipt_seeded for item in hint.evidence):
+            if lane_counts[(hint.account_ids, hint.currency, hint.normalized_label)] > 1:
+                continue
+            if not _invoice_hint_amounts_bounded(hint.observed_amounts):
+                continue
+        filtered.append(hint)
+    return tuple(filtered)
 
 
 def _recurring_hints(snapshot, loan_rows=None):
@@ -501,6 +523,7 @@ def _recurring_hints(snapshot, loan_rows=None):
 
     entries = []
     revived = set()
+    receipt_seeded = set()
     loan_rows = {} if loan_rows is None else loan_rows
     receipt_merchants = snapshot.get("receipt_merchants") or {}
     for row in snapshot["transactions"]:
@@ -522,7 +545,7 @@ def _recurring_hints(snapshot, loan_rows=None):
                     revived.add(key)
                 kind = row["_default_kind"]
         if not prefer_remittance and not (creditor and _clean_label(creditor)):
-            creditor = _receipt_merchant_fallback(row, key, receipt_merchants)
+            creditor = _receipt_merchant_fallback(row, key, receipt_merchants, receipt_seeded)
         entries.append(RecurringEntry(
             owner=snapshot["owner"],
             account_id=row["account_id"],
@@ -541,6 +564,7 @@ def _recurring_hints(snapshot, loan_rows=None):
         hints = detect_recurring_charges(snapshot["owner"], entries, selected, max_entries=MAX_ROWS)
     except RecurringInputError:
         raise AnalyticsError() from None
+    hints = _filter_invoice_backed_hints(hints, receipt_seeded)
     if revived:
         # A series built only from rule-excluded evidence can only explain a schedule.
         return tuple(replace(hint, matching_only=True)

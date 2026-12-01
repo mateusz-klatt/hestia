@@ -222,30 +222,59 @@ describe("buildMonthPaceProjection", () => {
     expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
     expect(projection?.projectedMonthSpend).toEqual({ numerator: "17000", denominator: 10 });
 
-    // A same-amount medium-confidence recurring hint within 5 days of an unmarked mortgage must NOT
-    // mark the mortgage paid (step stays visible) and is counted once in recurring deductions.
-    const unmarkedMortgageCollision = buildMonthPaceProjection(
+    // Neither a medium-confidence hint nor a 3-month high-confidence hint (< 6 occurrences) may mark
+    // an unmarked same-amount mortgage paid within 5 days; each stays visible and counts once in recurring.
+    for (const hint of [
+      recurringHint({
+        label: "Synthetic Cloud", amount: "200", occurrence_count: 3, distinct_months: 3,
+        first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 23, max_gap_days: 35,
+      }),
+      recurringHint({
+        label: "Three Month Utility", amount: "200", occurrence_count: 3, distinct_months: 3,
+        first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 30, max_gap_days: 31,
+      }),
+    ]) {
+      const unmarkedMortgageCollision = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-10",
+          evaluation_date: "2026-11-10",
+          summary: { start_budget: "10000", spent: "700", remaining: "9300" },
+        }),
+        scheduleData({
+          forecast: forecastWith([forecastItem({
+            source: "mortgage", schedule_id: "mtg-unpaid-200", confidence: "scheduled", label: "Unpaid Mortgage",
+            amount: "200", expected_date: "2026-11-08", past_due: true,
+          })]),
+          schedules: [mortgageSchedule({
+            id: "mtg-unpaid-200", label: "Unpaid Mortgage", amount: "200", due_day: 8, paid_months: [],
+          })],
+          hints: [hint],
+        }),
+      );
+      expect(unmarkedMortgageCollision?.scheduledItems.map((item) => item.label)).toEqual(["Unpaid Mortgage"]);
+      expect(unmarkedMortgageCollision?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    }
+
+    // A medium-confidence hint also does NOT pair in latePaidEdges against an explicitly paid_months
+    // mortgage (both the 200 mortgage and the 200 medium recurring hint are subtracted once each).
+    const paidMortgageLateCollision = buildMonthPaceProjection(
       budget({
-        cutoff: "2026-11-10",
-        evaluation_date: "2026-11-10",
-        summary: { start_budget: "10000", spent: "700", remaining: "9300" },
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "900", remaining: "9100" },
       }),
       scheduleData({
-        forecast: forecastWith([forecastItem({
-          source: "mortgage", schedule_id: "mtg-unpaid-200", confidence: "scheduled", label: "Unpaid Mortgage",
-          amount: "200", expected_date: "2026-11-08", past_due: true,
-        })]),
         schedules: [mortgageSchedule({
-          id: "mtg-unpaid-200", label: "Unpaid Mortgage", amount: "200", due_day: 8, paid_months: [],
+          id: "mtg-paid-200", label: "Paid Mortgage", amount: "200", due_day: 5, paid_months: ["2026-11"],
         })],
         hints: [recurringHint({
           label: "Synthetic Cloud", amount: "200", occurrence_count: 3, distinct_months: 3,
-          first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 23, max_gap_days: 35,
+          first_date: "2026-09-12", last_date: "2026-11-12", min_gap_days: 23, max_gap_days: 35,
         })],
       }),
     );
-    expect(unmarkedMortgageCollision?.scheduledItems.map((item) => item.label)).toEqual(["Unpaid Mortgage"]);
-    expect(unmarkedMortgageCollision?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    // spent = 200 (paid mortgage) + 200 (Synthetic Cloud) + 500 (discretionary) -> discretionary = 500.
+    expect(paidMortgageLateCollision?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {

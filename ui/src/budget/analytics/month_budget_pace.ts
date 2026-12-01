@@ -36,8 +36,8 @@ export interface MonthPaceProjection {
   points: readonly MonthPacePoint[];
 }
 
-function highConfidence(hint: AnalyticsRecurringHint): boolean {
-  return hint.occurrence_count >= 3 && hint.distinct_months >= 3 && hint.max_gap_days - hint.min_gap_days <= 7;
+function isMortgageMatchCandidate(hint: AnalyticsRecurringHint): boolean {
+  return hint.occurrence_count >= 6 && hint.max_gap_days - hint.min_gap_days <= 7;
 }
 
 function sameAmount(left: string, right: string): boolean {
@@ -92,7 +92,7 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     && hint.last_date <= budget.evaluation_date);
   const edges: Edge[] = [];
   hints.forEach((hint, hintIndex) => {
-    if (!highConfidence(hint)) return;
+    if (!isMortgageMatchCandidate(hint)) return;
     for (const { schedule, due } of schedules) {
       if (!sameAmount(hint.amount, schedule.amount)) continue;
       const distance = daysBetween(hint.last_date, due);
@@ -115,7 +115,7 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   // pair it 1:1 with a same-amount unmatched hint in this period so it is not subtracted twice.
   const latePaidEdges: Edge[] = [];
   hints.forEach((hint, hintIndex) => {
-    if (matchedHints.has(hintIndex)) return;
+    if (matchedHints.has(hintIndex) || !isMortgageMatchCandidate(hint)) return;
     for (const { schedule, due } of schedules) {
       if (!paidScheduleIds.has(schedule.id) || matchedSchedules.has(schedule.id)) continue;
       if (!sameAmount(hint.amount, schedule.amount)) continue;
