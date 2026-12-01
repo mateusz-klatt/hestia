@@ -308,14 +308,13 @@ describe("buildMonthPaceProjection", () => {
     expect(dedupedMedium?.scheduledItems).toEqual([]);
   });
 
-  it("accounts for loan deduplications when /recurring truncates and pairs explicit paid_months by debit identity", () => {
-    // Truncated /recurring response omits the variable mortgage hint: Pass 1 still records dedup.amount
-    // (1985) directly in mortgageAmounts so it never disappears into discretionary spend.
-    const truncatedProj = buildMonthPaceProjection(
+  it("separates payment recognition from spend subtraction and requires instalment + unambiguous identity", () => {
+    // 1. Insurance-only linked deduplication (no instalment debit yet) must NOT hide an unpaid mortgage step.
+    const insuranceOnlyProj = buildMonthPaceProjection(
       budget({
-        cutoff: "2026-11-12",
-        evaluation_date: "2026-11-12",
-        summary: { start_budget: "10000", spent: "2585", remaining: "7415" },
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "600", remaining: "9400" },
       }),
       scheduleData({
         forecast: {
@@ -323,26 +322,94 @@ describe("buildMonthPaceProjection", () => {
             month: "2026-11",
             currencies: [],
             items: [forecastItem({
-              schedule_id: "mtg-trunc", label: "Truncated Loan", amount: "2000",
+              schedule_id: "mtg-ins-only", label: "Mieszkanie – rata + ubezpieczenie", amount: "1000",
+              expected_date: "2026-11-15", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-ins-only", recurring_label: "SKŁADKA MIESIĘCZNA BEZP KREDYT ••••0001", amount: "100",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+            match_type: "linked", amount_delta: "-900", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-ins-only", label: "Mieszkanie – rata + ubezpieczenie", amount: "1000", due_day: 15, paid_months: [],
+        })],
+        hints: [recurringHint({
+          label: "SKŁADKA MIESIĘCZNA BEZP KREDYT 92000001", label_source: "description", amount: "100",
+          occurrence_count: 6, first_date: "2026-06-16", last_date: "2026-11-16", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(insuranceOnlyProj?.scheduledItems.map((item) => item.label)).toEqual(["Mieszkanie – rata + ubezpieczenie"]);
+    expect(insuranceOnlyProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
+    // 2. Rule-excluded (matching_only) instalment is recognized as paid (step removed) without subtracting
+    // an amount that Month Budget never counted in summary.spent; paired expense instalment + excluded
+    // insurance subtracts only the verified expense instalment.
+    const excludedInstalmentProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-12",
+        evaluation_date: "2026-11-12",
+        summary: { start_budget: "10000", spent: "600", remaining: "9400" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-excl", label: "Excluded Loan", amount: "2000",
               expected_date: "2026-11-10", past_due: true,
             })],
           }],
           deduplications: [forecastDeduplication({
-            schedule_id: "mtg-trunc", recurring_label: "RATA KREDYTU NR ••••8877", amount: "1985",
+            schedule_id: "mtg-excl", recurring_label: "RATA KREDYTU NR ••••8877", amount: "1985",
             matched_due_date: "2026-11-10", last_observed_date: "2026-11-10", day_distance: 0,
             match_type: "inferred", amount_delta: "-15", account_stale: false,
           })],
         },
-        schedules: [mortgageSchedule({ id: "mtg-trunc", amount: "2000", due_day: 10, paid_months: [] })],
+        schedules: [mortgageSchedule({ id: "mtg-excl", amount: "2000", due_day: 10, paid_months: ["2026-11"] })],
         hints: [],
-        recurring: { total_hints: 250, truncated: true },
       }),
     );
-    expect(truncatedProj?.scheduledItems).toEqual([]);
-    expect(truncatedProj?.dailyRate).toEqual({ numerator: "600", denominator: 12 });
+    expect(excludedInstalmentProj?.scheduledItems).toEqual([]);
+    expect(excludedInstalmentProj?.dailyRate).toEqual({ numerator: "600", denominator: 12 });
 
-    // An explicitly paid mortgage does NOT absorb an unrelated same-amount high-confidence utility,
-    // yet DOES pair a genuine medium-confidence late-booked mortgage debit (> 5 days) by loan identity.
+    const pairedExcludedInsuranceProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-20",
+        evaluation_date: "2026-11-20",
+        summary: { start_budget: "10000", spent: "1333", remaining: "8667" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: [
+            forecastDeduplication({
+              schedule_id: "mtg-pair-excl", recurring_label: "RATA KREDYTU NR ••••0001", amount: "833",
+              matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
+              match_type: "inferred", amount_delta: "-67", account_stale: false,
+            }),
+            forecastDeduplication({
+              schedule_id: "mtg-pair-excl", recurring_label: "SKŁADKA MIESIĘCZNA BEZP KREDYT ••••0001", amount: "100",
+              matched_due_date: "2026-11-15", last_observed_date: "2026-11-16", day_distance: 1,
+              match_type: "inferred", amount_delta: "-67", account_stale: false,
+            }),
+          ],
+        },
+        schedules: [mortgageSchedule({ id: "mtg-pair-excl", amount: "1000", due_day: 15, paid_months: ["2026-11"] })],
+        // Only the 833 instalment is an expense in /recurring; the 100 insurance was rule-excluded.
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR 91000001", label_source: "description", amount: "833",
+          occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(pairedExcludedInsuranceProj?.dailyRate).toEqual({ numerator: "500", denominator: 20 });
+
+    // 3. An explicitly paid mortgage does NOT absorb an unrelated same-amount high-confidence utility,
+    // yet DOES pair a unique medium-confidence late-booked mortgage debit (> 5 days) by loan identity.
     const unrelatedHighProj = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-15",
@@ -359,7 +426,6 @@ describe("buildMonthPaceProjection", () => {
         })],
       }),
     );
-    // Both 3000 Home Loan and 3000 Northside HOA are subtracted -> discretionary = 500.
     expect(unrelatedHighProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
 
     const mediumLateLoanProj = buildMonthPaceProjection(
@@ -379,11 +445,71 @@ describe("buildMonthPaceProjection", () => {
         })],
       }),
     );
-    // Medium-confidence late-booked loan pairs 1:1 with paid_months -> discretionary = 500 (no double subtraction).
     expect(mediumLateLoanProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
 
-    // A linked schedule pairs a variable-amount medium-confidence late-booked debit via match_references hash
-    // and uses the observed debit amount (1985) under pass_through while ignoring an unlinked loan.
+    // 4. Ambiguous same-amount loans for an unlinked explicit paid schedule are left unmatched rather than merged.
+    const ambiguousLoansProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "9500", remaining: "500" },
+      }),
+      scheduleData({
+        schedules: [mortgageSchedule({
+          id: "mtg-ambig", label: "Home Loan", amount: "3000", due_day: 5, paid_months: ["2026-11"],
+        })],
+        hints: [
+          recurringHint({
+            label: "RATA KREDYTU NR LOAN111111", label_source: "description", amount: "3000",
+            occurrence_count: 6, first_date: "2026-06-12", last_date: "2026-11-12", min_gap_days: 30, max_gap_days: 31,
+          }),
+          recurringHint({
+            label: "RATA KREDYTU NR LOAN222222", label_source: "description", amount: "3000",
+            occurrence_count: 6, first_date: "2026-06-13", last_date: "2026-11-13", min_gap_days: 30, max_gap_days: 31,
+          }),
+        ],
+      }),
+    );
+    // Neither competing loan is arbitrarily absorbed: 3000 schedule + 3000 + 3000 loans = 9000 -> discretionary 500.
+    expect(ambiguousLoansProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
+    // 5. A conflicting full reference hash vetoes last4 fallback even when the 4-character suffix collides.
+    const conflictingHashProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "4500", remaining: "5500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [
+            { month: "2026-11", currencies: [], items: [] },
+            {
+              month: "2026-12",
+              currencies: [],
+              items: [forecastItem({
+                source: "recurring", schedule_id: null, label: "RATA KREDYTU NR ••••8877", amount: "2000",
+                expected_date: "2026-12-13", confidence: "high", past_due: false,
+                match_references: [{ hash: "hash-different-loan", last4: "8877" }],
+              })],
+            },
+          ],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-linked-veto", label: "Rental Loan", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+          match_references: [{ hash: "hash-expected-loan", last4: "8877" }],
+        })],
+        hints: [recurringHint({
+          label: "RATA KREDYTU NR OTHER998877", label_source: "description", amount: "2000",
+          occurrence_count: 6, first_date: "2026-06-13", last_date: "2026-11-13", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    // Conflicting hash vetoes last4 fallback: both 2000 schedule and 2000 other loan stay separate -> discretionary 500.
+    expect(conflictingHashProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
+    // 6. A matching full reference hash pairs a variable-amount medium-confidence late-booked debit
+    // and uses the observed debit amount (1985) under pass_through.
     const linkedLateProj = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-15",
