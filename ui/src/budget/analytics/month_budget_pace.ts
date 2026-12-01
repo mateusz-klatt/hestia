@@ -1,7 +1,7 @@
 import { canonicalAmount, daysBetween, formatScaledBigInt, isScheduledForecastItem, parseScaledInt } from "./model";
-import type { AnalyticsForecast, AnalyticsForecastMonth, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace,
-  AnalyticsMonthlyBudgetRatio, AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring,
-  AnalyticsRecurringHint } from "./model";
+import type { AnalyticsForecast, AnalyticsForecastDeduplication, AnalyticsForecastItem, AnalyticsForecastMonth,
+  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace, AnalyticsMonthlyBudgetRatio, AnalyticsMortgageSchedule,
+  AnalyticsMortgages, AnalyticsRecurring, AnalyticsRecurringHint, MortgageMatchReference } from "./model";
 
 export interface MonthPaceScheduleData {
   forecast: AnalyticsForecast;
@@ -37,12 +37,6 @@ export interface MonthPaceProjection {
   points: readonly MonthPacePoint[];
 }
 
-function highConfidence(hint: AnalyticsRecurringHint): boolean {
-  return hint.occurrence_count >= 3
-    && hint.distinct_months >= 3
-    && hint.max_gap_days - hint.min_gap_days <= 7;
-}
-
 function sameAmount(left: string, right: string): boolean {
   const a = canonicalAmount(left);
   const b = canonicalAmount(right);
@@ -58,30 +52,35 @@ function dueDate(schedule: AnalyticsMortgageSchedule, period: string): string | 
   return due;
 }
 
-interface Edge {
-  distance: number;
-  due: string;
-  hintIndex: number;
-  scheduleId: string;
-  hintKey: string;
-}
+const LOAN_DEBIT_KEYWORD_RE = /\b(?:KREDYT\w*|POZYCZK\w*|LEASING|LOAN|MORTGAGE|HIPOTEK\w*)\b/;
+const REF_TOKEN_RE = /[A-Z0-9]+(?:[./-][A-Z0-9]+)*/g;
+const REF_DATE_RE = /^(?:[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4})$/;
 
-function matchEdges(edges: Edge[], matchedHints: Set<number>, matchedSchedules: Set<string>): void {
-  edges.sort((a, b) => a.distance - b.distance || a.due.localeCompare(b.due)
-    || a.hintKey.localeCompare(b.hintKey) || a.scheduleId.localeCompare(b.scheduleId));
-  for (const edge of edges) {
-    if (matchedHints.has(edge.hintIndex) || matchedSchedules.has(edge.scheduleId)) continue;
-    matchedHints.add(edge.hintIndex);
-    matchedSchedules.add(edge.scheduleId);
-  }
-}
-
-function normalizeLoanChars(value: string): string {
+function normalizeLoanText(value: string): string {
   return value.replace(/Ł/g, "L").replace(/ł/g, "l")
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "");
+    .toUpperCase();
+}
+
+function normalizeLoanChars(value: string): string {
+  return normalizeLoanText(value).replace(/[^A-Z0-9]/g, "");
+}
+
+function isLoanDebitLabel(label: string): boolean {
+  return LOAN_DEBIT_KEYWORD_RE.test(normalizeLoanText(label));
+}
+
+function hintMatchesScheduleRefLast4(hintLabel: string, refs: readonly MortgageMatchReference[]): boolean {
+  if (!isLoanDebitLabel(hintLabel)) return false;
+  const last4Set = new Set(refs.map((ref) => ref.last4.toUpperCase()));
+  for (const match of normalizeLoanText(hintLabel).matchAll(REF_TOKEN_RE)) {
+    const token = match[0];
+    if (REF_DATE_RE.test(token)) continue;
+    const compact = token.replace(/[^A-Z0-9]/g, "");
+    if (compact.length >= 5 && last4Set.has(compact.slice(-4))) return true;
+  }
+  return false;
 }
 
 function gapMatchesTail(gap: string, tail: string | null): boolean {
@@ -173,19 +172,29 @@ function expectedDateInMonth(hintLastDate: string, month: string): string {
   return `${month}-${String(Math.min(hintDay, lastDay)).padStart(2, "0")}`;
 }
 
-function isProjectedRecurring(
+function matchingFutureRecurringItems(
   hint: AnalyticsRecurringHint,
   currency: string,
   futureMonths: readonly AnalyticsForecastMonth[],
-): boolean {
-  return futureMonths.some((month) => {
+): AnalyticsForecastItem[] {
+  const matched: AnalyticsForecastItem[] = [];
+  for (const month of futureMonths) {
     const expected = expectedDateInMonth(hint.last_date, month.month);
-    return month.items.some((item) => item.source === "recurring"
-      && item.currency === currency
-      && item.expected_date === expected
-      && sameAmount(item.amount, hint.amount)
-      && labelMatchesForecast(hint.label, item.label));
-  });
+    for (const item of month.items) {
+      if (item.source === "recurring"
+        && item.currency === currency
+        && item.expected_date === expected
+        && sameAmount(item.amount, hint.amount)
+        && labelMatchesForecast(hint.label, item.label)) {
+        matched.push(item);
+      }
+    }
+  }
+  return matched;
+}
+
+function isLoanDedup(dedup: AnalyticsForecastDeduplication): boolean {
+  return dedup.match_type === "linked" || dedup.match_type === "inferred";
 }
 
 interface DedupEdge {
@@ -198,34 +207,29 @@ interface DedupEdge {
 function dedupMatchTier(
   hint: AnalyticsRecurringHint,
   recurringLabel: string,
-  allowCounterpartyFallback: boolean,
   currency: string,
   futureMonths: readonly AnalyticsForecastMonth[],
 ): number | null {
   if (hint.label === recurringLabel) return 0;
   if (labelMatchesForecast(hint.label, recurringLabel)) return 1;
-  if (allowCounterpartyFallback
-    && hint.label_source === "counterparty_name"
-    && !isProjectedRecurring(hint, currency, futureMonths)) {
+  if (hint.label_source === "counterparty_name"
+    && matchingFutureRecurringItems(hint, currency, futureMonths).length === 0) {
     return 2;
   }
   return null;
 }
 
 function collectDedupEdges(
-  dedups: AnalyticsForecast["deduplications"],
-  period: string,
+  dedups: readonly AnalyticsForecastDeduplication[],
   hints: readonly AnalyticsRecurringHint[],
   currency: string,
   futureMonths: readonly AnalyticsForecastMonth[],
 ): DedupEdge[] {
   const edges: DedupEdge[] = [];
   dedups.forEach((dedup, dedupIndex) => {
-    if (!dedup.last_observed_date.startsWith(`${period}-`)) return;
-    const allowCounterpartyFallback = dedup.match_type === "inferred" || dedup.match_type === "linked";
     hints.forEach((hint, hintIndex) => {
       if (hint.last_date !== dedup.last_observed_date || !sameAmount(hint.amount, dedup.amount)) return;
-      const tier = dedupMatchTier(hint, dedup.recurring_label, allowCounterpartyFallback, currency, futureMonths);
+      const tier = dedupMatchTier(hint, dedup.recurring_label, currency, futureMonths);
       if (tier !== null) {
         edges.push({
           tier, dedupIndex, hintIndex,
@@ -245,6 +249,7 @@ function reconcileForecastDeduplications(
   enabledScheduleIds: ReadonlySet<string>,
   activeScheduleIds: ReadonlySet<string>,
   hints: readonly AnalyticsRecurringHint[],
+  futureMonths: readonly AnalyticsForecastMonth[],
 ): {
   mortgageAmounts: string[];
   matchedHints: Set<number>;
@@ -252,48 +257,138 @@ function reconcileForecastDeduplications(
   dedupCoveredSchedules: Set<string>;
 } {
   const { period, currency } = budget;
-  const futureMonths = data.forecast.months.filter((month) => month.month > period);
+  // Require loan-specific backend evidence (linked or inferred) so generic exact-amount
+  // forecast deduplications from ordinary utilities never hide an unpaid mortgage.
   const dedups = data.forecast.deduplications.filter((dedup) => dedup.currency === currency
     && enabledScheduleIds.has(dedup.schedule_id)
+    && isLoanDedup(dedup)
     && dedup.last_observed_date <= budget.evaluation_date);
   const paidScheduleIds = new Set<string>();
   const dedupCoveredSchedules = new Set<string>();
+  const periodDedups: AnalyticsForecastDeduplication[] = [];
+  const mortgageAmounts: string[] = [];
   for (const dedup of dedups) {
     if (dedup.matched_due_date.startsWith(`${period}-`) && activeScheduleIds.has(dedup.schedule_id)) {
       paidScheduleIds.add(dedup.schedule_id);
       dedupCoveredSchedules.add(dedup.schedule_id);
     }
+    if (dedup.last_observed_date.startsWith(`${period}-`)) {
+      periodDedups.push(dedup);
+      // Record every period-observed loan debit directly from the authoritative forecast audit
+      // so /recurring truncation or creditor-name splitting never drops it from pace accounting.
+      mortgageAmounts.push(dedup.amount);
+    }
   }
   const matchedHints = new Set<number>();
   const matchedDedups = new Set<number>();
-  const mortgageAmounts: string[] = [];
-  for (const edge of collectDedupEdges(dedups, period, hints, currency, futureMonths)) {
+  for (const edge of collectDedupEdges(periodDedups, hints, currency, futureMonths)) {
     if (matchedDedups.has(edge.dedupIndex) || matchedHints.has(edge.hintIndex)) continue;
     matchedDedups.add(edge.dedupIndex);
     matchedHints.add(edge.hintIndex);
-    const hint = hints[edge.hintIndex];
-    if (hint !== undefined) mortgageAmounts.push(hint.amount);
   }
   return { mortgageAmounts, matchedHints, paidScheduleIds, dedupCoveredSchedules };
 }
 
-function pairLatePaidSchedules(
+interface PaidIdentityEdge {
+  tier: number;
+  distance: number;
+  due: string;
+  hintIndex: number;
+  scheduleId: string;
+  hintKey: string;
+}
+
+function explicitPaidIdentityTier(
+  schedule: AnalyticsMortgageSchedule,
+  hint: AnalyticsRecurringHint,
+  currency: string,
+  futureMonths: readonly AnalyticsForecastMonth[],
+): number | null {
+  const refs = schedule.match_references ?? [];
+  if (refs.length > 0) {
+    const refHashes = new Set(refs.map((ref) => ref.hash));
+    const hasHashOverlap = matchingFutureRecurringItems(hint, currency, futureMonths)
+      .some((item) => item.match_references?.some((ref) => refHashes.has(ref.hash)) ?? false);
+    if (hasHashOverlap) return 0;
+    return hintMatchesScheduleRefLast4(hint.label, refs) ? 1 : null;
+  }
+  if (!sameAmount(hint.amount, schedule.amount)) return null;
+  if (isLoanDebitLabel(hint.label)) return 2;
+  return normalizeLoanText(hint.label).trim() === normalizeLoanText(schedule.label).trim() ? 2 : null;
+}
+
+function collectPaidIdentityEdges(
+  explicitPaidSchedules: readonly { schedule: AnalyticsMortgageSchedule; due: string }[],
+  hints: readonly AnalyticsRecurringHint[],
+  matchedHints: ReadonlySet<number>,
+  currency: string,
+  futureMonths: readonly AnalyticsForecastMonth[],
+): PaidIdentityEdge[] {
+  const edges: PaidIdentityEdge[] = [];
+  hints.forEach((hint, hintIndex) => {
+    if (matchedHints.has(hintIndex)) return;
+    for (const { schedule, due } of explicitPaidSchedules) {
+      const tier = explicitPaidIdentityTier(schedule, hint, currency, futureMonths);
+      if (tier !== null) {
+        edges.push({
+          tier, distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id,
+          hintKey: `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`,
+        });
+      }
+    }
+  });
+  edges.sort((a, b) => a.tier - b.tier || a.distance - b.distance || a.due.localeCompare(b.due)
+    || a.hintKey.localeCompare(b.hintKey) || a.scheduleId.localeCompare(b.scheduleId));
+  return edges;
+}
+
+function pairExplicitPaidSchedules(
   explicitPaidSchedules: readonly { schedule: AnalyticsMortgageSchedule; due: string }[],
   hints: readonly AnalyticsRecurringHint[],
   matchedHints: Set<number>,
-): void {
-  const latePaidEdges: Edge[] = [];
-  hints.forEach((hint, hintIndex) => {
-    if (matchedHints.has(hintIndex) || !highConfidence(hint)) return;
-    for (const { schedule, due } of explicitPaidSchedules) {
-      if (!sameAmount(hint.amount, schedule.amount)) continue;
-      latePaidEdges.push({
-        distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id,
-        hintKey: `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`,
-      });
+  currency: string,
+  futureMonths: readonly AnalyticsForecastMonth[],
+): Map<string, string[]> {
+  const pairedTier = new Map<string, number>();
+  const pairedAmounts = new Map<string, string[]>();
+  for (const edge of collectPaidIdentityEdges(explicitPaidSchedules, hints, matchedHints, currency, futureMonths)) {
+    if (matchedHints.has(edge.hintIndex)) continue;
+    const existingTier = pairedTier.get(edge.scheduleId);
+    if (existingTier !== undefined && (existingTier !== 0 || edge.tier !== 0)) continue;
+    matchedHints.add(edge.hintIndex);
+    pairedTier.set(edge.scheduleId, edge.tier);
+    const hint = hints[edge.hintIndex];
+    if (hint !== undefined) {
+      const amounts = pairedAmounts.get(edge.scheduleId) ?? [];
+      amounts.push(hint.amount);
+      pairedAmounts.set(edge.scheduleId, amounts);
     }
-  });
-  matchEdges(latePaidEdges, matchedHints, new Set<string>());
+  }
+  return pairedAmounts;
+}
+
+function activePeriodSchedules(
+  mortgages: AnalyticsMortgages,
+  currency: string,
+  period: string,
+): {
+  enabledScheduleIds: Set<string>;
+  schedules: Array<{ schedule: AnalyticsMortgageSchedule; due: string }>;
+  activeScheduleIds: Set<string>;
+} {
+  const enabledScheduleIds = new Set<string>();
+  const schedules: Array<{ schedule: AnalyticsMortgageSchedule; due: string }> = [];
+  const activeScheduleIds = new Set<string>();
+  for (const schedule of mortgages.schedules) {
+    if (!schedule.enabled || schedule.currency !== currency) continue;
+    enabledScheduleIds.add(schedule.id);
+    const due = dueDate(schedule, period);
+    if (due !== null) {
+      schedules.push({ schedule, due });
+      activeScheduleIds.add(schedule.id);
+    }
+  }
+  return { enabledScheduleIds, schedules, activeScheduleIds };
 }
 
 function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceScheduleData): {
@@ -302,44 +397,33 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   paidScheduleIds: ReadonlySet<string>;
 } {
   if (data === undefined) return { mortgageAmounts: [], recurringAmounts: [], paidScheduleIds: new Set() };
-  const period = budget.period;
-  const currency = budget.currency;
-  const enabledScheduleIds = new Set(
-    data.mortgages.schedules
-      .filter((schedule) => schedule.enabled && schedule.currency === currency)
-      .map((schedule) => schedule.id),
-  );
-  const schedules = data.mortgages.schedules
-    .map((schedule) => ({
-      schedule,
-      due: schedule.enabled && schedule.currency === currency ? dueDate(schedule, period) : null,
-    }))
-    .filter((entry): entry is { schedule: AnalyticsMortgageSchedule; due: string } => entry.due !== null);
-  const activeScheduleIds = new Set(schedules.map(({ schedule }) => schedule.id));
+  const { period, currency } = budget;
+  const { enabledScheduleIds, schedules, activeScheduleIds } = activePeriodSchedules(data.mortgages, currency, period);
   const hints = data.recurring.hints.filter((hint) => hint.currency === currency
     && hint.last_date.startsWith(`${period}-`)
     && hint.last_date <= budget.evaluation_date);
+  const futureMonths = data.forecast.months.filter((month) => month.month > period);
 
-  // Pass 1: reconcile authoritative backend mortgage deduplications against observed period hints.
+  // Pass 1: reconcile loan-specific backend mortgage deduplications against observed period debits.
   const { mortgageAmounts, matchedHints, paidScheduleIds, dedupCoveredSchedules } = reconcileForecastDeduplications(
-    budget, data, enabledScheduleIds, activeScheduleIds, hints,
+    budget, data, enabledScheduleIds, activeScheduleIds, hints, futureMonths,
   );
 
-  // Explicit paid_months schedules not already accounted for by forecast deduplications.
-  const explicitPaidSchedules: Array<{ schedule: AnalyticsMortgageSchedule; due: string }> = [];
-  for (const entry of schedules) {
-    if (!entry.schedule.paid_months.includes(period)) continue;
-    paidScheduleIds.add(entry.schedule.id);
-    if (!dedupCoveredSchedules.has(entry.schedule.id)) {
-      explicitPaidSchedules.push(entry);
-      mortgageAmounts.push(entry.schedule.amount);
-    }
-  }
+  // Explicit paid_months schedules not already accounted for by Pass 1.
+  const explicitPaidSchedules = schedules.filter((entry) => entry.schedule.paid_months.includes(period))
+    .filter((entry) => {
+      paidScheduleIds.add(entry.schedule.id);
+      return !dedupCoveredSchedules.has(entry.schedule.id);
+    });
 
-  // Pass 2: a mortgage explicitly marked paid in paid_months without a forecast deduplication
-  // (e.g. booked > 5 days from due_day) pairs 1:1 with a same-amount high-confidence hint so it is
-  // not subtracted twice, without absorbing unrelated medium-confidence recurring debits.
-  pairLatePaidSchedules(explicitPaidSchedules, hints, matchedHints);
+  // Pass 2: pair explicit paid_months schedules by debit/loan identity (reference hash, reference
+  // token, loan debit title, or matching schedule label) rather than recurring confidence or amount
+  // alone, covering late-booked medium-confidence mortgages without absorbing unrelated bills.
+  const pairedAmounts = pairExplicitPaidSchedules(explicitPaidSchedules, hints, matchedHints, currency, futureMonths);
+  for (const { schedule } of explicitPaidSchedules) {
+    const matched = pairedAmounts.get(schedule.id);
+    mortgageAmounts.push(...(matched ?? [schedule.amount]));
+  }
   return {
     mortgageAmounts,
     recurringAmounts: hints.filter((_, index) => !matchedHints.has(index)).map((hint) => hint.amount),
