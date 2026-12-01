@@ -56,31 +56,8 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
   "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b.{0,24}\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b"
   + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
 );
-const INSURANCE_OR_FEE_RE = new RegExp(
-  "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY"
-  + "|PROWIZJ\\w*|OPLAT\\w*|FEE|CHARGE)\\b",
-);
-const INTEREST_RE = /\b(?:ODSET(?:K\w*|EK)|INTEREST)\b/;
-const PRINCIPAL_RE = /\b(?:KAPITAL\w*|PRINCIPAL)\b/;
-const INTEREST_ONLY_RE = new RegExp(
-  "\\b(?:RAT[AY]\\s+ODSETKOW\\w*|SPLAT[AY]\\s+ODSETEK|INTEREST[\\s-]+ONLY|KARENCJ\\w*"
-  + "|(?:NO|WITHOUT|ZERO|BEZ|ODROCZ\\w*|ZAWIESZ\\w*|WSTRZYM\\w*)\\s+(?:KAPITAL\\w*|PRINCIPAL)\\b"
-  + "|(?:KAPITAL\\w*|PRINCIPAL)\\s*[:=]?\\s*(?:0+(?:[.,]0+)?(?![0-9]|[.,][0-9])"
-  + "|(?:ZERO|DEFERRED|HOLIDAY|WAIVED|SUSPENDED|GRACE|ODROCZ\\w*|ZAWIESZ\\w*|WSTRZYM\\w*)\\b))",
-);
-const NON_PAYMENT_PRINCIPAL_RE = new RegExp(
-  "\\b(?:ODSET(?:K\\w*|EK)(?:\\s+\\w+){0,2}\\s+(?:OD|ZA)\\s+(?:\\w+\\s+){0,2}KAPITAL\\w*"
-  + "|INTEREST(?:\\s+\\w+){0,2}\\s+(?:ON|OF|FROM)\\s+(?:\\w+\\s+){0,2}PRINCIPAL"
-  + "|(?:SALDO|STAN|POZOSTAL\\w*)\\s+KAPITAL\\w*"
-  + "|(?:REMAINING|OUTSTANDING)\\s+PRINCIPAL|PRINCIPAL\\s+BALANCE)\\b",
-  "g",
-);
-const INSTALMENT_REPAYMENT_RE = new RegExp(
-  "\\b(?:(?:RATA|RATY|SPLATA|SPLATY)\\s+(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)"
-  + "|(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)\\s+(?:RATA|RATY|SPLATA|SPLATY)"
-  + "|(?:INSTAL+MENT|REPAYMENT)\\b.{0,24}\\b(?:LOAN|MORTGAGE|LEASING)"
-  + "|(?:LOAN|MORTGAGE|LEASING)\\b.{0,24}\\b(?:INSTAL+MENT|REPAYMENT))\\b",
-);
+const OTHER_INSURANCE_RE = /\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b/;
+const BANK_INSTALMENT_RE = /\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b/;
 const EXPLICIT_PAID_LOAN_RE = /\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING|MORTGAGE)\b/;
 const REF_TOKEN_RE = /[A-Z0-9]+(?:[./-][A-Z0-9]+)*/g;
 const REF_DATE_RE = /^(?:[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4})$/;
@@ -97,33 +74,21 @@ function normalizeLoanChars(value: string): string {
   return normalizeLoanText(value).replace(/[^A-Z0-9]/g, "");
 }
 
-function isNonInstalmentDebit(normalized: string): boolean {
-  if (BANK_LOAN_INSURANCE_RE.test(normalized)
-    || INSURANCE_OR_FEE_RE.test(normalized)
-    || INTEREST_ONLY_RE.test(normalized)) {
-    return true;
-  }
-  if (!INTEREST_RE.test(normalized)) return false;
-  // Ignore non-payment mentions of principal (e.g. "odsetki od kapitału", "principal balance")
-  // before checking whether principal is a paid component.
-  const withoutBasePrincipal = normalized.replace(NON_PAYMENT_PRINCIPAL_RE, " ");
-  return !PRINCIPAL_RE.test(withoutBasePrincipal);
-}
-
-function isInstalmentRepaymentTitle(label: string): boolean {
+function isLoanInsuranceLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (isNonInstalmentDebit(normalized)) return false;
-  return INSTALMENT_REPAYMENT_RE.test(normalized);
+  return BANK_LOAN_INSURANCE_RE.test(normalized) || OTHER_INSURANCE_RE.test(normalized);
 }
 
 function isExplicitPaidInstalmentLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (isNonInstalmentDebit(normalized)) return false;
-  return INSTALMENT_REPAYMENT_RE.test(normalized) || EXPLICIT_PAID_LOAN_RE.test(normalized);
+  if (BANK_LOAN_INSURANCE_RE.test(normalized)) return false;
+  if (BANK_INSTALMENT_RE.test(normalized)) return true;
+  if (OTHER_INSURANCE_RE.test(normalized)) return false;
+  return EXPLICIT_PAID_LOAN_RE.test(normalized);
 }
 
 function hintMatchesScheduleRefLast4(hintLabel: string, refs: readonly MortgageMatchReference[]): boolean {
-  if (!isInstalmentRepaymentTitle(hintLabel)) return false;
+  if (!isExplicitPaidInstalmentLabel(hintLabel)) return false;
   const last4Set = new Set(refs.map((ref) => ref.last4.toUpperCase()));
   for (const match of normalizeLoanText(hintLabel).matchAll(REF_TOKEN_RE)) {
     const token = match[0];
@@ -304,35 +269,32 @@ function reconcileForecastDeduplications(
 ): {
   mortgageAmounts: string[];
   matchedHints: Set<number>;
-  paidScheduleIds: Set<string>;
   dedupCoveredSchedules: Set<string>;
 } {
   const { period, currency } = budget;
-  // Require loan-specific backend evidence (linked or inferred) so generic exact-amount
-  // forecast deduplications from ordinary utilities never hide an unpaid mortgage.
+  // Reconcile only loan-specific backend deduplications (linked or inferred) so generic
+  // exact-amount utility deduplications stay independent in recurringAmounts. Payment status
+  // itself comes solely from schedule.paid_months (matching forecast.py), never from guessing
+  // against free-text bank titles.
   const dedups = data.forecast.deduplications.filter((dedup) => dedup.currency === currency
     && enabledScheduleIds.has(dedup.schedule_id)
     && isLoanDedup(dedup)
     && dedup.last_observed_date <= budget.evaluation_date);
-  const paidScheduleIds = new Set<string>();
   const dedupCoveredSchedules = new Set<string>();
   const periodDedups: AnalyticsForecastDeduplication[] = [];
   for (const dedup of dedups) {
-    // Only explicit instalment/repayment evidence (never an insurance premium, fee, or interest
-    // debit) establishes that the scheduled instalment for this period was paid.
     if (dedup.matched_due_date.startsWith(`${period}-`)
       && activeScheduleIds.has(dedup.schedule_id)
-      && isInstalmentRepaymentTitle(dedup.recurring_label)) {
-      paidScheduleIds.add(dedup.schedule_id);
+      && !isLoanInsuranceLabel(dedup.recurring_label)) {
       dedupCoveredSchedules.add(dedup.schedule_id);
     }
     if (dedup.last_observed_date.startsWith(`${period}-`)) {
       periodDedups.push(dedup);
     }
   }
-  // Separate payment recognition from spend subtraction: forecast deduplications also match
-  // rule-excluded (matching_only) debits that Month Budget never counted in summary.spent, so
-  // subtract only debits corroborated by an expense hint in /recurring.
+  // Forecast deduplications also match rule-excluded (matching_only) debits that Month Budget
+  // never counted in summary.spent, so subtract only debits corroborated by an expense hint in
+  // /recurring.
   const matchedHints = new Set<number>();
   const matchedDedups = new Set<number>();
   const mortgageAmounts: string[] = [];
@@ -343,7 +305,7 @@ function reconcileForecastDeduplications(
     const hint = hints[edge.hintIndex];
     if (hint !== undefined) mortgageAmounts.push(hint.amount);
   }
-  return { mortgageAmounts, matchedHints, paidScheduleIds, dedupCoveredSchedules };
+  return { mortgageAmounts, matchedHints, dedupCoveredSchedules };
 }
 
 interface PaidIdentityEdge {
@@ -586,11 +548,13 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   const futureMonths = data.forecast.months.filter((month) => month.month > period);
 
   // Pass 1: reconcile loan-specific backend mortgage deduplications against verified expense hints.
-  const { mortgageAmounts, matchedHints, paidScheduleIds, dedupCoveredSchedules } = reconcileForecastDeduplications(
+  const { mortgageAmounts, matchedHints, dedupCoveredSchedules } = reconcileForecastDeduplications(
     budget, data, enabledScheduleIds, activeScheduleIds, hints, futureMonths,
   );
 
-  // Explicit paid_months schedules not already accounted for by Pass 1.
+  // Payment status is governed strictly by schedule.paid_months (matching forecast.py), so
+  // unmarked mortgages are never silently suppressed by heuristics on bank titles.
+  const paidScheduleIds = new Set<string>();
   const candidateSchedules = schedules.filter((entry) => !dedupCoveredSchedules.has(entry.schedule.id));
   const explicitPaidSchedules = schedules.filter((entry) => entry.schedule.paid_months.includes(period))
     .filter((entry) => {
