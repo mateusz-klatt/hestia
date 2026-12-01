@@ -414,6 +414,42 @@ describe("buildMonthPaceProjection", () => {
     expect(loanInterestProj?.scheduledItems.map((item) => item.label)).toEqual(["Home Loan"]);
     expect(loanInterestProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
 
+    // 1d. An explicit combined principal-and-interest repayment ("RATA KREDYTU – KAPITAŁ I ODSETKI")
+    // DOES recognize the instalment as paid and removes the mortgage step without double-counting.
+    const combinedRepaymentProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-16",
+        evaluation_date: "2026-11-16",
+        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-pi", label: "Home Loan", amount: "2000",
+              expected_date: "2026-11-15", past_due: true,
+            })],
+          }],
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-pi", recurring_label: "RATA KREDYTU – KAPITAŁ I ODSETKI ••••8877", amount: "2000",
+            matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
+            match_type: "linked", amount_delta: "0", account_stale: false,
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-pi", label: "Home Loan", amount: "2000", due_day: 15, paid_months: [],
+        })],
+        hints: [recurringHint({
+          label: "RATA KREDYTU – KAPITAŁ I ODSETKI LOAN998877", label_source: "description", amount: "2000",
+          occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(combinedRepaymentProj?.scheduledItems).toEqual([]);
+    expect(combinedRepaymentProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+
     // 2. Rule-excluded (matching_only) instalment is recognized as paid (step removed) without subtracting
     // an amount that Month Budget never counted in summary.spent; paired expense instalment + excluded
     // insurance subtracts only the verified expense instalment.
@@ -579,6 +615,42 @@ describe("buildMonthPaceProjection", () => {
     // Unmarked schedule still appears, and both 3000 marked mortgage + 3000 ambiguous late debit stay separate -> 500.
     expect(competingUnmarkedProj?.scheduledItems.map((item) => item.label)).toEqual(["Second Loan"]);
     expect(competingUnmarkedProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+
+    // 4c. An ambiguous stronger exact-label match (two equal-amount schedules both named "Bank Mortgage",
+    // due on the 1st and 5th) must NOT fall through to the weaker 10-day instalment tier for a debit on the 13th.
+    const tierFallthroughBlockedProj = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15",
+        evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "6500", remaining: "3500" },
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-label-1st", label: "Bank Mortgage", amount: "3000",
+              expected_date: "2026-11-01", past_due: true,
+            })],
+          }],
+        },
+        schedules: [
+          mortgageSchedule({
+            id: "mtg-label-1st", label: "Bank Mortgage", amount: "3000", due_day: 1, paid_months: [],
+          }),
+          mortgageSchedule({
+            id: "mtg-label-5th", label: "Bank Mortgage", amount: "3000", due_day: 5, paid_months: ["2026-11"],
+          }),
+        ],
+        hints: [recurringHint({
+          label: "Bank Mortgage", amount: "3000", occurrence_count: 6,
+          first_date: "2026-06-13", last_date: "2026-11-13", min_gap_days: 30, max_gap_days: 31,
+        })],
+      }),
+    );
+    expect(tierFallthroughBlockedProj?.scheduledItems.map((item) => item.label)).toEqual(["Bank Mortgage"]);
+    expect(tierFallthroughBlockedProj?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
 
     // 5. A conflicting full reference hash vetoes last4 fallback even when the 4-character suffix collides.
     const conflictingHashProj = buildMonthPaceProjection(

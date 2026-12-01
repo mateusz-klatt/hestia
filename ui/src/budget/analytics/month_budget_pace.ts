@@ -56,9 +56,14 @@ const BANK_LOAN_INSURANCE_RE = new RegExp(
   "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b.{0,24}\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b"
   + "|\\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\\b.{0,24}\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\\b",
 );
-const NON_INSTALMENT_RE = new RegExp(
+const INSURANCE_OR_FEE_RE = new RegExp(
   "\\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE|POLIS[A-Z]*|SKLADK[A-Z]*|POLICY"
-  + "|PROWIZJ\\w*|OPLAT\\w*|FEE|CHARGE|ODSETK\\w*|INTEREST)\\b",
+  + "|PROWIZJ\\w*|OPLAT\\w*|FEE|CHARGE)\\b",
+);
+const INTEREST_RE = /\b(?:ODSETK\w*|INTEREST)\b/;
+const INTEREST_ONLY_RE = new RegExp(
+  "\\b(?:RAT[AY]\\s+ODSETKOW\\w*|SPLAT[AY]\\s+ODSETEK"
+  + "|ODSETK\\w*\\s+(?:KARNE|ZA\\s+ZWLOKE|OD\\s+KREDYTU)|INTEREST\\s+ONLY)\\b",
 );
 const INSTALMENT_REPAYMENT_RE = new RegExp(
   "\\b(?:(?:RATA|RATY|SPLATA|SPLATY)\\s+(?:KREDYT\\w*|POZYCZK\\w*|LEASING\\w*)"
@@ -84,14 +89,24 @@ function normalizeLoanChars(value: string): string {
 
 function isInstalmentRepaymentTitle(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (BANK_LOAN_INSURANCE_RE.test(normalized) || NON_INSTALMENT_RE.test(normalized)) return false;
+  if (BANK_LOAN_INSURANCE_RE.test(normalized)
+    || INSURANCE_OR_FEE_RE.test(normalized)
+    || INTEREST_ONLY_RE.test(normalized)) {
+    return false;
+  }
   return INSTALMENT_REPAYMENT_RE.test(normalized);
 }
 
 function isExplicitPaidInstalmentLabel(label: string): boolean {
   const normalized = normalizeLoanText(label);
-  if (BANK_LOAN_INSURANCE_RE.test(normalized) || NON_INSTALMENT_RE.test(normalized)) return false;
-  return INSTALMENT_REPAYMENT_RE.test(normalized) || EXPLICIT_PAID_LOAN_RE.test(normalized);
+  if (BANK_LOAN_INSURANCE_RE.test(normalized)
+    || INSURANCE_OR_FEE_RE.test(normalized)
+    || INTEREST_ONLY_RE.test(normalized)) {
+    return false;
+  }
+  if (INSTALMENT_REPAYMENT_RE.test(normalized)) return true;
+  if (INTEREST_RE.test(normalized)) return false;
+  return EXPLICIT_PAID_LOAN_RE.test(normalized);
 }
 
 function hintMatchesScheduleRefLast4(hintLabel: string, refs: readonly MortgageMatchReference[]): boolean {
@@ -435,8 +450,15 @@ function applyHashTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingCont
     schedules.add(edge.scheduleId);
     hintClaims.set(edge.hintIndex, schedules);
   }
+  for (const [hintIndex, schedules] of hintClaims) {
+    if (schedules.size > 1) {
+      // Block cross-claimed hints and all competing schedules from falling through to weaker tiers.
+      ctx.claimedHints.add(hintIndex);
+      for (const scheduleId of schedules) ctx.pairedSchedules.add(scheduleId);
+    }
+  }
   for (const edge of edges) {
-    if (ctx.claimedHints.has(edge.hintIndex) || (hintClaims.get(edge.hintIndex)?.size ?? 0) > 1) continue;
+    if (ctx.claimedHints.has(edge.hintIndex)) continue;
     ctx.claimedHints.add(edge.hintIndex);
     ctx.pairedSchedules.add(edge.scheduleId);
     if (!ctx.explicitPaidIds.has(edge.scheduleId)) continue;
@@ -459,9 +481,10 @@ function applyUniqueTierEdges(edges: readonly PaidIdentityEdge[], ctx: PairingCo
     bySchedule.set(edge.scheduleId, (bySchedule.get(edge.scheduleId) ?? 0) + 1);
   }
   for (const edge of available) {
-    if (byHint.get(edge.hintIndex) !== 1 || bySchedule.get(edge.scheduleId) !== 1) continue;
+    // An ambiguous stronger match blocks both the hint and competing schedules from weaker tiers.
     ctx.claimedHints.add(edge.hintIndex);
     ctx.pairedSchedules.add(edge.scheduleId);
+    if (byHint.get(edge.hintIndex) !== 1 || bySchedule.get(edge.scheduleId) !== 1) continue;
     if (!ctx.explicitPaidIds.has(edge.scheduleId)) continue;
     ctx.matchedHints.add(edge.hintIndex);
     const hint = ctx.hints[edge.hintIndex];
