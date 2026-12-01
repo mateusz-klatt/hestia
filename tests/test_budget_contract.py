@@ -553,7 +553,7 @@ class BudgetOpenApiTests(unittest.TestCase):
         self.assertEqual(item["source"]["enum"], ["mortgage", "recurring", "category_baseline"])
         self.assertEqual(item["confidence"]["enum"], ["scheduled", "high", "medium", "estimated"])
         self.assertEqual(dedup["match_type"]["enum"], ["linked", "inferred"])
-        self.assertIn("0.77.0", dedup["reason"]["description"])
+        self.assertIn("0.78.0", dedup["reason"]["description"])
         for row in (item, dedup):
             references = row["match_references"]
             self.assertEqual(references["maxItems"], 16)
