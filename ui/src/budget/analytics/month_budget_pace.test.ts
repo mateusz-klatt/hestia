@@ -456,41 +456,46 @@ describe("buildMonthPaceProjection", () => {
       expect(interestOnlyProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
     }
 
-    // 1d. An explicit combined principal-and-interest repayment ("RATA KREDYTU – KAPITAŁ I ODSETKI")
-    // DOES recognize the instalment as paid and removes the mortgage step without double-counting.
-    const combinedRepaymentProj = buildMonthPaceProjection(
-      budget({
-        cutoff: "2026-11-16",
-        evaluation_date: "2026-11-16",
-        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
-      }),
-      scheduleData({
-        forecast: {
-          months: [{
-            month: "2026-11",
-            currencies: [],
-            items: [forecastItem({
-              schedule_id: "mtg-pi", label: "Home Loan", amount: "2000",
-              expected_date: "2026-11-15", past_due: true,
+    // 1d. Explicit combined principal-and-interest repayments (joined or separate component wording)
+    // DO recognize the instalment as paid and remove the mortgage step without double-counting.
+    for (const [dedupLabel, hintLabel] of [
+      ["RATA KREDYTU – KAPITAŁ I ODSETKI ••••8877", "RATA KREDYTU – KAPITAŁ I ODSETKI LOAN998877"],
+      ["RATA KREDYTU – CZĘŚĆ KAPITAŁOWA, CZĘŚĆ ODSETKOWA ••••8877", "RATA KREDYTU – CZĘŚĆ KAPITAŁOWA, CZĘŚĆ ODSETKOWA LOAN998877"],
+    ] as const) {
+      const combinedRepaymentProj = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-16",
+          evaluation_date: "2026-11-16",
+          summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+        }),
+        scheduleData({
+          forecast: {
+            months: [{
+              month: "2026-11",
+              currencies: [],
+              items: [forecastItem({
+                schedule_id: "mtg-pi", label: "Home Loan", amount: "2000",
+                expected_date: "2026-11-15", past_due: true,
+              })],
+            }],
+            deduplications: [forecastDeduplication({
+              schedule_id: "mtg-pi", recurring_label: dedupLabel, amount: "2000",
+              matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
+              match_type: "linked", amount_delta: "0", account_stale: false,
             })],
-          }],
-          deduplications: [forecastDeduplication({
-            schedule_id: "mtg-pi", recurring_label: "RATA KREDYTU – KAPITAŁ I ODSETKI ••••8877", amount: "2000",
-            matched_due_date: "2026-11-15", last_observed_date: "2026-11-15", day_distance: 0,
-            match_type: "linked", amount_delta: "0", account_stale: false,
+          },
+          schedules: [mortgageSchedule({
+            id: "mtg-pi", label: "Home Loan", amount: "2000", due_day: 15, paid_months: [],
           })],
-        },
-        schedules: [mortgageSchedule({
-          id: "mtg-pi", label: "Home Loan", amount: "2000", due_day: 15, paid_months: [],
-        })],
-        hints: [recurringHint({
-          label: "RATA KREDYTU – KAPITAŁ I ODSETKI LOAN998877", label_source: "description", amount: "2000",
-          occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15", min_gap_days: 30, max_gap_days: 31,
-        })],
-      }),
-    );
-    expect(combinedRepaymentProj?.scheduledItems).toEqual([]);
-    expect(combinedRepaymentProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+          hints: [recurringHint({
+            label: hintLabel, label_source: "description", amount: "2000",
+            occurrence_count: 6, first_date: "2026-06-15", last_date: "2026-11-15", min_gap_days: 30, max_gap_days: 31,
+          })],
+        }),
+      );
+      expect(combinedRepaymentProj?.scheduledItems).toEqual([]);
+      expect(combinedRepaymentProj?.dailyRate).toEqual({ numerator: "500", denominator: 16 });
+    }
 
     // 2. Rule-excluded (matching_only) instalment is recognized as paid (step removed) without subtracting
     // an amount that Month Budget never counted in summary.spent; paired expense instalment + excluded
