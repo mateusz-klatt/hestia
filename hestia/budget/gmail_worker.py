@@ -5,10 +5,11 @@ pypdf. Hestia uses the client for all live input.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Iterator
 from html.parser import HTMLParser
 from io import BytesIO
-from itertools import chain
+from itertools import chain, islice
 import logging
 import os
 from pathlib import Path
@@ -302,35 +303,62 @@ def _pdf_line_prefix(lines: Iterable[bytes | None], *, max_lines: int = MAX_TEXT
     return kept, False
 
 
+def _pdf_line_suffix(lines: Iterable[bytes | None], *, max_lines: int = MAX_TEXT_LINES,
+                     max_bytes: int = MAX_TEXT_BYTES) -> tuple[list[bytes], int]:
+    kept = deque()
+    remaining = max_bytes + 1  # The final line does not need a newline.
+    dropped = 0
+    for line in lines:
+        if line is None or len(line) > max_bytes:
+            dropped += len(kept) + 1
+            kept.clear()
+            remaining = max_bytes + 1
+            continue
+        size = len(line) + 1
+        while len(kept) == max_lines or size > remaining:
+            remaining += len(kept.popleft()) + 1
+            dropped += 1
+        kept.append(line)
+        remaining -= size
+    return list(kept), dropped
+
+
 def _extract_pdf_pages(pages) -> tuple[bytes, bool]:
-    front, last = [], []
-    front_truncated = last_truncated = False
+    front = []
+    front_truncated = False
     front_bytes = MAX_TEXT_BYTES
+    last_text = ""
     last_index = len(pages) - 1
     for index, page in enumerate(pages):
         # Also enforce stream limits on pages whose text will not be retained.
         # pypdf's text extractor skips /Contents when resources are absent.
-        page.get_contents()
-        text = page.extract_text().strip()
+        has_contents = page.get_contents() is not None
         if index == last_index:
-            last, last_truncated = _pdf_line_prefix(_pdf_page_lines(text))
+            last_text = page.extract_text().strip()
         elif not front_truncated:
+            if len(front) == MAX_TEXT_LINES or front_bytes <= 0:
+                front_truncated = has_contents
+                continue
+            text = page.extract_text().strip()
             lines, front_truncated = _pdf_line_prefix(
                 _pdf_page_lines(text), max_lines=MAX_TEXT_LINES - len(front), max_bytes=front_bytes,
             )
             front.extend(lines)
             front_bytes -= sum(len(line) + 1 for line in lines)
 
+    last, last_dropped = _pdf_line_suffix(_pdf_page_lines(last_text))
     combined, overflow = _pdf_line_prefix(chain(front, last))
-    if overflow and last:
+    if overflow or last_dropped:
         # Keep the document's opening summary and reserve room for its final payment box.
-        tail, _ = _pdf_line_prefix(last, max_lines=_PDF_LAST_PAGE_LINES, max_bytes=_PDF_LAST_PAGE_BYTES)
+        tail, tail_dropped = _pdf_line_suffix(last, max_lines=_PDF_LAST_PAGE_LINES, max_bytes=_PDF_LAST_PAGE_BYTES)
+        # A long single page can provide both the opening and closing lines.
+        head_lines = front or islice(_pdf_page_lines(last_text), last_dropped + tail_dropped)
         head, _ = _pdf_line_prefix(
-            front, max_lines=MAX_TEXT_LINES - len(tail),
+            head_lines, max_lines=MAX_TEXT_LINES - len(tail),
             max_bytes=MAX_TEXT_BYTES - sum(len(line) + 1 for line in tail),
         )
         combined = head + tail
-    return b"\n".join(combined).strip(), front_truncated or last_truncated or overflow
+    return b"\n".join(combined).strip(), front_truncated or last_dropped > 0 or overflow
 
 
 def _pdf_text(payload: bytes) -> tuple[bytes, bool]:

@@ -363,14 +363,51 @@ class TestGmailWorker(unittest.TestCase):
         first = b"a" * (worker.MAX_TEXT_BYTES - 1)
         oversized = b"b" * (worker.MAX_TEXT_BYTES + 1)
         pdf = _write_pdf(_pdf_writer(_pdf_text(first, b"No room for this"),
-                                     _pdf_text(b"Total: 10 PLN", oversized, b"Omitted")))
+                                     _pdf_text(b"Omitted", oversized, b"Total: 10 PLN")))
         self.assertEqual(worker._render(b"d" + pdf), b"~Total: 10 PLN")
+
+    def test_pdf_reserves_the_bottom_of_the_last_page_for_payment(self):
+        first = ["Invoice number: SYN-042", "Date of issue: 2026-11-20"] + ["Page one item"] * 219
+        middle = ["Page two item"] * 220
+        last = ["Final page top"] * 51 + ["Final page item"] * 99 + ["Do zapłaty: 4 100,00 zł"]
+        for pages in ((first, middle, last), (first + middle + last,)):
+            with self.subTest(page_count=len(pages)):
+                pdf = _write_pdf(_pdf_writer(*[None] * len(pages)))
+                with patch.object(pypdf.PageObject, "extract_text", side_effect=["\n".join(page) for page in pages]):
+                    parsed = worker._validate_output(worker._render(b"d" + pdf), allow_truncated=True)
+                self.assertTrue(parsed.truncated)
+                self.assertEqual(len(parsed.splitlines()), worker.MAX_TEXT_LINES)
+                self.assertEqual(parsed.splitlines()[-1], "Do zapłaty: 4 100,00 zł")
+                self.assertNotIn("Final page top", parsed)
+                invoice = extract_document(parsed, merchant="vendor.example.test", pdf=True)
+                self.assertEqual((invoice.invoice_number, invoice.amount), ("SYN-042", "4100"))
+
+    def test_pdf_tail_byte_budget_keeps_whole_utf8_lines(self):
+        first = "a" * (worker.MAX_TEXT_BYTES - 1)
+        final = "ż" * (worker._PDF_LAST_PAGE_BYTES // 2) + "\nDo zapłaty: 4 100,00 zł"
+        pdf = _write_pdf(_pdf_writer(None, None))
+        with patch.object(pypdf.PageObject, "extract_text", side_effect=[first, final]):
+            self.assertEqual(worker._render(b"d" + pdf), "~Do zapłaty: 4 100,00 zł".encode())
+
+    def test_pdf_skips_middle_text_extraction_when_front_is_full(self):
+        itemisation = (b"Itemisation line",) * worker.MAX_TEXT_LINES
+        writer = _pdf_writer(_pdf_text(*itemisation), _pdf_text(b"Discarded details"), _pdf_text(b"Total: 10 PLN"))
+        with patch.object(pypdf.PageObject, "extract_text", side_effect=pypdf.PageObject.extract_text,
+                          autospec=True) as extract:
+            response = worker._render(b"d" + _write_pdf(writer))
+        self.assertTrue(response.startswith(b"~"))
+        self.assertTrue(response.endswith(b"\nTotal: 10 PLN"))
+        self.assertEqual([call.args[0].indirect_reference.idnum for call in extract.call_args_list],
+                         [writer.pages[i].indirect_reference.idnum for i in (0, 2)])
 
     def test_pdf_discards_text_without_skipping_stream_validation(self):
         itemisation = (b"Itemisation line",) * (worker.MAX_TEXT_LINES + 1)
         writer = _pdf_writer(_pdf_text(*itemisation), None, _pdf_text(b"Total: 10 PLN"))
         writer.pages[1][NameObject("/Contents")] = NumberObject(1)
         self.assertEqual(worker._render(b"d" + _write_pdf(writer)), b"-invalid_pdf")
+        oversized = b" " * (worker.MAX_PDF_STREAM_BYTES + 1)
+        writer = _pdf_writer(_pdf_text(*itemisation), oversized, _pdf_text(b"Total: 10 PLN"), flate=True)
+        self.assertEqual(worker._render(b"d" + _write_pdf(writer)), b"-stream_size")
 
     def test_pdf_text_keeps_visible_normalization_and_combining_limit(self):
         with patch.object(pypdf.PageObject, "extract_text", return_value="e\u0301\r\n\tExample\0\rlast"):
