@@ -480,6 +480,48 @@ class BudgetForecastTests(unittest.TestCase):
                 self.assertEqual({item["source"] for item in result["months"][0]["items"]}, {"mortgage", "recurring"})
                 self.assertNotIn(reference, json.dumps(result))
 
+    def test_opt_in_matches_paid_booking_month_by_exact_bank_reference(self):
+        reference = "TESTLN1234"
+        hints = _observed_hints(("2026-09-12", "2026-10-12", "2026-11-12"),
+                                description=f"RATA KREDYTU NR {reference}", amount="95")
+        marked = _schedule("linked", due_day=5, paid_months=frozenset({"2026-11"}),
+                           match_references=[_match_reference(reference)])
+        options = dict(evaluation_date="2026-11-22", hints=hints, months=2)
+        self.assertEqual(_forecast(schedules=[marked], **options)["deduplications"], [])
+        opted_in = _forecast(schedules=[marked], include_late_paid_links=True, **options)
+        audit, = opted_in["deduplications"]
+        self.assertEqual((audit["matched_due_date"], audit["last_observed_date"], audit["day_distance"], audit["match_type"]),
+                         ("2026-11-05", "2026-11-12", 7, "linked"))
+        self.assertEqual(audit["matched_evidence_key"], forecast.recurring_evidence_key(hints[0]))
+        self.assertNotIn(reference, json.dumps(opted_in))
+        self.assertEqual([item["source"] for item in opted_in["months"][1]["items"]], ["mortgage"])
+
+        for schedule in (replace(marked, paid_months=frozenset({"2026-10"})),
+                         replace(marked, match_references=()),
+                         replace(marked, start_date="2026-11-13")):
+            with self.subTest(schedule=schedule):
+                result = _forecast(schedules=[schedule], include_late_paid_links=True, **options)
+                self.assertEqual(result["deduplications"], [])
+                self.assertIn("recurring", [item["source"] for item in result["months"][1]["items"]])
+
+    def test_late_paid_links_require_unique_matches_and_keep_normal_window_precedence(self):
+        reference = "TESTLN1234"
+        label = f"RATA KREDYTU NR {reference}"
+        marked = _schedule("late", due_day=5, paid_months=frozenset({"2026-11"}),
+                           match_references=[_match_reference(reference)])
+        hint = _hint(label, last_date="2026-11-12")
+        options = dict(evaluation_date="2026-11-22", months=1, include_late_paid_links=True)
+        near = replace(marked, schedule_id="near", due_day=10)
+        result = _forecast(schedules=[marked, near], hints=[hint], **options)
+        self.assertEqual([(row["schedule_id"], row["day_distance"]) for row in result["deduplications"]], [("near", 2)])
+        self.assertNotIn("matched_evidence_key", result["deduplications"][0])  # This synthetic hint has no evidence.
+        result = _forecast(schedules=[marked], hints=[hint, replace(hint, last_date="2026-11-06")], **options)
+        self.assertEqual([row["day_distance"] for row in result["deduplications"]], [1])
+        for schedules, hints in (([marked, replace(marked, schedule_id="other", due_day=20)], [hint]),
+                                 ([marked], [hint, replace(hint, last_date="2026-11-17")])):
+            with self.subTest(schedules=schedules, hints=hints):
+                self.assertEqual(_forecast(schedules=schedules, hints=hints, **options)["deduplications"], [])
+
     def test_inferred_matching_requires_loan_label_and_inclusive_amount_and_day_limits(self):
         schedule = _schedule("unlinked", due_day=5)
         cases = (
@@ -500,6 +542,20 @@ class BudgetForecastTests(unittest.TestCase):
                                  [] if delta is None else [("inferred", delta)])
                 expected = {"mortgage", "recurring"} if delta is None else {"mortgage"}
                 self.assertEqual({item["source"] for item in result["months"][0]["items"]}, expected)
+
+    def test_invoice_merchant_is_not_mortgage_evidence(self):
+        hint = _hint("Synthetic Leasing NR LOAN998877", amount="95", receipt_label=True)
+        references = (_match_reference("LOAN998877"),)
+        for schedule in (_schedule("inferred"), _schedule("linked", match_references=references),
+                         _schedule("exact", amount="95")):
+            with self.subTest(schedule=schedule.schedule_id):
+                result = _forecast(evaluation_date="2026-11-01", schedules=[schedule], hints=[hint], months=1,
+                                   include_schedule_links=True)
+                self.assertEqual(result["deduplications"], [])
+                items = result["months"][0]["items"]
+                self.assertCountEqual([(item["source"], item["amount"]) for item in items],
+                                      [("mortgage", schedule.amount), ("recurring", "95")])
+                self.assertNotIn("match_references", next(item for item in items if item["source"] == "recurring"))
 
     def test_ambiguous_inference_keeps_all_hints_visible(self):
         first = _schedule("loan-one", due_day=5)

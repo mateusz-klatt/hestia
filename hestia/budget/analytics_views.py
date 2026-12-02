@@ -487,14 +487,13 @@ def _candidates(snapshot, blocked, reserved):
         raise AnalyticsError() from None
 
 
-def _receipt_merchant_fallback(row, key, receipt_merchants, receipt_seeded):
+def _receipt_merchant_fallback(row, key, receipt_merchants):
     merchant = receipt_merchants.get(key)
     if merchant is None:
         return None
     title = normalized_loan_label(" ".join(row["_match_texts"]["description"].split()))
     if loan_debit_kind(title) in ("instalment", "insurance"):
         return None
-    receipt_seeded.add(key)
     return merchant
 
 
@@ -504,8 +503,6 @@ def _invoice_hint_amounts_bounded(observed_amounts):
 
 
 def _filter_invoice_backed_hints(hints, receipt_seeded):
-    if not receipt_seeded:
-        return hints
     lane_counts = Counter((hint.account_ids, hint.currency, hint.normalized_label) for hint in hints)
     filtered = []
     for hint in hints:
@@ -519,12 +516,39 @@ def _filter_invoice_backed_hints(hints, receipt_seeded):
     return tuple(filtered)
 
 
+def _hint_evidence_keys(hint):
+    return {(item.account_id, item.entry_reference) for item in hint.evidence}
+
+
+def _merge_receipt_hints(bank_hints, invoice_hints, invoice_entries):
+    from .recurring import _hint_sort_key
+
+    result = list(bank_hints)
+    bank_evidence = [_hint_evidence_keys(hint) for hint in bank_hints]
+    anchors = {key: index for index, keys in enumerate(bank_evidence) for key in keys}
+    for hint in invoice_hints:
+        evidence = _hint_evidence_keys(hint)
+        if evidence.isdisjoint(invoice_entries):
+            continue
+        overlaps = {anchors[key] for key in evidence & anchors.keys()}
+        if not overlaps:
+            result.append(hint)
+        elif len(overlaps) == 1:
+            index = next(iter(overlaps))
+            if bank_evidence[index] < evidence:
+                # Supplement a single intact bank series and retain its label provenance.
+                bank = bank_hints[index]
+                result[index] = replace(hint, label=bank.label, normalized_label=bank.normalized_label,
+                                        label_source=bank.label_source, receipt_label=False)
+    return tuple(sorted(result, key=_hint_sort_key))
+
+
 def _recurring_hints(snapshot, loan_rows=None):
     from .recurring import RecurringEntry, RecurringInputError, _clean_label, detect_recurring_charges
 
     entries = []
     revived = set()
-    receipt_seeded = set()
+    invoice_entries = {}
     loan_rows = {} if loan_rows is None else loan_rows
     receipt_merchants = snapshot.get("receipt_merchants") or {}
     for row in snapshot["transactions"]:
@@ -545,9 +569,7 @@ def _recurring_hints(snapshot, loan_rows=None):
                 if kind != "expense":
                     revived.add(key)
                 kind = row["_default_kind"]
-        if not prefer_remittance and not (creditor and _clean_label(creditor)):
-            creditor = _receipt_merchant_fallback(row, key, receipt_merchants, receipt_seeded)
-        entries.append(RecurringEntry(
+        entry = RecurringEntry(
             owner=snapshot["owner"],
             account_id=row["account_id"],
             entry_reference=row["entry_reference"],
@@ -559,13 +581,21 @@ def _recurring_hints(snapshot, loan_rows=None):
             fingerprint=row["financial_fp"],
             counterparty_name=creditor,
             description=description,
-        ))
+        )
+        entries.append(entry)
+        if not prefer_remittance and not (creditor and _clean_label(creditor)):
+            if merchant := _receipt_merchant_fallback(row, key, receipt_merchants):
+                invoice_entries[key] = replace(entry, counterparty_name=merchant, receipt_merchant=True)
     selected = frozenset(row["id"] for row in snapshot["accounts"] if row["enabled"])
     try:
         hints = detect_recurring_charges(snapshot["owner"], entries, selected, max_entries=MAX_ROWS)
+        if invoice_entries:
+            augmented = detect_recurring_charges(snapshot["owner"], (invoice_entries.get(entry.key, entry) for entry in entries),
+                                                selected, max_entries=MAX_ROWS)
+            supported = _filter_invoice_backed_hints(augmented, invoice_entries)
+            hints = _merge_receipt_hints(hints, supported, invoice_entries)
     except RecurringInputError:
         raise AnalyticsError() from None
-    hints = _filter_invoice_backed_hints(hints, receipt_seeded)
     if revived:
         # A series built only from rule-excluded evidence can only explain a schedule.
         return tuple(replace(hint, matching_only=True)
@@ -613,9 +643,24 @@ def _forecast_recurring(snapshot):
     return hints
 
 
-def _wire_recurring(hint):
+def _last_report_date(hint, rows):
+    if not hint.evidence:
+        return None
+    latest = hint.evidence[-1]
+    row = rows.get((latest.account_id, latest.entry_reference))
+    if (row is None or not row["eligible"] or row["effective"]["kind"] != "expense"
+            or row["financial_fp"] != latest.fingerprint):
+        return None
+    payload = row["payload"]
+    posting = core.effective_date(payload)
+    if payload["credit_debit_indicator"] != "DBIT" or posting != latest.date or posting != hint.last_date:
+        return None
+    return payload.get("transaction_date") or posting
+
+
+def _wire_recurring(hint, report_rows=None):
     evidence = hint.evidence[-MAX_RECURRING_EVIDENCE:]
-    return {
+    result = {
         "label": hint.label,
         "label_source": hint.label_source,
         "amount": hint.amount,
@@ -634,6 +679,12 @@ def _wire_recurring(hint):
         ],
         "evidence_truncated": len(hint.evidence) > MAX_RECURRING_EVIDENCE,
     }
+    if report_rows is not None:
+        if (report_date := _last_report_date(hint, report_rows)) is not None:
+            result["last_report_date"] = report_date
+        if evidence_key := forecast_mod.recurring_evidence_key(hint):
+            result["last_evidence_key"] = evidence_key
+    return result
 
 
 def _limits_version(rows):
@@ -1343,7 +1394,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "transfers": deepcopy(page), "filtered_total": len(rows), "next_cursor": next_cursor,
                     "scan_limited": snapshot["_scan_limited"]}
 
-    def recurring(self, owner, *, currency=None):
+    def recurring(self, owner, *, currency=None, include_report_dates=False):
         from .recurring import RULE_VERSION
 
         currency = _currency(currency)
@@ -1354,9 +1405,11 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             if currency is not None:
                 hints = tuple(item for item in hints if item.currency == currency)
             page = hints[:MAX_RECURRING_HINTS]
+            report_rows = ({(row["account_id"], row["entry_reference"]): row for row in snapshot["transactions"]}
+                           if include_report_dates else None)
             return {"snapshot_digest": snapshot["digest"], "rule_version": RULE_VERSION,
                     "total_hints": len(hints), "truncated": len(hints) > MAX_RECURRING_HINTS,
-                    "hints": [_wire_recurring(item) for item in page]}
+                    "hints": [_wire_recurring(item, report_rows) for item in page]}
 
     def mortgage_reference_candidates(self, owner):
         """List distinct masked references from the owner's recurring hints."""
@@ -1366,6 +1419,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             hints = _snapshot_recurring(snapshot)
             candidates = {}
             for hint in hints:
+                if hint.receipt_label:
+                    continue
                 for candidate in loan_reference_candidates(hint.label):
                     candidate["label"] = candidate["label"][:256]
                     candidates.setdefault(candidate["hash"], candidate)
@@ -1489,7 +1544,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             marks.append(month)
         return [self._mortgage_schedule_dict(row, paid[row.id]) for row in rows]
 
-    def forecast(self, owner, *, months=None, currency=None, include_match_references=True, include_schedule_links=False):
+    def forecast(self, owner, *, months=None, currency=None, include_match_references=True, include_schedule_links=False,
+                 include_late_paid_links: bool = False):
         """Project private commitments from one read-only SQLite snapshot."""
         months, currency = _forecast_query(months, currency)
         try:
@@ -1512,6 +1568,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                 baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
                 include_schedule_links=include_schedule_links,
+                include_late_paid_links=include_late_paid_links,
             )
             if not include_match_references:
                 for match in result["deduplications"]:

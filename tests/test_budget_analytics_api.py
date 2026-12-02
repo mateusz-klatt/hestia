@@ -321,6 +321,73 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(alice["ledger_as_of"])
         self.assertTrue(alice["freshness_stale"])
 
+    async def test_recurring_spend_report_date_is_opt_in_without_changing_booking_date(self):
+        dated = tuple(transaction(
+            f"synthetic-monthly-{month}", amount="200", booking_date=f"2026-{month:02}-01",
+            transaction_date="2026-10-31" if month == 11 else None,
+            remittance_information=["Synthetic monthly utility"],
+        ) for month in (9, 10, 11))
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000,
+            (AccountSnapshot(fixture.PRIVATE_A, (), dated),
+             AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        header = "X-Hestia-Contract-Version"
+        for version in (None, "0.79.0", "0.80.0"):
+            with self.subTest(version=version):
+                headers = self.headers()
+                if version is not None:
+                    headers[header] = version
+                response = await self.get("recurring", headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assert_private_headers(response)
+                result = await response.json()
+                api_contract.BudgetAnalyticsRecurring.model_validate(result)
+                self.assertEqual(len(result["hints"]), 1)
+                hint = result["hints"][0]
+                self.assertEqual(hint["last_date"], "2026-11-01")
+                self.assertEqual(hint["evidence"][-1]["date"], "2026-11-01")
+                if version == "0.80.0":
+                    self.assertEqual(hint["last_report_date"], "2026-10-31")
+                    self.assertRegex(hint["last_evidence_key"], r"^[0-9a-f]{64}$")
+                else:
+                    self.assertNotIn("last_report_date", hint)
+                    self.assertNotIn("last_evidence_key", hint)
+
+    async def test_late_paid_forecast_and_recurring_share_opt_in_evidence_without_sharing_labels(self):
+        label = "RATA KREDYTU NR 91000001"
+        loan = tuple(transaction(
+            f"synthetic-installment-{month}", amount="2100", booking_date=f"2026-{month:02}-12",
+            remittance_information=[label],
+        ) for month in (9, 10, 11))
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000,
+            (AccountSnapshot(fixture.PRIVATE_A, (), loan),
+             AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        header = "X-Hestia-Contract-Version"
+        reference = {"hash": next(iter(extract_reference_hashes(label))), "last4": label[-4:]}
+        saved = await self.post("mortgage-save", self.bodies()["mortgage-save"] | {
+            "due_day": 5, "match_references": [reference],
+        }, headers=self.headers(origin=True) | {header: "0.64.0"})
+        self.assertEqual(saved.status, 200)
+        schedule = (await saved.json())["schedule"]
+        paid = await self.post("mortgage-payment-set", {
+            "schedule_id": schedule["id"], "month": "2026-11", "paid": True, "expected_version": schedule["version"],
+        })
+        self.assertEqual(paid.status, 200)
+        now = datetime(2026, 11, 22, tzinfo=timezone.utc).timestamp()
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            legacy = await self.get("forecast", headers=self.headers() | {header: "0.79.0"})
+            current = await self.get("forecast", headers=self.headers() | {header: "0.80.0"})
+            recurring = await self.get("recurring", headers=self.headers() | {header: "0.80.0"})
+        self.assertEqual((legacy.status, current.status, recurring.status), (200, 200, 200))
+        self.assertEqual((await legacy.json())["deduplications"], [])
+        result = await current.json()
+        api_contract.BudgetAnalyticsForecast.model_validate(result)
+        (covered,) = result["deduplications"]
+        (hint,) = (await recurring.json())["hints"]
+        self.assertEqual((covered["day_distance"], covered["match_type"], covered["amount"]), (7, "linked", "2100"))
+        self.assertEqual(covered["matched_evidence_key"], hint["last_evidence_key"])
+        self.assertNotEqual(covered["recurring_label"], hint["label"])
+        self.assertNotIn("91000001", json.dumps(result))
+
     async def test_forecast_schedule_link_fields_are_opt_in_and_save_with_existing_contract(self):
         body = self.bodies()["mortgage-save"] | {"label": "Synthetic mortgage", "amount": "100"}
         response = await self.post("mortgage-save", body)

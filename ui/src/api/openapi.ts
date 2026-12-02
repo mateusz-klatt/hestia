@@ -3276,6 +3276,11 @@ export interface components {
             /** Matched Due Date */
             matched_due_date: string;
             /**
+             * Matched Evidence Key
+             * @description Opaque identifier for the linked debit, available from 0.80.0.
+             */
+            matched_evidence_key?: string;
+            /**
              * Reason
              * @description Coverage reason with the schedule ID, available from 0.78.0.
              */
@@ -4501,6 +4506,16 @@ export interface components {
             label_source: "counterparty_name" | "description";
             /** Last Date */
             last_date: string;
+            /**
+             * Last Evidence Key
+             * @description Opaque identifier for the latest observed debit, available from 0.80.0.
+             */
+            last_evidence_key?: string;
+            /**
+             * Last Report Date
+             * @description Month Budget reporting date of the latest observed debit, available from 0.80.0.
+             */
+            last_report_date?: string;
             /** Max Gap Days */
             max_gap_days: number;
             /** Min Gap Days */
@@ -10631,7 +10646,7 @@ export interface operations {
                 currency?: string;
             };
             header?: {
-                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0. */
+                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0. From 0.80.0, linked audits include evidence keys and up to 30 days for a recorded payment in its booked month. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -12086,7 +12101,10 @@ export interface operations {
             query?: {
                 currency?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Opt in to the latest debit's reporting date and evidence key from 0.80.0. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };

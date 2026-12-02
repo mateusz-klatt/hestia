@@ -44,6 +44,7 @@ const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61
 const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
 const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } as const;
+const MONTH_PACE_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.80.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
 const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
@@ -248,7 +249,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   }
 
   function readVersionedAnalytics<T>(target: URL, contractHeaders: Record<string, string>,
-    body?: object, legacyVersion?: string): Promise<BudgetResult<T>> {
+    body?: object, ...legacyVersions: string[]): Promise<BudgetResult<T>> {
     const init: RequestInit = body === undefined
       ? { headers: contractHeaders }
       : {
@@ -258,7 +259,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
       };
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
-      for (const version of legacyVersion === undefined ? [undefined] : [legacyVersion, undefined]) {
+      for (const version of [...legacyVersions, undefined]) {
         if (result.ok || result.status !== 400 || result.error !== "budget_analytics_contract_version_invalid"
           || finalInit.signal?.aborted) return result;
         // Older servers reject newer versions before handling these read-only requests.
@@ -373,7 +374,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   saveRules: (previewId: string) =>
     post<components["schemas"]["BudgetAnalyticsRuleBatchResult"]>("analytics/rule-batch-save", { preview_id: previewId }),
   /** Read-only recurring-charge hints computed by the server across selected eligible expenses. */
-  recurring: (currency?: string) => call<AnalyticsRecurring>(url("analytics/recurring", { currency })),
+  recurring: (currency?: string) => readVersionedAnalytics<AnalyticsRecurring>(
+    url("analytics/recurring", { currency }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS),
   /** Exact quarantine counts and bounded safe metadata, optionally for one owned account. */
   quarantine: (accountId?: string) => call<AnalyticsQuarantine>(
     url("analytics/quarantine", { account_id: accountId }), { headers: QUARANTINE_CONTRACT_HEADERS }),
@@ -395,8 +397,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     { headers: MORTGAGE_REFERENCES_CONTRACT_HEADERS }),
   /** Read-only estimate of scheduled and recurring commitments, with exact per-currency totals. */
   forecast: (months?: number, currency?: string) =>
-    readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), FORECAST_LINK_CONTRACT_HEADERS,
-      undefined, MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
+    readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS,
+      undefined, FORECAST_LINK_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     call<AnalyticsMonthlyBudget>(url("analytics/monthly-budget", { period, currency })),

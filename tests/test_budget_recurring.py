@@ -29,7 +29,7 @@ def _fp(label):
 
 def _entry(ref, stamp, *, owner="owner", account_id="acc-1", amount="49.99", currency="PLN",
            direction="DBIT", effective_kind="expense", counterparty_name="Synthetic Stream",
-           description="", eligible=True, fingerprint=None):
+           description="", eligible=True, fingerprint=None, receipt_merchant=False):
     return RecurringEntry(
         owner=owner,
         account_id=account_id,
@@ -43,6 +43,7 @@ def _entry(ref, stamp, *, owner="owner", account_id="acc-1", amount="49.99", cur
         counterparty_name=counterparty_name,
         description=description,
         eligible=eligible,
+        receipt_merchant=receipt_merchant,
     )
 
 
@@ -321,6 +322,19 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         (hint,) = detect_recurring_charges("owner", old + new + [other], {"acc-1"})
         self.assertEqual((hint.label, hint.amount, hint.occurrence_count), ("Renewal POL-123456", "105", 6))
         self.assertEqual([item.entry_reference for item in hint.evidence], [entry.entry_reference for entry in old + new])
+
+    def test_only_bank_reference_can_bridge_receipt_merchant_labels(self):
+        for bank_title, expected_count in (("Synthetic debit", 2), ("Policy POL-123456", 1)):
+            with self.subTest(bank_title=bank_title):
+                entries = [
+                    _entry(str(month), f"2026-{month:02d}-10", amount="100", receipt_merchant=True,
+                           counterparty_name=("Synthetic First" if month <= 3 else "Synthetic Second") + " POL-123456",
+                           description=bank_title)
+                    for month in range(1, 7)
+                ]
+                hints = detect_recurring_charges("owner", entries, {"acc-1"})
+                self.assertEqual(len(hints), expected_count)
+                self.assertTrue(all(hint.receipt_label for hint in hints))
 
     def test_established_lanes_with_different_labels_in_one_month_veto_the_bridge(self):
         old = _premium_run(range(1, 4), "Old POL-123456", amount="100")

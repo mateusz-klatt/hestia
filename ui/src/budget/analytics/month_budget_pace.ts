@@ -37,21 +37,25 @@ export interface MonthPaceProjection {
   points: readonly MonthPacePoint[];
 }
 
-function isMortgageMatchCandidate(hint: AnalyticsRecurringHint): boolean {
+function isLegacyPaceHint(hint: AnalyticsRecurringHint): boolean {
   return hint.occurrence_count >= 6 && hint.max_gap_days - hint.min_gap_days <= 7;
 }
 
 function isLinkedScheduleDeduplication(
   hint: AnalyticsRecurringHint,
   scheduleId: string,
+  due: string,
   deduplications: readonly AnalyticsForecastDeduplication[],
 ): boolean {
-  return deduplications.some((dedup) => dedup.schedule_id === scheduleId
-    && dedup.match_type === "linked"
-    && dedup.currency === hint.currency
-    && dedup.recurring_label === hint.label
-    && dedup.last_observed_date === hint.last_date
-    && sameAmount(dedup.amount, hint.amount));
+  return deduplications.some((dedup) => {
+    if (dedup.schedule_id !== scheduleId || dedup.match_type !== "linked"
+      || dedup.matched_due_date !== due || dedup.currency !== hint.currency) return false;
+    const hintKey = hint.last_evidence_key;
+    const dedupKey = dedup.matched_evidence_key;
+    if (hintKey !== undefined || dedupKey !== undefined) return hintKey !== undefined && hintKey === dedupKey;
+    return dedup.recurring_label === hint.label && dedup.last_observed_date === hint.last_date
+      && sameAmount(dedup.amount, hint.amount);
+  });
 }
 
 function sameAmount(left: string, right: string): boolean {
@@ -77,14 +81,19 @@ interface Edge {
   hintKey: string;
 }
 
-function matchEdges(edges: Edge[], matchedHints: Set<number>, matchedSchedules: Set<string>): void {
+function matchEdges(
+  edges: Edge[], matchedHints: Set<number>, matchedSchedules: Set<string>, allowMultipleComponents = false,
+): Edge[] {
   edges.sort((a, b) => a.distance - b.distance || a.due.localeCompare(b.due)
     || a.hintKey.localeCompare(b.hintKey) || a.scheduleId.localeCompare(b.scheduleId));
+  const matches: Edge[] = [];
   for (const edge of edges) {
-    if (matchedHints.has(edge.hintIndex) || matchedSchedules.has(edge.scheduleId)) continue;
+    if (matchedHints.has(edge.hintIndex) || (!allowMultipleComponents && matchedSchedules.has(edge.scheduleId))) continue;
     matchedHints.add(edge.hintIndex);
     matchedSchedules.add(edge.scheduleId);
+    matches.push(edge);
   }
+  return matches;
 }
 
 function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceScheduleData): {
@@ -101,51 +110,59 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
       due: schedule.enabled && schedule.currency === currency ? dueDate(schedule, period) : null,
     }))
     .filter((entry): entry is { schedule: AnalyticsMortgageSchedule; due: string } => entry.due !== null);
-  const hints = data.recurring.hints.filter((hint) => hint.currency === currency
-    && hint.last_date.startsWith(`${period}-`)
-    && hint.last_date <= budget.evaluation_date);
-  const edges: Edge[] = [];
-  hints.forEach((hint, hintIndex) => {
-    if (!isMortgageMatchCandidate(hint)) return;
+  const hints = data.recurring.hints
+    .filter((hint) => hint.currency === currency && hint.last_date <= budget.evaluation_date)
+    .flatMap((hint) => {
+      // Older servers only expose the posting date. Keep the existing fallback for established series.
+      const reportDate = hint.last_report_date ?? (isLegacyPaceHint(hint) ? hint.last_date : undefined);
+      if (reportDate === undefined) return [];
+      const inBudget = reportDate.startsWith(`${period}-`) && reportDate <= budget.cutoff;
+      // A linked debit outside the budget can still identify a paid instalment.
+      return inBudget || hint.last_report_date !== undefined ? [{ hint, inBudget }] : [];
+    });
+  const paidScheduleIds = new Set(schedules.filter(({ schedule }) => schedule.paid_months.includes(period))
+    .map(({ schedule }) => schedule.id));
+  const keyedLinkedEdges: Edge[] = [];
+  const linkedEdges: Edge[] = [];
+  const nearbyEdges: Edge[] = [];
+  const latePaidEdges: Edge[] = [];
+  hints.forEach(({ hint, inBudget }, hintIndex) => {
+    const legacy = inBudget && isLegacyPaceHint(hint);
+    const hintKey = `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`;
     for (const { schedule, due } of schedules) {
-      if (!sameAmount(hint.amount, schedule.amount)) continue;
-      const distance = daysBetween(hint.last_date, due);
-      if (distance <= 5) {
-        edges.push({
-          distance, due, hintIndex, scheduleId: schedule.id,
-          hintKey: `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`,
-        });
+      const markedPaid = paidScheduleIds.has(schedule.id);
+      const linked = markedPaid && isLinkedScheduleDeduplication(hint, schedule.id, due, data.forecast.deduplications);
+      const sameLegacyAmount = legacy && sameAmount(hint.amount, schedule.amount);
+      if (!linked && !sameLegacyAmount) continue;
+      const edge = { distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id, hintKey };
+      if (linked) (hint.last_evidence_key === undefined ? linkedEdges : keyedLinkedEdges).push(edge);
+      if (sameLegacyAmount) {
+        if (edge.distance <= 5) nearbyEdges.push(edge);
+        else if (markedPaid) latePaidEdges.push(edge);
       }
     }
   });
   const matchedHints = new Set<number>();
   const matchedSchedules = new Set<string>();
-  matchEdges(edges, matchedHints, matchedSchedules);
-  const paidScheduleIds = new Set(matchedSchedules);
-  for (const { schedule } of schedules) {
-    if (schedule.paid_months.includes(period)) paidScheduleIds.add(schedule.id);
+  const linkedAmounts = new Map<string, string[]>();
+  // Verified links can cover several separate debits, such as the payment and insurance.
+  for (const { scheduleId, hintIndex } of [
+    ...matchEdges(keyedLinkedEdges, matchedHints, matchedSchedules, true),
+    ...matchEdges(linkedEdges, matchedHints, matchedSchedules),
+  ]) {
+    const entry = hints[hintIndex];
+    const amounts = linkedAmounts.get(scheduleId) ?? [];
+    if (entry?.inBudget) amounts.push(entry.hint.amount);
+    linkedAmounts.set(scheduleId, amounts);
   }
-  // A mortgage explicitly marked paid in paid_months may have booked > 5 days from its due date;
-  // pair it 1:1 with a same-amount unmatched hint in this period so it is not subtracted twice.
-  const latePaidEdges: Edge[] = [];
-  hints.forEach((hint, hintIndex) => {
-    if (matchedHints.has(hintIndex)) return;
-    const candidate = isMortgageMatchCandidate(hint);
-    for (const { schedule, due } of schedules) {
-      if (!paidScheduleIds.has(schedule.id) || matchedSchedules.has(schedule.id)) continue;
-      if (!candidate && !isLinkedScheduleDeduplication(hint, schedule.id, data.forecast.deduplications)) continue;
-      if (!sameAmount(hint.amount, schedule.amount)) continue;
-      latePaidEdges.push({
-        distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id,
-        hintKey: `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`,
-      });
-    }
-  });
+  matchEdges(nearbyEdges, matchedHints, matchedSchedules);
   matchEdges(latePaidEdges, matchedHints, matchedSchedules);
+  for (const scheduleId of matchedSchedules) paidScheduleIds.add(scheduleId);
   return {
     mortgageAmounts: schedules.filter(({ schedule }) => paidScheduleIds.has(schedule.id))
-      .map(({ schedule }) => schedule.amount),
-    recurringAmounts: hints.filter((_, index) => !matchedHints.has(index)).map((hint) => hint.amount),
+      .flatMap(({ schedule }) => linkedAmounts.get(schedule.id) ?? [schedule.amount]),
+    recurringAmounts: hints.filter(({ inBudget }, index) => inBudget && !matchedHints.has(index))
+      .map(({ hint }) => hint.amount),
     paidScheduleIds,
   };
 }

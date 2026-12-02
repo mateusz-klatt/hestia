@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import os
@@ -1077,6 +1078,89 @@ class ValidationTests(ProjectionCase):
 
 
 class RecurringProjectionTests(ProjectionCase):
+    def link_recurring_invoice(self, reference, merchant, *, amount="100"):
+        fingerprint = self.fingerprint("a", reference)
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceipt(
+                id=f"invoice-{reference}", owner="owner", raw_shop_name=merchant, status="confirmed",
+                source_kind="attachment", document_kind="invoice", receipt_date="2026-10-10",
+                total_amount=amount, currency="PLN", payment_method="card", linked_account_id=self.accounts["a"],
+                linked_entry_ref=reference, linked_fingerprint=fingerprint, linked_evidence="{}",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+
+    def test_partial_or_off_cycle_invoices_keep_established_bank_series(self):
+        for month in (8, 9, 10):
+            day = f"2026-{month:02d}-10"
+            self.add_transaction("a", f"description-{month}", amount="100", booking_date=day,
+                                 remittance_information=["Synthetic Description"])
+            reference = f"creditor-{month}"
+            self.add_transaction("a", reference, amount="100", booking_date=day)
+            self.metadata("a", reference, {"creditor_name": "Synthetic Creditor"})
+        self.add_transaction("a", "extra-payment", amount="100", booking_date="2026-09-20",
+                             remittance_information=["Separate purchase"])
+        before = self.store.recurring("owner")["hints"]
+        self.assertEqual([(h["label"], h["occurrence_count"]) for h in before],
+                         [("Synthetic Creditor", 3), ("Synthetic Description", 3)])
+        self.link_recurring_invoice("description-10", "Synthetic Description")
+        self.link_recurring_invoice("extra-payment", "Synthetic Creditor")
+        self.assertEqual(self.store.recurring("owner")["hints"], before)
+
+    def test_invoices_do_not_duplicate_or_conflate_established_series(self):
+        for month in range(1, 7):
+            self.add_transaction("a", f"payment-{month}", amount="100", booking_date=f"2026-{month:02d}-10",
+                                 remittance_information=["Synthetic First" if month <= 3 else "Synthetic Second"])
+        bank = self.store.recurring("owner")["hints"]
+        self.assertEqual([(h["label"], h["occurrence_count"]) for h in bank],
+                         [("Synthetic First", 3), ("Synthetic Second", 3)])
+        for start in (1, 4):
+            for month in range(start, start + 3):
+                self.link_recurring_invoice(f"payment-{month}", "Synthetic Supplier")
+            self.assertEqual(self.store.recurring("owner")["hints"], bank)
+
+    def test_invoice_merchant_does_not_create_mortgage_candidates(self):
+        for month in (8, 9, 10):
+            reference = f"utility-{month}"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-10",
+                                 remittance_information=[f"Synthetic bill {month}"])
+            self.link_recurring_invoice(reference, "Synthetic Leasing NR LOAN998877", amount="95")
+        self.assertEqual(self.store.recurring("owner")["total_hints"], 1)
+        self.assertEqual(self.store.mortgage_reference_candidates("owner")["candidates"], [])
+
+    def test_opt_in_report_dates_use_matching_debit_and_keep_booking_dates(self):
+        for month in (8, 9, 10):
+            day = f"2026-{month:02d}-02"
+            self.add_transaction("a", f"card-{month}", amount="95", booking_date=day,
+                                 transaction_date="2026-09-30" if month == 10 else None,
+                                 remittance_information=["Synthetic card subscription"])
+            self.add_transaction("a", f"posted-{month}", amount="100", booking_date=day,
+                                 remittance_information=["Synthetic posted subscription"])
+        legacy = self.store.recurring("owner")["hints"]
+        self.assertEqual(len(legacy), 2)
+        self.assertTrue(all("last_report_date" not in hint for hint in legacy))
+        card, posted = self.store.recurring("owner", include_report_dates=True)["hints"]
+        self.assertEqual((card["last_report_date"], card["last_date"], card["evidence"][-1]["date"]),
+                         ("2026-09-30", "2026-10-02", "2026-10-02"))
+        self.assertEqual((posted["last_report_date"], posted["last_date"]), ("2026-10-02", "2026-10-02"))
+
+        with self.store._read("owner") as session:
+            snapshot = self.store._projection(session, "owner")
+            hint = views._snapshot_recurring(snapshot)[0]
+        latest = hint.evidence[-1]
+        key = latest.account_id, latest.entry_reference
+        row = next(item for item in snapshot["transactions"] if item["entry_reference"] == latest.entry_reference)
+        for invalid_hint, invalid_rows in (
+            (replace(hint, evidence=()), {key: row}),
+            (hint, {}),
+            (hint, {key: {**row, "financial_fp": "0" * 64}}),
+            (hint, {key: {**row, "eligible": False}}),
+            (hint, {key: {**row, "effective": {"kind": "transfer"}}}),
+            (hint, {key: {**row, "payload": {**row["payload"], "credit_debit_indicator": "CRDT"}}}),
+            (replace(hint, last_date="2026-10-03"), {key: row}),
+        ):
+            with self.subTest(hint=invalid_hint.last_date):
+                self.assertNotIn("last_report_date", views._wire_recurring(invalid_hint, invalid_rows))
+
     def test_recurring_hints_respect_currency_transfers_exclusions_selection_cache_and_bounds(self):
         # 25 monthly charges on PLN via structured counterparty_name -> evidence capped to latest 24.
         for index in range(25):
@@ -1436,6 +1520,27 @@ class ForecastProjectionTests(ProjectionCase):
                     "start_date": "2026-08-01", "remind_days_before": 5,
                     "destination_kind": "owner_inbox", "enabled": True, "expected_version": 0}
         return self.store.save_mortgage_schedule("owner", **(defaults | overrides))
+
+    def test_forecast_and_recurring_share_opt_in_evidence_key_despite_masked_label(self):
+        bank_label = "RATA KREDYTU NR TESTLN1234"
+        self.add_hint(bank_label, amount="95", day=12)
+        bank_reference, = self.store.mortgage_reference_candidates("owner")["candidates"]
+        schedule = self.add_schedule("Synthetic mortgage", amount="100", due_day=10,
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        self.store.set_mortgage_payment("owner", schedule_id=schedule["id"], month="2026-10", paid=True,
+                                       expected_version=schedule["version"])
+
+        legacy_hint, = self.store.recurring("owner")["hints"]
+        legacy_audit, = self.store.forecast("owner", months="1")["deduplications"]
+        self.assertNotIn("last_evidence_key", legacy_hint)
+        self.assertNotIn("matched_evidence_key", legacy_audit)
+        current_hint, = self.store.recurring("owner", include_report_dates=True)["hints"]
+        current_audit, = self.store.forecast("owner", months="1", include_late_paid_links=True)["deduplications"]
+        self.assertEqual(current_hint["label"], bank_label)
+        self.assertEqual(current_audit["recurring_label"], "RATA KREDYTU NR ••••1234")
+        self.assertRegex(current_hint["last_evidence_key"], r"^[0-9a-f]{64}$")
+        self.assertEqual(current_audit["matched_evidence_key"], current_hint["last_evidence_key"])
+        self.assertNotIn("TESTLN1234", json.dumps(current_audit))
 
     def test_forecast_dedupes_three_variable_loans_with_separate_insurance_before_and_after_rules_disabled(self):
         expected_audits = []

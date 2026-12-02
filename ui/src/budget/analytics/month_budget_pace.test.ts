@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { forecastDeduplication, forecastItem, forecastOf, monthlyBudgetOf, monthlyBudgetPace, mortgageSchedule,
-  mortgagesOf, recurringHint, recurringOf } from "./fixtures";
+import { forecastDeduplication, forecastItem, forecastOf, monthlyBudgetOf, monthlyBudgetPace, monthlyBudgetPassThrough,
+  mortgageSchedule, mortgagesOf, recurringHint, recurringOf } from "./fixtures";
 import type { AnalyticsForecastItem, AnalyticsMonthlyBudget } from "./model";
 import { buildMonthPaceProjection } from "./month_budget_pace";
 import type { MonthPaceScheduleData } from "./month_budget_pace";
@@ -214,6 +214,7 @@ describe("buildMonthPaceProjection", () => {
       hints: [recurringHint({
         label: "Synthetic Cloud", amount: "200", occurrence_count: 3, distinct_months: 3,
         first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 23, max_gap_days: 35,
+        last_report_date: "2026-11-04",
       })],
     });
     const projection = buildMonthPaceProjection(current, data);
@@ -228,10 +229,12 @@ describe("buildMonthPaceProjection", () => {
       recurringHint({
         label: "Synthetic Cloud", amount: "200", occurrence_count: 3, distinct_months: 3,
         first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 23, max_gap_days: 35,
+        last_report_date: "2026-11-04",
       }),
       recurringHint({
         label: "Three Month Utility", amount: "200", occurrence_count: 3, distinct_months: 3,
         first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 30, max_gap_days: 31,
+        last_report_date: "2026-11-04",
       }),
     ]) {
       const unmarkedMortgageCollision = buildMonthPaceProjection(
@@ -255,8 +258,7 @@ describe("buildMonthPaceProjection", () => {
       expect(unmarkedMortgageCollision?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
     }
 
-    // A medium-confidence hint also does NOT pair in latePaidEdges against an explicitly paid_months
-    // mortgage (both the 200 mortgage and the 200 medium recurring hint are subtracted once each).
+    // A medium-confidence hint without a verified link is a separate expense from the paid mortgage.
     const paidMortgageLateCollision = buildMonthPaceProjection(
       budget({
         cutoff: "2026-11-15",
@@ -270,47 +272,182 @@ describe("buildMonthPaceProjection", () => {
         hints: [recurringHint({
           label: "Synthetic Cloud", amount: "200", occurrence_count: 3, distinct_months: 3,
           first_date: "2026-09-12", last_date: "2026-11-12", min_gap_days: 23, max_gap_days: 35,
+          last_report_date: "2026-11-12",
         })],
       }),
     );
     // spent = 200 (paid mortgage) + 200 (Synthetic Cloud) + 500 (discretionary) -> discretionary = 500.
     expect(paidMortgageLateCollision?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+  });
 
-    // A 3-occurrence hint explicitly linked (match_type: "linked") in forecast.deduplications pairs
-    // cleanly in latePaidEdges against its paid_months mortgage so it is deducted once, not twice.
-    const linkedMediumPaidMortgage = buildMonthPaceProjection(
+  it("uses the budget report date and waits for the booked payment", () => {
+    const current = budget({
+      summary: { start_budget: "10000", spent: "700", remaining: "9300" },
+    });
+    const hint = recurringHint({
+      label: "Synthetic Subscription", amount: "200", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-01", last_date: "2026-11-01", min_gap_days: 23, max_gap_days: 38,
+    });
+    const cases = [
+      hint, // A server without a report date cannot show where this payment was counted.
+      { ...hint, last_report_date: "2026-10-31" },
+      { ...hint, last_report_date: "2026-11-11" },
+      { ...hint, last_date: "2026-11-11", last_report_date: "2026-11-09" },
+    ];
+    for (const entry of cases) {
+      const projection = buildMonthPaceProjection(current, scheduleData({ hints: [entry] }));
+      expect(projection?.dailyRate).toEqual({ numerator: "700", denominator: 10 });
+      expect(projection?.projectedMonthSpend).toEqual({ numerator: "21000", denominator: 10 });
+    }
+
+    const paid = buildMonthPaceProjection(current, scheduleData({
+      hints: [{ ...hint, last_report_date: "2026-11-01" }],
+    }));
+    expect(paid?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    expect(paid?.projectedMonthSpend).toEqual({ numerator: "17000", denominator: 10 });
+  });
+
+  it("deducts the observed linked instalment once when the scheduled amount differs", () => {
+    const cases = [
+      { first: "2026-09-09", observed: "2026-11-09", cutoff: "2026-11-10", distance: 4, day: 10, projected: "36000" },
+      // The forecast records the late linked debit because this instalment is explicitly paid.
+      {
+        first: "2026-09-12", observed: "2026-11-12", cutoff: "2026-11-12", distance: 7, day: 12, projected: "40200",
+        key: "a".repeat(64),
+      },
+    ];
+    for (const { first, observed, cutoff, distance, day, projected, key } of cases) {
+      const projection = buildMonthPaceProjection(
+        budget({
+          cutoff, evaluation_date: cutoff,
+          summary: { start_budget: "10000", spent: "2600", remaining: "7400" },
+        }),
+        scheduleData({
+          forecast: {
+            evaluation_date: cutoff,
+            months: [{ month: "2026-11", currencies: [], items: [] }],
+            deduplications: [forecastDeduplication({
+              schedule_id: "mtg-linked-3x",
+              recurring_label: key === undefined ? "Synthetic Bank Mortgage" : "RATA KREDYTU NR ••••1234",
+              ...(key === undefined ? {} : { matched_evidence_key: key }),
+              amount: "2100",
+              currency: "PLN",
+              matched_due_date: "2026-11-05",
+              last_observed_date: observed,
+              day_distance: distance,
+              match_type: "linked",
+              amount_delta: "100",
+              account_stale: false,
+            })],
+          },
+          schedules: [mortgageSchedule({
+            id: "mtg-linked-3x", label: "Home Loan", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+          })],
+          hints: [recurringHint({
+            label: key === undefined ? "Synthetic Bank Mortgage" : "RATA KREDYTU NR TESTLN1234",
+            ...(key === undefined ? {} : { last_evidence_key: key }),
+            amount: "2100", occurrence_count: 3, distinct_months: 3,
+            first_date: first, last_date: observed, min_gap_days: 23, max_gap_days: 38,
+            last_report_date: observed,
+          })],
+        }),
+      );
+      expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: day });
+      expect(projection?.projectedMonthSpend).toEqual({ numerator: projected, denominator: day });
+    }
+  });
+
+  it("counts all verified mortgage components as covered by rent", () => {
+    const components = [
+      { label: "RATA KREDYTU NR TESTLN1234", masked: "RATA KREDYTU NR ••••1234", amount: "2000", delta: "-200", key: "a".repeat(64) },
+      { label: "INSURANCE NR TESTLN4321", masked: "INSURANCE NR ••••4321", amount: "200", delta: "-2000", key: "b".repeat(64) },
+    ];
+    const projection = buildMonthPaceProjection(
       budget({
-        cutoff: "2026-11-15",
-        evaluation_date: "2026-11-15",
-        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+        cutoff: "2026-11-15", evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "500", remaining: "9500" },
+        pass_through: monthlyBudgetPassThrough({
+          rent_received: "2200", mortgage_debits: "2200", matched: "2200", uncovered_mortgage: "0",
+        }),
       }),
       scheduleData({
         forecast: {
           months: [{ month: "2026-11", currencies: [], items: [] }],
+          deduplications: components.map(({ masked, amount, delta, key }) => forecastDeduplication({
+            schedule_id: "mtg-linked-components", recurring_label: masked, amount, currency: "PLN",
+            matched_due_date: "2026-11-05", last_observed_date: "2026-11-09",
+            day_distance: 4, match_type: "linked", amount_delta: delta, matched_evidence_key: key,
+          })),
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-linked-components", amount: "2200", due_day: 5, paid_months: ["2026-11"],
+        })],
+        hints: components.map(({ label, amount, key }) => recurringHint({
+          label, amount, last_evidence_key: key, occurrence_count: 3, distinct_months: 3,
+          first_date: "2026-09-09", last_date: "2026-11-09", min_gap_days: 23, max_gap_days: 38,
+          last_report_date: "2026-11-09",
+        })),
+      }),
+    );
+    expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+    expect(projection?.projectedMonthSpend).toEqual({ numerator: "15000", denominator: 15 });
+  });
+
+  it("keeps a coincidentally identical recurring charge separate when only one key exists or keys disagree", () => {
+    const key = "a".repeat(64);
+    const hint = recurringHint({
+      label: "Synthetic Payment", amount: "2100", last_date: "2026-11-09", last_report_date: "2026-11-09",
+    });
+    for (const [hintKey, auditKey] of [[key, undefined], [undefined, key], [key, "b".repeat(64)]]) {
+      const projection = buildMonthPaceProjection(
+        budget({ summary: { start_budget: "10000", spent: "4600", remaining: "5400" } }),
+        scheduleData({
+          forecast: {
+            deduplications: [forecastDeduplication({
+              schedule_id: "mtg-paid", recurring_label: hint.label, amount: hint.amount,
+              matched_due_date: "2026-11-05", last_observed_date: hint.last_date,
+              day_distance: 4, match_type: "linked", amount_delta: "100",
+              ...(auditKey === undefined ? {} : { matched_evidence_key: auditKey }),
+            })],
+          },
+          schedules: [mortgageSchedule({
+            id: "mtg-paid", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+          })],
+          hints: [{ ...hint, ...(hintKey === undefined ? {} : { last_evidence_key: hintKey }) }],
+        }),
+      );
+      expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 10 });
+    }
+  });
+
+  it("keeps a marked instalment out of the pace when its linked payment belongs to the previous budget month", () => {
+    const hint = recurringHint({
+      label: "Synthetic Bank Mortgage", amount: "2100", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-01", last_date: "2026-11-01", min_gap_days: 23, max_gap_days: 38,
+      last_report_date: "2026-10-31",
+    });
+    const projection = buildMonthPaceProjection(
+      budget({ summary: { start_budget: "10000", spent: "700", remaining: "9300" } }),
+      scheduleData({
+        forecast: {
+          ...forecastWith([forecastItem({
+            schedule_id: "mtg-paid-early", amount: "2000", expected_date: "2026-11-01",
+          })]),
           deduplications: [forecastDeduplication({
-            schedule_id: "mtg-linked-3x",
-            recurring_label: "Synthetic Bank Mortgage",
-            amount: "2000",
-            currency: "PLN",
-            matched_due_date: "2026-11-05",
-            last_observed_date: "2026-11-12",
-            day_distance: 7,
-            match_type: "linked",
-            amount_delta: "0",
-            account_stale: false,
+            schedule_id: "mtg-paid-early", recurring_label: hint.label, amount: hint.amount,
+            matched_due_date: "2026-11-01", last_observed_date: hint.last_date,
+            day_distance: 0, match_type: "linked", amount_delta: "100",
           })],
         },
         schedules: [mortgageSchedule({
-          id: "mtg-linked-3x", label: "Home Loan", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+          id: "mtg-paid-early", amount: "2000", due_day: 1, paid_months: ["2026-11"],
         })],
-        hints: [recurringHint({
-          label: "Synthetic Bank Mortgage", amount: "2000", occurrence_count: 3, distinct_months: 3,
-          first_date: "2026-09-12", last_date: "2026-11-12", min_gap_days: 23, max_gap_days: 35,
-        })],
+        hints: [hint],
       }),
     );
-    // spent = 2000 (linked mortgage deducted once) + 500 (discretionary) -> discretionary = 500.
-    expect(linkedMediumPaidMortgage?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+    expect(projection?.scheduledItems).toEqual([]);
+    expect(projection?.dailyRate).toEqual({ numerator: "700", denominator: 10 });
+    expect(projection?.projectedMonthSpend).toEqual({ numerator: "21000", denominator: 10 });
   });
 
   it("reads the Warsaw month from a 2-month forecast when UTC is still on the previous month", () => {
