@@ -816,10 +816,8 @@
 .budget-month-chart svg { display: block; width: 100%; max-width: min(100%, 38rem); height: auto; }
 @media (min-width: 900px) {
   .budget-month-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .budget-month-charts > :first-child,
-  .budget-month-charts > .budget-month-chart:has(> details[open]) {
-    grid-column: 1 / -1;
-  }
+  .budget-month-charts > :first-child { grid-column: 1 / -1; }
+  .budget-month-charts > .budget-month-chart:has(> details[open]) { grid-column: 1 / -1; }
 }
 .budget-chart-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .35rem .85rem; font-size: .82rem; color: var(--fg-soft); }
 .budget-chart-legend li { display: inline-flex; align-items: center; gap: .35rem; min-width: 0; overflow-wrap: break-word; }
