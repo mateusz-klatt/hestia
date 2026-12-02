@@ -1856,6 +1856,10 @@ export function ReceiptsView({
     setGmailAwaitCompletionState(next);
   }, []);
 
+  const clearQueuedGmailNotice = useCallback(() => {
+    setGmailNotice((current) => (current?.key === "budget.receipts.gmailRetryQueued" ? null : current));
+  }, []);
+
   const loadGmailStatus = useCallback(async () => {
     const statusFn = receiptsApi.receiptsGmailStatus;
     if (!gmailRetrySupported || statusFn === undefined || listStateRef.current.kind === "disabled") return;
@@ -1863,11 +1867,28 @@ export function ReceiptsView({
     const result = await statusFn();
     if (!mounted.current || gen !== gmailStatusGenRef.current) return;
     if (!result.ok) {
-      if (result.error !== "budget_receipt_gmail_mailbox_mismatch") onAccessLoss(result);
-      if (result.status === 404 || result.status === 403 || result.status === 503) {
+      const accessLost = result.error !== "budget_receipt_gmail_mailbox_mismatch" && onAccessLoss(result);
+      const terminal = accessLost
+        || result.status === 404
+        || result.status === 403
+        || result.status === 401
+        || result.error === "budget_actor_changed"
+        || result.error === "budget_receipt_gmail_unconfigured"
+        || result.error === "budget_receipt_gmail_disabled"
+        || result.error === "budget_receipts_gmail_disabled";
+      if (terminal) {
         gmailStatusRef.current = null;
         setGmailAwaitCompletion(false);
         setGmailStatus(null);
+        if (
+          result.error === "budget_receipt_gmail_mailbox_mismatch"
+          || result.error === "budget_receipt_gmail_unconfigured"
+          || result.error === "budget_receipt_gmail_disabled"
+        ) {
+          clearQueuedGmailNotice();
+        } else {
+          setGmailNotice(null);
+        }
       }
       return;
     }
@@ -1880,8 +1901,9 @@ export function ReceiptsView({
     setGmailNow(now);
     setGmailStatus(result.data);
     const blocked = result.data.backoff_until * 1000 > now || result.data.attention !== null;
-    if (blocked) {
+    if (!isGmailRetryEligible(result.data) || blocked) {
       setGmailAwaitCompletion(false);
+      clearQueuedGmailNotice();
     } else if (result.data.sync_phase !== "idle") {
       gmailSyncBaselineRef.current.sawActive = true;
       setGmailAwaitCompletion(true);
@@ -1893,13 +1915,14 @@ export function ReceiptsView({
       if (completed) {
         setGmailAwaitCompletion(false);
         gmailSyncBaselineRef.current = { lastSyncAt: result.data.last_sync_at, sawActive: false, startedAt: 0 };
-        setGmailNotice((current) => (current?.key === "budget.receipts.gmailRetryQueued" ? null : current));
+        clearQueuedGmailNotice();
         void quietRefetchLoadedRange();
       } else if (baseline.startedAt > 0 && now - baseline.startedAt >= 300_000) {
         setGmailAwaitCompletion(false);
+        clearQueuedGmailNotice();
       }
     }
-  }, [gmailRetrySupported, onAccessLoss, quietRefetchLoadedRange, receiptsApi, setGmailAwaitCompletion]);
+  }, [clearQueuedGmailNotice, gmailRetrySupported, onAccessLoss, quietRefetchLoadedRange, receiptsApi, setGmailAwaitCompletion]);
 
   const receiptsDisabled = listState.kind === "disabled";
   useEffect(() => {
@@ -1943,6 +1966,7 @@ export function ReceiptsView({
         const remaining = baseline.startedAt + 300_000 - Date.now();
         if (remaining <= 0) {
           setGmailAwaitCompletion(false);
+          clearQueuedGmailNotice();
           return;
         }
         timer = setTimeout(() => { void pollOnce(); }, Math.min(15_000, remaining));
@@ -1960,7 +1984,7 @@ export function ReceiptsView({
       cancelled = true;
       if (timer !== null) clearTimeout(timer);
     };
-  }, [gmailAwaitCompletion, gmailEligible, gmailSyncActive, loadGmailStatus, setGmailAwaitCompletion]);
+  }, [clearQueuedGmailNotice, gmailAwaitCompletion, gmailEligible, gmailSyncActive, loadGmailStatus, setGmailAwaitCompletion]);
 
   const triggerGmailRetry = useCallback(async () => {
     const syncFn = receiptsApi.receiptsGmailSync;

@@ -5465,7 +5465,7 @@ describe("ReceiptsView", () => {
       const queuedSync = fakeClients([receiptSummary()]);
       const statusMock = vi.fn()
         .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 1 }) })
-        .mockResolvedValueOnce({ ok: false as const, status: 500, error: "budget_http_500" })
+        .mockResolvedValueOnce({ ok: false as const, status: 503, error: "budget_http_503" })
         .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "full_resync", version: 2 }) })
         .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 3, last_sync_at: 1_700_000_500 }) });
       queuedSync.rApi.receiptsGmailStatus = statusMock;
@@ -5474,8 +5474,10 @@ describe("ReceiptsView", () => {
       await click(button("Retry parsing"));
       expect(document.body.textContent).toContain("Re-parsing queued.");
       const listCallsBefore = (queuedSync.rApi.receiptsList as ReturnType<typeof vi.fn>).mock.calls.length;
-      // Poll 1: transient 500 does not stop polling.
+      // Poll 1: transient 503 does not stop polling or drop the queued notice.
       await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      expect(button("Retry parsing").disabled).toBe(true);
+      expect(document.body.textContent).toContain("Re-parsing queued.");
       // Poll 2: worker enters full_resync.
       await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
       expect(button("Re-parsing…").disabled).toBe(true);
@@ -5510,6 +5512,76 @@ describe("ReceiptsView", () => {
       });
       await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
       expect(slowStatusMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops queued Gmail retry polling and clears the queued notice on terminal responses or deadline", async () => {
+    const gmailStatus = (overrides: Partial<import("./receipts_model").ReceiptGmailStatus> = {}): import("./receipts_model").ReceiptGmailStatus => ({
+      enabled: true, configured: true, grant_status: "active", grant_generation: 1, version: 1,
+      sync_phase: "idle", attention: null, last_sync_at: 1_700_000_000, next_sync_at: 1_700_003_600,
+      backoff_until: 0, failures: 0, last_http_status: null, last_error: null, pending_imported_count: 1,
+      batch_processed_count: 0, parse_failed_reasons: { other: 1 },
+      google_revoke_url: "https://myaccount.google.com/linkedapps",
+      google_revoke_affects_calendar_sync: true,
+      ...overrides,
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date("2026-12-01T18:00:00Z"));
+      for (const terminal of [
+        { res: { ok: false as const, status: 404, error: "budget_receipts_gmail_disabled" }, expectLoss: false },
+        { res: { ok: false as const, status: 401, error: "budget_not_signed_in" }, expectLoss: true },
+        { res: { ok: true as const, data: gmailStatus({ grant_status: "revoked", version: 2 }) }, expectLoss: false },
+        { res: { ok: true as const, data: gmailStatus({ attention: "authorization", version: 2 }) }, expectLoss: false },
+      ]) {
+        await act(async () => { root.unmount(); await Promise.resolve(); });
+        root = createRoot(host);
+        const termClients = fakeClients([receiptSummary()]);
+        const termStatusMock = vi.fn()
+          .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 1 }) })
+          .mockResolvedValueOnce(terminal.res);
+        termClients.rApi.receiptsGmailStatus = termStatusMock;
+        termClients.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
+        const accessLoss = vi.fn((result: { ok: boolean; status?: number; error?: string }) =>
+          !result.ok && (result.status === 401 || result.status === 403 || result.error === "budget_disabled"));
+        await renderReceipts(termClients, { locale: "en", onAccessLoss: accessLoss });
+        accessLoss.mockClear();
+        await click(button("Retry parsing"));
+        expect(document.body.textContent).toContain("Re-parsing queued.");
+        await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+        expect(document.body.textContent).not.toContain("Re-parsing queued.");
+        expect(document.body.textContent).toContain("Synthetic Grocery");
+        if (terminal.expectLoss) {
+          expect(accessLoss).toHaveBeenCalledWith(terminal.res);
+          expect(accessLoss).toHaveReturnedWith(true);
+        } else {
+          expect(accessLoss).not.toHaveReturnedWith(true);
+        }
+        const callsAfterTerminal = termStatusMock.mock.calls.length;
+        await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
+        expect(termStatusMock).toHaveBeenCalledTimes(callsAfterTerminal);
+      }
+
+      await act(async () => { root.unmount(); await Promise.resolve(); });
+      root = createRoot(host);
+      const deadlineClients = fakeClients([receiptSummary()]);
+      const deadlineStatusMock = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: gmailStatus({ sync_phase: "idle", version: 1 }) })
+        .mockResolvedValue({ ok: false as const, status: 503, error: "budget_http_503" });
+      deadlineClients.rApi.receiptsGmailStatus = deadlineStatusMock;
+      deadlineClients.rApi.receiptsGmailSync = vi.fn(() => ok({ ok: true as const, sync_phase: "idle" as const, version: 2 }));
+      await renderReceipts(deadlineClients, { locale: "en" });
+      await click(button("Retry parsing"));
+      for (let i = 0; i < 20; i++) {
+        await act(async () => { vi.advanceTimersByTime(15_000); await Promise.resolve(); });
+      }
+      expect(document.body.textContent).not.toContain("Re-parsing queued.");
+      expect(button("Retry parsing").disabled).toBe(false);
+      const callsAtDeadline = deadlineStatusMock.mock.calls.length;
+      await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
+      expect(deadlineStatusMock).toHaveBeenCalledTimes(callsAtDeadline);
     } finally {
       vi.useRealTimers();
     }
