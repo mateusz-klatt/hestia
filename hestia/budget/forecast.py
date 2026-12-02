@@ -939,6 +939,30 @@ def _linked_by_schedule(linked):
     return {key: rows for key, rows in by_schedule.items() if key not in blocked}, blocked
 
 
+def _complementary_linked_debits(first, second):
+    kinds = {first.active.loan_kind, second.active.loan_kind}
+    return kinds == {"instalment", "insurance"} and _same_debit_window(first, second)
+
+
+def _eligible_late_paid_links(late_links, near_hints, near_links, other_near_schedules):
+    anchors, blocked = _linked_by_schedule(near_links)
+    candidates = [link for link in late_links if link.active.key not in near_hints]
+    by_hint = Counter(link.active.key for link in candidates)
+    by_schedule = defaultdict(list)
+    for link in candidates:
+        by_schedule[link.schedule.schedule_id].append(link)
+    for schedule_id, links in by_schedule.items():
+        if (schedule_id in blocked or schedule_id in other_near_schedules
+                or any(by_hint[link.active.key] > 1 for link in links)):
+            continue
+        normal = anchors.get(schedule_id, ())
+        if normal:
+            if len(links) == 1 and all(_complementary_linked_debits(near, links[0]) for near in normal):
+                yield links[0]
+        elif len(links) == 1 or (len(links) == 2 and _complementary_linked_debits(*links)):
+            yield from links
+
+
 @dataclass(frozen=True, repr=False)
 class _LoanComponent:
     rows: list[_DeduplicationMatch]
@@ -1080,7 +1104,8 @@ def _choose_pairs(pairs, blocked_schedules, used):
 
 
 def _candidate_matches(schedules, active_hints, *, include_late_paid_links):
-    near_hints, near_schedules, late_links = set(), set(), []
+    near_hints, other_near_schedules, late_links = set(), set(), []
+    near_links = defaultdict(list)
     for schedule in schedules:
         references = {reference["hash"] for reference in schedule.match_references or ()}
         includes_insurance = bool(_SCHEDULE_INSURANCE.search(normalized_loan_label(schedule.label)))
@@ -1096,15 +1121,18 @@ def _candidate_matches(schedules, active_hints, *, include_late_paid_links):
                     late_links.append(late)
                 continue
             near_hints.add(active.key)
-            near_schedules.add(schedule.schedule_id)
+            if match_type == "linked":
+                near_links[active.key].append(match)
+            else:
+                other_near_schedules.add(schedule.schedule_id)
             yield match
             if (match_type == "pair" and match.distance <= _INFERRED_MAX_MATCH_DISTANCE
                     and _match_type(schedule, active, references, False) == "inferred"):
                 yield replace(match, match_type="inferred")
-    # Keep any normal-window edge ahead of the paid-month fallback, even when the
-    # normal candidates are ambiguous. Late links themselves must be one-to-one.
-    yield from _unique_matches([link for link in late_links
-                                if link.active.key not in near_hints and link.schedule.schedule_id not in near_schedules])
+    # A paid month's explicit instalment and insurance can share a debit window.
+    # Keep normal matches ahead of late links and refuse other competing edges.
+    if late_links:
+        yield from _eligible_late_paid_links(late_links, near_hints, near_links, other_near_schedules)
 
 
 def _bucket_matches(candidates):
