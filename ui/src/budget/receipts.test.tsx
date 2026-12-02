@@ -5575,6 +5575,24 @@ describe("ReceiptsView", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
       expect(status).toHaveBeenCalledTimes(5);
       expect(document.body.textContent).not.toContain("Re-parsing queued.");
+
+      await act(async () => { root.unmount(); await Promise.resolve(); });
+      root = createRoot(host);
+      const resumeStatus = vi.fn()
+        .mockResolvedValueOnce({
+          ok: true as const, data: { ...deferredStatus, next_sync_at: Date.now() / 1000 + 120 },
+        })
+        .mockResolvedValue({ ok: true as const, data: { ...deferredStatus, sync_phase: "idle", version: 2 } });
+      const scheduledClients = fakeClients([receiptSummary()]);
+      scheduledClients.rApi.receiptsGmailStatus = resumeStatus;
+      scheduledClients.rApi.receiptsGmailSync = sync;
+      await renderReceipts(scheduledClients, { locale: "en" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(119_000); });
+      expect(resumeStatus).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(resumeStatus).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(resumeStatus).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

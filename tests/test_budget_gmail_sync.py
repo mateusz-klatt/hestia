@@ -1774,16 +1774,26 @@ class GmailSyncTests(TestCase):
         self.assertIn(f"after:{int(self.clock.now - SETTINGS.backfill_days * DAY)}", calls[1])
         self.assertFalse(self.store.retry_full_window(OWNER))
 
-        # 4. Concurrent retry arriving during a successful (non-404) incremental run triggers the 365d scan next.
-        self.tick(15 * DAY)
+        # 4. A direct run can start before its scheduled tick. A concurrent retry continues inline.
+        self.tick(60)
+        self.assertGreater(self.store.status(OWNER)["next_sync_at"], self.clock.wall())
         self.transport.profile["historyId"] = "230"
 
         def clean_history_with_concurrent_retry(_params):
+            status = self.store.status(OWNER)
+            self.assertEqual(status["sync_phase"], "incremental")
+            self.assertLessEqual(status["next_sync_at"], self.clock.wall())
             self.service.schedule(OWNER, retry_parse_failed=True)
             return response(history())
 
+        def messages_after_concurrent_retry(_params):
+            status = self.store.status(OWNER)
+            self.assertEqual(status["sync_phase"], "full_resync")
+            self.assertLessEqual(status["next_sync_at"], self.clock.wall())
+            return response(page())
+
         self.transport.routes[("/history", None)] = clean_history_with_concurrent_retry
-        self.transport.routes[("/messages", None)] = response(page())
+        self.transport.routes[("/messages", None)] = messages_after_concurrent_retry
         self.sync()
         self.assertIn(f"after:{int(self.clock.now - SETTINGS.backfill_days * DAY)}",
                       self.transport.requests("/messages")[-1]["q"][0])

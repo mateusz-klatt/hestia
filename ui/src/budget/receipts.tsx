@@ -1963,6 +1963,16 @@ export function ReceiptsView({
     return () => { clearTimeout(timer); };
   }, [effectiveGmailCooldownUntil, gmailCooldownActive, gmailNow]);
 
+  const gmailResumeAt = gmailEligible && !gmailSyncBlocked && !gmailAwaitCompletion
+    && gmailStatus !== null && isGmailSyncDeferred(gmailStatus, gmailNow)
+    ? gmailStatus.next_sync_at * 1000 : null;
+  useEffect(() => {
+    if (gmailResumeAt === null) return undefined;
+    const delay = Math.min(2_147_483_647, Math.max(50, gmailResumeAt - gmailNow));
+    const timer = setTimeout(() => { void loadGmailStatus(); }, delay);
+    return () => { clearTimeout(timer); };
+  }, [gmailNow, gmailResumeAt, loadGmailStatus]);
+
   useEffect(() => {
     if (!gmailEligible || (!gmailSyncActive && !gmailAwaitCompletion)) return undefined;
     let cancelled = false;

@@ -227,7 +227,7 @@ class GmailSync:
             cutoff = max(full_cutoff, last_sync - 7 * DAY)
         changes = {
             **_PHASE_RESET, "history_id": None, "pending_history_id": profile_history, "resume_cutoff_ts": cutoff,
-            "sync_phase": "full_resync" if full else "backfill",
+            "sync_phase": "full_resync" if full else "backfill", "next_sync_at": now,
         }
         if full:
             changes["force_full_resync"] = 0
@@ -471,7 +471,7 @@ class GmailSync:
                 raise GmailError("budget_receipt_gmail_cooldown", 429)
             run = self.client.run(owner, generation, self.settings.credentials, lambda: self.store.fence(owner, generation))
             progress = _Progress(generation, run, terms=_terms(self.settings))
-            self._commit(owner, progress, {"last_attempt_at": now, "run_requested": 1})
+            self._commit(owner, progress, {"last_attempt_at": now, "next_sync_at": now, "run_requested": 1})
             try:
                 if not self.processor.ready():
                     raise GmailError("parser_unavailable")
