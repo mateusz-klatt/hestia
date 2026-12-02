@@ -5517,6 +5517,69 @@ describe("ReceiptsView", () => {
     }
   });
 
+  it("treats a deferred Gmail phase as scheduled work and stops polling after deferral", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const now = new Date("2026-12-01T18:00:00Z");
+      vi.setSystemTime(now);
+      const due = now.getTime() / 1000;
+      const deferredStatus: import("./receipts_model").ReceiptGmailStatus = {
+        enabled: true, configured: true, grant_status: "active", grant_generation: 1, version: 1,
+        sync_phase: "incremental", attention: null, last_sync_at: due - 300, next_sync_at: due + 3600,
+        backoff_until: 0, failures: 0, last_http_status: null, last_error: null, pending_imported_count: 1,
+        batch_processed_count: 0, parse_failed_reasons: { other: 1 },
+        google_revoke_url: "https://myaccount.google.com/linkedapps",
+        google_revoke_affects_calendar_sync: true,
+      };
+      const clients = fakeClients([receiptSummary()]);
+      const status = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: deferredStatus })
+        .mockResolvedValueOnce({
+          ok: true as const, data: { ...deferredStatus, version: 2, next_sync_at: due, sync_phase: "full_resync" },
+        })
+        .mockResolvedValue({ ok: true as const, data: { ...deferredStatus, version: 3, sync_phase: "full_resync" } });
+      const sync = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, data: { ok: true as const, sync_phase: "incremental" as const, version: 2 } })
+        .mockResolvedValue({ ok: true as const, data: { ok: true as const, sync_phase: "incremental" as const, version: 4 } });
+      clients.rApi.receiptsGmailStatus = status;
+      clients.rApi.receiptsGmailSync = sync;
+
+      await renderReceipts(clients, { locale: "en" });
+      expect(button("Retry parsing").disabled).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      expect(status).toHaveBeenCalledTimes(1);
+
+      await click(button("Retry parsing"));
+      expect(sync).toHaveBeenCalledExactlyOnceWith({ retry_parse_failed: true });
+      expect(document.body.textContent).toContain("Re-parsing queued.");
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(button("Re-parsing…").disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(document.body.textContent).not.toContain("Re-parsing queued.");
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(status).toHaveBeenCalledTimes(3);
+      expect(button("Retry parsing").disabled).toBe(false);
+
+      // A prior run's completion can carry its future timestamp into the retry just started.
+      status.mockResolvedValueOnce({
+        ok: true as const,
+        data: { ...deferredStatus, version: 4, sync_phase: "full_resync", last_sync_at: due + 140 },
+      }).mockResolvedValueOnce({
+        ok: true as const,
+        data: { ...deferredStatus, version: 5, sync_phase: "idle", last_sync_at: due + 160 },
+      });
+      await click(button("Retry parsing"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(document.body.textContent).toContain("Re-parsing queued.");
+      expect(button("Retry parsing").disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(status).toHaveBeenCalledTimes(5);
+      expect(document.body.textContent).not.toContain("Re-parsing queued.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops queued Gmail retry polling and clears the queued notice on terminal responses or deadline", async () => {
     const gmailStatus = (overrides: Partial<import("./receipts_model").ReceiptGmailStatus> = {}): import("./receipts_model").ReceiptGmailStatus => ({
       enabled: true, configured: true, grant_status: "active", grant_generation: 1, version: 1,

@@ -414,6 +414,11 @@ function releaseGroupParticipantLocks(
   }
 }
 
+// The poller preserves its phase when it schedules the rest of a batch for later.
+function isGmailSyncDeferred(status: ReceiptGmailStatus, now: number): boolean {
+  return status.sync_phase !== "idle" && status.next_sync_at * 1000 > now;
+}
+
 const SEARCH_DEBOUNCE_MS = 300;
 const AUTO_ADVANCE_STORAGE_KEY = "hestia.receipts.autoAdvance";
 const STATUS_FILTER_STORAGE_KEY = "hestia.receipts.statusFilter";
@@ -1901,22 +1906,24 @@ export function ReceiptsView({
     setGmailNow(now);
     setGmailStatus(result.data);
     const blocked = result.data.backoff_until * 1000 > now || result.data.attention !== null;
+    const deferred = isGmailSyncDeferred(result.data, now);
     if (!isGmailRetryEligible(result.data) || blocked) {
       setGmailAwaitCompletion(false);
       clearQueuedGmailNotice();
-    } else if (result.data.sync_phase !== "idle") {
+    } else if (result.data.sync_phase !== "idle" && !deferred) {
       gmailSyncBaselineRef.current.sawActive = true;
       setGmailAwaitCompletion(true);
     } else if (gmailAwaitCompletionRef.current) {
       const baseline = gmailSyncBaselineRef.current;
-      const completed = baseline.sawActive
-        || (prev !== null && prev.sync_phase !== "idle")
-        || result.data.last_sync_at !== baseline.lastSyncAt;
-      if (completed) {
+      const syncAdvanced = result.data.last_sync_at !== baseline.lastSyncAt;
+      const completed = !deferred && (baseline.sawActive || syncAdvanced);
+      // A prior run can finish and immediately start our queued retry with its future timestamp.
+      const paused = deferred && (baseline.startedAt === 0 || !syncAdvanced);
+      if (paused || completed) {
         setGmailAwaitCompletion(false);
         gmailSyncBaselineRef.current = { lastSyncAt: result.data.last_sync_at, sawActive: false, startedAt: 0 };
         clearQueuedGmailNotice();
-        void quietRefetchLoadedRange();
+        if (completed) void quietRefetchLoadedRange();
       } else if (baseline.startedAt > 0 && now - baseline.startedAt >= 300_000) {
         setGmailAwaitCompletion(false);
         clearQueuedGmailNotice();
@@ -1944,7 +1951,8 @@ export function ReceiptsView({
   const gmailSyncBlocked = gmailStatus !== null && (
     gmailStatus.backoff_until * 1000 > gmailNow || gmailStatus.attention !== null
   );
-  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle" && !gmailSyncBlocked;
+  const gmailSyncActive = gmailStatus !== null && gmailStatus.sync_phase !== "idle"
+    && !gmailSyncBlocked && !isGmailSyncDeferred(gmailStatus, gmailNow);
 
   useEffect(() => {
     if (!gmailCooldownActive) return undefined;
@@ -2025,7 +2033,7 @@ export function ReceiptsView({
       setGmailCooldownUntil(now + GMAIL_RETRY_COOLDOWN_MS);
       gmailSyncBaselineRef.current = {
         lastSyncAt: gmailStatusRef.current?.last_sync_at ?? null,
-        sawActive: result.data.sync_phase !== "idle",
+        sawActive: false,
         startedAt: now,
       };
       setGmailAwaitCompletion(true);
