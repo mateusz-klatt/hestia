@@ -132,11 +132,12 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     .map(({ schedule }) => schedule.id));
   const keyedLinkedEdges: Edge[] = [];
   const linkedEdges: Edge[] = [];
-  const nearbyEdges: Edge[] = [];
-  const latePaidEdges: Edge[] = [];
+  const categoryEdges: Edge[] = [];
+  const heuristicEdges: Edge[] = [];
   hints.forEach(({ hint, inBudget }, hintIndex) => {
     const key = hint.last_evidence_key;
-    if (inBudget && key !== undefined && mortgageDebitKeys.has(key)) passThroughDebits.set(key, hint.amount);
+    const categoryDebit = inBudget && key !== undefined && mortgageDebitKeys.has(key);
+    if (categoryDebit) passThroughDebits.set(key, hint.amount);
     const legacy = inBudget && isLegacyPaceHint(hint);
     const hintKey = `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`;
     for (const { schedule, due } of schedules) {
@@ -146,9 +147,8 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
       if (!linked && !sameLegacyAmount) continue;
       const edge = { distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id, hintKey };
       if (linked) (hint.last_evidence_key === undefined ? linkedEdges : keyedLinkedEdges).push(edge);
-      if (sameLegacyAmount) {
-        if (edge.distance <= 5) nearbyEdges.push(edge);
-        else if (markedPaid) latePaidEdges.push(edge);
+      if (sameLegacyAmount && (edge.distance <= 5 || markedPaid)) {
+        (categoryDebit ? categoryEdges : heuristicEdges).push(edge);
       }
     }
   });
@@ -173,8 +173,9 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     }
     linkedAmounts.set(scheduleId, amounts);
   }
-  matchEdges(nearbyEdges, matchedHints, matchedSchedules);
-  matchEdges(latePaidEdges, matchedHints, matchedSchedules);
+  // Use category membership before relying on amount and date alone. Each group matches nearest first.
+  matchEdges(categoryEdges, matchedHints, matchedSchedules);
+  matchEdges(heuristicEdges, matchedHints, matchedSchedules);
   for (const scheduleId of matchedSchedules) paidScheduleIds.add(scheduleId);
   return {
     mortgageAmounts: schedules.filter(({ schedule }) => paidScheduleIds.has(schedule.id))

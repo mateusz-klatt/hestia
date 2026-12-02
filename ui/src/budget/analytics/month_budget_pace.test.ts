@@ -478,6 +478,53 @@ describe("buildMonthPaceProjection", () => {
     expect(projection?.projectedMonthSpend).toEqual({ numerator: "27000", denominator: 15 });
   });
 
+  it("pairs the verified category debit ahead of a closer equal insurance charge", () => {
+    const policy = recurringHint({
+      label: "Synthetic Ordinary Insurance", amount: "200", last_evidence_key: "b".repeat(64),
+      occurrence_count: 6, distinct_months: 6, first_date: "2026-06-05",
+      last_date: "2026-11-05", last_report_date: "2026-11-05",
+    });
+    const current = budget({
+      cutoff: "2026-11-30", evaluation_date: "2026-11-30",
+      summary: { start_budget: "10000", spent: "1200", remaining: "8800" },
+      pass_through: monthlyBudgetPassThrough({
+        rent_received: "200", mortgage_debits: "200", matched: "200", uncovered_mortgage: "0",
+        mortgage_debit_keys: ["a".repeat(64)],
+      }),
+    });
+    const schedules = [mortgageSchedule({
+      id: "mtg-paid", amount: "200", due_day: 5, paid_months: ["2026-11"],
+    })];
+    for (const [first, booked] of [["2026-06-08", "2026-11-08"], ["2026-06-12", "2026-11-12"]] as const) {
+      const mortgage = {
+        ...policy, label: "Synthetic Mortgage", last_evidence_key: "a".repeat(64),
+        first_date: first, last_date: booked, last_report_date: booked,
+      };
+      const projection = buildMonthPaceProjection(current, scheduleData({ schedules, hints: [policy, mortgage] }));
+      expect(projection?.dailyRate, booked).toEqual({ numerator: "1000", denominator: 30 });
+    }
+  });
+
+  it("keeps an unmarked mortgage scheduled when category membership cannot establish the recurring match", () => {
+    const current = budget({
+      pass_through: monthlyBudgetPassThrough({
+        rent_received: "200", mortgage_debits: "200", matched: "200", uncovered_mortgage: "0",
+        mortgage_debit_keys: ["a".repeat(64)],
+      }),
+    });
+    const projection = buildMonthPaceProjection(current, scheduleData({
+      forecast: forecastWith([forecastItem({
+        schedule_id: "mtg-unmarked", amount: "200", expected_date: "2026-11-05",
+      })]),
+      schedules: [mortgageSchedule({ id: "mtg-unmarked", amount: "200", due_day: 5, paid_months: [] })],
+      hints: [recurringHint({
+        label: "Synthetic Short Mortgage History", amount: "200", last_evidence_key: "a".repeat(64),
+        last_date: "2026-11-08", last_report_date: "2026-11-08",
+      })],
+    }));
+    expect(projection?.scheduledItems.map((item) => item.label)).toEqual(["Synthetic Home Loan"]);
+  });
+
   it("uses the net mortgage cost when the monthly budget identifies the recurring debit", () => {
     const key = "a".repeat(64);
     const schedule = mortgageSchedule({

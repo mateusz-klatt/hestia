@@ -560,12 +560,17 @@ class BudgetForecastTests(unittest.TestCase):
         inferred = _hint("Leasing", amount="2000", last_date="2026-11-05")
         for competing in ((replace(insurance, account_ids=("secondary",)),),
                           (replace(insurance, last_date="2026-11-20"),),
-                          (mismatched_kind,), (insurance, other_insurance), (insurance, inferred)):
+                          (mismatched_kind,), (insurance, other_insurance)):
             with self.subTest(competing=competing):
                 result = _forecast(evaluation_date="2026-11-22", schedules=[schedule],
                                    hints=[principal, *competing], include_late_paid_links=True)
                 self.assertEqual([(row["amount"], row["match_type"]) for row in result["deduplications"]],
                                  [("2000", "linked")])
+
+        already_linked = _forecast(evaluation_date="2026-11-22", schedules=[schedule],
+                                   hints=[principal, insurance, inferred], include_late_paid_links=True)
+        self.assertCountEqual([(row["amount"], row["match_type"]) for row in already_linked["deduplications"]],
+                              [("2000", "linked"), ("200", "linked")])
 
         second = replace(schedule, schedule_id="other", match_references=[_match_reference(principal_ref)])
         contested = _forecast(evaluation_date="2026-11-22", schedules=[schedule, second],
@@ -623,6 +628,58 @@ class BudgetForecastTests(unittest.TestCase):
                 self.assertCountEqual([(row["schedule_id"], row["amount"]) for row in legacy["deduplications"]],
                                       [("normal", amount) for amount in expected])
                 self.assertEqual(_forecast(**options, include_late_paid_links=True), legacy)
+
+    def test_exact_candidate_losing_its_normal_schedule_does_not_veto_late_link(self):
+        reference = "TESTLN1234"
+        paid = _schedule("paid", amount="200", due_day=5, paid_months=frozenset({"2026-11"}),
+                         match_references=[_match_reference(reference)])
+        normal = _schedule("parking", amount="200", due_day=11)
+        late = _hint(f"Synthetic service {reference}", amount="200", last_date="2026-11-12")
+        closer = _hint("Other synthetic service", amount="200", last_date="2026-11-11")
+        options = dict(evaluation_date="2026-11-22", schedules=[normal, paid], hints=[late, closer])
+        legacy = _forecast(**options)["deduplications"]
+        self.assertEqual([(row["schedule_id"], row["day_distance"]) for row in legacy], [("parking", 0)])
+        audits = _forecast(**options, include_late_paid_links=True)["deduplications"]
+        self.assertEqual([row for row in audits if row["schedule_id"] == "parking"], legacy)
+        linked, = [row for row in audits if row["schedule_id"] == "paid"]
+        self.assertEqual((linked["match_type"], linked["day_distance"]), ("linked", 7))
+        already_matched = _forecast(**{**options, "hints": [late]}, include_late_paid_links=True)["deduplications"]
+        self.assertEqual([(row["schedule_id"], row["day_distance"]) for row in already_matched], [("parking", 1)])
+
+    def test_inferred_candidate_consumed_by_normal_pair_does_not_veto_late_link(self):
+        reference = "TESTLN1234"
+        paid = _schedule("paid", amount="100", due_day=5, paid_months=frozenset({"2026-11"}),
+                         match_references=[_match_reference(reference)])
+        normal = _schedule("normal", label="Synthetic mortgage + insurance", amount="120", due_day=5)
+        late = _hint(f"RATA KREDYTU NR {reference}", amount="100", last_date="2026-11-12")
+        principal = _hint("RATA KREDYTU", amount="100", last_date="2026-11-05")
+        insurance = _hint("UBEZPIECZENIE KREDYTU NR TESTIN5678", amount="20", last_date="2026-11-06")
+        options = dict(evaluation_date="2026-11-22", schedules=[normal, paid], hints=[late, principal, insurance])
+        legacy = _forecast(**options)["deduplications"]
+        self.assertCountEqual([(row["schedule_id"], row["amount"]) for row in legacy], [("normal", "100"), ("normal", "20")])
+        audits = _forecast(**options, include_late_paid_links=True)["deduplications"]
+        self.assertEqual([row for row in audits if row["schedule_id"] == "normal"], legacy)
+        linked, = [row for row in audits if row["schedule_id"] == "paid"]
+        self.assertEqual((linked["match_type"], linked["day_distance"]), ("linked", 7))
+
+    def test_only_inferred_candidates_with_two_available_endpoints_veto_late_link(self):
+        reference = "TESTLN1234"
+        paid = _schedule("paid", amount="100", due_day=5, paid_months=frozenset({"2026-11"}),
+                         match_references=[_match_reference(reference)])
+        late = _hint(f"RATA KREDYTU NR {reference}", amount="100", last_date="2026-11-12")
+        unresolved = [_hint(label, amount="100", last_date="2026-11-04") for label in ("Leasing", "Rata kredytu")]
+        result = _forecast(evaluation_date="2026-11-22", schedules=[paid], hints=[late, *unresolved],
+                           include_late_paid_links=True)
+        self.assertEqual(result["deduplications"], [])
+
+        free = _schedule("normal", amount="100", due_day=12)
+        stalled = _hint("Rata kredytu", amount="100", last_date="2026-11-11")
+        booked = _hint("Synthetic service", amount="100", last_date="2026-11-12")
+        options = dict(evaluation_date="2026-11-22", schedules=[paid, free], hints=[late, stalled, booked])
+        legacy = _forecast(**options)["deduplications"]
+        self.assertEqual([(row["schedule_id"], row["recurring_label"]) for row in legacy], [("normal", "Synthetic service")])
+        audits = _forecast(**options, include_late_paid_links=True)["deduplications"]
+        self.assertCountEqual([row["schedule_id"] for row in audits], ["normal", "paid"])
 
     def test_inferred_matching_requires_loan_label_and_inclusive_amount_and_day_limits(self):
         schedule = _schedule("unlinked", due_day=5)

@@ -1172,16 +1172,6 @@ def _select_matches(linked, pairs, inferred, exact, late_links):
         delta = _amount_delta(amount, instalment.schedule.amount)
         matches.extend(replace(match, pair_amount_delta=delta)
                        for match in (instalment, insurance) if match.match_type == "pair")
-    if late_links:
-        # A paid month's exact link can share a debit window with a normal linked component.
-        # Only selected or genuinely ambiguous pairs take precedence over these late links.
-        near_hints = set(linked) | ambiguous_hints
-        other_near_schedules = blocked_schedules.copy()
-        for match in chain(inferred, exact, matches):
-            if match.match_type != "linked":
-                near_hints.add(match.active.key)
-                other_near_schedules.add(match.schedule.schedule_id)
-        matches.extend(_eligible_late_paid_links(late_links, near_hints, linked_schedules, other_near_schedules))
     used_hints = {match.active.key for match in matches}
     occupied_schedules = blocked_schedules | {match.schedule.schedule_id for match in matches}
     inferred = [match for match in inferred if match.active.key not in linked and match.active.key not in used_hints
@@ -1189,9 +1179,10 @@ def _select_matches(linked, pairs, inferred, exact, late_links):
     # A series a rule excluded only explains a schedule that no projected series could explain.
     projected = [match for match in inferred if not match.active.hint.matching_only]
     explained = {match.schedule.schedule_id for match in chain(projected, exact) if not match.active.hint.matching_only}
+    matching_only = [match for match in inferred if match.active.hint.matching_only
+                     and match.schedule.schedule_id not in explained]
     matches.extend(_unique_matches(projected))
-    matches.extend(_unique_matches([match for match in inferred if match.active.hint.matching_only
-                                     and match.schedule.schedule_id not in explained]))
+    matches.extend(_unique_matches(matching_only))
 
     occupied_schedules.update(match.schedule.schedule_id for match in matches)
     used_hints.update(match.active.key for match in matches)
@@ -1205,6 +1196,18 @@ def _select_matches(linked, pairs, inferred, exact, late_links):
         used_installments.add(match.installment)
         used_hints.add(match.active.key)
         matches.append(match)
+    if late_links:
+        # A rejected normal edge cannot reserve an endpoint once its other endpoint is taken.
+        near_hints = used_hints | set(linked) | ambiguous_hints
+        other_near_schedules = blocked_schedules | {match.schedule.schedule_id for match in matches
+                                                   if match.match_type != "linked"}
+        unresolved = [match for match in chain(projected, matching_only)
+                      if match.active.key not in near_hints and match.schedule.schedule_id not in other_near_schedules]
+        near_hints.update(match.active.key for match in unresolved)
+        other_near_schedules.update(match.schedule.schedule_id for match in unresolved)
+        admitted = list(_eligible_late_paid_links(late_links, near_hints, linked_schedules, other_near_schedules))
+        matches.extend(admitted)
+        used_hints.update(match.active.key for match in admitted)
     return matches, used_hints
 
 
