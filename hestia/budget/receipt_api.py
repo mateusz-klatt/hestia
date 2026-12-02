@@ -57,6 +57,7 @@ _RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
 _EVIDENCE_TARGET_VERSION = (0, 69, 0)
 _FX_VERSION = (0, 70, 0)
 _SIMILAR_AMOUNT_VERSION = (0, 75, 0)
+_GMAIL_REVIEW_REASON_VERSION = (0, 79, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _BULK_PREVIEW_VERSION = (0, 73, 0)
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
@@ -182,6 +183,8 @@ def _receipt_contract(request, operation):
 
 
 def _response(operation, result, version):
+    if version < _GMAIL_REVIEW_REASON_VERSION and operation in ("detail", "confirm"):
+        result["receipt"].pop("review_reason", None)
     if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
         result["receipt"].pop("rounding_delta", None)
     if version < _FX_VERSION and operation in _RECEIPT_RESULT_KEY:

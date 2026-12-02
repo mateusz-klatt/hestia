@@ -25,7 +25,7 @@ from hestia.budget.gmail_store import (
 )
 from hestia.budget.gmail_sync import _terms
 from hestia.budget.gmail_trust import PaymentSender, normalize_document_senders, normalize_sender_rules
-from hestia.budget.gmail_worker import _render, _validate_output
+from hestia.budget.gmail_worker import ParsedText, _render, _validate_output
 from tests.test_budget_gmail_message import INVOICE, _email, _metadata, _raw, MESSAGE_ID
 from tests.test_budget_gmail_sync import FakeClock, OWNER, SETTINGS
 
@@ -243,6 +243,27 @@ class DocumentPipeline(unittest.TestCase):
                 forwarded, genuine, ('Respect Energy', '123.45', '2026-11-21', 'RE/2026/00042'),
                 has_document_provenance=False,
             )
+
+    def test_truncated_pdf_is_rejected_by_direct_document_and_invoice_routes(self):
+        sender = 'accounts@vendor.example.test'
+        self.settings.payment_senders = ()
+        document = 'Invoice number: SYN-042\nDate of issue: 2026-11-21\nTotal amount: 123.45 PLN'
+
+        def truncated_pdf(kind, payload):
+            return ParsedText(payload.decode(), truncated=kind == 'pdf')
+
+        with patch.dict(gmail_message._ISSUER_SENDER_DOMAINS, {'Respect Energy': ('vendor.example.test',)}):
+            for configured_document, text in ((False, INVOICE), (True, document)):
+                with self.subTest(configured_document=configured_document):
+                    self.settings.sender_allowlist = () if configured_document else (sender,)
+                    self.settings.document_senders = (PaymentSender(sender, 'Fixture Supplies'),) if configured_document else ()
+                    message = self.message([text], body='Example invoice attached.', sender=sender)
+                    self.assertEqual(self.process(message).invoice.amount, '123.45')
+                    with (patch.object(self.worker, 'parse', side_effect=truncated_pdf),
+                          self.assertLogs('hestia.budget.gmail_message', 'WARNING')):
+                        rejected = self.process(message)
+                    self.assertEqual((rejected.outcome, rejected.parse_failed_reason, rejected.parse_failed_subcode,
+                                      rejected.invoice), ('parse_failed', 'worker_rejected', 'text_size', None))
 
     def test_respect_payment_summary_gains_only_its_matching_attachment_lines(self):
         sender = 'billing@respectenergy.pl'

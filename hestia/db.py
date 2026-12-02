@@ -1032,6 +1032,10 @@ class BudgetReceipt(Base):
     due_date: Mapped[str | None]
     forwarded_manually: Mapped[int] = mapped_column(server_default=text("0"))
     forwarded_sender_domain: Mapped[str | None]
+    gmail_review_reason: Mapped[str | None] = mapped_column(CheckConstraint(
+        "gmail_review_reason IN ('encrypted_pdf', 'pdf_too_large', 'invalid_pdf_mime', 'pdf_parse_timeout')",
+        name="ck_budget_receipts_gmail_review_reason",
+    ))
     image_relpath: Mapped[str | None]
     image_expires_at: Mapped[float | None]
     raw_ocr_text: Mapped[str | None] = mapped_column(Text)

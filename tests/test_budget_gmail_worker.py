@@ -24,6 +24,7 @@ from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, Na
 from pypdf.generic import _font
 
 from hestia.budget import gmail_worker as worker
+from hestia.budget.gmail_document import extract_document
 from hestia.budget.gmail_invoice import ImportedInvoice, extract_invoice, has_provider_invoice_number
 
 
@@ -136,6 +137,13 @@ serve(sys.argv[1])
                                              "Termin platnosci: 05.02.2026")
                     # Extraction only: this generic layout is not the real Orange template.
                     self.assertIsNone(extract_invoice(parsed))
+                    payload = _write_pdf(_pdf_writer(_pdf_text(b"item", *([b"line"] * worker.MAX_TEXT_LINES)),
+                                                     _pdf_text(b"Total: 10 PLN"), flate=True))
+                    parsed = client.parse("pdf", payload)
+                    self.assertTrue(parsed.truncated)
+                    self.assertTrue(parsed.endswith("Total: 10 PLN"))
+                    self.assertEqual(client._exchange(b"p" + payload, deadline=time.monotonic() + 1),
+                                     b"-text_size")
                     with self.assertRaises(worker.WorkerRejected) as rejection:
                         client.parse("pdf", b"%PDF-synthetic")
                     self.assertEqual(rejection.exception.subcode, "invalid_pdf")
@@ -310,7 +318,7 @@ class TestGmailWorker(unittest.TestCase):
         nested = b"BT /F1 12 Tf " + b"[" * brackets + b"(Hidden)" + b"]" * brackets + b" TJ ET"
         self.assertEqual(worker._render(b"P" + _write_pdf(_pdf_writer(nested))), b"-invalid_pdf")
 
-    def test_pdf_rejects_malformed_input_and_text_overflow(self):
+    def test_pdf_rejects_malformed_input(self):
         truncated = _write_pdf(_pdf_writer(_pdf_text(b"Synthetic invoice"))).removesuffix(b"%%EOF\n")
         for data in (b"%PDF-1.7\n", b"%PDF-1.7\n%%EOF", b"%PDF-synthetic", truncated):
             with self.subTest(data=data):
@@ -318,13 +326,100 @@ class TestGmailWorker(unittest.TestCase):
         writer = _pdf_writer(None)
         writer.pages[0][NameObject("/Contents")] = NumberObject(1)
         self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-invalid_pdf")
-        for lines, expected in (
-            ((b"a" * (worker.MAX_TEXT_BYTES + 1),), b"-text_size"),
-            ((b"line",) * (worker.MAX_TEXT_LINES + 1), b"-text_lines"),
-        ):
-            with self.subTest(line_count=len(lines)):
-                pdf = _write_pdf(_pdf_writer(_pdf_text(*lines)))
-                self.assertEqual(worker._render(b"P" + pdf), expected)
+
+    def test_long_pdf_keeps_the_invoice_header_and_final_page(self):
+        summary = (b"Invoice number: EXAMPLE-2026-17", b"Date of issue: 2026-11-20", b"Seller: example.test")
+        amount = b"Do zap\x80aty: 19,27 PLN"
+        itemisation = (b"Itemisation line",) * (worker.MAX_TEXT_LINES + 1)
+        for starts_with_amount in (True, False):
+            with self.subTest(starts_with_amount=starts_with_amount):
+                opening = (*summary, amount) if starts_with_amount else summary
+                closing = (b"Payment summary",) if starts_with_amount else (b"Payment summary", amount)
+                writer = _pdf_writer(_pdf_text(*opening), _pdf_text(*itemisation),
+                                     _pdf_text(b"More itemisation"), _pdf_text(*closing), flate=True)
+                for page in writer.pages:
+                    page["/Resources"]["/Font"]["/F1"][NameObject("/Encoding")] = DictionaryObject({
+                        NameObject("/BaseEncoding"): NameObject("/WinAnsiEncoding"),
+                        NameObject("/Differences"): ArrayObject([NumberObject(128), NameObject("/lslash")]),
+                    })
+                payload = _write_pdf(writer)
+                response = worker._render(b"d" + payload)
+                parsed = worker._validate_output(response, allow_truncated=True)
+                self.assertTrue(parsed.truncated)
+                self.assertEqual(len(parsed.splitlines()), worker.MAX_TEXT_LINES)
+                self.assertIn("Do zapłaty: 19,27 PLN", parsed)
+                self.assertIn("Payment summary", parsed)
+                invoice = extract_document(parsed, merchant="example.test", pdf=True)
+                self.assertEqual((invoice.invoice_number, invoice.amount, invoice.issue_date),
+                                 ("EXAMPLE-2026-17", "19.27", "2026-11-20"))
+
+    def test_legacy_pdf_requests_reject_truncated_text(self):
+        payload = _write_pdf(_pdf_writer(_pdf_text(b"An item", b"a" * worker.MAX_TEXT_BYTES), flate=True))
+        for kind in (b"p", b"P"):
+            with self.subTest(kind=kind):
+                self.assertEqual(worker._render(kind + payload), b"-text_size")
+
+    def test_pdf_text_byte_limit_drops_whole_lines(self):
+        first = b"a" * (worker.MAX_TEXT_BYTES - 1)
+        oversized = b"b" * (worker.MAX_TEXT_BYTES + 1)
+        pdf = _write_pdf(_pdf_writer(_pdf_text(first, b"No room for this"),
+                                     _pdf_text(b"Omitted", oversized, b"Total: 10 PLN")))
+        self.assertEqual(worker._render(b"d" + pdf), b"~Total: 10 PLN")
+
+    def test_pdf_reserves_the_bottom_of_the_last_page_for_payment(self):
+        first = ["Invoice number: SYN-042", "Date of issue: 2026-11-20"] + ["Page one item"] * 219
+        middle = ["Page two item"] * 220
+        last = ["Final page top"] * 51 + ["Final page item"] * 99 + ["Do zapłaty: 4 100,00 zł"]
+        for pages in ((first, middle, last), (first + middle + last,)):
+            with self.subTest(page_count=len(pages)):
+                pdf = _write_pdf(_pdf_writer(*[None] * len(pages)))
+                with patch.object(pypdf.PageObject, "extract_text", side_effect=["\n".join(page) for page in pages]):
+                    parsed = worker._validate_output(worker._render(b"d" + pdf), allow_truncated=True)
+                self.assertTrue(parsed.truncated)
+                self.assertEqual(len(parsed.splitlines()), worker.MAX_TEXT_LINES)
+                self.assertEqual(parsed.splitlines()[-1], "Do zapłaty: 4 100,00 zł")
+                self.assertNotIn("Final page top", parsed)
+                invoice = extract_document(parsed, merchant="vendor.example.test", pdf=True)
+                self.assertEqual((invoice.invoice_number, invoice.amount), ("SYN-042", "4100"))
+
+    def test_pdf_tail_byte_budget_keeps_whole_utf8_lines(self):
+        first = "a" * (worker.MAX_TEXT_BYTES - 1)
+        final = "ż" * (worker._PDF_LAST_PAGE_BYTES // 2) + "\nDo zapłaty: 4 100,00 zł"
+        pdf = _write_pdf(_pdf_writer(None, None))
+        with patch.object(pypdf.PageObject, "extract_text", side_effect=[first, final]):
+            self.assertEqual(worker._render(b"d" + pdf), "~Do zapłaty: 4 100,00 zł".encode())
+
+    def test_pdf_skips_middle_text_extraction_when_front_is_full(self):
+        itemisation = (b"Itemisation line",) * worker.MAX_TEXT_LINES
+        writer = _pdf_writer(_pdf_text(*itemisation), _pdf_text(b"Discarded details"), _pdf_text(b"Total: 10 PLN"))
+        with patch.object(pypdf.PageObject, "extract_text", side_effect=pypdf.PageObject.extract_text,
+                          autospec=True) as extract:
+            response = worker._render(b"d" + _write_pdf(writer))
+        self.assertTrue(response.startswith(b"~"))
+        self.assertIn(worker.PDF_TRUNCATION_MARKER.encode("ascii"), response)
+        self.assertTrue(response.endswith(b"\nTotal: 10 PLN"))
+        self.assertEqual([call.args[0].indirect_reference.idnum for call in extract.call_args_list],
+                         [writer.pages[i].indirect_reference.idnum for i in (0, 2)])
+        blank_tail = _pdf_writer(_pdf_text(*itemisation, b"Overflow"), None)
+        blank_response = worker._render(b"d" + _write_pdf(blank_tail))
+        self.assertTrue(blank_response.startswith(b"~"))
+        self.assertTrue(blank_response.endswith(b"\n" + worker.PDF_TRUNCATION_MARKER.encode("ascii")))
+
+    def test_pdf_discards_text_without_skipping_stream_validation(self):
+        itemisation = (b"Itemisation line",) * (worker.MAX_TEXT_LINES + 1)
+        writer = _pdf_writer(_pdf_text(*itemisation), None, _pdf_text(b"Total: 10 PLN"))
+        writer.pages[1][NameObject("/Contents")] = NumberObject(1)
+        self.assertEqual(worker._render(b"d" + _write_pdf(writer)), b"-invalid_pdf")
+        oversized = b" " * (worker.MAX_PDF_STREAM_BYTES + 1)
+        writer = _pdf_writer(_pdf_text(*itemisation), oversized, _pdf_text(b"Total: 10 PLN"), flate=True)
+        self.assertEqual(worker._render(b"d" + _write_pdf(writer)), b"-stream_size")
+
+    def test_pdf_text_keeps_visible_normalization_and_combining_limit(self):
+        with patch.object(pypdf.PageObject, "extract_text", return_value="e\u0301\r\n\tExample\0\rlast"):
+            pdf = _write_pdf(_pdf_writer(None))
+            self.assertEqual(worker._render(b"d" + pdf), "+é\nExample\nlast".encode())
+        with patch.object(pypdf.PageObject, "extract_text", return_value="e" + "\u0301" * 9):
+            self.assertEqual(worker._render(b"d" + pdf), b"-combining_marks")
 
     def test_pdf_resource_error_subcodes_exclude_exception_details(self):
         pdf = _write_pdf(_pdf_writer(None))
@@ -477,6 +572,25 @@ worker.serve(sys.argv[1])
         self.assertEqual(rejection.exception.subcode, "encoding")
         exchange.assert_called_once()
 
+    def test_pdf_truncation_wire_format_in_both_rollout_orders(self):
+        client = worker.ReceiptParserWorker()
+        payload = b"%PDF-synthetic"
+        for responses, kinds, truncated in (
+            ((b"~fixture",), (b"d",), True),
+            ((b"+fixture",), (b"d",), False),
+            ((b"-", b"+fixture"), (b"d", b"p"), False),
+            ((b"-", b"-", b"+fixture"), (b"d", b"p", b"P"), False),
+        ):
+            with self.subTest(kinds=kinds), patch.object(client, "_exchange", side_effect=responses) as exchange:
+                result = client.parse("pdf", payload)
+                self.assertEqual(result, "fixture")
+                self.assertIs(result.truncated, truncated)
+                self.assertEqual([call.args[0] for call in exchange.call_args_list], [kind + payload for kind in kinds])
+                self.assertEqual(len({call.kwargs["deadline"] for call in exchange.call_args_list}), 1)
+        with self.assertRaises(worker.WorkerUnavailable) as unavailable:
+            worker._validate_output(b"~fixture")
+        self.assertEqual(unavailable.exception.subcode, "protocol")
+
     def test_transport_subcodes(self):
         client = worker.ReceiptParserWorker()
         for error, expected in ((TimeoutError, "timeout"), (worker.WorkerRejected, "protocol"),
@@ -578,7 +692,7 @@ worker.serve(sys.argv[1])
 
     def test_diagnostic_pdf_child_preserves_legacy_reply_and_sandbox(self):
         deadline = time.monotonic() + 1
-        for kind, expected in ((b"P", b"-"), (b"p", b"-invalid_pdf")):
+        for kind, expected in ((b"P", b"-"), (b"p", b"-invalid_pdf"), (b"d", b"-invalid_pdf")):
             with self.subTest(kind=kind):
                 listener, client, reader, writer = (MagicMock() for _ in range(4))
                 with patch.object(worker.resource, "setrlimit") as set_limit, patch.object(worker, "_send_frame") as send:
