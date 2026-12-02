@@ -29,7 +29,7 @@ from . import owner_inbox as inbox_mod
 from .analytics_core import AnalyticsError
 from .analytics_views import (
     MAX_RECURRING_HINTS, BudgetAnalyticsViews, _KINDS, _category_totals, _currency, _period_rows,
-    _read_lock, _snapshot_recurring, _spending_limit_statuses, _totals,
+    _read_lock, _snapshot_recurring, _spending_limit_statuses, _sync_receipt_merchants, _totals,
 )
 from .config import BudgetConfigError
 from .household import HouseholdAuthError, category_label, entity_alias, require_household_data_grant
@@ -221,6 +221,7 @@ class HouseholdReader:
         if operation == "transfers":
             return self._transfers(snapshot, member, owner, values, book, grant_id)
         if operation == "recurring":
+            _sync_receipt_merchants(session, owner, snapshot)
             return _recurring(snapshot, values, grant_id)
         if operation == "spending-limits":
             return _limits(session, snapshot, owner, values, book, grant_id)

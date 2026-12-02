@@ -1506,6 +1506,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Plánované platby",
   "budget.monthBudget.overdue": "po splatnosti",
   "budget.monthBudget.upcoming": "nadcházející",
+  "budget.monthBudget.approximate": "odhad",
   "budget.monthBudget.exhaustionMarker": "Vyčerpání ~den {day}",
   "budget.monthBudget.incompleteMonth": "Neúplný měsíc",
   "budget.monthBudget.currentMonth": "Aktuální měsíc",

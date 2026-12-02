@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import os
@@ -1077,6 +1078,89 @@ class ValidationTests(ProjectionCase):
 
 
 class RecurringProjectionTests(ProjectionCase):
+    def link_recurring_invoice(self, reference, merchant, *, amount="100"):
+        fingerprint = self.fingerprint("a", reference)
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceipt(
+                id=f"invoice-{reference}", owner="owner", raw_shop_name=merchant, status="confirmed",
+                source_kind="attachment", document_kind="invoice", receipt_date="2026-10-10",
+                total_amount=amount, currency="PLN", payment_method="card", linked_account_id=self.accounts["a"],
+                linked_entry_ref=reference, linked_fingerprint=fingerprint, linked_evidence="{}",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+
+    def test_partial_or_off_cycle_invoices_keep_established_bank_series(self):
+        for month in (8, 9, 10):
+            day = f"2026-{month:02d}-10"
+            self.add_transaction("a", f"description-{month}", amount="100", booking_date=day,
+                                 remittance_information=["Synthetic Description"])
+            reference = f"creditor-{month}"
+            self.add_transaction("a", reference, amount="100", booking_date=day)
+            self.metadata("a", reference, {"creditor_name": "Synthetic Creditor"})
+        self.add_transaction("a", "extra-payment", amount="100", booking_date="2026-09-20",
+                             remittance_information=["Separate purchase"])
+        before = self.store.recurring("owner")["hints"]
+        self.assertEqual([(h["label"], h["occurrence_count"]) for h in before],
+                         [("Synthetic Creditor", 3), ("Synthetic Description", 3)])
+        self.link_recurring_invoice("description-10", "Synthetic Description")
+        self.link_recurring_invoice("extra-payment", "Synthetic Creditor")
+        self.assertEqual(self.store.recurring("owner")["hints"], before)
+
+    def test_invoices_do_not_duplicate_or_conflate_established_series(self):
+        for month in range(1, 7):
+            self.add_transaction("a", f"payment-{month}", amount="100", booking_date=f"2026-{month:02d}-10",
+                                 remittance_information=["Synthetic First" if month <= 3 else "Synthetic Second"])
+        bank = self.store.recurring("owner")["hints"]
+        self.assertEqual([(h["label"], h["occurrence_count"]) for h in bank],
+                         [("Synthetic First", 3), ("Synthetic Second", 3)])
+        for start in (1, 4):
+            for month in range(start, start + 3):
+                self.link_recurring_invoice(f"payment-{month}", "Synthetic Supplier")
+            self.assertEqual(self.store.recurring("owner")["hints"], bank)
+
+    def test_invoice_merchant_does_not_create_mortgage_candidates(self):
+        for month in (8, 9, 10):
+            reference = f"utility-{month}"
+            self.add_transaction("a", reference, amount="95", booking_date=f"2026-{month:02d}-10",
+                                 remittance_information=[f"Synthetic bill {month}"])
+            self.link_recurring_invoice(reference, "Synthetic Leasing NR LOAN998877", amount="95")
+        self.assertEqual(self.store.recurring("owner")["total_hints"], 1)
+        self.assertEqual(self.store.mortgage_reference_candidates("owner")["candidates"], [])
+
+    def test_opt_in_report_dates_use_matching_debit_and_keep_booking_dates(self):
+        for month in (8, 9, 10):
+            day = f"2026-{month:02d}-02"
+            self.add_transaction("a", f"card-{month}", amount="95", booking_date=day,
+                                 transaction_date="2026-09-30" if month == 10 else None,
+                                 remittance_information=["Synthetic card subscription"])
+            self.add_transaction("a", f"posted-{month}", amount="100", booking_date=day,
+                                 remittance_information=["Synthetic posted subscription"])
+        legacy = self.store.recurring("owner")["hints"]
+        self.assertEqual(len(legacy), 2)
+        self.assertTrue(all("last_report_date" not in hint for hint in legacy))
+        card, posted = self.store.recurring("owner", include_report_dates=True)["hints"]
+        self.assertEqual((card["last_report_date"], card["last_date"], card["evidence"][-1]["date"]),
+                         ("2026-09-30", "2026-10-02", "2026-10-02"))
+        self.assertEqual((posted["last_report_date"], posted["last_date"]), ("2026-10-02", "2026-10-02"))
+
+        with self.store._read("owner") as session:
+            snapshot = self.store._projection(session, "owner")
+            hint = views._snapshot_recurring(snapshot)[0]
+        latest = hint.evidence[-1]
+        key = latest.account_id, latest.entry_reference
+        row = next(item for item in snapshot["transactions"] if item["entry_reference"] == latest.entry_reference)
+        for invalid_hint, invalid_rows in (
+            (replace(hint, evidence=()), {key: row}),
+            (hint, {}),
+            (hint, {key: {**row, "financial_fp": "0" * 64}}),
+            (hint, {key: {**row, "eligible": False}}),
+            (hint, {key: {**row, "effective": {"kind": "transfer"}}}),
+            (hint, {key: {**row, "payload": {**row["payload"], "credit_debit_indicator": "CRDT"}}}),
+            (replace(hint, last_date="2026-10-03"), {key: row}),
+        ):
+            with self.subTest(hint=invalid_hint.last_date):
+                self.assertNotIn("last_report_date", views._wire_recurring(invalid_hint, invalid_rows))
+
     def test_recurring_hints_respect_currency_transfers_exclusions_selection_cache_and_bounds(self):
         # 25 monthly charges on PLN via structured counterparty_name -> evidence capped to latest 24.
         for index in range(25):
@@ -1145,6 +1229,281 @@ class RecurringProjectionTests(ProjectionCase):
         self.metadata("a", "bad-meta", {"creditor_name": "x" * 1025})
         self.assert_invalid(lambda: self.store.recurring("owner"))
 
+    def test_unambiguous_receipt_merchants_normalization_and_conflict_dropping(self):
+        fingerprints = {
+            ("a", "tx-shop"): "fp-shop",
+            ("a", "tx-raw"): "fp-raw",
+            ("a", "tx-blank"): "fp-blank",
+            ("a", "tx-agree"): "fp-agree",
+            ("a", "tx-conflict"): "fp-conflict",
+            ("a", "tx-stale-only"): "fp-current",
+        }
+        rows = [
+            ("a", "tx-shop", "fp-stale-conflict", "Stale Conflict Ignored", None),
+            ("a", "tx-shop", "fp-shop", "  GridPower\tUtility ", "Ignored Raw"),
+            ("a", "tx-raw", "fp-raw", "   ", "Northside HOA"),
+            ("a", "tx-blank", "fp-blank", None, "   "),
+            ("a", "tx-agree", "fp-agree", "GridPower Utility", None),
+            ("a", "tx-agree", "fp-agree", None, "gridpower  utility"),
+            ("a", "tx-conflict", "fp-conflict", "GridPower Utility", None),
+            ("a", "tx-conflict", "fp-conflict", "WaterWorks", None),
+            ("a", "tx-conflict", "fp-conflict", "GridPower Utility", None),
+            ("a", "tx-stale-only", "fp-wrong", "Stale Merchant", None),
+            ("a", "tx-missing-key", "fp-any", "Missing Transaction", None),
+            ("a", "tx-missing-key", None, "Null Fingerprint", None),
+        ]
+        self.assertEqual(views._unambiguous_receipt_merchants([], fingerprints), {})
+        self.assertEqual(
+            views._unambiguous_receipt_merchants(rows, fingerprints),
+            {
+                ("a", "tx-shop"): "GridPower Utility",
+                ("a", "tx-raw"): "Northside HOA",
+                ("a", "tx-agree"): "GridPower Utility",
+            },
+        )
+
+    def test_receipt_backed_recurring_fallback_precedence_exclusions_and_cache_refresh(self):
+        self.now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
+
+        def link_receipt(ref, *, receipt_id, account="a", owner="owner", status="confirmed",
+                         document_kind="invoice", shop_id=None, raw_name=None,
+                         evidence_for=None, linked_fingerprint=None):
+            with self.sessions.begin() as session:
+                receipt = db.BudgetReceipt(
+                    id=receipt_id, owner=owner, shop_id=shop_id, raw_shop_name=raw_name, status=status,
+                    source_kind="attachment", document_kind=document_kind,
+                    receipt_date="2026-10-12", total_amount="400",
+                    currency="PLN", payment_method="card", evidence_for_receipt_id=evidence_for,
+                    linked_account_id=self.accounts[account], linked_entry_ref=ref,
+                    linked_fingerprint=(self.fingerprint(account, ref) if linked_fingerprint is None
+                                        else linked_fingerprint),
+                    linked_evidence="{}",
+                    version=1, created_at=self.now, updated_at=self.now,
+                )
+                session.add(receipt)
+
+        with self.sessions.begin() as session:
+            session.add(db.BudgetShop(
+                id="shop-gridpower", owner="owner", name="GridPower Utility",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+            session.add(db.BudgetShop(
+                id="shop-market", owner="owner", name="Northside Market",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+
+        # Three monthly utility debits with varying remittance refs and missing/blank bank creditor_name.
+        utility_rows = (
+            ("util-08", "2026-08-12", "412.50", ["FV/2026/08/1001"]),
+            ("util-09", "2026-09-14", "478.90", ["FV/2026/09/2042"]),
+            ("util-10", "2026-10-12", "395.20", ["FV/2026/10/3088"]),
+        )
+        for ref, day, amount, remittance in utility_rows:
+            self.add_transaction("a", ref, amount=amount, booking_date=day, remittance_information=remittance)
+        self.metadata("a", "util-09", {"creditor_name": "   "})
+
+        # Bank creditor_name takes precedence over linked receipt merchant when non-blank.
+        for month, day in (("08", "2026-08-15"), ("09", "2026-09-15"), ("10", "2026-10-15")):
+            ref = f"bank-cred-{month}"
+            self.add_transaction("a", ref, amount="75.00", booking_date=day, remittance_information=[f"Ref {month}"])
+            self.metadata("a", ref, {"creditor_name": "Bank Provided Utility"})
+            link_receipt(ref, receipt_id=f"rcpt-bank-{month}", raw_name="Receipt Override Ignored")
+
+        # Frequent retail receipts (short 0-22d gaps) must never become a recurring hint.
+        for idx, (day, amount) in enumerate((
+            ("2026-08-03", "64.10"), ("2026-08-11", "48.20"), ("2026-08-22", "91.50"),
+            ("2026-09-02", "53.40"), ("2026-09-14", "77.80"), ("2026-10-03", "61.90"),
+        )):
+            ref = f"market-{idx}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day, remittance_information=[f"POS {idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-market-{idx}", shop_id="shop-market")
+
+        # Loan remittance preference overrides creditor and must not fall back to linked receipt merchant.
+        for month, day in (("08", "2026-08-10"), ("09", "2026-09-10"), ("10", "2026-10-10")):
+            ref = f"loan-{month}"
+            self.add_transaction("a", ref, amount="1200.00", booking_date=day,
+                                 remittance_information=["RATA KREDYTU NR LOAN123456"])
+            self.metadata("a", ref, {"creditor_name": "Synthetic Bank"})
+            link_receipt(ref, receipt_id=f"rcpt-loan-{month}", raw_name="Receipt Loan Ignored")
+
+        # Twice-monthly invoiced shopping (5th & 20th across 3 months -> 2 cadence lanes for one
+        # merchant) and single-lane invoices with >50% amount spread must NOT produce recurring hints.
+        for idx, (day, amount) in enumerate((
+            ("2026-08-05", "100.00"), ("2026-09-05", "105.00"), ("2026-10-05", "102.00"),
+            ("2026-08-20", "110.00"), ("2026-09-20", "115.00"), ("2026-10-20", "112.00"),
+        )):
+            ref = f"twicemonth-{idx}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=[f"INV/2M/{idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-2m-{idx}", raw_name="Twice Monthly Supply")
+
+        for idx, (day, amount) in enumerate((
+            ("2026-08-16", "100.00"), ("2026-09-16", "200.00"), ("2026-10-16", "120.00"),
+        )):
+            ref = f"widespread-{idx}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=[f"INV/SPREAD/{idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-spread-{idx}", raw_name="Wide Spread Retail")
+
+        # Non-invoice documents (document_kind="receipt" / "payment_confirmation") must never
+        # seed receipt-backed recurring fallback even on an exact monthly cadence.
+        for kind, prefix, merchant in (
+            ("receipt", "slip", "Retail Slip Store"),
+            ("payment_confirmation", "payconf", "Retail Confirmation Store"),
+        ):
+            for month, day in (("08", "2026-08-18"), ("09", "2026-09-18"), ("10", "2026-10-18")):
+                ref = f"{prefix}-{month}"
+                self.add_transaction("a", ref, amount="120.00", booking_date=day,
+                                     remittance_information=[f"POS {prefix} {month}"])
+                link_receipt(ref, receipt_id=f"rcpt-{prefix}-{month}", document_kind=kind, raw_name=merchant)
+
+        # Non-confirmed and secondary-evidence receipts must be excluded.
+        for idx, (day, status, evidence_for) in enumerate((
+            ("2026-08-20", "needs_review", None),
+            ("2026-09-20", "confirmed", "rcpt-bank-08"),
+            ("2026-10-20", "confirmed", None),
+        )):
+            ref = f"excl-rcpt-{idx}"
+            self.add_transaction("a", ref, amount="88.00", booking_date=day, remittance_information=[f"NoMatch {idx}"])
+            link_receipt(ref, receipt_id=f"rcpt-excl-{idx}", status=status,
+                         raw_name="Excluded Merchant", evidence_for=evidence_for)
+
+        # Three bank-creditor debits (100, 110, 120) already qualify independently; linking a 4th
+        # blank-creditor invoice debit (190, >1.5x spread) must NOT drop the established bank hint.
+        for month, day, amount in (
+            ("07", "2026-07-25", "100.00"),
+            ("08", "2026-08-25", "110.00"),
+            ("09", "2026-09-25", "120.00"),
+        ):
+            ref = f"est-bank-{month}"
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=[f"INV/EST/{month}"])
+            self.metadata("a", ref, {"creditor_name": "Established Bank Utility"})
+        self.add_transaction("a", "est-bank-10", amount="190.00", booking_date="2026-10-25",
+                             remittance_information=["INV/EST/10"])
+
+        # Warm the cached projection BEFORE linking the utility receipts.
+        before = self.store.recurring("owner", currency="PLN")
+        self.assertEqual([h["label"] for h in before["hints"]],
+                         ["Bank Provided Utility", "Established Bank Utility", "Synthetic Bank"])
+        fc_before = self.store.forecast("owner", months="1", currency="PLN")
+        self.assertEqual([item["label"] for item in fc_before["months"][0]["items"]],
+                         ["RATA KREDYTU NR ••••3456", "Bank Provided Utility", "Established Bank Utility"])
+
+        # Linking primary confirmed receipts refreshes recurring & forecast without rebuilding projection_snapshot.
+        link_receipt("util-08", receipt_id="rcpt-util-08", shop_id="shop-gridpower")
+        link_receipt("util-09", receipt_id="rcpt-util-09", shop_id="shop-gridpower")
+        link_receipt("util-10", receipt_id="rcpt-util-10", raw_name="GridPower Utility")
+        link_receipt("est-bank-10", receipt_id="rcpt-est-10", raw_name="Established Bank Utility")
+
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            after = self.store.recurring("owner", currency="PLN")
+            fc_after = self.store.forecast("owner", months="1", currency="PLN")
+        api_contract.BudgetAnalyticsRecurring.model_validate(after)
+        api_contract.BudgetAnalyticsForecast.model_validate(fc_after)
+        grid_hint = next(h for h in after["hints"] if h["label"] == "GridPower Utility")
+        self.assertEqual((grid_hint["label_source"], grid_hint["amount"], grid_hint["occurrence_count"],
+                          grid_hint["distinct_months"]), ("counterparty_name", "395.2", 3, 3))
+        est_hint = next(h for h in after["hints"] if h["label"] == "Established Bank Utility")
+        self.assertEqual((est_hint["amount"], est_hint["occurrence_count"], est_hint["distinct_months"]),
+                         ("190", 4, 4))
+        self.assertNotIn("Northside Market", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Twice Monthly Supply", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Wide Spread Retail", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Retail Slip Store", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Retail Confirmation Store", [h["label"] for h in after["hints"]])
+        self.assertNotIn("Excluded Merchant", [h["label"] for h in after["hints"]])
+        grid_forecast = next(item for item in fc_after["months"][0]["items"] if item["label"] == "GridPower Utility")
+        self.assertEqual((grid_forecast["source"], grid_forecast["confidence"], grid_forecast["amount"]),
+                         ("recurring", "high", "395.2"))
+
+        # Renaming BudgetShop immediately refreshes recurring & forecast caches.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetShop, "shop-gridpower").name = "Northside HOA"
+            session.get(db.BudgetReceipt, "rcpt-util-10").shop_id = "shop-gridpower"
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            renamed = self.store.recurring("owner", currency="PLN")
+            fc_renamed = self.store.forecast("owner", months="1", currency="PLN")
+        self.assertIn("Northside HOA", [h["label"] for h in renamed["hints"]])
+        self.assertNotIn("GridPower Utility", [h["label"] for h in renamed["hints"]])
+        self.assertIn("Northside HOA", [item["label"] for item in fc_renamed["months"][0]["items"]])
+
+        # A stale linked_fingerprint immediately disqualifies the receipt on a warm cache.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, "rcpt-util-10").linked_fingerprint = "0" * 64
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            stale = self.store.recurring("owner", currency="PLN")
+            fc_stale = self.store.forecast("owner", months="1", currency="PLN")
+        self.assertNotIn("Northside HOA", [h["label"] for h in stale["hints"]])
+        self.assertNotIn("Northside HOA", [item["label"] for item in fc_stale["months"][0]["items"]])
+
+        # Restoring the matching fingerprint restores the hint; unconfirming drops it again.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, "rcpt-util-10").linked_fingerprint = self.fingerprint("a", "util-10")
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projection rebuilt")):
+            restored = self.store.recurring("owner", currency="PLN")
+        self.assertIn("Northside HOA", [h["label"] for h in restored["hints"]])
+
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, "rcpt-util-10").status = "needs_review"
+        dropped = self.store.recurring("owner", currency="PLN")
+        self.assertNotIn("Northside HOA", [h["label"] for h in dropped["hints"]])
+
+    def test_blank_creditor_variable_loan_keeps_title_over_linked_receipt_for_forecast_and_candidates(self):
+        self.now = datetime(2026, 11, 5, 12, tzinfo=timezone.utc).timestamp()
+        schedule = self.store.save_mortgage_schedule(
+            "owner",
+            label="Synthetic Home Loan",
+            amount="2000",
+            currency="PLN",
+            due_day=10,
+            start_date="2026-08-01",
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=True,
+            expected_version=0,
+        )
+        with self.sessions.begin() as session:
+            session.add(db.BudgetShop(
+                id="shop-bank", owner="owner", name="Synthetic Bank",
+                version=1, created_at=self.now, updated_at=self.now,
+            ))
+        for ref, day, amount in (
+            ("varloan-08", "2026-08-10", "1980.00"),
+            ("varloan-09", "2026-09-10", "2010.00"),
+            ("varloan-10", "2026-10-10", "1995.00"),
+        ):
+            self.add_transaction("a", ref, amount=amount, booking_date=day,
+                                 remittance_information=["RATA KREDYTU NR LOAN998877"])
+            with self.sessions.begin() as session:
+                session.add(db.BudgetReceipt(
+                    id=f"rcpt-{ref}", owner="owner", shop_id="shop-bank", raw_shop_name=None, status="confirmed",
+                    source_kind="attachment", document_kind="invoice", receipt_date=day, total_amount=amount,
+                    currency="PLN", payment_method="card", evidence_for_receipt_id=None,
+                    linked_account_id=self.accounts["a"], linked_entry_ref=ref,
+                    linked_fingerprint=self.fingerprint("a", ref), linked_evidence="{}",
+                    version=1, created_at=self.now, updated_at=self.now,
+                ))
+
+        recurring = self.store.recurring("owner", currency="PLN")
+        self.assertEqual(len(recurring["hints"]), 1)
+        self.assertEqual(recurring["hints"][0]["label"], "RATA KREDYTU NR LOAN998877")
+        self.assertEqual(recurring["hints"][0]["label_source"], "description")
+
+        candidates = self.store.mortgage_reference_candidates("owner")["candidates"]
+        self.assertEqual([(item["last4"], item["label"]) for item in candidates],
+                         [("8877", "RATA KREDYTU NR ••••8877")])
+
+        projected = self.store.forecast("owner", months="1", currency="PLN")
+        api_contract.BudgetAnalyticsForecast.model_validate(projected)
+        self.assertEqual(
+            [(row["schedule_id"], row["recurring_label"], row["amount"], row["match_type"])
+             for row in projected["deduplications"]],
+            [(schedule["id"], "RATA KREDYTU NR ••••8877", "1995", "inferred")],
+        )
+        self.assertEqual([(item["source"], item["schedule_id"]) for item in projected["months"][0]["items"]],
+                         [("mortgage", schedule["id"])])
+
 
 class ForecastProjectionTests(ProjectionCase):
     def setUp(self):
@@ -1161,6 +1520,27 @@ class ForecastProjectionTests(ProjectionCase):
                     "start_date": "2026-08-01", "remind_days_before": 5,
                     "destination_kind": "owner_inbox", "enabled": True, "expected_version": 0}
         return self.store.save_mortgage_schedule("owner", **(defaults | overrides))
+
+    def test_forecast_and_recurring_share_opt_in_evidence_key_despite_masked_label(self):
+        bank_label = "RATA KREDYTU NR TESTLN1234"
+        self.add_hint(bank_label, amount="95", day=12)
+        bank_reference, = self.store.mortgage_reference_candidates("owner")["candidates"]
+        schedule = self.add_schedule("Synthetic mortgage", amount="100", due_day=10,
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        self.store.set_mortgage_payment("owner", schedule_id=schedule["id"], month="2026-10", paid=True,
+                                       expected_version=schedule["version"])
+
+        legacy_hint, = self.store.recurring("owner")["hints"]
+        legacy_audit, = self.store.forecast("owner", months="1")["deduplications"]
+        self.assertNotIn("last_evidence_key", legacy_hint)
+        self.assertNotIn("matched_evidence_key", legacy_audit)
+        current_hint, = self.store.recurring("owner", include_report_dates=True)["hints"]
+        current_audit, = self.store.forecast("owner", months="1", include_late_paid_links=True)["deduplications"]
+        self.assertEqual(current_hint["label"], bank_label)
+        self.assertEqual(current_audit["recurring_label"], "RATA KREDYTU NR ••••1234")
+        self.assertRegex(current_hint["last_evidence_key"], r"^[0-9a-f]{64}$")
+        self.assertEqual(current_audit["matched_evidence_key"], current_hint["last_evidence_key"])
+        self.assertNotIn("TESTLN1234", json.dumps(current_audit))
 
     def test_forecast_dedupes_three_variable_loans_with_separate_insurance_before_and_after_rules_disabled(self):
         expected_audits = []
@@ -1570,6 +1950,64 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
     def setUp(self):
         super().setUp()
         self.now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc).timestamp()
+
+    def test_pass_through_projects_mortgage_debit_keys_from_the_filtered_recurring_page(self):
+        salary, rent, mortgage, insurance = [self.store.create_category("owner", name)["id"] for name in (
+            "Synthetic salary", "Synthetic rent", "Synthetic mortgage", "Synthetic insurance",
+        )]
+        settings = {"income_category_ids": [salary],
+                    "pass_through": {"rent_category_id": rent, "mortgage_category_id": mortgage}}
+        cfg = json.dumps({"owner": settings})
+        for month in (9, 10, 11):
+            day = f"2026-{month:02d}-10"
+            for name, description, currency, category in (
+                ("alpha", f"Payment Ref {month}", "PLN", mortgage),
+                ("beta", "Beta synthetic policy", "PLN", insurance),
+                ("zeta", "Zeta synthetic policy", "PLN", mortgage),
+                ("eur", "Euro synthetic policy", "EUR", mortgage),
+            ):
+                ref = f"{name}-{month}"
+                self.add_transaction("a", ref, amount="200", booking_date=day, currency=currency,
+                                     remittance_information=[description])
+                self.annotation(account="a", reference=ref, category_id=category, kind="expense")
+        self.add_transaction("a", "rent-11", amount="400", booking_date="2026-11-12", credit_debit_indicator="CRDT")
+        self.annotation(account="a", reference="rent-11", category_id=rent, kind="income")
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}):
+            legacy = self.store.monthly_budget("owner")
+            self.assertNotIn("mortgage_debit_keys", legacy["pass_through"])
+            before = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+            self.assertEqual(len(before["pass_through"]["mortgage_debit_keys"]), 1)
+            for month in (9, 10, 11):
+                ref = f"alpha-{month}"
+                fingerprint = self.fingerprint("a", ref)
+                with self.sessions.begin() as session:
+                    session.add(db.BudgetReceipt(
+                        id=f"invoice-{ref}", owner="owner", raw_shop_name="Alpha synthetic policy", status="confirmed",
+                        source_kind="attachment", document_kind="invoice", receipt_date=f"2026-{month:02d}-10",
+                        total_amount="200", currency="PLN", payment_method="card", linked_account_id=self.accounts["a"],
+                        linked_entry_ref=ref, linked_fingerprint=fingerprint, linked_evidence="{}", version=1,
+                        created_at=self.now, updated_at=self.now,
+                    ))
+            current = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+            recurring = self.store.recurring("owner", currency="PLN", include_report_dates=True)["hints"]
+            self.assertEqual([hint["label"] for hint in recurring],
+                             ["Alpha synthetic policy", "Beta synthetic policy", "Zeta synthetic policy"])
+            alpha, _, zeta = recurring
+            expected = sorted([alpha["last_evidence_key"], zeta["last_evidence_key"]])
+            self.assertEqual(current, {
+                **legacy, "pass_through": {**legacy["pass_through"], "mortgage_debit_keys": expected},
+            })
+            charts = self.store.monthly_budget_charts("owner", include_pass_through_evidence=True)
+            self.assertEqual(charts["budget"], current)
+            with mock.patch.object(views, "MAX_RECURRING_HINTS", 1):
+                capped = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+            self.assertEqual(capped["pass_through"]["mortgage_debit_keys"], [alpha["last_evidence_key"]])
+
+        for raw in ("", json.dumps({"owner": {"income_category_ids": [salary]}})):
+            with self.subTest(configured=bool(raw)), mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: raw}):
+                with mock.patch.object(views, "_sync_receipt_merchants", side_effect=AssertionError("receipts queried")):
+                    budget = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+                self.assertIsNone(budget["pass_through"])
 
     def test_monthly_budget_reuses_projection_cache_and_reads_one_sqlite_snapshot(self):
         salary = self.store.create_category("owner", "Wynagrodzenie")

@@ -1507,6 +1507,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Íocaíochtaí sceidealaithe",
   "budget.monthBudget.overdue": "thar téarma",
   "budget.monthBudget.upcoming": "le teacht",
+  "budget.monthBudget.approximate": "measta",
   "budget.monthBudget.exhaustionMarker": "Ídithe ~lá {day}",
   "budget.monthBudget.incompleteMonth": "Mí neamhiomlán",
   "budget.monthBudget.currentMonth": "An mhí reatha",

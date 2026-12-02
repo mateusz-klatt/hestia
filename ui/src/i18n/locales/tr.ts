@@ -1506,6 +1506,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Planlanan ödemeler",
   "budget.monthBudget.overdue": "gecikmiş",
   "budget.monthBudget.upcoming": "yaklaşan",
+  "budget.monthBudget.approximate": "tahmini",
   "budget.monthBudget.exhaustionMarker": "Tükenme ~{day}. gün",
   "budget.monthBudget.incompleteMonth": "Tamamlanmamış ay",
   "budget.monthBudget.currentMonth": "İçinde bulunulan ay",

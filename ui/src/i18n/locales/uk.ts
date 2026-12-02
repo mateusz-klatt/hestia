@@ -1506,6 +1506,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Заплановані платежі",
   "budget.monthBudget.overdue": "прострочено",
   "budget.monthBudget.upcoming": "майбутні",
+  "budget.monthBudget.approximate": "оцінка",
   "budget.monthBudget.exhaustionMarker": "Вичерпання ~день {day}",
   "budget.monthBudget.incompleteMonth": "Неповний місяць",
   "budget.monthBudget.currentMonth": "Поточний місяць",

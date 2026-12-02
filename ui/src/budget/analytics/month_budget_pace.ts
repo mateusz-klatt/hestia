@@ -1,6 +1,7 @@
 import { canonicalAmount, daysBetween, formatScaledBigInt, isScheduledForecastItem, parseScaledInt } from "./model";
-import type { AnalyticsForecast, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace, AnalyticsMonthlyBudgetRatio,
-  AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring, AnalyticsRecurringHint } from "./model";
+import type { AnalyticsForecast, AnalyticsForecastDeduplication, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetPace,
+  AnalyticsMonthlyBudgetRatio, AnalyticsMortgageSchedule, AnalyticsMortgages, AnalyticsRecurring,
+  AnalyticsRecurringHint } from "./model";
 
 export interface MonthPaceScheduleData {
   forecast: AnalyticsForecast;
@@ -15,6 +16,7 @@ export interface ScheduledPaceItem {
   stepDay: number;
   overdue: boolean;
   estimated: boolean;
+  approximate: boolean;
 }
 
 export interface MonthPacePoint {
@@ -35,8 +37,25 @@ export interface MonthPaceProjection {
   points: readonly MonthPacePoint[];
 }
 
-function highConfidence(hint: AnalyticsRecurringHint): boolean {
+function isLegacyPaceHint(hint: AnalyticsRecurringHint): boolean {
   return hint.occurrence_count >= 6 && hint.max_gap_days - hint.min_gap_days <= 7;
+}
+
+function isLinkedScheduleDeduplication(
+  hint: AnalyticsRecurringHint,
+  scheduleId: string,
+  due: string,
+  deduplications: readonly AnalyticsForecastDeduplication[],
+): boolean {
+  return deduplications.some((dedup) => {
+    if (dedup.schedule_id !== scheduleId || dedup.match_type !== "linked"
+      || dedup.matched_due_date !== due || dedup.currency !== hint.currency) return false;
+    const hintKey = hint.last_evidence_key;
+    const dedupKey = dedup.matched_evidence_key;
+    if (hintKey !== undefined || dedupKey !== undefined) return hintKey !== undefined && hintKey === dedupKey;
+    return dedup.recurring_label === hint.label && dedup.last_observed_date === hint.last_date
+      && sameAmount(dedup.amount, hint.amount);
+  });
 }
 
 function sameAmount(left: string, right: string): boolean {
@@ -62,22 +81,32 @@ interface Edge {
   hintKey: string;
 }
 
-function matchEdges(edges: Edge[], matchedHints: Set<number>, matchedSchedules: Set<string>): void {
+function matchEdges(
+  edges: Edge[], matchedHints: Set<number>, matchedSchedules: Set<string>, allowMultipleComponents = false,
+): Edge[] {
   edges.sort((a, b) => a.distance - b.distance || a.due.localeCompare(b.due)
     || a.hintKey.localeCompare(b.hintKey) || a.scheduleId.localeCompare(b.scheduleId));
+  const matches: Edge[] = [];
   for (const edge of edges) {
-    if (matchedHints.has(edge.hintIndex) || matchedSchedules.has(edge.scheduleId)) continue;
+    if (matchedHints.has(edge.hintIndex) || (!allowMultipleComponents && matchedSchedules.has(edge.scheduleId))) continue;
     matchedHints.add(edge.hintIndex);
     matchedSchedules.add(edge.scheduleId);
+    matches.push(edge);
   }
+  return matches;
 }
 
 function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceScheduleData): {
   mortgageAmounts: string[];
+  nonPassThroughMortgageAmounts: string[];
+  passThroughDebitAmounts: string[];
   recurringAmounts: string[];
   paidScheduleIds: ReadonlySet<string>;
 } {
-  if (data === undefined) return { mortgageAmounts: [], recurringAmounts: [], paidScheduleIds: new Set() };
+  if (data === undefined) return {
+    mortgageAmounts: [], nonPassThroughMortgageAmounts: [], passThroughDebitAmounts: [],
+    recurringAmounts: [], paidScheduleIds: new Set(),
+  };
   const period = budget.period;
   const currency = budget.currency;
   const schedules = data.mortgages.schedules
@@ -86,55 +115,83 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
       due: schedule.enabled && schedule.currency === currency ? dueDate(schedule, period) : null,
     }))
     .filter((entry): entry is { schedule: AnalyticsMortgageSchedule; due: string } => entry.due !== null);
-  const hints = data.recurring.hints.filter((hint) => hint.currency === currency
-    && hint.last_date.startsWith(`${period}-`)
-    && hint.last_date <= budget.evaluation_date
-    && highConfidence(hint));
-  const edges: Edge[] = [];
-  hints.forEach((hint, hintIndex) => {
+  const hints = data.recurring.hints
+    .filter((hint) => hint.currency === currency && hint.last_date <= budget.evaluation_date)
+    .flatMap((hint) => {
+      // Older servers only expose the posting date. Keep the existing fallback for established series.
+      const reportDate = hint.last_report_date ?? (isLegacyPaceHint(hint) ? hint.last_date : undefined);
+      if (reportDate === undefined) return [];
+      const inBudget = reportDate.startsWith(`${period}-`) && reportDate <= budget.cutoff;
+      // A linked debit outside the budget can still identify a paid instalment.
+      return inBudget || hint.last_report_date !== undefined ? [{ hint, inBudget }] : [];
+    });
+  const passThroughKeys = budget.pass_through?.mortgage_debit_keys;
+  const mortgageDebitKeys = new Set(passThroughKeys);
+  const passThroughDebits = new Map<string, string>();
+  const paidScheduleIds = new Set(schedules.filter(({ schedule }) => schedule.paid_months.includes(period))
+    .map(({ schedule }) => schedule.id));
+  const keyedLinkedEdges: Edge[] = [];
+  const linkedEdges: Edge[] = [];
+  const categoryEdges: Edge[] = [];
+  const heuristicEdges: Edge[] = [];
+  hints.forEach(({ hint, inBudget }, hintIndex) => {
+    const key = hint.last_evidence_key;
+    const categoryDebit = inBudget && key !== undefined && mortgageDebitKeys.has(key);
+    if (categoryDebit) passThroughDebits.set(key, hint.amount);
+    const legacy = inBudget && isLegacyPaceHint(hint);
+    const hintKey = `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`;
     for (const { schedule, due } of schedules) {
-      if (!sameAmount(hint.amount, schedule.amount)) continue;
-      const distance = daysBetween(hint.last_date, due);
-      if (distance <= 5) {
-        edges.push({
-          distance, due, hintIndex, scheduleId: schedule.id,
-          hintKey: `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`,
-        });
+      const markedPaid = paidScheduleIds.has(schedule.id);
+      const linked = markedPaid && isLinkedScheduleDeduplication(hint, schedule.id, due, data.forecast.deduplications);
+      const sameLegacyAmount = legacy && sameAmount(hint.amount, schedule.amount);
+      if (!linked && !sameLegacyAmount) continue;
+      const edge = { distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id, hintKey };
+      if (linked) (hint.last_evidence_key === undefined ? linkedEdges : keyedLinkedEdges).push(edge);
+      if (sameLegacyAmount && (edge.distance <= 5 || markedPaid)) {
+        (categoryDebit ? categoryEdges : heuristicEdges).push(edge);
       }
     }
   });
   const matchedHints = new Set<number>();
   const matchedSchedules = new Set<string>();
-  matchEdges(edges, matchedHints, matchedSchedules);
-  const paidScheduleIds = new Set(matchedSchedules);
-  for (const { schedule } of schedules) {
-    if (schedule.paid_months.includes(period)) paidScheduleIds.add(schedule.id);
-  }
-  // A mortgage explicitly marked paid in paid_months may have booked > 5 days from its due date;
-  // pair it 1:1 with a same-amount unmatched hint in this period so it is not subtracted twice.
-  const latePaidEdges: Edge[] = [];
-  hints.forEach((hint, hintIndex) => {
-    if (matchedHints.has(hintIndex)) return;
-    for (const { schedule, due } of schedules) {
-      if (!paidScheduleIds.has(schedule.id) || matchedSchedules.has(schedule.id)) continue;
-      if (!sameAmount(hint.amount, schedule.amount)) continue;
-      latePaidEdges.push({
-        distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id,
-        hintKey: `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`,
-      });
+  const linkedAmounts = new Map<string, string[]>();
+  const nonPassThroughMortgageAmounts: string[] = [];
+  // Verified links can cover several separate debits, such as the payment and insurance.
+  for (const { scheduleId, hintIndex } of [
+    ...matchEdges(keyedLinkedEdges, matchedHints, matchedSchedules, true),
+    ...matchEdges(linkedEdges, matchedHints, matchedSchedules),
+  ]) {
+    const entry = hints[hintIndex];
+    const amounts = linkedAmounts.get(scheduleId) ?? [];
+    if (entry?.inBudget) {
+      const key = entry.hint.last_evidence_key;
+      if (passThroughKeys !== undefined && key !== undefined && !mortgageDebitKeys.has(key)) {
+        nonPassThroughMortgageAmounts.push(entry.hint.amount);
+      } else {
+        amounts.push(entry.hint.amount);
+      }
     }
-  });
-  matchEdges(latePaidEdges, matchedHints, matchedSchedules);
+    linkedAmounts.set(scheduleId, amounts);
+  }
+  // Use category membership before relying on amount and date alone. Each group matches nearest first.
+  matchEdges(categoryEdges, matchedHints, matchedSchedules);
+  matchEdges(heuristicEdges, matchedHints, matchedSchedules);
+  for (const scheduleId of matchedSchedules) paidScheduleIds.add(scheduleId);
   return {
     mortgageAmounts: schedules.filter(({ schedule }) => paidScheduleIds.has(schedule.id))
-      .map(({ schedule }) => schedule.amount),
-    recurringAmounts: hints.filter((_, index) => !matchedHints.has(index)).map((hint) => hint.amount),
+      .flatMap(({ schedule }) => linkedAmounts.get(schedule.id) ?? [schedule.amount]),
+    nonPassThroughMortgageAmounts,
+    passThroughDebitAmounts: [...passThroughDebits.values()],
+    // The monthly budget already accounts for these exact debits through rent pass-through.
+    recurringAmounts: hints.filter(({ hint, inBudget }, index) => inBudget && !matchedHints.has(index)
+      && (hint.last_evidence_key === undefined || !mortgageDebitKeys.has(hint.last_evidence_key)))
+      .map(({ hint }) => hint.amount),
     paidScheduleIds,
   };
 }
 
 function hasKnownDueDate(source: string, confidence: string): boolean {
-  return source === "mortgage" || (source === "recurring" && confidence === "high");
+  return source === "mortgage" || (source === "recurring" && (confidence === "high" || confidence === "medium"));
 }
 
 function scheduledItems(budget: AnalyticsMonthlyBudget, data: MonthPaceScheduleData | undefined,
@@ -153,6 +210,7 @@ function scheduledItems(budget: AnalyticsMonthlyBudget, data: MonthPaceScheduleD
         stepDay: overdue ? cutoffDay : Number(item.expected_date.slice(8, 10)),
         overdue,
         estimated: !isScheduledForecastItem(item),
+        approximate: item.source === "recurring" && item.confidence === "medium",
       };
     })
     .sort((a, b) => a.stepDay - b.stepDay || a.expectedDate.localeCompare(b.expectedDate)
@@ -167,6 +225,10 @@ function decimalUnits(value: string, scale: number): bigint {
   const parsed = parseScaledInt(value);
   if (parsed === null) return 0n;
   return (parsed.negative ? -parsed.coeff : parsed.coeff) * (10n ** BigInt(scale - parsed.scale));
+}
+
+function sumDecimalUnits(values: readonly string[], scale: number): bigint {
+  return values.reduce((total, amount) => total + decimalUnits(amount, scale), 0n);
 }
 
 function ratio(units: bigint, scale: number, denominator: number): AnalyticsMonthlyBudgetRatio {
@@ -195,21 +257,25 @@ export function buildMonthPaceProjection(
     pace.budget,
     ...(passThrough === null ? [] : [passThrough.mortgage_debits, passThrough.uncovered_mortgage]),
     ...paid.mortgageAmounts,
+    ...paid.nonPassThroughMortgageAmounts,
+    ...paid.passThroughDebitAmounts,
     ...paid.recurringAmounts,
     ...scheduled.map((item) => item.amount),
   ]);
   const spentUnits = decimalUnits(summary.spent, scale);
   const budgetUnits = decimalUnits(pace.budget, scale);
-  const paidMortgageUnits = paid.mortgageAmounts.reduce((total, amount) => total + decimalUnits(amount, scale), 0n);
+  const paidMortgageUnits = sumDecimalUnits(paid.mortgageAmounts, scale);
   let paidScheduledSubtraction = paidMortgageUnits;
   if (passThrough !== null) {
-    // mortgage_debits stands in for the pass-through schedule's share; uncovered_mortgage is the part in spent.
-    const debitsUnits = clampBigInt(decimalUnits(passThrough.mortgage_debits, scale), 0n, paidMortgageUnits);
-    const uncoveredUnits = clampBigInt(decimalUnits(passThrough.uncovered_mortgage, scale), 0n, paidMortgageUnits);
-    paidScheduledSubtraction = clampBigInt(paidMortgageUnits - debitsUnits + uncoveredUnits, 0n, paidMortgageUnits);
+    // Verified debits may include charges absent from the paid schedules. They provide a lower bound.
+    const actualCategoryUnits = sumDecimalUnits(paid.passThroughDebitAmounts, scale);
+    const categoryUnits = actualCategoryUnits > paidMortgageUnits ? actualCategoryUnits : paidMortgageUnits;
+    const debitsUnits = clampBigInt(decimalUnits(passThrough.mortgage_debits, scale), 0n, categoryUnits);
+    const uncoveredUnits = clampBigInt(decimalUnits(passThrough.uncovered_mortgage, scale), 0n, categoryUnits);
+    paidScheduledSubtraction = clampBigInt(categoryUnits - debitsUnits + uncoveredUnits, 0n, categoryUnits);
   }
-  const paidRecurringUnits = paid.recurringAmounts.reduce((total, amount) => total + decimalUnits(amount, scale), 0n);
-  const paidUnits = paidScheduledSubtraction + paidRecurringUnits;
+  const paidUnits = paidScheduledSubtraction + sumDecimalUnits(paid.nonPassThroughMortgageAmounts, scale)
+    + sumDecimalUnits(paid.recurringAmounts, scale);
   const discretionaryUnits = spentUnits > paidUnits ? spentUnits - paidUnits : 0n;
   const denominator = BigInt(cutoffDay);
   const itemsByDay = new Map<number, ScheduledPaceItem[]>();

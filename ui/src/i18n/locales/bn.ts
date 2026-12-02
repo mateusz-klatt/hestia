@@ -1507,6 +1507,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "নির্ধারিত পেমেন্ট",
   "budget.monthBudget.overdue": "সময় পেরিয়ে গেছে",
   "budget.monthBudget.upcoming": "আসন্ন",
+  "budget.monthBudget.approximate": "আনুমানিক",
   "budget.monthBudget.exhaustionMarker": "বাজেট শেষ ~দিন {day}",
   "budget.monthBudget.incompleteMonth": "অসম্পূর্ণ মাস",
   "budget.monthBudget.currentMonth": "বর্তমান মাস",

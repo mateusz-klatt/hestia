@@ -1507,6 +1507,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "计划付款",
   "budget.monthBudget.overdue": "已逾期",
   "budget.monthBudget.upcoming": "待到期",
+  "budget.monthBudget.approximate": "估算",
   "budget.monthBudget.exhaustionMarker": "预计用尽 ~ {day} 日",
   "budget.monthBudget.incompleteMonth": "不完整月份",
   "budget.monthBudget.currentMonth": "本月",

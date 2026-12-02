@@ -82,9 +82,11 @@ _QUARANTINE_DISMISS_VERSION = (0, 63, 0)
 _MORTGAGE_REFERENCES_VERSION = (0, 64, 0)
 _UNCATEGORISED_VERSION = (0, 72, 0)
 _FORECAST_SCHEDULE_LINKS_VERSION = (0, 78, 0)
+_MONTH_PACE_EVIDENCE_VERSION = (0, 80, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
-    _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "quarantine", _UNCATEGORISED_OP, *_QUARANTINE_WRITES,
+    _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "recurring", "quarantine", _UNCATEGORISED_OP,
+    _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, *_QUARANTINE_WRITES,
 })
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 
@@ -218,10 +220,16 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     query = {**query, "include_receipts": True, "device_id": request.get(device_token.REQUEST_KEY)}
                 elif operation == "quarantine" and version >= _QUARANTINE_DISMISS_VERSION:
                     query["include_import_keys"] = True
+                elif operation == "recurring" and version >= _MONTH_PACE_EVIDENCE_VERSION:
+                    query["include_report_dates"] = True
+                elif operation in (_MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP) and version >= _MONTH_PACE_EVIDENCE_VERSION:
+                    query["include_pass_through_evidence"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "forecast":
                         query["include_schedule_links"] = version >= _FORECAST_SCHEDULE_LINKS_VERSION
+                        if version >= _MONTH_PACE_EVIDENCE_VERSION:
+                            query["include_late_paid_links"] = True
                 result = await asyncio.to_thread(_read, owner, operation, query, secret)
                 if operation in _BOUNDED_READ_CAPS:
                     return web.Response(body=result, content_type="application/json", charset="utf-8",
