@@ -65,28 +65,34 @@ describe("receipts api", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("uses the 0.76 contract for picker search and 0.67 for manual selections on the confirm endpoint", async () => {
+  it("uses contract 0.77 for picker search and foreign-currency manual confirmation", async () => {
     const fetchMock = respond(200, { items: [], next_cursor: null });
     const gate = createBudgetApi("owner");
     await gate.capabilities();
     const client = createReceiptsApi(gate);
-    const search = { receipt_id: "synthetic", query: "shop", sort: "amount", include_linked: true } as const;
+    const search = {
+      receipt_id: "synthetic", query: "shop", sort: "amount", include_linked: true,
+      currency: "EUR", fx: true, amount_min: "40", amount_max: "50",
+    } as const;
     await client.searchReceiptTransactions?.(search);
-    await client.confirmReceipt({
+    const selection = {
       receipt_id: "synthetic", expected_version: 1, receipt_kind: "purchase", receipt_date: "2026-11-14",
-      receipt_time: null, total_amount: "10", currency: "PLN", payment_method: "card",
+      receipt_time: null, total_amount: "10", payment_method: "card",
       link: { transaction_id: "1." + "f".repeat(64) },
-    });
+    } as const;
+    await client.confirmReceipt({ ...selection, currency: "EUR" });
+    await client.confirmReceipt({ ...selection, currency: "PLN" });
     const picker = sent(fetchMock, 1);
     expect(picker.url.pathname).toMatch(/\/api\/budget\/receipts\/transaction-search$/);
     expect(picker.url.search).toBe("");
     expect(picker.init.method).toBe("POST");
-    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.76.0");
+    expect(new Headers(picker.init.headers).get(CONTRACT_HEADER)).toBe("0.77.0");
     expect(new Headers(picker.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(JSON.parse(picker.init.body as string)).toEqual(search);
     const confirm = sent(fetchMock, 2);
     expect(confirm.url.pathname).toMatch(/\/api\/budget\/receipts\/confirm$/);
-    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.67.0");
+    expect(new Headers(confirm.init.headers).get(CONTRACT_HEADER)).toBe("0.77.0");
+    expect(new Headers(sent(fetchMock, 3).init.headers).get(CONTRACT_HEADER)).toBe("0.67.0");
   });
 
   it("lists receipts via POST JSON through the verified gate with X-Hestia-Expected-Actor and contract header", async () => {
@@ -192,7 +198,7 @@ describe("receipts api", () => {
     const detail = sent(fetchMock, 1);
     expect(detail.url.pathname).toMatch(/\/api\/budget\/receipts\/detail$/);
     expect(Object.fromEntries(detail.url.searchParams)).toEqual({ receipt_id: "rec-42" });
-    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.75.0");
+    expect(new Headers(detail.init.headers).get(CONTRACT_HEADER)).toBe("0.79.0");
     expect(new Headers(detail.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
     expect(detail.init.credentials).toBe("same-origin");
 
@@ -250,9 +256,9 @@ describe("receipts api", () => {
     expect(retry.init.signal).toBe(first.init.signal);
     expect(retry.init.credentials).toBe("same-origin");
     expect(retry.init.cache).toBe("no-store");
-    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.75.0" : "0.61.0");
+    expect(new Headers(first.init.headers).get(CONTRACT_HEADER)).toBe(path === "detail" ? "0.79.0" : "0.61.0");
     const headers = new Headers(first.init.headers);
-    headers.set(CONTRACT_HEADER, path === "detail" ? "0.70.0" : "0.60.0");
+    headers.set(CONTRACT_HEADER, path === "detail" ? "0.75.0" : "0.60.0");
     expect(Object.fromEntries(new Headers(retry.init.headers))).toEqual(Object.fromEntries(headers));
     expect(new Headers(retry.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
   });

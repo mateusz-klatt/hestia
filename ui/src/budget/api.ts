@@ -43,14 +43,16 @@ const UNCATEGORISED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.72.0" } a
 const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61.0" } as const;
 const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
+const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
-const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.76.0" } as const;
+const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
 const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
 const RECEIPT_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.69.0" } as const;
 const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as const;
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
+const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.79.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -222,8 +224,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
       for (const fallback of [
-        ...(version === RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS
+        ...(version === RECEIPT_REVIEW_REASON_CONTRACT_HEADERS
           ? [
+            RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_FX_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_MATCH_RULE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
@@ -245,7 +248,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   }
 
   function readVersionedAnalytics<T>(target: URL, contractHeaders: Record<string, string>,
-    body?: object): Promise<BudgetResult<T>> {
+    body?: object, legacyVersion?: string): Promise<BudgetResult<T>> {
     const init: RequestInit = body === undefined
       ? { headers: contractHeaders }
       : {
@@ -254,13 +257,17 @@ export function createBudgetApi(expectedActor: string | null = null) {
         body: JSON.stringify(body),
       };
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
-      const result = await request<T>(finalTarget, finalInit);
-      if (result.ok || result.status !== 400 || result.error !== "budget_analytics_contract_version_invalid"
-        || finalInit.signal?.aborted) return result;
-      // Older servers reject newer versions before handling these read-only requests.
-      const headers = new Headers(finalInit.headers);
-      headers.delete(RECEIPT_CONTRACT_HEADER);
-      return request<T>(finalTarget, { ...finalInit, headers });
+      let result = await request<T>(finalTarget, finalInit);
+      for (const version of legacyVersion === undefined ? [undefined] : [legacyVersion, undefined]) {
+        if (result.ok || result.status !== 400 || result.error !== "budget_analytics_contract_version_invalid"
+          || finalInit.signal?.aborted) return result;
+        // Older servers reject newer versions before handling these read-only requests.
+        const headers = new Headers(finalInit.headers);
+        if (version === undefined) headers.delete(RECEIPT_CONTRACT_HEADER);
+        else headers.set(RECEIPT_CONTRACT_HEADER, version);
+        result = await request<T>(finalTarget, { ...finalInit, headers });
+      }
+      return result;
     });
   }
 
@@ -388,7 +395,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
     { headers: MORTGAGE_REFERENCES_CONTRACT_HEADERS }),
   /** Read-only estimate of scheduled and recurring commitments, with exact per-currency totals. */
   forecast: (months?: number, currency?: string) =>
-    readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), MORTGAGE_REFERENCES_CONTRACT_HEADERS),
+    readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), FORECAST_LINK_CONTRACT_HEADERS,
+      undefined, MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     call<AnalyticsMonthlyBudget>(url("analytics/monthly-budget", { period, currency })),
@@ -425,7 +433,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Reads one owned receipt, its line items, and needs_review link candidates when available. */
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
-      undefined, RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS),
+      undefined, RECEIPT_REVIEW_REASON_CONTRACT_HEADERS),
   /** Previews owner-private, conflict-free matches without changing any receipts. */
   receiptsBulkPreview: () =>
     post<ReceiptBulkPreviewResult>("receipts/bulk-preview", {}, RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS, false),
@@ -453,7 +461,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Confirms receipt metadata, line items, and optional transaction link with expected_version CAS. */
   confirmReceipt: async (body: ReceiptConfirmRequest) => {
     if (body.link !== null && "transaction_id" in body.link) {
-      return post<ReceiptConfirmResult>("receipts/confirm", body, RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS, true);
+      return post<ReceiptConfirmResult>("receipts/confirm", body, body.currency === "PLN"
+        ? RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS : RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS, true);
     }
     // Unsupported contract versions are rejected before the server processes the write.
     for (const version of [RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS, RECEIPT_FX_CONTRACT_HEADERS]) {

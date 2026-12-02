@@ -1,6 +1,8 @@
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from hestia.budget.gmail_discovery import _extract_purchase
 from hestia.budget.gmail_document import extract_document
 
 
@@ -18,6 +20,180 @@ def fake_nip(prefix):
 
 
 class DocumentExtractionTest(unittest.TestCase):
+    def test_generic_polish_invoice_aliases_and_amount_order(self):
+        seller_nip = fake_nip("856734621")
+        buyer_nip = fake_nip("123456321")
+        base = f"""Wystawca: Fixture Supplies
+NIP: {seller_nip}
+Nabywca: Fixture Buyer
+NIP: {buyer_nip}
+Nr faktury: PL-2026/04
+Data wystawienia: 04.11.2026
+Data sprzedaży: 03.11.2026
+Zapłacić do: 10.11.2026
+Razem netto: 700,00 PLN
+Razem: 750,00 PLN
+Suma brutto: 800,00 PLN
+"""
+        for label, amount in (("Do zapłaty", "1 234,56 PLN"), ("Razem do zapłaty", "1.234,56 PLN"),
+                              ("Kwota do zapłaty", "1234,56 zł")):
+            with self.subTest(label=label):
+                document = _extract_purchase(f"{base}{label}: {amount}", pdf=True, merchant="vendor.example.test",
+                                             review_pdf=True)
+                self.assertEqual((document.issuer, document.nip, document.invoice_number, document.amount,
+                                  document.currency, document.issue_date, document.due_date),
+                                 ("Fixture Supplies", seller_nip, "PL-2026/04", "1234.56", "PLN",
+                                  "2026-11-04", "2026-11-10"))
+        for text, amount in ((base, "800"), (base.replace("Suma brutto: 800,00 PLN", "Wartość brutto: 801 PLN"), "801"),
+                             (base.removesuffix("Suma brutto: 800,00 PLN\n"), "750")):
+            with self.subTest(amount=amount):
+                self.assertEqual(extract_document(text, merchant="vendor.example.test", review_invoice=True).amount,
+                                 amount)
+
+    def test_generic_english_invoice_buyer_nip_never_becomes_seller(self):
+        seller_nip = fake_nip("856734621")
+        buyer_nip = fake_nip("123456321")
+        base = """Invoice no. EN-42
+Seller: Fixture Supplies
+Issue date: November 3, 2026
+Due date: November 10, 2026
+Total: EUR 40.00
+Amount due: EUR 36.50
+"""
+        for party in (f"Buyer: Fixture Buyer\nNIP: {buyer_nip}", f"Customer NIP: {buyer_nip}",
+                      f"NIP nabywcy: {buyer_nip}"):
+            with self.subTest(party=party):
+                doc = _extract_purchase(base.replace("Issue date:", f"{party}\nIssue date:"), pdf=True,
+                                        merchant="vendor.example.test", review_pdf=True)
+                self.assertEqual((doc.nip, doc.invoice_number, doc.amount, doc.currency, doc.issue_date, doc.due_date),
+                                 (None, "EN-42", "36.5", "EUR", "2026-11-03", "2026-11-10"))
+        for seller in (
+            f"Seller: Fixture Supplies Nabywca NIP: {buyer_nip}",
+            f"Seller: Fixture Supplies Buyer  NIP: {buyer_nip}",
+            f"Seller: Fixture Supplies Nabywca Example Client NIP: {buyer_nip}",
+            f"Seller: Fixture Supplies Nabywca Fixture Buyer NIP: {buyer_nip}",
+        ):
+            with self.subTest(buyer_boundary=seller):
+                doc = extract_document(base.replace("Seller: Fixture Supplies", seller), merchant="vendor.example.test",
+                                       review_invoice=True)
+                self.assertEqual((doc.issuer, doc.nip), ("Fixture Supplies", None))
+        for strict_buyer in (
+            f"Invoice number: EN-42\nSeller: Fixture Supplies Buyer NIP: {buyer_nip}\n"
+            "Date of issue: 2026-11-03\nTotal: EUR 40.00\n",
+            f"Invoice number: EN-42\nSeller: Fixture Supplies\nBuyer: Fixture Buyer\nNIP: {buyer_nip}\n"
+            "Date of issue: 2026-11-03\nTotal: EUR 40.00\n",
+        ):
+            with self.subTest(strict_buyer=strict_buyer):
+                strict_doc = extract_document(strict_buyer, merchant="vendor.example.test")
+                self.assertEqual((strict_doc.issuer, strict_doc.nip), ("Fixture Supplies", None))
+        for seller in (f"Seller: Fixture Supplies NIP: {seller_nip} Buyer NIP: {buyer_nip}",
+                       f"Seller: Fixture Supplies Buyer NIP: {buyer_nip}\nNIP sprzedawcy: {seller_nip}"):
+            doc = extract_document(base.replace("Seller: Fixture Supplies", seller), merchant="vendor.example.test",
+                                   review_invoice=True)
+            self.assertEqual((doc.issuer, doc.nip), ("Fixture Supplies", seller_nip))
+        self.assertIsNone(_extract_purchase(base, merchant="vendor.example.test"))
+
+    def test_generic_label_columns_and_sale_date(self):
+        text = """Faktura VAT nr:
+Data sprzedaży:
+PL-2026/14
+03.11.2026
+Termin płatności:
+04.11.2026
+Razem w EUR:
+1 234,56
+"""
+        document = extract_document(text, merchant="vendor.example.test", review_invoice=True)
+        self.assertEqual((document.invoice_number, document.issue_date, document.due_date, document.amount,
+                          document.currency), ("PL-2026/14", "2026-11-03", "2026-11-04", "1234.56", "EUR"))
+
+    def test_generic_razem_uses_inline_amount_or_verified_gross_summary(self):
+        base = "Nr faktury: SYN-42\nData wystawienia: 20.11.2026\n"
+        amounts = "1 000,00 zł\n230,00 zł\n1 230,00 zł"
+        for summary, expected in (
+            ("Razem\n1 230,00 zł", "1230"),
+            (f"Razem\n{amounts}", "1230"),
+            (f"Razem: 1 250,00 zł\n{amounts}", "1250"),
+            (f"Razem\n{amounts}\n2 345,00 zł przykładowa opłata\n8 765,00 zł", "1230"),
+        ):
+            with self.subTest(summary=summary):
+                document = extract_document(base + summary, merchant="vendor.example.test", review_invoice=True)
+                self.assertEqual((document.amount, document.currency), (expected, "PLN"))
+        for ambiguous in (
+            f"Razem\nExample notes\n{amounts}",
+            "Razem\n1 000,00 zł\n230,00 zł",
+            "Razem\n1 000,00 zł\n230,00 zł\n1 500,00 zł",
+        ):
+            with self.subTest(ambiguous=ambiguous):
+                self.assertIsNone(extract_document(base + ambiguous, merchant="vendor.example.test",
+                                                   review_invoice=True))
+
+    def test_truncation_marker_prevents_cross_gap_field_binding(self):
+        from hestia.budget.gmail_worker import PDF_TRUNCATION_MARKER
+
+        buyer_nip = fake_nip("123456321")
+        self.assertIsNone(extract_document(
+            f"Nr faktury: SYN-1\nData wystawienia: 20.11.2026\nAmount due:\n{PDF_TRUNCATION_MARKER}\n100,00 PLN",
+            merchant="vendor.example.test", review_invoice=True,
+        ))
+        self.assertIsNone(extract_document(
+            f"Nr faktury\nData wystawienia\n{PDF_TRUNCATION_MARKER}\nSYN-1\n20.11.2026\nDo zapłaty: 100,00 PLN",
+            merchant="vendor.example.test", review_invoice=True,
+        ))
+        self.assertIsNone(extract_document(
+            f"Nr faktury: SYN-1\nData wystawienia: 20.11.2026\nSuma:\nNetto\nVAT\nBrutto\n"
+            f"{PDF_TRUNCATION_MARKER}\n100,00 PLN\n23,00 PLN\n123,00 PLN",
+            merchant="vendor.example.test", review_invoice=True,
+        ))
+        self.assertIsNone(extract_document(
+            f"Nr faktury: SYN-1\nData wystawienia: 20.11.2026\nRazem\n1 000,00 zł\n"
+            f"{PDF_TRUNCATION_MARKER}\n230,00 zł\n1 230,00 zł",
+            merchant="vendor.example.test", review_invoice=True,
+        ))
+        doc = extract_document(
+            f"Nr faktury: SYN-1\nSprzedawca: Fixture Supplies\n{PDF_TRUNCATION_MARKER}\n"
+            f"NIP: {buyer_nip}\nData wystawienia: 20.11.2026\nDo zapłaty: 100,00 PLN",
+            merchant="vendor.example.test", review_invoice=True,
+        )
+        self.assertEqual((doc.issuer, doc.nip), ("Fixture Supplies", None))
+
+    def test_generic_polish_headers_and_day_first_english_dates(self):
+        for header, expected in (
+            ("Rachunek nr SYN-42", "SYN-42"),
+            ("Rachunek nr. SYN-43", "SYN-43"),
+            ("Faktura VAT FV/2026/42", "FV/2026/42"),
+            ("Faktura VAT: 2026-42", "2026-42"),
+            ("Faktura 42/2026", "42/2026"),
+        ):
+            text = (
+                f"{header}\nWystawca: Fixture Supplies\nIssue date: 20 November 2026\n"
+                "Due date: 4 Dec 2026\nAmount due: EUR 36.50\n"
+            )
+            with self.subTest(header=header):
+                doc = extract_document(text, merchant="vendor.example.test", review_invoice=True)
+                self.assertEqual((doc.invoice_number, doc.issue_date, doc.due_date, doc.amount, doc.currency),
+                                 (expected, "2026-11-20", "2026-12-04", "36.5", "EUR"))
+                self.assertIsNone(extract_document(text, merchant="vendor.example.test"))
+        for noise in ("Faktura VAT 23%", "Faktura 1 z 2", "Faktura 42/2026 z dnia 20.11.2026"):
+            with self.subTest(noise=noise):
+                text = f"{noise}\nNr faktury: SYN-99\nData wystawienia: 20 November 2026\nDo zapłaty: 10,00 PLN\n"
+                doc = extract_document(text, merchant="vendor.example.test", review_invoice=True)
+                self.assertEqual(doc.invoice_number, "SYN-99")
+
+    def test_registered_supplier_template_does_not_use_review_aliases(self):
+        text = """Respect Energy
+Numer faktury: RE/2026/42
+Kwota: 10,40 PLN
+Data wystawienia: 03.11.2026
+Termin płatności: 04.11.2026
+Invoice no.: OTHER-42
+Razem: 92.15 PLN
+"""
+        with patch("hestia.budget.gmail_discovery.extract_document", wraps=extract_document) as document:
+            invoice = _extract_purchase(text, pdf=True, merchant="vendor.example.test", review_pdf=True)
+        self.assertEqual((invoice.issuer, invoice.invoice_number, invoice.amount), ("Respect Energy", "RE/2026/42", "10.4"))
+        self.assertFalse(document.call_args.kwargs["review_invoice"])
+
     def test_invoice_and_receipt_fields(self):
         seller_nip = fake_nip("856734621")
         buyer_nip = fake_nip("123456321")

@@ -523,8 +523,8 @@ class BudgetOpenApiTests(unittest.TestCase):
 
     def test_forecast_schemas_pin_wire_fields_and_bounds(self):
         schemas = contract.build_openapi()["components"]["schemas"]
-        optional_keys = {"Summary": {"baseline_conflicts"}, "Item": {"display_name"},
-                         "Deduplication": {"match_type", "amount_delta"}}
+        optional_keys = {"Summary": {"baseline_conflicts"}, "Item": {"display_name", "match_references"},
+                         "Deduplication": {"match_type", "amount_delta", "reason", "match_references"}}
         for suffix, keys in {
             "": {"evaluation_date", "evaluation_timezone", "horizon_months", "start_month", "end_month",
                  "ledger_as_of", "freshness_stale", "stale_account_ids", "stale_account_ids_truncated",
@@ -535,10 +535,10 @@ class BudgetOpenApiTests(unittest.TestCase):
             "CurrencyTotal": {"currency", "total", "scheduled_total", "estimated_total"},
             "Deduplication": {"schedule_id", "schedule_label", "recurring_label", "amount", "currency",
                               "matched_due_date", "last_observed_date", "day_distance", "account_stale",
-                              "match_type", "amount_delta"},
+                              "match_type", "amount_delta", "reason", "match_references"},
             "Month": {"month", "currencies", "items"},
             "Item": {"source", "schedule_id", "label", "display_name", "amount", "currency", "expected_date", "confidence",
-                     "past_due", "account_stale"},
+                     "past_due", "account_stale", "match_references"},
             "BaselineConflict": {"category_id", "reason"},
         }.items():
             with self.subTest(schema=suffix):
@@ -553,6 +553,11 @@ class BudgetOpenApiTests(unittest.TestCase):
         self.assertEqual(item["source"]["enum"], ["mortgage", "recurring", "category_baseline"])
         self.assertEqual(item["confidence"]["enum"], ["scheduled", "high", "medium", "estimated"])
         self.assertEqual(dedup["match_type"]["enum"], ["linked", "inferred"])
+        self.assertIn("0.78.0", dedup["reason"]["description"])
+        for row in (item, dedup):
+            references = row["match_references"]
+            self.assertEqual(references["maxItems"], 16)
+            self.assertEqual(references["items"], {"$ref": "#/components/schemas/BudgetAnalyticsMortgageMatchReference"})
         self.assertEqual(forecast["evaluation_timezone"]["const"], "UTC")
         self.assertEqual(forecast["stale_account_ids"]["maxItems"], 200)
         conflicts = schemas["BudgetAnalyticsForecastSummary"]["properties"]["baseline_conflicts"]

@@ -6,16 +6,15 @@ import { t, tPlural } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import type { BudgetAccount } from "../model";
 import { formatAmount } from "../model";
-import { ANALYTICS_ERROR, DEFAULT_REMIND_DAYS_BEFORE, MORTGAGE_DESTINATIONS, MORTGAGE_DESTINATION_KEYS,
+import { ANALYTICS_ERROR, DEFAULT_REMIND_DAYS_BEFORE, MAX_MATCH_REFERENCES, MORTGAGE_DESTINATIONS, MORTGAGE_DESTINATION_KEYS,
   MORTGAGE_LABEL_MAX, MORTGAGE_STATUS_KEYS, RELOAD_ERRORS, SPENDING_LIMIT_AMOUNT_MAX, isMonth, labelOf,
-  mortgageCurrencies, parseIntInRange, validCurrency, validIsoDate, validLimitAmount,
+  mortgageCurrencies, mortgageScheduleUpdate, parseIntInRange, validCurrency, validIsoDate, validLimitAmount,
   validMortgageLabel } from "./model";
 import type { AnalyticsMortgageReminder, AnalyticsMortgageSchedule, AnalyticsMortgages, MortgageDestination,
   MortgageMatchReference, MortgageReferenceCandidates, MortgageSaveRequest } from "./model";
 
 type Loss = (result: { ok: boolean; status?: number; error?: string }) => boolean;
 type Shown = { state: "loading" } | { state: "error" } | { state: "ready"; data: AnalyticsMortgages };
-const MAX_MATCH_REFERENCES = 16;
 
 interface ScheduleDraft {
   schedule_id: string | null;
@@ -413,17 +412,8 @@ export function MortgagesView({ api, accounts, locale, revision, onAccessLoss }:
   };
   const toggleSchedule = (schedule: AnalyticsMortgageSchedule) => {
     void mutate(() => api.saveMortgage({
-      schedule_id: schedule.id,
-      label: schedule.label,
-      amount: schedule.amount,
-      currency: schedule.currency,
-      due_day: schedule.due_day,
-      start_date: schedule.start_date,
-      end_date: schedule.end_date,
-      remind_days_before: schedule.remind_days_before,
-      destination_kind: schedule.destination_kind,
+      ...mortgageScheduleUpdate(schedule),
       enabled: !schedule.enabled,
-      expected_version: schedule.version,
     }), false);
   };
   const setPayment = (schedule: AnalyticsMortgageSchedule, month: string, paid: boolean) => {

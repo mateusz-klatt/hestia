@@ -19,7 +19,9 @@ from .receipt_bulk import ReceiptBulkPreview
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
 from .receipt_store import BudgetReceiptStore
-from .receipt_transaction_search import MANUAL_LINK_VERSION, PICKER_DETAILS_VERSION, ReceiptTransactionSearch
+from .receipt_transaction_search import (
+    MANUAL_LINK_VERSION, PICKER_DETAILS_VERSION, PICKER_FX_VERSION, ReceiptTransactionSearch,
+)
 from .views import BudgetUsersBackendRequired
 
 PREFIX = "/api/budget/receipts"
@@ -55,6 +57,7 @@ _RECEIPT_MATCH_RULES_VERSION = (0, 68, 0)
 _EVIDENCE_TARGET_VERSION = (0, 69, 0)
 _FX_VERSION = (0, 70, 0)
 _SIMILAR_AMOUNT_VERSION = (0, 75, 0)
+_GMAIL_REVIEW_REASON_VERSION = (0, 79, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _BULK_PREVIEW_VERSION = (0, 73, 0)
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
@@ -123,15 +126,17 @@ def _receipt_id(request, *, field="receipt_id"):
 
 def _run(owner, operation, values, secret, device_id, actor=None, *,
          include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False,
-         similar_amount_matching=False, include_picker_details=False):
+         similar_amount_matching=False, include_picker_details=False, include_picker_fx=False):
     if operation == _TX_SEARCH:
         store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
-        return store.search_transactions(owner, values, include_picker_details=include_picker_details)
+        return store.search_transactions(owner, values, include_picker_details=include_picker_details,
+                                         include_picker_fx=include_picker_fx)
     if operation == _BULK_PREVIEW:
         store = _store(secret, device_id, actor, extended_matching=True, store_type=ReceiptBulkPreview)
         return store.bulk_preview(owner)
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
-        return _store(secret, device_id, actor, store_type=ReceiptTransactionSearch).confirm_manual(owner, values)
+        store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
+        return store.confirm_manual(owner, values, include_picker_fx=include_picker_fx)
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
                    similar_amount_matching=similar_amount_matching)
     if operation == "parse-text":
@@ -178,6 +183,8 @@ def _receipt_contract(request, operation):
 
 
 def _response(operation, result, version):
+    if version < _GMAIL_REVIEW_REASON_VERSION and operation in ("detail", "confirm"):
+        result["receipt"].pop("review_reason", None)
     if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
         result["receipt"].pop("rounding_delta", None)
     if version < _FX_VERSION and operation in _RECEIPT_RESULT_KEY:
@@ -303,9 +310,11 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if (operation == "list" and version < _MULTI_STATUS_VERSION
                     and isinstance(body, dict) and "statuses" in body):
                 raise ReceiptError()
-            if (operation == _TX_SEARCH and version < PICKER_DETAILS_VERSION
-                    and isinstance(body, dict) and body.keys() & {"sort", "include_linked"}):
-                raise ReceiptError()
+            if operation == _TX_SEARCH and isinstance(body, dict):
+                if version < PICKER_DETAILS_VERSION and body.keys() & {"sort", "include_linked"}:
+                    raise ReceiptError()
+                if version < PICKER_FX_VERSION and "fx" in body:
+                    raise ReceiptError()
             validated = WRITES[operation][0].model_validate(body)
             if operation == "confirm" and isinstance(validated.link, api_contract.BudgetReceiptManualLinkRequest):
                 if version < MANUAL_LINK_VERSION:
@@ -326,6 +335,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 result = await api._settled_thread(lambda: _run(
                     owner, operation, values, secret, device_id, actor,
                     include_picker_details=version >= PICKER_DETAILS_VERSION,
+                    include_picker_fx=version >= PICKER_FX_VERSION,
                 ))
             elif operation in ("list", "search") and version >= _LINK_INDICATORS_VERSION:
                 result = await api._settled_thread(
@@ -343,7 +353,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             elif operation == "confirm" and version >= _FX_VERSION:
                 result = await api._settled_thread(
                     lambda: _run(owner, operation, values, secret, device_id, actor, include_fx=True,
-                                 similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION),
+                                 similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
+                                 include_picker_fx=version >= PICKER_FX_VERSION),
                 )
             else:
                 result = await api._settled_thread(lambda: _run(owner, operation, values, secret, device_id, actor))

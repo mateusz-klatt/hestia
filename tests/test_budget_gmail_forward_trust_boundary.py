@@ -16,7 +16,7 @@ from hestia.budget.gmail_message import GmailMessageProcessor
 from hestia.budget.gmail_store import (
     GATEWAY_REF_DOMAIN, GMAIL_MESSAGE_DOMAIN, ORDER_REFERENCE_DOMAIN, PAYMENT_SENDER_DOMAIN, RFC_MESSAGE_DOMAIN,
     GmailStore, _document_number_key, _failed_gateway_key, _gateway_ref_key, _payment_order_key, _payment_payee_key,
-    _payment_sender_key, digest,
+    _payment_sender_key, _payment_strong_order_key, digest,
 )
 from hestia.budget.gmail_trust import PaymentSender
 from hestia.budget.gmail_worker import _render, _validate_output
@@ -114,6 +114,7 @@ class GmailForwardTrustBoundaryTests(TestCase):
             self.assertEqual((payment.sender_hmac, payment.order_reference_hmac, payment.payee_hmac,
                               payment.gateway_ref_hmac, payment.gateway_ref_secondary_hmac, payment.blik_ref_hmac,
                               payment.apple_document_hmac), (None,) * 7)
+            self.assertFalse(payment.strong_order_reference)
         return self._assert_stored_review(session, item, trust=trust, domain=domain, suggestions=suggestions)
 
     def _assert_stored_review(self, session, item, *, trust, domain, suggestions):
@@ -128,7 +129,8 @@ class GmailForwardTrustBoundaryTests(TestCase):
         self.assertIsNone(session.scalar(select(db.BudgetReceipt.id).where(
             db.BudgetReceipt.evidence_for_receipt_id == receipt.id,
         )))
-        for key in (_payment_sender_key, _payment_order_key, _payment_payee_key, _gateway_ref_key, _document_number_key):
+        for key in (_payment_sender_key, _payment_order_key, _payment_strong_order_key,
+                    _payment_payee_key, _gateway_ref_key, _document_number_key):
             self.assertIsNone(session.get(db.AppMeta, key(receipt.id)))
         return receipt
 

@@ -854,6 +854,62 @@ describe("manual bank transaction picker", () => {
     }));
   });
 
+  it("shows PLN estimates beside EUR debits and applies amount overrides before manual confirmation", async () => {
+    const source = receiptSummary({ currency: "EUR" });
+    const clients = fakeClients([source], receiptDetail(source));
+    const euro: ReceiptTransactionSearchItem = {
+      id: "1." + "a".repeat(64), amount: "42.50", currency: "EUR", date: source.receipt_date,
+      account_label: "Konto EUR", counterparty: "Sklep testowy", title: "Płatność w EUR",
+      amount_delta: "0", date_delta_days: 0, includes_fee: false,
+    };
+    const pln: ReceiptTransactionSearchItem = {
+      ...euro, id: "2." + "b".repeat(64), amount: "188.70", currency: "PLN", amount_delta: null,
+      account_label: "Konto PLN", title: "Płatność w PLN", pln_estimate: "170", delta_pct: "11",
+    };
+    const outOfWindow: ReceiptTransactionSearchItem = {
+      ...pln, id: "3." + "c".repeat(64), amount: "204", title: "Płatność poza domyślnym zakresem", delta_pct: "20",
+    };
+    const search = vi.fn<NonNullable<ReceiptsApi["searchReceiptTransactions"]>>((request) => ok({
+      items: request.amount_min === "200.25"
+        ? [outOfWindow]
+        : [euro, pln],
+      next_cursor: null,
+    }));
+    clients.rApi.searchReceiptTransactions = search;
+
+    await renderReceipts(clients, { transactionSearchSupported: true, locale: "pl" });
+    await click(openDetailButton(0, "Szczegóły"));
+    await click(button("Wybierz transakcję…", dialog()));
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ currency: "EUR", fx: true }));
+    expect(search.mock.lastCall?.[0]).not.toHaveProperty("amount_min");
+    expect(search.mock.lastCall?.[0]).not.toHaveProperty("amount_max");
+    const rows = () => [...picker().querySelectorAll<HTMLButtonElement>(".budget-receipt-picker-results button")];
+    expect(rows()[0]?.textContent).toContain("Płatność w EUR");
+    expect(rows()[0]?.textContent).not.toContain("NBP");
+    expect(rows()[1]?.textContent).toMatch(/≈ 170,00 PLN wg NBP · Δ \+11\s*%/);
+    expect(dialog().querySelector('input[value="manual"]')).toBeNull();
+
+    const min = inputByName("amount_min", picker());
+    const max = inputByName("amount_max", picker());
+    expect(min.closest("fieldset")?.querySelector("legend")?.textContent).toBe("Kwota");
+    expect(max.closest("fieldset")).toBe(min.closest("fieldset"));
+    await typeInto(min, "200,25");
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ amount_min: "200.25" }));
+    expect(rows()).toHaveLength(1);
+    await typeInto(max, "205,50");
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ fx: true, amount_min: "200.25", amount_max: "205.50" }));
+    const result = rows()[0];
+    if (result === undefined) throw new Error("PLN transaction outside the default window missing");
+    expect(result.textContent).toMatch(/≈ 170,00 PLN wg NBP · Δ \+20\s*%/);
+    await click(result);
+    expect(linkRadio("manual", dialog()).checked).toBe(true);
+    expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+    await click(button("Zatwierdź dokument", dialog()));
+    expect(clients.rApi.confirmReceipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      receipt_id: source.receipt_id, currency: "EUR", link: { transaction_id: outOfWindow.id },
+    }));
+  });
+
   it("changes sort and shows linked rows with a separate action only for eligible evidence", async () => {
     const source = receiptSummary({ status: "imported", version: 3 });
     const clients = fakeClients([source], receiptDetail(source));
@@ -923,6 +979,20 @@ describe("manual bank transaction picker", () => {
     });
     expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
     expect(document.body.querySelector(".budget-receipt-picker")).toBeNull();
+  });
+
+  it.each([
+    ["en", "Details", "Password-protected PDF"],
+    ["pl", "Szczegóły", "PDF zabezpieczony hasłem"],
+  ] as const)("shows the attachment review reason in the %s receipt drawer", async (locale, detailsLabel, reason) => {
+    const detail = receiptDetail({
+      status: "needs_review", document_kind: "invoice", source_kind: "attachment",
+      forwarded_manually: true, forwarded_sender_domain: "billing.example.test", review_reason: "encrypted_pdf",
+      receipt_date: null, total_amount: null, currency: null, payment_method: null, lines: [],
+    });
+    await renderReceipts(fakeClients([detail], detail), { locale });
+    await click(openDetailButton(0, detailsLabel));
+    expect(dialog().textContent).toContain(reason);
   });
 
   it("uses the date and total typed on a partial forward and confirms through the same form", async () => {

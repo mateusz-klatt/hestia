@@ -1,7 +1,6 @@
 # Protocol captures + analysis artifacts (your own local recordings)
 captures/
-*.pcap
-*.pcapng
+*.pcap*
 flows/
 
 # Python
@@ -23,8 +22,9 @@ htmlcov/
 .claude/
 .playwright-mcp/
 
-# Runtime state — never checked in. A bare `python -m hestia` writes these to the
-# working dir; under Docker they live on the bind-mounted data/ volume
+# Runtime state — never checked in. A bare `python -m hestia` defaults to the
+# working dir when JSON state is saved; with the stock Docker Compose
+# configuration they live on the bind-mounted data/ volume
 # (HESTIA_REGISTRY / HESTIA_AUTOMATIONS point at /data/).
 registry.json
 automations.json
@@ -38,3 +38,6 @@ docker-compose.override.yml
 .tmp_pytest/
 .pytest-runner/
 .pytest-venv/
+
+# Local-only agent instructions (private paths)
+AGENTS.local.md

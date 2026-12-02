@@ -163,6 +163,13 @@ export const RECEIPT_STATUS_KEYS: Readonly<Record<string, MessageKey>> = {
   draft: "budget.receipts.statuses.draft",
 };
 
+export const RECEIPT_REVIEW_REASON_KEYS: Readonly<Record<NonNullable<ReceiptDetail["review_reason"]>, MessageKey>> = {
+  encrypted_pdf: "budget.receipts.reviewReason.encryptedPdf",
+  pdf_too_large: "budget.receipts.reviewReason.pdfTooLarge",
+  invalid_pdf_mime: "budget.receipts.reviewReason.invalidPdfMime",
+  pdf_parse_timeout: "budget.receipts.reviewReason.pdfParseTimeout",
+};
+
 export const RECEIPT_DOC_KIND_KEYS: Readonly<Record<string, MessageKey>> = {
   receipt: "budget.receipts.documentKind.receipt",
   invoice: "budget.receipts.documentKind.invoice",
@@ -1463,10 +1470,12 @@ export function buildConfirmRequest(
   if (draft.linkChoice === "unlink") {
     link = null;
   } else if (draft.linkChoice === "manual") {
-    if (draft.manualTransaction?.currency !== currency || !canPickManualTransaction(detail, draft)) {
+    const picked = draft.manualTransaction;
+    const fx = picked?.currency === "PLN" && picked.pln_estimate != null && picked.delta_pct != null;
+    if (picked === undefined || (picked.currency !== currency && !fx) || !canPickManualTransaction(detail, draft)) {
       return { ok: false, errorKey: "budget.receipts.invalidForm" };
     }
-    link = { transaction_id: draft.manualTransaction.id };
+    link = { transaction_id: picked.id };
   } else if (draft.linkChoice === "keep") {
     if (!options.paymentAllowsLink || options.matchingFieldsChanged || detail.status === "confirmed") {
       return { ok: false, errorKey: "budget.receipts.invalidForm" };
