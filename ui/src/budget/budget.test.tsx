@@ -2001,6 +2001,30 @@ describe("receipts tab & capability gate", () => {
     expect(host.querySelector(".budget-views")).toBeNull();
   });
 
+  it("keeps Budget and Receipts intact on 403 budget_receipt_gmail_mailbox_mismatch from Gmail retry", async () => {
+    const api = fakeApi();
+    const rApi = fakeReceiptsApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: withAnalytics }));
+    rApi.receiptsGmailStatus = vi.fn(() => ok({
+      enabled: true, configured: true, grant_status: "active" as const, grant_generation: 1, version: 1,
+      sync_phase: "idle" as const, attention: null, last_sync_at: 1_700_000_000, next_sync_at: 1_700_003_600,
+      backoff_until: 0, failures: 0, last_http_status: null, last_error: null, pending_imported_count: 1,
+      batch_processed_count: 0, parse_failed_reasons: { other: 1 },
+      google_revoke_url: "https://myaccount.google.com/linkedapps" as const,
+      google_revoke_affects_calendar_sync: true as const,
+    }));
+    rApi.receiptsGmailSync = vi.fn(() => Promise.resolve({ ok: false as const, status: 403, error: "budget_receipt_gmail_mailbox_mismatch" }));
+
+    await renderWithReceipts(api, rApi, "owner");
+    await click(button("Receipts and documents"));
+    expect(host.textContent).toContain("Tab Integration Market");
+    await click(button("Retry parsing"));
+    await settle();
+    expect(host.textContent).toContain("Tab Integration Market");
+    expect(host.textContent).not.toContain("Only the budget's owner");
+    expect(host.querySelector(".budget-views")).not.toBeNull();
+  });
+
   it("hides only Receipts and refreshes capabilities on receipt 403 while keeping ledger intact for budget.view, and restores when capabilities recover", async () => {
     const api = fakeApi();
     const rApi = fakeReceiptsApi();

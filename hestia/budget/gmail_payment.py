@@ -262,6 +262,7 @@ _BLIK_PAYMENT = re.compile(
 )
 _CURRENCY_CODE = r"(?:PLN|EUR|USD|GBP)"
 _CURRENCY = rf"(?:{_CURRENCY_CODE}|zł|€|\$|£)"
+_REVIEW_CURRENCY = rf"(?:{_CURRENCY_CODE}|zł|zl|€|\$|£)"
 _MONEY_NUMBER = (
     r"(?:[1-9][0-9]{0,2}(?: ++[0-9]{3})++(?:[.,][0-9]{2})?"
     r"|[1-9][0-9]{0,2}(?:,[0-9]{3})++(?:\.[0-9]{2})?"
@@ -276,7 +277,14 @@ _AMOUNT = re.compile(
     rf"|(?P<suffix_number>{_MONEY_NUMBER})\s*+(?P<suffix>{_CURRENCY})){_AMOUNT_END}",
     re.IGNORECASE,
 )
+_REVIEW_AMOUNT = re.compile(
+    rf"(?<![\w.,])(?P<sign>{_SIGN})(?:(?P<prefix>{_REVIEW_CURRENCY})\s*+(?P<inner_sign>{_SIGN})"
+    rf"(?P<prefix_number>{_MONEY_NUMBER})"
+    rf"|(?P<suffix_number>{_MONEY_NUMBER})\s*+(?P<suffix>{_REVIEW_CURRENCY})){_AMOUNT_END}",
+    re.IGNORECASE,
+)
 _TRAILING_WORDS = re.compile(r"[.,;]?\s++[^\W\d_]")
+_TRAILING_PAREN_WORDS = re.compile(r"[.,;]?\s++\([^\W\d_]")
 _TRAILING_CURRENCY = re.compile(rf"[.,;]?\s++({_CURRENCY_CODE})\b", re.IGNORECASE)
 _LABEL_DELIMITER = r"(?:\s*+:\s*+|\s++)"
 _FX_NUMBER = r"[0-9]++(?:[.,][0-9]++)?"
@@ -294,6 +302,7 @@ _SUMMARY_LABEL = re.compile(
 _DECIMAL = re.compile(r"[.,][0-9]{2}$")
 _SEPARATORS = str.maketrans("", "", " .,")
 _CURRENCIES = {"zł": "PLN", "€": "EUR", "$": "USD", "£": "GBP"}
+_REVIEW_CURRENCIES = {**_CURRENCIES, "zl": "PLN"}
 
 _ORDER = re.compile(r"Opis\s+zamówienia\s+w\s+([^:]+):\s*(.*)", re.IGNORECASE)
 _TITLE = re.compile(r"(?:Tytuł|Opis\s++płatności)\s*+:\s*+(.*)", re.IGNORECASE)
@@ -367,19 +376,27 @@ def _strip_emphasis(value: str) -> str:
     return value
 
 
-def _parse_amount(value: str, *, labelled: bool = False, flattened_cell: bool = False) -> tuple[Decimal, str] | None:
+def _parse_amount(value: str, *, labelled: bool = False, flattened_cell: bool = False,
+                  allow_ascii_zl: bool = False,
+                  allow_parenthesized_trailing: bool = False) -> tuple[Decimal, str] | None:
     value = _strip_emphasis(value)
-    match = _AMOUNT.search(value) if labelled else _AMOUNT.match(value)
+    pattern = _REVIEW_AMOUNT if allow_ascii_zl else _AMOUNT
+    match = pattern.search(value) if labelled else pattern.match(value)
     if match is None:
         return None
     trailing = value[match.end():]
-    if match["sign"] or match["inner_sign"] or _AMOUNT.search(trailing):
+    if match["sign"] or match["inner_sign"] or pattern.search(trailing):
         raise _RejectedPayment
-    if match.start() or (trailing and not flattened_cell and not _TRAILING_WORDS.match(trailing)):
+    trailing_ok = bool(
+        _TRAILING_WORDS.match(trailing)
+        or (allow_parenthesized_trailing and _TRAILING_PAREN_WORDS.match(trailing))
+    )
+    if match.start() or (trailing and not flattened_cell and not trailing_ok):
         return None
     number = match["prefix_number"] or match["suffix_number"]
     token = (match["prefix"] or match["suffix"]).casefold()
-    currency = _CURRENCIES.get(token, token.upper())
+    currencies = _REVIEW_CURRENCIES if allow_ascii_zl else _CURRENCIES
+    currency = currencies.get(token, token.upper())
     if (code := _TRAILING_CURRENCY.match(trailing)) and code[1].upper() != currency:
         raise _RejectedPayment
     digits = number.translate(_SEPARATORS)
@@ -697,11 +714,13 @@ def _candidate_host(value: str) -> tuple[bool, str | None]:
     return False, None
 
 
-def _parse_date(value: str) -> date | None:
+def _parse_date(value: str, *, allow_us: bool = False) -> date | None:
     if match := _ISO_DATE.match(value):
         year, month, day = map(int, match.groups())
     elif match := _NUMERIC_DATE.match(value):
         day, month, year = map(int, (match[1], match[3], match[4]))
+        if allow_us and match[2] != "." and month > 12 and 1 <= day <= 12:
+            month, day = day, month
     elif match := _POLISH_DATE.match(value):
         day, month, year = int(match[1]), _DAY_MONTHS.get(match[2].casefold(), 0), int(match[3])
     elif match := _ENGLISH_DATE.match(value):
