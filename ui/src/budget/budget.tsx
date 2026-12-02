@@ -376,6 +376,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     listing = false,
     expectedReceiptEpoch = receiptEpochRef.current,
   ): boolean => {
+    if (!result.ok && result.status === 403 && result.error === "budget_receipt_gmail_mailbox_mismatch") {
+      return false;
+    }
     if (!result.ok && result.status === 403 && result.error !== "budget_disabled") {
       if (expectedReceiptEpoch !== receiptEpochRef.current) return false;
       if (listing) {
@@ -390,8 +393,11 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
     return barrier(result);
   }, [barrier, refreshAuthorization, bumpReceiptEpoch]);
-  const receiptViewBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean =>
-    isAccessLoss(result) || (!result.ok && result.error === "budget_actor_changed"), []);
+  const receiptViewBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean => (
+    (!result.ok && result.status === 403 && result.error === "budget_receipt_gmail_mailbox_mismatch")
+      ? false
+      : isAccessLoss(result) || (!result.ok && result.error === "budget_actor_changed")
+  ), []);
 
   /** Routes every receipt request through master's verified-snapshot gate and parent epoch barrier (never /whoami). */
   const guardedReceiptsApi = useMemo<ReceiptsApi>(() => {
@@ -417,6 +423,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
       if (!isMutation && !result.ok && result.status === 403 && result.error !== "budget_disabled"
+          && result.error !== "budget_receipt_gmail_mailbox_mismatch"
           && startedReceiptEpoch !== receiptEpochRef.current) {
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
@@ -424,13 +431,17 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       if (!activeEpoch()) {
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
-      if (!isMutation && startedReceiptEpoch !== receiptEpochRef.current && !(!result.ok && result.status === 403)) {
+      if (!isMutation && startedReceiptEpoch !== receiptEpochRef.current
+          && !(!result.ok && result.status === 403 && result.error !== "budget_receipt_gmail_mailbox_mismatch")) {
         return { ok: false, status: 0, error: "budget_stale_epoch" };
       }
       return result;
     };
+    const ownReceiptsAccess = authorization?.own_budget?.can_use_receipts === true;
     const fetchReceiptLinkGroupDetail = effectiveReceiptsApi.fetchReceiptLinkGroupDetail?.bind(effectiveReceiptsApi);
     const receiptsBulkPreview = effectiveReceiptsApi.receiptsBulkPreview?.bind(effectiveReceiptsApi);
+    const receiptsGmailStatus = ownReceiptsAccess ? effectiveReceiptsApi.receiptsGmailStatus?.bind(effectiveReceiptsApi) : undefined;
+    const receiptsGmailSync = ownReceiptsAccess ? effectiveReceiptsApi.receiptsGmailSync?.bind(effectiveReceiptsApi) : undefined;
     const searchReceiptTransactions = effectiveReceiptsApi.searchReceiptTransactions?.bind(effectiveReceiptsApi);
     const receiptGroupCandidates = effectiveReceiptsApi.receiptGroupCandidates?.bind(effectiveReceiptsApi);
     const linkReceiptGroup = effectiveReceiptsApi.linkReceiptGroup?.bind(effectiveReceiptsApi);
@@ -442,6 +453,13 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       receiptDetail: (receiptId) => runWithGate(() => effectiveReceiptsApi.receiptDetail(receiptId), false, false),
       ...(receiptsBulkPreview === undefined ? {} : {
         receiptsBulkPreview: () => runWithGate(receiptsBulkPreview, false),
+      }),
+      ...(receiptsGmailStatus === undefined ? {} : {
+        receiptsGmailStatus: () => runWithGate(receiptsGmailStatus, false, false),
+      }),
+      ...(receiptsGmailSync === undefined ? {} : {
+        receiptsGmailSync: (request: Parameters<typeof receiptsGmailSync>[0]) =>
+          runWithGate(() => receiptsGmailSync(request), true, false),
       }),
       ...(searchReceiptTransactions === undefined ? {} : {
         searchReceiptTransactions: (request: Parameters<typeof searchReceiptTransactions>[0]) =>
@@ -468,7 +486,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       deleteReceipt: (request) => runWithGate(() => effectiveReceiptsApi.deleteReceipt(request), true, false),
       isAuthorizationLocked: () => authorizationLockedRef.current || api.isAuthorizationLocked() || (effectiveReceiptsApi.isAuthorizationLocked?.() ?? false),
     };
-  }, [effectiveReceiptsApi, principal, receiptBarrier, api]);
+  }, [effectiveReceiptsApi, principal, receiptBarrier, api, authorization?.own_budget?.can_use_receipts]);
   const canManageDevices = deviceAccess && !deviceUnavailable && authorization?.own_budget?.can_manage_devices === true;
 
   // Poll only while a job is queued/running and the view is visible; reload stored data once it settles.

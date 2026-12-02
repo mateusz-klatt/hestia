@@ -22,6 +22,9 @@ import type {
   ReceiptDeleteRequest,
   ReceiptDeleteResult,
   ReceiptDetailResult,
+  ReceiptGmailStatus,
+  ReceiptGmailSyncRequest,
+  ReceiptGmailSyncResult,
   ReceiptGroupCandidatesResult,
   ReceiptGroupDetailResult,
   ReceiptGroupLinkRequest,
@@ -439,6 +442,11 @@ export function createBudgetApi(expectedActor: string | null = null) {
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
       undefined, RECEIPT_REVIEW_REASON_CONTRACT_HEADERS),
+  /** Reads owner-scoped Gmail receipt import status (owner admin only). */
+  receiptsGmailStatus: () => call<ReceiptGmailStatus>(url("receipts/gmail-status")),
+  /** Schedules a Gmail receipt import sync / parse-failed retry (owner admin only). */
+  receiptsGmailSync: (body: ReceiptGmailSyncRequest = {}) =>
+    post<ReceiptGmailSyncResult>("receipts/gmail-sync", body, {}, true),
   /** Previews owner-private, conflict-free matches without changing any receipts. */
   receiptsBulkPreview: () =>
     post<ReceiptBulkPreviewResult>("receipts/bulk-preview", {}, RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS, false),
@@ -523,5 +531,6 @@ export interface ReceiptGroupWriteApi {
 export const budgetApi = createBudgetApi();
 export type BudgetGroupCapableApi = ReturnType<typeof createBudgetApi>;
 type OptionalReceiptsApi = ReceiptGroupWriteApi
-  & Pick<BudgetGroupCapableApi, "searchReceiptTransactions" | "attachReceiptEvidence" | "receiptsBulkPreview">;
+  & Pick<BudgetGroupCapableApi, "searchReceiptTransactions" | "attachReceiptEvidence" | "receiptsBulkPreview"
+    | "receiptsGmailStatus" | "receiptsGmailSync">;
 export type BudgetApi = Omit<BudgetGroupCapableApi, keyof OptionalReceiptsApi> & Partial<OptionalReceiptsApi>;
