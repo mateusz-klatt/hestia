@@ -63,6 +63,7 @@ _POLISH_FORWARD_MONTHS = {
 _ENGLISH_FORWARD_MONTHS = {
     month: number for number, month in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)
 }
+_NO_FIELDS_STAGES = frozenset({"no_pdf", "rejected", "heading", "number", "date", "total", "seller"})
 _ISSUER_SENDER_DOMAINS = {
     "T-Mobile": ("t-mobile.pl",),
     "Orange": ("orange.pl", "orange.com"),
@@ -110,11 +111,13 @@ def _is_hard_rejected(result):
     return result.outcome == "skipped_non_receipt" and result.parse_failed_subcode == "not_receipt"
 
 
-def _parse_failed(pending, reason, subcode=None):
+def _parse_failed(pending, reason, subcode=None, *, stage=None):
     reason = normalize_parse_failed_reason(reason)
     if subcode is None:
         subcode = {"other": "unknown_reason", "pdf_no_text": "empty", "discovery_pdf_too_large": "size"}.get(reason, reason)
-    return replace(pending, outcome=_PARSE_FAILED, parse_failed_reason=reason, parse_failed_subcode=subcode)
+    valid_stage = stage if subcode == "no_fields" and stage in _NO_FIELDS_STAGES else None
+    return replace(pending, outcome=_PARSE_FAILED, parse_failed_reason=reason,
+                   parse_failed_subcode=subcode, parse_failed_stage=valid_stage)
 
 
 def _worker_failure(pending, error):
@@ -320,8 +323,12 @@ class GmailMessageProcessor:
         sender = payment_sender_for(original.raw_items(), getattr(self.settings, "payment_senders", ()))
         document_sender = payment_sender_for(original.raw_items(), getattr(self.settings, "document_senders", ()))
         merchant = (document_sender or sender).merchant if document_sender or sender else domain[:128]
+        inline_html = (
+            None if outer_envelopes or _has_rfc822_attachment(outer) or outer.get_body(("plain",)) is None
+            else outer.get_body(("html",))
+        )
         document = discover_document(self, original, pending, review_merchant=merchant,
-                                     attachment_envelopes=(outer, *outer_envelopes))
+                                     attachment_envelopes=(outer, *outer_envelopes), inline_html=inline_html)
         if document.review_reason is None and (
             document.outcome in ("imported", "skipped_non_receipt", "skipped_oversized")
             or document.parse_failed_reason == "multiple_documents"
@@ -731,7 +738,10 @@ class GmailMessageProcessor:
             if imported.outcome != pending.outcome and document_failure.review_reason is None:
                 document_failure = imported
         if self.discover_documents:
-            discovered = discover_document(self, inner, pending, attachment_envelopes=(outer,))
+            inline_html = (
+                None if attached or outer.get_body(("plain",)) is None else outer.get_body(("html",))
+            )
+            discovered = discover_document(self, inner, pending, attachment_envelopes=(outer,), inline_html=inline_html)
             if discovered is not None and discovered.review_reason is None:
                 return discovered
         if document_failure.outcome != pending.outcome and document_failure.review_reason is None:
@@ -870,6 +880,10 @@ class GmailMessageProcessor:
                 failed = replace(failed, review_reason="pdf_parse_timeout")
             raise MessageParserUnavailable(failed, worker_ready=worker_ready) from None
         if result.outcome == _PARSE_FAILED:
-            log.warning("gmail parse_failed reason=%s subcode=%s",
-                        result.parse_failed_reason, result.parse_failed_subcode)
+            if result.parse_failed_stage is not None:
+                log.warning("gmail parse_failed reason=%s subcode=%s stage=%s",
+                            result.parse_failed_reason, result.parse_failed_subcode, result.parse_failed_stage)
+            else:
+                log.warning("gmail parse_failed reason=%s subcode=%s",
+                            result.parse_failed_reason, result.parse_failed_subcode)
         return result

@@ -562,3 +562,119 @@ Zapłacono: 12,30 zł
                 result = extract_document(text.replace('Billing Summary', heading), merchant='Configured Vendor')
                 self.assertEqual(result.issuer, 'Configured Vendor')
         self.assertIsNone(extract_document(text + '\nStatement of account', merchant='Configured Vendor'))
+
+    def test_review_invoice_extended_labels_dates_and_amounts(self):
+        cases = (
+            ("Numer dokumentu: DOC/2026/1\nData i miejsce wystawienia: Warszawa, 20.11.2026\nSuma do zapłaty: 42,50 zl (słownie: czterdzieści dwa)",
+             "DOC/2026/1", "2026-11-20", "42.5", "PLN"),
+            ("Nr dokumentu: DOC/2026/2\nData dokumentu: 11/25/2026\nŁącznie do zapłaty: 18.00 USD (paid)",
+             "DOC/2026/2", "2026-11-25", "18", "USD"),
+            ("Faktura VAT FV/2026/3 (ORYGINAŁ)\nData wystawienia i sprzedaży: 11-26-2026\nWartość do zapłaty: 19,00 PLN",
+             "FV/2026/3", "2026-11-26", "19", "PLN"),
+            ("Faktura nr FV/2026/4 (DUPLIKAT) z dnia 20.11.2026\nPozostało do zapłaty: 30,00 PLN",
+             "FV/2026/4", "2026-11-20", "30", "PLN"),
+            ("Faktura nr FV/2026/5 z dnia invalid-date\nWystawiono dnia: Kraków 21.11.2026\nŁączna kwota: 50,00 PLN",
+             "FV/2026/5", "2026-11-21", "50", "PLN"),
+            ("Faktura nr FV/2026/6\nData wystawienia: 2026-11-20\nOgółem brutto: 61,00 PLN",
+             "FV/2026/6", "2026-11-20", "61", "PLN"),
+            ("Faktura nr FV/2026/7\nData wystawienia: 2026-11-20\nNależność ogółem: 72,00 PLN",
+             "FV/2026/7", "2026-11-20", "72", "PLN"),
+            ("Faktura nr FV/2026/8\nData wystawienia: 2026-11-20\nRazem z VAT: 123,00 PLN",
+             "FV/2026/8", "2026-11-20", "123", "PLN"),
+            ("Faktura nr FV/2026/9\nData wystawienia: 2026-11-20\nKwota brutto (z VAT): 124,00 PLN",
+             "FV/2026/9", "2026-11-20", "124", "PLN"),
+            ("Invoice no.: INV-10\nIssue date: 2026-11-20\nTotal (incl. VAT): 50.00 EUR",
+             "INV-10", "2026-11-20", "50", "EUR"),
+            ("Faktura nr FV/2026/11\nData wystawienia: 2026-11-20\nRazem: 100,00 PLN 23,00 PLN 123,00 PLN",
+             "FV/2026/11", "2026-11-20", "123", "PLN"),
+            ("Faktura nr FV/2026/12\nData wystawienia: 2026-11-20\nRazem: 100,00 23,00 123,00 zl",
+             "FV/2026/12", "2026-11-20", "123", "PLN"),
+            ("Faktura nr FV/2026/13\nData wystawienia: 05/06/2026\nRazem:\n100,00 zl\n23,00 zl\n123,00 zl",
+             "FV/2026/13", "2026-06-05", "123", "PLN"),
+        )
+        for text, number, issue_date, amount, currency in cases:
+            body = f"Faktura\n{text}\n"
+            with self.subTest(number=number):
+                doc = extract_document(body, merchant="vendor.example.test", review_invoice=True)
+                self.assertIsNotNone(doc)
+                self.assertEqual((doc.invoice_number, doc.issue_date, doc.amount, doc.currency),
+                                 (number, issue_date, amount, currency))
+        # Strict mode keeps US dates, city-prefixed dates, ASCII zl, parenthesized trailing and incl. VAT rejected.
+        self.assertIsNone(extract_document(
+            "Faktura nr X1\nData wystawienia: 11/25/2026\nDo zapłaty: 10,00 PLN", merchant="Vendor"))
+        self.assertIsNone(extract_document(
+            "Faktura nr X1\nData wystawienia: Warszawa, 20.11.2026\nDo zapłaty: 10,00 PLN", merchant="Vendor"))
+        self.assertIsNone(extract_document(
+            "Faktura nr X1\nData wystawienia: 20.11.2026\nDo zapłaty: 10,00 zl", merchant="Vendor"))
+        self.assertIsNone(extract_document(
+            "Faktura nr X1\nData wystawienia: 20.11.2026\nDo zapłaty: 10,00 PLN (słownie: dziesięć)", merchant="Vendor"))
+        self.assertIsNone(extract_document(
+            "Invoice number: X1\nDate of issue: 2026-11-20\nTotal (incl. VAT): 10.00 EUR", merchant="Vendor"))
+
+    def test_review_invoice_rejects_ambiguous_inline_razem_invalid_dates_and_excluded_vat(self):
+        multiword_city = extract_document(
+            "Faktura nr FV/CITY/1\nData wystawienia: Nowy Sącz 21.11.2026\nDo zapłaty: 15,00 PLN\n",
+            merchant="vendor.example.test", review_invoice=True,
+        )
+        self.assertIsNotNone(multiword_city)
+        self.assertEqual(multiword_city.issue_date, "2026-11-21")
+
+        for label, snippet in (
+            ("dot_us_date", "Data wystawienia: 11.25.2026\nDo zapłaty: 10,00 PLN"),
+            ("invalid_us_month", "Data wystawienia: 13/25/2026\nDo zapłaty: 10,00 PLN"),
+            ("hyphenated_date_suffix", "Data wystawienia: 2026-11-20-99\nDo zapłaty: 10,00 PLN"),
+            ("digit_city_prefix", "Data wystawienia: 2026-99-99 20.11.2026\nDo zapłaty: 10,00 PLN"),
+            ("paren_number_trailing", "Data wystawienia: 20.11.2026\nDo zapłaty: 10,00 PLN (100)"),
+            ("netto_z_vat", "Data wystawienia: 20.11.2026\nNetto z VAT: 100,00 PLN"),
+            ("podatek_vat", "Data wystawienia: 20.11.2026\nPodatek VAT: 23,00 PLN"),
+            ("inline_two_cols", "Data wystawienia: 20.11.2026\nRazem: 100,00 PLN 23,00 PLN"),
+            ("inline_bad_sum_curr", "Data wystawienia: 20.11.2026\nRazem: 100,00 PLN 10,00 PLN 123,00 PLN"),
+            ("inline_mixed_curr", "Data wystawienia: 20.11.2026\nRazem: 100,00 PLN 23,00 EUR 123,00 PLN"),
+            ("inline_junk_gap", "Data wystawienia: 20.11.2026\nRazem: 100,00 PLN + 23,00 PLN = 123,00 PLN"),
+            ("inline_neg_amount", "Data wystawienia: 20.11.2026\nRazem: -100,00 PLN 23,00 PLN 123,00 PLN"),
+            ("inline_triple_bad_sum", "Data wystawienia: 20.11.2026\nRazem: 100,00 10,00 123,00 PLN"),
+            ("inline_grouped_integer_not_split", "Data wystawienia: 20.11.2026\nRazem: 100 200 300 PLN"),
+        ):
+            with self.subTest(case=label):
+                self.assertIsNone(extract_document(
+                    f"Faktura nr FV/1\n{snippet}\n", merchant="vendor.example.test", review_invoice=True,
+                ))
+
+    def test_review_invoice_footer_rejection_scoping_and_stage_out(self):
+        base = "Faktura VAT nr FV/2026/77\nData wystawienia: 2026-11-20\nDo zapłaty: 180,00 PLN\n"
+        # Footer boilerplate on a numbered invoice succeeds in review mode.
+        for footer in (
+            "Zapisz się na nasz newsletter.",
+            "Wynik badania i skierowanie są dostępne w portalu; recepta i e-zwolnienie również.",
+            "W przypadku błędnych danych prosimy o kontakt w celu wystawienia faktury korygującej.",
+        ):
+            with self.subTest(footer=footer):
+                doc = extract_document(base + footer, merchant="clinic.example.test", review_invoice=True)
+                self.assertIsNotNone(doc)
+                self.assertEqual((doc.invoice_number, doc.amount), ("FV/2026/77", "180"))
+                self.assertIsNone(extract_document(base + footer, merchant="clinic.example.test"))
+
+        # Hard rejections, non-conditional corrections, top headings, and unnumbered footer documents still fail.
+        for label, text, expected_stage in (
+            ("bank_statement", base + "Wyciąg z rachunku", "rejected"),
+            ("credit_note", base + "Faktura korygująca nr FK/1", "rejected"),
+            ("footer_heading", "Recepta\n" + base, "rejected"),
+            ("late_footer_heading", base + "\n\n\n\nRecepta nr 1", "rejected"),
+            ("footer_before_heading", "Zapisz się na nasz newsletter.\n" + base, "rejected"),
+            ("footer_between_fields", "Faktura VAT nr FV/1\nSkierowanie na badanie\nData wystawienia: 2026-11-20\nDo zapłaty: 180,00 PLN", "rejected"),
+            ("unnumbered_footer", "Receipt\nDate of issue: 2026-11-20\nTotal: 10,00 PLN\nNewsletter footer", "rejected"),
+            ("out_of_scope", "Bilet kolejowy\n" + base, "rejected"),
+            ("missing_heading", "Hello from vendor", "heading"),
+            ("missing_number", "Faktura\nData wystawienia: 2026-11-20\nDo zapłaty: 10,00 PLN", "number"),
+            ("missing_date", "Faktura nr FV/1\nDo zapłaty: 10,00 PLN", "date"),
+            ("missing_total", "Faktura nr FV/1\nData wystawienia: 2026-11-20", "total"),
+            ("missing_seller", "Faktura nr FV/1\nData wystawienia: 2026-11-20\nDo zapłaty: 10,00 PLN", "seller"),
+            ("seller_buyer_empty", "Faktura nr FV/1\nSprzedawca: Nabywca:\nData wystawienia: 2026-11-20\nDo zapłaty: 10,00 PLN", "seller"),
+        ):
+            stages = []
+            merchant = "" if label == "missing_seller" else "vendor.example.test"
+            with self.subTest(case=label):
+                self.assertIsNone(extract_document(
+                    text, merchant=merchant, allow_unnumbered_receipt=True, review_invoice=True, stage_out=stages,
+                ))
+                self.assertEqual(stages, [expected_stage])

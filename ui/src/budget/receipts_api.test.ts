@@ -42,6 +42,35 @@ function sent(fetchMock: ReturnType<typeof respond>, index = 0): { url: URL; ini
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("receipts api", () => {
+  it("reads Gmail status and queues retry_parse_failed through the verified owner gate", async () => {
+    const fetchMock = respond(200, { enabled: true, configured: true, grant_status: "active", sync_phase: "idle" });
+    const gate = createBudgetApi("owner");
+    await gate.capabilities();
+    const client = createReceiptsApi(gate);
+
+    const status = await client.receiptsGmailStatus?.();
+    expect(status?.ok).toBe(true);
+    const statusCall = sent(fetchMock, 1);
+    expect(statusCall.url.pathname).toBe("/api/budget/receipts/gmail-status");
+    expect(statusCall.init.method ?? "GET").toBe("GET");
+    expect(new Headers(statusCall.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+
+    fetchMock.mockImplementationOnce(() => Promise.resolve(
+      new Response(JSON.stringify({ ok: true, sync_phase: "idle", version: 2 }), { status: 202 }),
+    ));
+    const sync = await client.receiptsGmailSync?.({ retry_parse_failed: true });
+    expect(sync).toEqual({ ok: true, data: { ok: true, sync_phase: "idle", version: 2 } });
+    const syncCall = sent(fetchMock, 2);
+    expect(syncCall.url.pathname).toBe("/api/budget/receipts/gmail-sync");
+    expect(syncCall.init.method).toBe("POST");
+    expect(JSON.parse(syncCall.init.body as string)).toEqual({ retry_parse_failed: true });
+    expect(new Headers(syncCall.init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+
+    gate.setAuthorizationLocked(true);
+    expect(await client.receiptsGmailSync?.({ retry_parse_failed: true }))
+      .toMatchObject({ ok: false, status: 503, error: "budget_server_changed" });
+  });
+
   it("reads the bulk preview through the verified owner gate at contract 0.73 without a downgrade", async () => {
     const fetchMock = respond(200, { rows: [], truncated: true });
     const gate = createBudgetApi("owner");
