@@ -623,6 +623,60 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                 self.assert_private_headers(corrupt)
             log.assert_not_called()
 
+    async def test_monthly_budget_pass_through_exposes_only_same_debit_evidence_for_current_contract(self):
+        categories = {}
+        for kind in ("mortgage", "rent"):
+            saved = await self.post("category-create", {"name": f"Synthetic {kind}"})
+            self.assertEqual(saved.status, 200)
+            categories[kind] = (await saved.json())["category"]["id"]
+        debit_series = tuple(transaction(
+            f"synthetic-{kind}-{month}", amount="200", booking_date=f"2026-{month:02}-09",
+            remittance_information=[f"Synthetic {kind} series"],
+        ) for kind in ("mortgage", "independent") for month in (9, 10, 11))
+        mortgage = debit_series[2]
+        rent = transaction("synthetic-rent", amount="200", booking_date="2026-11-08",
+                           credit_debit_indicator="CRDT", remittance_information=["Synthetic rent"])
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000,
+            (AccountSnapshot(fixture.PRIVATE_A, (), (*debit_series, rent)),
+             AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        for row, category, kind in ((mortgage, "mortgage", "expense"), (rent, "rent", "income")):
+            response = await self.post("annotation", self.annotation(
+                entry_reference=row["entry_reference"], expected_fingerprint=financial_fingerprint(row),
+                category_id=categories[category], kind=kind,
+            ))
+            self.assertEqual(response.status, 200)
+
+        header = "X-Hestia-Contract-Version"
+        current_headers = self.headers() | {header: "0.80.0"}
+        legacy_headers = self.headers() | {header: "0.79.0"}
+        cfg = json.dumps({"alice": {"income_category_ids": [], "pass_through": {
+            "rent_category_id": categories["rent"], "mortgage_category_id": categories["mortgage"],
+        }}})
+        now = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc).timestamp()
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            recurring = await self.get("recurring", headers=current_headers)
+            self.assertEqual(recurring.status, 200)
+            hints = {row["label"]: row["last_evidence_key"] for row in (await recurring.json())["hints"]}
+            self.assertEqual(set(hints), {"Synthetic mortgage series", "Synthetic independent series"})
+            for operation in ("monthly-budget", "monthly-budget/charts"):
+                with self.subTest(operation=operation):
+                    older = await self.get(operation, headers=legacy_headers)
+                    newer = await self.get(operation, headers=current_headers)
+                    self.assertEqual((older.status, newer.status), (200, 200))
+                    old_data, data = await older.json(), await newer.json()
+                    if operation.endswith("/charts"):
+                        api_contract.BudgetAnalyticsMonthlyBudgetCharts.model_validate(data)
+                        old_data, data = old_data["budget"], data["budget"]
+                    api_contract.BudgetAnalyticsMonthlyBudget.model_validate(data)
+                    self.assertEqual(data["summary"]["spent"], "200")
+                    pass_through = data["pass_through"]
+                    self.assertEqual(pass_through["mortgage_debits"], "200")
+                    self.assertEqual(pass_through["uncovered_mortgage"], "0")
+                    self.assertEqual(pass_through["mortgage_debit_keys"], [hints["Synthetic mortgage series"]])
+                    self.assertNotIn(hints["Synthetic independent series"], pass_through["mortgage_debit_keys"])
+                    self.assertNotIn("mortgage_debit_keys", old_data["pass_through"])
+
     async def test_monthly_budget_capacity_and_bounded_utf8_wire_response(self):
         with mock.patch.object(analytics_views, "MAX_ROWS", 0):
             over_rows = await self.get("monthly-budget")

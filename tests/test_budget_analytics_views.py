@@ -1951,6 +1951,64 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
         super().setUp()
         self.now = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc).timestamp()
 
+    def test_pass_through_projects_mortgage_debit_keys_from_the_filtered_recurring_page(self):
+        salary, rent, mortgage, insurance = [self.store.create_category("owner", name)["id"] for name in (
+            "Synthetic salary", "Synthetic rent", "Synthetic mortgage", "Synthetic insurance",
+        )]
+        settings = {"income_category_ids": [salary],
+                    "pass_through": {"rent_category_id": rent, "mortgage_category_id": mortgage}}
+        cfg = json.dumps({"owner": settings})
+        for month in (9, 10, 11):
+            day = f"2026-{month:02d}-10"
+            for name, description, currency, category in (
+                ("alpha", f"Payment Ref {month}", "PLN", mortgage),
+                ("beta", "Beta synthetic policy", "PLN", insurance),
+                ("zeta", "Zeta synthetic policy", "PLN", mortgage),
+                ("eur", "Euro synthetic policy", "EUR", mortgage),
+            ):
+                ref = f"{name}-{month}"
+                self.add_transaction("a", ref, amount="200", booking_date=day, currency=currency,
+                                     remittance_information=[description])
+                self.annotation(account="a", reference=ref, category_id=category, kind="expense")
+        self.add_transaction("a", "rent-11", amount="400", booking_date="2026-11-12", credit_debit_indicator="CRDT")
+        self.annotation(account="a", reference="rent-11", category_id=rent, kind="income")
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}):
+            legacy = self.store.monthly_budget("owner")
+            self.assertNotIn("mortgage_debit_keys", legacy["pass_through"])
+            before = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+            self.assertEqual(len(before["pass_through"]["mortgage_debit_keys"]), 1)
+            for month in (9, 10, 11):
+                ref = f"alpha-{month}"
+                fingerprint = self.fingerprint("a", ref)
+                with self.sessions.begin() as session:
+                    session.add(db.BudgetReceipt(
+                        id=f"invoice-{ref}", owner="owner", raw_shop_name="Alpha synthetic policy", status="confirmed",
+                        source_kind="attachment", document_kind="invoice", receipt_date=f"2026-{month:02d}-10",
+                        total_amount="200", currency="PLN", payment_method="card", linked_account_id=self.accounts["a"],
+                        linked_entry_ref=ref, linked_fingerprint=fingerprint, linked_evidence="{}", version=1,
+                        created_at=self.now, updated_at=self.now,
+                    ))
+            current = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+            recurring = self.store.recurring("owner", currency="PLN", include_report_dates=True)["hints"]
+            self.assertEqual([hint["label"] for hint in recurring],
+                             ["Alpha synthetic policy", "Beta synthetic policy", "Zeta synthetic policy"])
+            alpha, _, zeta = recurring
+            expected = sorted([alpha["last_evidence_key"], zeta["last_evidence_key"]])
+            self.assertEqual(current, {
+                **legacy, "pass_through": {**legacy["pass_through"], "mortgage_debit_keys": expected},
+            })
+            charts = self.store.monthly_budget_charts("owner", include_pass_through_evidence=True)
+            self.assertEqual(charts["budget"], current)
+            with mock.patch.object(views, "MAX_RECURRING_HINTS", 1):
+                capped = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+            self.assertEqual(capped["pass_through"]["mortgage_debit_keys"], [alpha["last_evidence_key"]])
+
+        for raw in ("", json.dumps({"owner": {"income_category_ids": [salary]}})):
+            with self.subTest(configured=bool(raw)), mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: raw}):
+                with mock.patch.object(views, "_sync_receipt_merchants", side_effect=AssertionError("receipts queried")):
+                    budget = self.store.monthly_budget("owner", include_pass_through_evidence=True)
+                self.assertIsNone(budget["pass_through"])
+
     def test_monthly_budget_reuses_projection_cache_and_reads_one_sqlite_snapshot(self):
         salary = self.store.create_category("owner", "Wynagrodzenie")
         food = self.store.create_category("owner", "Zakupy")

@@ -299,6 +299,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget$/);
     expect(url.search).toBe("");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.80.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -317,6 +318,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget\/charts$/);
     expect(url.search).toBe("");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.80.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 

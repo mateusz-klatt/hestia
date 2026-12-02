@@ -1043,6 +1043,7 @@ def _evaluate_monthly_budget_core(
     account_balance_timestamps: Mapping[str, int | float | None] | None = None,
     one_off_secret: bytes | None = None,
     household_daily: bool = False,
+    mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1293,6 +1294,11 @@ def _evaluate_monthly_budget_core(
     pass_through_wire, adj_exp_dates, adj_ref_dates, selected_rows, start_budget, spent = _bucket_category_totals(
         selected_bucket, pass_through_cfg, extra_categories=set(active_limits),
     )
+    if pass_through_wire is not None and mortgage_debit_evidence is not None:
+        pass_through_wire["mortgage_debit_keys"] = sorted({
+            key for leg in selected_bucket.mortgage_debits_legs
+            if (key := mortgage_debit_evidence.get((leg.account_id, leg.entry_reference))) is not None
+        })
     # The split row shows only the remainder. The badge counts the full category total,
     # and a parent limit adds descendant totals the same way. Those are the amounts an
     # unlabelled month would use: a one-off label is not a budget exemption. One-off rows
@@ -1418,6 +1424,7 @@ def evaluate_monthly_budget(
     account_balance_timestamps: Mapping[str, int | float | None] | None = None,
     one_off_secret: bytes | None = None,
     include_series: bool = False,
+    mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
@@ -1432,6 +1439,7 @@ def evaluate_monthly_budget(
         account_balances=account_balances, account_credit_limits=account_credit_limits,
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
         household_daily=include_series,
+        mortgage_debit_evidence=mortgage_debit_evidence,
     )
     return budget
 
@@ -1457,6 +1465,7 @@ def evaluate_monthly_budget_charts(
     account_credit_limits: Mapping[str, str | None] | None = None,
     account_balance_timestamps: Mapping[str, int | float | None] | None = None,
     one_off_secret: bytes | None = None,
+    mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1468,5 +1477,6 @@ def evaluate_monthly_budget_charts(
         account_kinds=account_kinds, settings=settings, history=history,
         account_balances=account_balances, account_credit_limits=account_credit_limits,
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
+        mortgage_debit_evidence=mortgage_debit_evidence,
     )
     return {"budget": budget, "series": series}

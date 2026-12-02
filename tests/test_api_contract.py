@@ -74,6 +74,14 @@ class OpenApiArtifactTests(unittest.TestCase):
         recurring_header = recurring_parameters.pop()
         self.assertEqual(recurring_header["name"], "X-Hestia-Contract-Version")
         self.assertIn("0.80.0", recurring_header["description"])
+        pass_through = schemas["BudgetAnalyticsMonthlyBudgetPassThrough"]
+        self.assertNotIn("mortgage_debit_keys", pass_through["required"])
+        self.assertIn("0.80.0", pass_through["properties"].pop("mortgage_debit_keys")["description"])
+        for endpoint in ("monthly-budget", "monthly-budget/charts"):
+            parameters = paths[f"/api/budget/analytics/{endpoint}"]["get"]["parameters"]
+            header = parameters.pop()
+            self.assertEqual(header["name"], "X-Hestia-Contract-Version")
+            self.assertIn("0.80.0", header["description"])
         receipt_detail = schemas["BudgetReceiptDetail"]
         self.assertNotIn("review_reason", receipt_detail["required"])
         self.assertIn("0.79.0", receipt_detail["properties"].pop("review_reason")["description"])

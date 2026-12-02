@@ -86,7 +86,7 @@ _MONTH_PACE_EVIDENCE_VERSION = (0, 80, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
     _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "recurring", "quarantine", _UNCATEGORISED_OP,
-    *_QUARANTINE_WRITES,
+    _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, *_QUARANTINE_WRITES,
 })
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 
@@ -222,6 +222,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     query["include_import_keys"] = True
                 elif operation == "recurring" and version >= _MONTH_PACE_EVIDENCE_VERSION:
                     query["include_report_dates"] = True
+                elif operation in (_MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP) and version >= _MONTH_PACE_EVIDENCE_VERSION:
+                    query["include_pass_through_evidence"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "forecast":

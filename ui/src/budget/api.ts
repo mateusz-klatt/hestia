@@ -402,10 +402,12 @@ export function createBudgetApi(expectedActor: string | null = null) {
       MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
-    call<AnalyticsMonthlyBudget>(url("analytics/monthly-budget", { period, currency })),
+    readVersionedAnalytics<AnalyticsMonthlyBudget>(
+      url("analytics/monthly-budget", { period, currency }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS),
   /** Read-only owner-private monthly budget dashboard and chart series evaluated from one snapshot. */
   monthlyBudgetCharts: (period?: string, currency?: string, history?: 6 | 12) =>
-    call<AnalyticsMonthlyBudgetCharts>(url("analytics/monthly-budget/charts", { period, currency, history })),
+    readVersionedAnalytics<AnalyticsMonthlyBudgetCharts>(
+      url("analytics/monthly-budget/charts", { period, currency, history }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS),
   /** Creates (schedule_id=null, expected_version=0) or updates one private mortgage schedule. */
   saveMortgage: (request: MortgageSaveRequest) =>
     post<{ schedule: MortgageScheduleSaved }>("analytics/mortgage-save", request,

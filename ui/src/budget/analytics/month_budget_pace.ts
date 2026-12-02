@@ -158,10 +158,13 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   matchEdges(nearbyEdges, matchedHints, matchedSchedules);
   matchEdges(latePaidEdges, matchedHints, matchedSchedules);
   for (const scheduleId of matchedSchedules) paidScheduleIds.add(scheduleId);
+  const mortgageDebitKeys = new Set(budget.pass_through?.mortgage_debit_keys);
   return {
     mortgageAmounts: schedules.filter(({ schedule }) => paidScheduleIds.has(schedule.id))
       .flatMap(({ schedule }) => linkedAmounts.get(schedule.id) ?? [schedule.amount]),
-    recurringAmounts: hints.filter(({ inBudget }, index) => inBudget && !matchedHints.has(index))
+    // The monthly budget already accounts for these exact debits through rent pass-through.
+    recurringAmounts: hints.filter(({ hint, inBudget }, index) => inBudget && !matchedHints.has(index)
+      && (hint.last_evidence_key === undefined || !mortgageDebitKeys.has(hint.last_evidence_key)))
       .map(({ hint }) => hint.amount),
     paidScheduleIds,
   };

@@ -393,6 +393,84 @@ describe("buildMonthPaceProjection", () => {
     expect(projection?.projectedMonthSpend).toEqual({ numerator: "15000", denominator: 15 });
   });
 
+  it("uses the net mortgage cost when the monthly budget identifies the recurring debit", () => {
+    const key = "a".repeat(64);
+    const schedule = mortgageSchedule({
+      id: "mtg-paid", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+    });
+    const cases = [
+      {
+        first: "2026-09-08", observed: "2026-11-07", maxGap: 37, rent: "2000", uncovered: "0",
+        spent: "500", remaining: "9500", projected: "15000", inferred: true,
+      },
+      {
+        first: "2026-09-12", observed: "2026-11-12", maxGap: 38, rent: "1700", uncovered: "300",
+        spent: "800", remaining: "9200", projected: "19500", inferred: false,
+      },
+    ];
+    for (const { first, observed, maxGap, rent, uncovered, spent, remaining, projected, inferred } of cases) {
+      const hint = recurringHint({
+        label: "Synthetic Loan Instalment", amount: "2000", first_date: first, last_date: observed,
+        min_gap_days: 23, max_gap_days: maxGap, last_report_date: observed, last_evidence_key: key,
+      });
+      const projection = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-15", evaluation_date: "2026-11-15",
+          summary: { start_budget: "10000", spent, remaining },
+          pass_through: monthlyBudgetPassThrough({
+            rent_received: rent, mortgage_debits: "2000", matched: rent, uncovered_mortgage: uncovered,
+            mortgage_debit_keys: [key],
+          }),
+        }),
+        scheduleData({
+          forecast: {
+            deduplications: inferred ? [forecastDeduplication({
+              schedule_id: schedule.id, recurring_label: hint.label, amount: hint.amount,
+              matched_due_date: "2026-11-05", last_observed_date: observed,
+              day_distance: 2, match_type: "inferred", amount_delta: "0",
+            })] : [],
+          },
+          schedules: [schedule],
+          hints: [hint],
+        }),
+      );
+      expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+      expect(projection?.projectedMonthSpend).toEqual({ numerator: projected, denominator: 15 });
+    }
+  });
+
+  it("deducts a same-amount expense outside the mortgage category even with an inferred forecast match", () => {
+    const hint = recurringHint({
+      label: "Synthetic Separate Instalment", amount: "2000", first_date: "2026-09-08", last_date: "2026-11-07",
+      min_gap_days: 23, max_gap_days: 37, last_report_date: "2026-11-07", last_evidence_key: "b".repeat(64),
+    });
+    const projection = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15", evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "2500", remaining: "7500" },
+        pass_through: monthlyBudgetPassThrough({
+          rent_received: "2000", mortgage_debits: "2000", matched: "2000", uncovered_mortgage: "0",
+          mortgage_debit_keys: ["a".repeat(64)],
+        }),
+      }),
+      scheduleData({
+        forecast: {
+          deduplications: [forecastDeduplication({
+            schedule_id: "mtg-paid", recurring_label: hint.label, amount: hint.amount,
+            matched_due_date: "2026-11-05", last_observed_date: hint.last_date,
+            day_distance: 2, match_type: "inferred", amount_delta: "0",
+          })],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-paid", amount: "2000", due_day: 5, paid_months: ["2026-11"],
+        })],
+        hints: [hint],
+      }),
+    );
+    expect(projection?.dailyRate).toEqual({ numerator: "500", denominator: 15 });
+    expect(projection?.projectedMonthSpend).toEqual({ numerator: "45000", denominator: 15 });
+  });
+
   it("keeps a coincidentally identical recurring charge separate when only one key exists or keys disagree", () => {
     const key = "a".repeat(64);
     const hint = recurringHint({

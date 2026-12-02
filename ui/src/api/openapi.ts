@@ -3976,6 +3976,11 @@ export interface components {
             matched: string;
             /** Mortgage Category Id */
             mortgage_category_id: string;
+            /**
+             * Mortgage Debit Keys
+             * @description Recurring debit evidence included in the month’s mortgage pass-through, available from 0.80.0.
+             */
+            mortgage_debit_keys?: string[];
             /** Mortgage Debits */
             mortgage_debits: string;
             /** Mortgage Refunds */
@@ -11131,7 +11136,10 @@ export interface operations {
                 /** @description Optional uppercase 3-letter ISO currency code; defaults to PLN. */
                 currency?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -11230,7 +11238,10 @@ export interface operations {
                 /** @description Optional monthly history window (6 or 12 months); defaults to 6. */
                 history?: "6" | "12";
             };
-            header?: never;
+            header?: {
+                /** @description Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
