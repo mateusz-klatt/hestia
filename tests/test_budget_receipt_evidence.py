@@ -353,6 +353,65 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         preview = await self.detail(source, version="0.73.0")
         self.assertEqual(preview["evidence_target"]["receipt_id"], target)
 
+    async def test_merchant_receipt_attaches_to_gateway_charge_with_documented_fee(self):
+        source_fields = {"shop_name": "Quenvale", "document_kind": "receipt", "total_amount": "40.37"}
+        source = self.source(**source_fields)
+        bank_ref = "gateway-fee-charge"
+        fee = "4.84"
+        gross = "45.21"
+        gateway_fields = {
+            "gateway": "Example Gateway", "shop_name": "Example Gateway", "total_amount": gross,
+            "fee_amount": fee, "tx": {"amount": gross},
+        }
+        target_fields = {
+            "gateway": "Example Gateway", "gateway_status": "paid", "raw_shop_name": "Example Gateway",
+            "total_amount": gross, "fee_amount": fee, "document_kind": "payment_confirmation",
+            "payee_host": "quenvale.test",
+        }
+        target = self.target(bank_ref, **gateway_fields)
+        self.change(target, **target_fields)
+
+        for label, overrides in (
+            ("missing fee", {"fee_amount": None}),
+            ("invalid fee", {"fee_amount": "not-money"}),
+            ("zero fee", {"fee_amount": "0"}),
+            ("wrong fee", {"fee_amount": "4.85"}),
+            ("different booked amount", {"total_amount": "45.22", "fee_amount": "4.85"}),
+            ("merchant target", {"gateway": None, "gateway_status": None, "payee_host": None,
+                                 "raw_shop_name": "Quenvale"}),
+            ("gateway invoice", {"document_kind": "invoice"}),
+            ("unrelated payee", {"payee_host": "mistberry.test"}),
+        ):
+            with self.subTest(case=label):
+                self.change(target, **(target_fields | overrides))
+                preview = await self.detail(source, version="0.73.0")
+                self.assertEqual(preview["candidates"], [])
+                self.assertNotIn("evidence_target", preview)
+                self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 409)
+
+        self.change(target, **target_fields)
+        preview = await self.detail(source, version="0.73.0")
+        self.assertEqual(preview["candidates"], [])
+        self.assertEqual(preview["evidence_target"]["receipt_id"], target)
+        response = await self.attach(source, target, version="0.73.0")
+        self.assertEqual(response.status, 200, await response.text())
+        receipt = (await response.json())["receipt"]
+        self.assertEqual((receipt["status"], receipt["evidence_for_receipt_id"]), ("confirmed", target))
+        self.assertFalse(receipt["linked"])
+
+        gateway = (await self.detail(target, version="0.73.0"))["receipt"]
+        self.assertEqual(gateway["linked_account_id"], self.alice_id)
+        self.assertEqual(gateway["linked_entry_ref"], receipt_store.entry_reference_digest(bank_ref))
+        self.assertEqual((gateway["total_amount"], gateway["fee_amount"]), (gross, fee))
+        self.assertEqual([row["receipt_id"] for row in gateway["payment_evidence"]], [source])
+
+        other_target = self.target("second-gateway-fee-charge", **gateway_fields)
+        self.change(other_target, **target_fields)
+        other_source = self.source(**source_fields)
+        preview = await self.detail(other_source, version="0.73.0")
+        self.assertNotIn("evidence_target", preview)
+        self.assertEqual((await self.attach(other_source, other_target, version="0.73.0")).status, 409)
+
     async def test_gateway_payee_host_requires_full_ordered_label_in_shop_name(self):
         source = self.source(shop_name="Example Catering", document_kind="payment_confirmation")
         target = self.gateway_target("whole-label", payee_host="example-food.pl")

@@ -828,6 +828,20 @@ def _fee_adjusted_total(total_amount, fee_amount):
     return canonical_money(format(total - fee, "f"))
 
 
+def _evidence_amount_matches(source, target, amount, bank_amount):
+    if amount == bank_amount:
+        return True
+    if source.gateway is not None:
+        return False
+    target_total = _positive_money(target.total_amount)
+    if amount == target_total:
+        return True
+    if target.gateway is None or target.document_kind != "payment_confirmation" or target_total != bank_amount:
+        return False
+    fee = _positive_money(target.fee_amount)
+    return fee is not None and sum_money((amount, fee)) == bank_amount
+
+
 _BANK_GATEWAY_PHRASE_WORDS = frozenset(word for phrase in GATEWAY_PHRASE_TOKENS for word in phrase)
 _EVIDENCE_PLATFORMS = (
     ("allegro",), ("bolt", "food"), ("deliveroo",), ("doordash",), ("glovo",),
@@ -2587,10 +2601,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             except (ValueError, RecursionError):
                 continue
             bank_amount = _positive_money(payload.get("amount"))
-            allowed_amounts = (bank_amount,) if source.gateway is not None else (
-                bank_amount, _positive_money(target.total_amount),
-            )
-            if bank_amount is None or amount not in allowed_amounts:
+            if bank_amount is None or not _evidence_amount_matches(source, target, amount, bank_amount):
                 continue
             if not self._related_payment_evidence(
                 session, owner, source, target, payload, source_order_ref, target_order_ref,
