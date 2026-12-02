@@ -99,6 +99,7 @@ def _eval(
     account_balance_timestamps: dict | None = None,
     one_off_secret: bytes | None = ONE_OFF_TEST_SECRET,
     include_series: bool = False,
+    mortgage_debit_evidence: dict[tuple[str, str], str] | None = None,
 ) -> dict:
     if evaluated_at is None:
         evaluated_at = _utc_ts("2026-11-22T12:00:00Z")
@@ -135,6 +136,7 @@ def _eval(
         account_balance_timestamps=account_balance_timestamps,
         one_off_secret=one_off_secret,
         include_series=include_series,
+        mortgage_debit_evidence=mortgage_debit_evidence,
     )
 
 
@@ -170,6 +172,7 @@ def _eval_charts(*, history: int = 6, one_off_secret: bytes | None = ONE_OFF_TES
         account_credit_limits=kwargs.get("account_credit_limits"),
         account_balance_timestamps=kwargs.get("account_balance_timestamps"),
         one_off_secret=one_off_secret,
+        mortgage_debit_evidence=kwargs.get("mortgage_debit_evidence"),
     )
 
 
@@ -728,6 +731,38 @@ class MonthlyBudgetTransferAndProvisionalTests(unittest.TestCase):
 
 
 class MonthlyBudgetPassThroughAndLimitsTests(unittest.TestCase):
+    def test_pass_through_evidence_only_marks_debits_in_the_selected_budget(self):
+        mortgage = "cat-mortgage"
+        rows = [
+            _tx("acc-a", "policy", amount="200", category_id=mortgage, booking_date="2026-11-12"),
+            _tx("acc-b", "policy", amount="200", category_id="cat-food", booking_date="2026-11-12"),
+            _tx("acc-a", "prior-report", amount="200", category_id=mortgage,
+                booking_date="2026-11-02", transaction_date="2026-10-31"),
+            _tx("acc-a", "future-report", amount="200", category_id=mortgage,
+                booking_date="2026-11-10", transaction_date="2026-11-23"),
+            _tx("acc-a", "future-posting", amount="200", category_id=mortgage,
+                booking_date="2026-11-23", transaction_date="2026-11-10"),
+            _tx("acc-a", "another-currency", amount="200", currency="EUR", category_id=mortgage),
+            _tx("acc-a", "refund", amount="50", direction="CRDT", kind="refund", category_id=mortgage),
+            _tx("acc-a", "without-evidence", amount="25", category_id=mortgage),
+        ]
+        evidence = {
+            (row["account_id"], row["entry_reference"]): f"{idx:064x}"
+            for idx, row in enumerate(rows[:-1], 1)
+        }
+        arguments = {"transactions": rows, "settings": DEFAULT_SETTINGS}
+        legacy = _eval(**arguments)
+        self.assertNotIn("mortgage_debit_keys", legacy["pass_through"])
+        november = _eval(**arguments, mortgage_debit_evidence=evidence)
+        self.assertEqual(november["pass_through"], {
+            **legacy["pass_through"], "mortgage_debit_keys": [evidence[("acc-a", "policy")]],
+        })
+        self.assertEqual(november["pass_through"]["mortgage_debits"], "225")
+        self.assertEqual(_eval_charts(**arguments, mortgage_debit_evidence=evidence)["budget"], november)
+        october = _eval(**arguments, period="2026-10", mortgage_debit_evidence=evidence)
+        self.assertEqual(october["pass_through"]["mortgage_debit_keys"], [evidence[("acc-a", "prior-report")]])
+        self.assertEqual(_eval(**arguments, mortgage_debit_evidence={})["pass_through"]["mortgage_debit_keys"], [])
+
     def test_late_rent_overpayment_unused_mortgage_refund_and_no_carry(self):
         # Mortgage debits on Nov 5 (2000) and Nov 10 (500 overpayment) = 2500 PLN; late rent on Nov 25 = 2000 PLN.
         # Plus EUR rent (999 EUR) and Oct rent excess (5000 PLN) that must NOT carry into Nov PLN.

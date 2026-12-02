@@ -738,6 +738,14 @@ class _ActiveHint:
     references: set[str]
 
 
+def recurring_evidence_key(hint: RecurringHint) -> str | None:
+    if not hint.evidence:
+        return None
+    latest = hint.evidence[-1]
+    return core.projection_digest(["budget-recurring-evidence-v1", latest.account_id,
+                                   latest.entry_reference, latest.fingerprint])
+
+
 @dataclass(frozen=True, repr=False)
 class _DeduplicationMatch:
     schedule: MortgageSchedule
@@ -746,12 +754,13 @@ class _DeduplicationMatch:
     distance: int
     match_type: str
     pair_amount_delta: str = "0"
+    late_paid: bool = False
 
     @property
     def installment(self):
         return self.schedule.schedule_id, self.due
 
-    def audit(self, *, include_schedule_links):
+    def audit(self, *, include_schedule_links, include_evidence_key):
         row = {
             "schedule_id": self.schedule.schedule_id, "schedule_label": self.schedule.label,
             "recurring_label": self.active.hint.label, "amount": self.active.amount, "currency": self.schedule.currency,
@@ -762,6 +771,9 @@ class _DeduplicationMatch:
             row.update(match_type="inferred", amount_delta=self.pair_amount_delta)
         elif self.match_type != "exact":
             row.update(match_type=self.match_type, amount_delta=_amount_delta(self.active.amount, self.schedule.amount))
+        if include_evidence_key and self.match_type == "linked":
+            if evidence_key := recurring_evidence_key(self.active.hint):
+                row["matched_evidence_key"] = evidence_key
         if include_schedule_links:
             row.update(reason=f"covered by schedule {self.schedule.schedule_id}")
             row.update(_schedule_link_fields(self.active))
@@ -825,9 +837,11 @@ def _partition_hints(hints, evaluation, stale_accounts):
         amount = canonical_money(hint.amount)
         key = (hint.currency, hint.normalized_label, hint.label_source, amount,
                hint.first_date, hint.last_date, hint.account_ids)
-        label = normalized_loan_label(hint.normalized_label)
-        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_debit_kind(label),
-                                  extract_reference_hashes(hint.label)))
+        loan_kind, references = None, set()
+        if not hint.receipt_label:
+            loan_kind = loan_debit_kind(normalized_loan_label(hint.normalized_label))
+            references = extract_reference_hashes(hint.label)
+        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references))
     return active, lapsed_count, stale_count
 
 
@@ -883,6 +897,14 @@ def _due_match(schedule, active, match_type):
     return None
 
 
+def _late_paid_link(schedule, active):
+    month = active.hint.last_date[:7]
+    if month not in schedule.paid_months or (due := _due_date(schedule, month)) is None:
+        return None
+    distance = abs((active.last_date - date.fromisoformat(due)).days)
+    return _DeduplicationMatch(schedule, active, due, distance, "linked", late_paid=True)
+
+
 def _match_type(schedule, active, references, includes_insurance):
     if not references.isdisjoint(active.references):
         return "linked"
@@ -916,6 +938,29 @@ def _linked_by_schedule(linked):
         if instalments > 1 or not all(_same_debit_window(rows[0], row) for row in rows[1:]):
             blocked.add(schedule_id)
     return {key: rows for key, rows in by_schedule.items() if key not in blocked}, blocked
+
+
+def _complementary_linked_debits(first, second):
+    kinds = {first.active.loan_kind, second.active.loan_kind}
+    return ("instalment" in kinds and bool(kinds & {"insurance", "other_insurance"})
+            and _same_debit_window(first, second))
+
+
+def _eligible_late_paid_links(late_links, near_hints, anchors, other_near_schedules):
+    candidates = [link for link in late_links if link.active.key not in near_hints]
+    by_hint = Counter(link.active.key for link in candidates)
+    by_schedule = defaultdict(list)
+    for link in candidates:
+        by_schedule[link.schedule.schedule_id].append(link)
+    for schedule_id, links in by_schedule.items():
+        if schedule_id in other_near_schedules or any(by_hint[link.active.key] > 1 for link in links):
+            continue
+        normal = anchors.get(schedule_id, ())
+        if normal:
+            if len(links) == 1 and all(_complementary_linked_debits(near, links[0]) for near in normal):
+                yield links[0]
+        elif len(links) == 1 or (len(links) == 2 and _complementary_linked_debits(*links)):
+            yield from links
 
 
 @dataclass(frozen=True, repr=False)
@@ -1014,7 +1059,7 @@ def _schedule_pairs(schedule, available, anchors, median, used):
     return merge(*streams, key=lambda pair: pair.error)
 
 
-def _choose_pairs(pairs, blocked_schedules, used):
+def _choose_pairs(pairs, blocked_schedules, used, *, ambiguous_hints=None):
     for _, group in groupby(pairs, key=lambda pair: pair.error):
         available = []
         signatures, ambiguous = {}, set()
@@ -1056,28 +1101,41 @@ def _choose_pairs(pairs, blocked_schedules, used):
         # An ambiguous best match cannot fall through to a weaker pair or single-series match.
         blocked_schedules.update(ambiguous)
         used.update(ambiguous)
+        if ambiguous and ambiguous_hints is not None:
+            ambiguous_hints.update(
+                row.active.key for schedule_id, instalments, insurers, _ in available if schedule_id in ambiguous
+                for row in chain(instalments, insurers)
+            )
 
 
-def _candidate_matches(schedules, active_hints):
+def _candidate_matches(schedules, active_hints, *, include_late_paid_links):
     for schedule in schedules:
         references = {reference["hash"] for reference in schedule.match_references or ()}
         includes_insurance = bool(_SCHEDULE_INSURANCE.search(normalized_loan_label(schedule.label)))
         for active in active_hints:
-            if schedule.currency != active.hint.currency or active.hint.cadence != "monthly":
+            if active.hint.receipt_label or schedule.currency != active.hint.currency or active.hint.cadence != "monthly":
                 continue
             match_type = _match_type(schedule, active, references, includes_insurance)
-            if match_type is not None and (match := _due_match(schedule, active, match_type)) is not None:
-                yield match
-                if (match_type == "pair" and match.distance <= _INFERRED_MAX_MATCH_DISTANCE
-                        and _match_type(schedule, active, references, False) == "inferred"):
-                    yield replace(match, match_type="inferred")
+            if match_type is None:
+                continue
+            match = _due_match(schedule, active, match_type)
+            if match is None:
+                if include_late_paid_links and match_type == "linked" and (late := _late_paid_link(schedule, active)):
+                    yield late
+                continue
+            yield match
+            if (match_type == "pair" and match.distance <= _INFERRED_MAX_MATCH_DISTANCE
+                    and _match_type(schedule, active, references, False) == "inferred"):
+                yield replace(match, match_type="inferred")
 
 
 def _bucket_matches(candidates):
     linked, pairs = defaultdict(list), defaultdict(list)
-    inferred, exact = [], []
+    inferred, exact, late_links = [], [], []
     for match in candidates:
-        if match.match_type == "linked":
+        if match.late_paid:
+            late_links.append(match)
+        elif match.match_type == "linked":
             linked[match.active.key].append(match)
         elif match.match_type == "pair":
             pairs[match.schedule.schedule_id].append(match)
@@ -1085,27 +1143,31 @@ def _bucket_matches(candidates):
             inferred.append(match)
         else:
             exact.append(match)
-    return linked, pairs, inferred, exact
+    return linked, pairs, inferred, exact, late_links
 
 
-def _deduplicate(schedules, active_hints, *, include_schedule_links):
-    matches, used_hints = _select_matches(*_bucket_matches(_candidate_matches(schedules, active_hints)))
-    audits = [match.audit(include_schedule_links=include_schedule_links) for match in matches]
+def _deduplicate(schedules, active_hints, *, include_schedule_links, include_late_paid_links):
+    candidates = _candidate_matches(schedules, active_hints, include_late_paid_links=include_late_paid_links)
+    matches, used_hints = _select_matches(*_bucket_matches(candidates))
+    audits = [match.audit(include_schedule_links=include_schedule_links, include_evidence_key=include_late_paid_links)
+              for match in matches]
     return audits, [active for active in active_hints if not active.hint.matching_only and active.key not in used_hints]
 
 
-def _unique_inferred(inferred):
-    by_hint = Counter(match.active.key for match in inferred)
-    by_schedule = Counter(match.schedule.schedule_id for match in inferred)
-    return [match for match in inferred if by_hint[match.active.key] == by_schedule[match.schedule.schedule_id] == 1]
+def _unique_matches(candidates):
+    by_hint = Counter(match.active.key for match in candidates)
+    by_schedule = Counter(match.schedule.schedule_id for match in candidates)
+    return [match for match in candidates if by_hint[match.active.key] == by_schedule[match.schedule.schedule_id] == 1]
 
 
-def _select_matches(linked, pairs, inferred, exact):
+def _select_matches(linked, pairs, inferred, exact, late_links):
     linked_schedules, blocked_schedules = _linked_by_schedule(linked)
     matches = [match for rows in linked_schedules.values() for match in rows]
     used = blocked_schedules.copy()
     candidates = _pair_candidates(pairs, linked_schedules, linked, used)
-    for instalment, insurance in _choose_pairs(candidates, blocked_schedules, used):
+    ambiguous_hints = set()
+    for instalment, insurance in _choose_pairs(candidates, blocked_schedules, used,
+                                              ambiguous_hints=ambiguous_hints if late_links else None):
         amount = sum_money((instalment.active.amount, insurance.active.amount))
         delta = _amount_delta(amount, instalment.schedule.amount)
         matches.extend(replace(match, pair_amount_delta=delta)
@@ -1117,9 +1179,10 @@ def _select_matches(linked, pairs, inferred, exact):
     # A series a rule excluded only explains a schedule that no projected series could explain.
     projected = [match for match in inferred if not match.active.hint.matching_only]
     explained = {match.schedule.schedule_id for match in chain(projected, exact) if not match.active.hint.matching_only}
-    matches.extend(_unique_inferred(projected))
-    matches.extend(_unique_inferred([match for match in inferred if match.active.hint.matching_only
-                                     and match.schedule.schedule_id not in explained]))
+    matching_only = [match for match in inferred if match.active.hint.matching_only
+                     and match.schedule.schedule_id not in explained]
+    matches.extend(_unique_matches(projected))
+    matches.extend(_unique_matches(matching_only))
 
     occupied_schedules.update(match.schedule.schedule_id for match in matches)
     used_hints.update(match.active.key for match in matches)
@@ -1133,6 +1196,18 @@ def _select_matches(linked, pairs, inferred, exact):
         used_installments.add(match.installment)
         used_hints.add(match.active.key)
         matches.append(match)
+    if late_links:
+        # A rejected normal edge cannot reserve an endpoint once its other endpoint is taken.
+        near_hints = used_hints | set(linked) | ambiguous_hints
+        other_near_schedules = blocked_schedules | {match.schedule.schedule_id for match in matches
+                                                   if match.match_type != "linked"}
+        unresolved = [match for match in chain(projected, matching_only)
+                      if match.active.key not in near_hints and match.schedule.schedule_id not in other_near_schedules]
+        near_hints.update(match.active.key for match in unresolved)
+        other_near_schedules.update(match.schedule.schedule_id for match in unresolved)
+        admitted = list(_eligible_late_paid_links(late_links, near_hints, linked_schedules, other_near_schedules))
+        matches.extend(admitted)
+        used_hints.update(match.active.key for match in admitted)
     return matches, used_hints
 
 
@@ -1157,7 +1232,11 @@ def _project_month(month, evaluation_date, schedules, hints, pending_schedule_li
         if month <= hint.last_date[:7]:
             continue
         expected = date(year, month_number, min(active.last_date.day, last_day)).isoformat()
-        high_confidence = hint.occurrence_count >= 6 and hint.max_gap_days - hint.min_gap_days <= 7
+        high_confidence = (
+            hint.occurrence_count >= 3
+            and hint.distinct_months >= 3
+            and hint.max_gap_days - hint.min_gap_days <= 7
+        )
         tie_breaker = (hint.normalized_label, hint.label_source, hint.first_date, hint.last_date, hint.account_ids)
         items.append(({
             "source": "recurring", "schedule_id": None, "label": hint.label, "amount": active.amount,
@@ -1208,7 +1287,8 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
                       baselines: Sequence[CategoryBaseline] = (), baseline_estimator: str = "median",
                       baseline_expenses: Sequence[tuple] = (),
                       baseline_evidence: Mapping = MappingProxyType({}),
-                      baseline_conflicts: Sequence[Mapping] = (), include_schedule_links: bool = False) -> dict:
+                      baseline_conflicts: Sequence[Mapping] = (), include_schedule_links: bool = False,
+                      include_late_paid_links: bool = False) -> dict:
     """Evaluate validated horizon and currency values against gathered owner data."""
     try:
         reminders = evaluate_mortgage_reminders(owner, evaluation_date, schedules)
@@ -1227,7 +1307,8 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     enabled = [schedule for schedule in schedules if schedule.enabled and (currency is None or schedule.currency == currency)]
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
     active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts)
-    match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links)
+    match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links,
+                                          include_late_paid_links=include_late_paid_links)
     # One action per hint, even when the same series projects in several months.
     schedule_links = {hint.key: _schedule_link_fields(hint) for hint in remaining} if include_schedule_links else {}
     projected = [_project_month(month, evaluation_date, enabled, remaining, schedule_links) for month in horizon]

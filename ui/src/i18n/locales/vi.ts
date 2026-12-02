@@ -1507,6 +1507,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Thanh toán theo lịch",
   "budget.monthBudget.overdue": "quá hạn",
   "budget.monthBudget.upcoming": "sắp tới",
+  "budget.monthBudget.approximate": "ước tính",
   "budget.monthBudget.exhaustionMarker": "Cạn ngân sách ~ngày {day}",
   "budget.monthBudget.incompleteMonth": "Tháng chưa đầy đủ",
   "budget.monthBudget.currentMonth": "Tháng hiện tại",

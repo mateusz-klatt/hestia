@@ -815,6 +815,72 @@ describe("MonthBudgetView", () => {
     for (const svg of host.querySelectorAll("svg")) assertBoundedSvgCoordinates(svg);
   });
 
+  it("marks medium-confidence recurring items as approximate in Polish and English while leaving mortgages and high-confidence items unmarked", async () => {
+    const api = fakeApi();
+    api.forecast.mockResolvedValue(ok(forecastOf({
+      evaluation_date: "2026-12-01",
+      start_month: "2026-12",
+      end_month: "2027-01",
+      horizon_months: 2,
+      months: [
+        {
+          month: "2026-12",
+          currencies: [],
+          items: [
+            forecastItem({
+              source: "mortgage", schedule_id: "mtg-exact", confidence: "scheduled", label: "Exact Loan",
+              amount: "1234.567", expected_date: "2026-12-10", past_due: false,
+            }),
+            forecastItem({
+              source: "recurring", schedule_id: null, confidence: "high", label: "Regular Fiber",
+              amount: "54.335", expected_date: "2026-12-15", past_due: false,
+            }),
+            forecastItem({
+              source: "recurring", schedule_id: null, confidence: "medium", label: "GridPower Utility",
+              amount: "412.504", expected_date: "2026-12-20", past_due: false,
+            }),
+          ],
+        },
+      ],
+    })));
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+      period: "2026-12",
+      current_month: "2026-12",
+      start: "2026-12-01",
+      end: "2026-12-31",
+      cutoff: "2026-12-05",
+      evaluation_date: "2026-12-05",
+      summary: { start_budget: "10000", spent: "500", remaining: "9500" },
+      pace: monthlyBudgetPace({ budget: "10000" }),
+    }, {
+      daily: Array.from({ length: 5 }, (_, i) => ({
+        date: `2026-12-${String(i + 1).padStart(2, "0")}`,
+        cumulative_spent: String((i + 1) * 100),
+      })),
+      months: [],
+      category_labels: [],
+    })));
+    const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ");
+
+    await show(api, { locale: "pl-PL" });
+    const plChart = host.querySelector('[aria-label="Wydatki narastająco · PLN"]');
+    const plMarkers = [...(plChart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
+    expect(plMarkers).toHaveLength(3);
+    expect(normalize(plMarkers[0]?.querySelector("title")?.textContent)).toBe("10 gru · Exact Loan · 1 234,567 PLN · nadchodzące");
+    expect(normalize(plMarkers[1]?.querySelector("title")?.textContent)).toBe("15 gru · Regular Fiber · 54,34 PLN · nadchodzące");
+    expect(normalize(plMarkers[2]?.querySelector("title")?.textContent)).toBe("20 gru · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące");
+    expect(normalize(plChart?.querySelector(".budget-chart-legend")?.textContent)).toContain("20 gru · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące");
+    expect(normalize(plChart?.querySelector("table")?.textContent)).toContain("20 gru · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące");
+
+    await show(api, { locale: "en-US", revision: 1 });
+    const enChart = host.querySelector('[aria-label="Cumulative spending · PLN"]');
+    const enMarkers = [...(enChart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
+    expect(enMarkers).toHaveLength(3);
+    expect(normalize(enMarkers[2]?.querySelector("title")?.textContent)).toBe("Dec 20 · GridPower Utility · 412.50 PLN · estimated · upcoming");
+    expect(normalize(enChart?.querySelector(".budget-chart-legend")?.textContent)).toContain("Dec 20 · GridPower Utility · 412.50 PLN · estimated · upcoming");
+    expect(normalize(enChart?.querySelector("table")?.textContent)).toContain("Dec 20 · GridPower Utility · 412.50 PLN · estimated · upcoming");
+  });
+
   it("shows pending state while schedule data load, error note on failure, and fires onAccessLoss per call", async () => {
     const api = fakeApi();
     const pendingForecast = deferred<ReturnType<typeof forecastOf>>();

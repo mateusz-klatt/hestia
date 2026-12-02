@@ -2049,7 +2049,7 @@
             "type": "string"
           },
           "day_distance": {
-            "maximum": 5,
+            "maximum": 30,
             "minimum": 0,
             "title": "Day Distance",
             "type": "integer"
@@ -2077,6 +2077,12 @@
           },
           "matched_due_date": {
             "title": "Matched Due Date",
+            "type": "string"
+          },
+          "matched_evidence_key": {
+            "description": "Opaque identifier for the linked debit, available from 0.80.0.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Matched Evidence Key",
             "type": "string"
           },
           "reason": {
@@ -4112,6 +4118,16 @@
             "title": "Mortgage Category Id",
             "type": "string"
           },
+          "mortgage_debit_keys": {
+            "description": "Recurring debit evidence included in the month\u2019s mortgage pass-through, available from 0.80.0.",
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Mortgage Debit Keys",
+            "type": "array"
+          },
           "mortgage_debits": {
             "maxLength": 192,
             "title": "Mortgage Debits",
@@ -5539,6 +5555,17 @@
           },
           "last_date": {
             "title": "Last Date",
+            "type": "string"
+          },
+          "last_evidence_key": {
+            "description": "Opaque identifier for the latest observed debit, available from 0.80.0.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Last Evidence Key",
+            "type": "string"
+          },
+          "last_report_date": {
+            "description": "Month Budget reporting date of the latest observed debit, available from 0.80.0.",
+            "title": "Last Report Date",
             "type": "string"
           },
           "max_gap_days": {
@@ -19386,7 +19413,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.79.0"
+    "version": "0.80.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -21174,7 +21201,7 @@
             }
           },
           {
-            "description": "Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0.",
+            "description": "Opt in to mortgage match references and forecast matching audit fields from 0.64.0. Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0. From 0.80.0, linked audits include evidence keys and up to 30 days for a recorded payment in its booked month.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -21764,6 +21791,16 @@
               "pattern": "^[A-Z]{3}$",
               "type": "string"
             }
+          },
+          {
+            "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21900,6 +21937,16 @@
                 "6",
                 "12"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
               "type": "string"
             }
           }
@@ -22963,6 +23010,16 @@
             "required": false,
             "schema": {
               "pattern": "^[A-Z]{3}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opt in to the latest debit's reporting date and evidence key from 0.80.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
               "type": "string"
             }
           }

@@ -524,7 +524,8 @@ class BudgetOpenApiTests(unittest.TestCase):
     def test_forecast_schemas_pin_wire_fields_and_bounds(self):
         schemas = contract.build_openapi()["components"]["schemas"]
         optional_keys = {"Summary": {"baseline_conflicts"}, "Item": {"display_name", "match_references"},
-                         "Deduplication": {"match_type", "amount_delta", "reason", "match_references"}}
+                         "Deduplication": {"match_type", "amount_delta", "reason", "match_references",
+                                           "matched_evidence_key"}}
         for suffix, keys in {
             "": {"evaluation_date", "evaluation_timezone", "horizon_months", "start_month", "end_month",
                  "ledger_as_of", "freshness_stale", "stale_account_ids", "stale_account_ids_truncated",
@@ -535,7 +536,7 @@ class BudgetOpenApiTests(unittest.TestCase):
             "CurrencyTotal": {"currency", "total", "scheduled_total", "estimated_total"},
             "Deduplication": {"schedule_id", "schedule_label", "recurring_label", "amount", "currency",
                               "matched_due_date", "last_observed_date", "day_distance", "account_stale",
-                              "match_type", "amount_delta", "reason", "match_references"},
+                              "match_type", "amount_delta", "reason", "match_references", "matched_evidence_key"},
             "Month": {"month", "currencies", "items"},
             "Item": {"source", "schedule_id", "label", "display_name", "amount", "currency", "expected_date", "confidence",
                      "past_due", "account_stale", "match_references"},
@@ -554,6 +555,8 @@ class BudgetOpenApiTests(unittest.TestCase):
         self.assertEqual(item["confidence"]["enum"], ["scheduled", "high", "medium", "estimated"])
         self.assertEqual(dedup["match_type"]["enum"], ["linked", "inferred"])
         self.assertIn("0.78.0", dedup["reason"]["description"])
+        self.assertEqual(dedup["matched_evidence_key"]["type"], "string")
+        self.assertEqual(dedup["matched_evidence_key"]["pattern"], "^[0-9a-f]{64}$")
         for row in (item, dedup):
             references = row["match_references"]
             self.assertEqual(references["maxItems"], 16)
@@ -578,6 +581,10 @@ class BudgetOpenApiTests(unittest.TestCase):
         paths = contract.build_openapi()["paths"]
         monthly = paths["/api/budget/analytics/monthly-budget"]["get"]
         parameters = {param["name"]: param for param in monthly["parameters"]}
+        version = parameters.pop("X-Hestia-Contract-Version")
+        self.assertEqual(version["in"], "header")
+        self.assertFalse(version["required"])
+        self.assertIn("0.80.0", version["description"])
         self.assertEqual(set(parameters), {"period", "currency"})
         for param in parameters.values():
             self.assertEqual(param["in"], "query")
@@ -613,6 +620,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                          "Configuration": {"income_window"},
                          "Coverage": {"pending_row_keys", "pending_row_keys_truncated"},
                          "CategorySpend": {"one_off", "one_off_key", "display_name", "display_label", "color_hue"},
+                         "PassThrough": {"mortgage_debit_keys"},
                          "CardDebt": {"accounts"}}
         for suffix, keys in {
             "": {"period", "start", "end", "cutoff", "current_month", "evaluated_at", "evaluation_date",
@@ -634,7 +642,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "one_off", "one_off_key"},
             "PassThrough": {"rent_category_id", "mortgage_category_id", "rent_received", "mortgage_debits",
                             "mortgage_refunds", "unapplied_mortgage_refunds", "matched", "unapplied_rent",
-                            "uncovered_mortgage"},
+                            "uncovered_mortgage", "mortgage_debit_keys"},
             "CardExposure": {"status", "amount", "as_of_date"},
             "CardDebt": {"status", "amount", "currency", "as_of_date", "accounts"},
             "CardDebtAccount": {"account_id", "debt", "limit", "available", "currency", "as_of"},
@@ -659,6 +667,10 @@ class BudgetOpenApiTests(unittest.TestCase):
         })
         self.assertNotIn("pending_row_keys", schemas["BudgetAnalyticsMonthlyBudgetCoverage"]["required"])
         self.assertNotIn("pending_row_keys_truncated", schemas["BudgetAnalyticsMonthlyBudgetCoverage"]["required"])
+        debit_keys = schemas["BudgetAnalyticsMonthlyBudgetPassThrough"]["properties"]["mortgage_debit_keys"]
+        self.assertEqual(debit_keys["type"], "array")
+        self.assertEqual(debit_keys["maxItems"], 200)
+        self.assertEqual(debit_keys["items"], {"type": "string", "pattern": "^[0-9a-f]{64}$"})
         self.assertEqual(
             schemas["BudgetAnalyticsMonthlyBudgetCoverage"]["properties"]["pending_row_keys_truncated"]["type"],
             "boolean",
@@ -716,6 +728,10 @@ class BudgetOpenApiTests(unittest.TestCase):
         doc = contract.build_openapi()
         charts = doc["paths"]["/api/budget/analytics/monthly-budget/charts"]["get"]
         parameters = {param["name"]: param for param in charts["parameters"]}
+        version = parameters.pop("X-Hestia-Contract-Version")
+        self.assertEqual(version["in"], "header")
+        self.assertFalse(version["required"])
+        self.assertIn("0.80.0", version["description"])
         self.assertEqual(set(parameters), {"period", "currency", "history"})
         for param in parameters.values():
             self.assertEqual(param["in"], "query")

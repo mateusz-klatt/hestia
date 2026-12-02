@@ -1506,6 +1506,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.scheduledStepsColumn": "Ütemezett fizetések",
   "budget.monthBudget.overdue": "késedelmes",
   "budget.monthBudget.upcoming": "közelgő",
+  "budget.monthBudget.approximate": "becsült",
   "budget.monthBudget.exhaustionMarker": "Kimerülés ~{day}. nap",
   "budget.monthBudget.incompleteMonth": "Hiányos hónap",
   "budget.monthBudget.currentMonth": "Aktuális hónap",

@@ -98,6 +98,7 @@ class RecurringEntry:
     counterparty_name: str | None = None
     description: str = ""
     eligible: bool = True
+    receipt_merchant: bool = False
 
     @property
     def key(self) -> tuple[str, str]:
@@ -131,6 +132,7 @@ class RecurringHint:
     rule_version: int = RULE_VERSION
     observed_amounts: tuple[str, ...] = ()
     matching_only: bool = False
+    receipt_label: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -143,6 +145,7 @@ class _Charge:
     label_source: str
     amount: str
     references: dict[str, bool]  # Whether each token is structured or explicitly contract-marked.
+    receipt_merchant: bool
 
 
 def _text(value, maximum=MAX_TEXT):
@@ -270,11 +273,12 @@ def _validated_charge(owner, entry, accounts, seen):
         return None
     source, display, normalized = merchant
     occurrence = RecurringOccurrence(entry.account_id, entry.entry_reference, entry.date, entry.fingerprint)
-    reference_texts = (entry.description, display) if source == "counterparty_name" else (entry.description,)
+    reference_texts = ((entry.description, display) if source == "counterparty_name" and not entry.receipt_merchant
+                       else (entry.description,))
     references = _reference_tokens(amount, *reference_texts)
     return (
         (entry.account_id, entry.currency, source, normalized),
-        _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references),
+        _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references, entry.receipt_merchant),
     )
 
 
@@ -322,6 +326,7 @@ def _build_hint(currency, cluster):
         account_ids=tuple(sorted({item.occurrence.account_id for item in cluster})),
         evidence=tuple(item.occurrence for item in cluster),
         observed_amounts=tuple(item.amount for item in cluster),
+        receipt_label=latest.receipt_merchant,
     )
 
 
@@ -590,6 +595,11 @@ def _reference_bridges(lanes):
             start = end
 
 
+def _hint_sort_key(hint):
+    return (hint.currency, hint.normalized_label, hint.label_source,
+            hint.amount, hint.first_date, hint.last_date, hint.account_ids)
+
+
 def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
                              selected_accounts: set[str] | frozenset[str], *,
                              max_entries: int = MAX_ENTRIES) -> tuple[RecurringHint, ...]:
@@ -618,6 +628,5 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
         hints.append(_build_hint(currency, lane))
         used.update(indices)
     hints.extend(_build_hint(key[1], lane) for index, (key, lane) in enumerate(lanes) if index not in used)
-    hints.sort(key=lambda hint: (hint.currency, hint.normalized_label, hint.label_source,
-                                 hint.amount, hint.first_date, hint.last_date, hint.account_ids))
+    hints.sort(key=_hint_sort_key)
     return tuple(hints)

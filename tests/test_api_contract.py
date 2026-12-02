@@ -60,7 +60,28 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.79.0")
+        self.assertEqual(document["info"]["version"], "0.80.0")
+        recurring_hint = schemas["BudgetAnalyticsRecurringHint"]
+        for field in ("last_report_date", "last_evidence_key"):
+            self.assertNotIn(field, recurring_hint["required"])
+            self.assertIn("0.80.0", recurring_hint["properties"].pop(field)["description"])
+        deduplication = schemas["BudgetAnalyticsForecastDeduplication"]
+        self.assertNotIn("matched_evidence_key", deduplication["required"])
+        self.assertIn("0.80.0", deduplication["properties"].pop("matched_evidence_key")["description"])
+        self.assertEqual(deduplication["properties"]["day_distance"]["maximum"], 30)
+        deduplication["properties"]["day_distance"]["maximum"] = 5
+        recurring_parameters = paths["/api/budget/analytics/recurring"]["get"]["parameters"]
+        recurring_header = recurring_parameters.pop()
+        self.assertEqual(recurring_header["name"], "X-Hestia-Contract-Version")
+        self.assertIn("0.80.0", recurring_header["description"])
+        pass_through = schemas["BudgetAnalyticsMonthlyBudgetPassThrough"]
+        self.assertNotIn("mortgage_debit_keys", pass_through["required"])
+        self.assertIn("0.80.0", pass_through["properties"].pop("mortgage_debit_keys")["description"])
+        for endpoint in ("monthly-budget", "monthly-budget/charts"):
+            parameters = paths[f"/api/budget/analytics/{endpoint}"]["get"]["parameters"]
+            header = parameters.pop()
+            self.assertEqual(header["name"], "X-Hestia-Contract-Version")
+            self.assertIn("0.80.0", header["description"])
         receipt_detail = schemas["BudgetReceiptDetail"]
         self.assertNotIn("review_reason", receipt_detail["required"])
         self.assertIn("0.79.0", receipt_detail["properties"].pop("review_reason")["description"])

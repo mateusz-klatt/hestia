@@ -146,7 +146,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.77.0: PLN transaction search and manual linking for foreign-currency receipts.
 # 0.78.0: opt-in schedule coverage reasons and masked reference hashes on forecast rows.
 # 0.79.0: optional review reason in Gmail-forward receipt details (migration 0039).
-CONTRACT_VERSION = "0.79.0"
+# 0.80.0: reporting dates and linked-payment evidence for Month Budget pace.
+CONTRACT_VERSION = "0.80.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
@@ -2423,6 +2424,9 @@ class BudgetAnalyticsDecisionResult(BaseModel):
     decision: BudgetAnalyticsDecisionSaved
 
 
+_BudgetAnalyticsDebitEvidenceKey = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class BudgetAnalyticsRecurringOccurrence(BaseModel):
     model_config = _READ
     account_id: str
@@ -2441,6 +2445,14 @@ class BudgetAnalyticsRecurringHint(BaseModel):
     distinct_months: int
     first_date: str
     last_date: str
+    last_report_date: Annotated[str, Field(
+        json_schema_extra=_OMIT,
+        description="Month Budget reporting date of the latest observed debit, available from 0.80.0.",
+    )] = None
+    last_evidence_key: Annotated[_BudgetAnalyticsDebitEvidenceKey, Field(
+        json_schema_extra=_OMIT,
+        description="Opaque identifier for the latest observed debit, available from 0.80.0.",
+    )] = None
     min_gap_days: int
     max_gap_days: int
     account_ids: list[str]
@@ -2984,7 +2996,7 @@ class BudgetAnalyticsForecastDeduplication(BaseModel):
     currency: str
     matched_due_date: str
     last_observed_date: str
-    day_distance: Annotated[int, Field(ge=0, le=5)]
+    day_distance: Annotated[int, Field(ge=0, le=30)]
     account_stale: bool
     match_type: Annotated[Literal["linked", "inferred"], Field(json_schema_extra=_OMIT)] = None
     amount_delta: Annotated[str, Field(
@@ -2995,6 +3007,10 @@ class BudgetAnalyticsForecastDeduplication(BaseModel):
     )] = None
     match_references: Annotated[_MortgageMatchReferences, Field(
         json_schema_extra=_OMIT, description="Masked references for this series, available from 0.78.0.",
+    )] = None
+    matched_evidence_key: Annotated[_BudgetAnalyticsDebitEvidenceKey, Field(
+        json_schema_extra=_OMIT,
+        description="Opaque identifier for the linked debit, available from 0.80.0.",
     )] = None
 
 
@@ -3152,6 +3168,10 @@ class BudgetAnalyticsMonthlyBudgetPassThrough(BaseModel):
     matched: BudgetAnalyticsMonthlyBudgetMoney
     unapplied_rent: BudgetAnalyticsMonthlyBudgetMoney
     uncovered_mortgage: BudgetAnalyticsMonthlyBudgetMoney
+    mortgage_debit_keys: Annotated[list[_BudgetAnalyticsDebitEvidenceKey], Field(
+        max_length=200, json_schema_extra=_OMIT,
+        description="Recurring debit evidence included in the month’s mortgage pass-through, available from 0.80.0.",
+    )] = None
 
 
 class BudgetAnalyticsMonthlyBudgetCardExposure(BaseModel):
@@ -5846,6 +5866,10 @@ def _analytics_paths():
         "description": "Opt in to mortgage match references and forecast matching audit fields from 0.64.0.",
         "schema": tx_contract_version["schema"],
     }
+    month_pace_contract_version = {
+        **tx_contract_version,
+        "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0.",
+    }
     reads = (
         ("overview", "getBudgetAnalyticsOverview", "BudgetAnalyticsOverview", [period, currency]),
         ("transactions", "getBudgetAnalyticsTransactions", "BudgetAnalyticsTransactions",
@@ -5863,7 +5887,10 @@ def _analytics_paths():
         ("transfers", "getBudgetAnalyticsTransfers", "BudgetAnalyticsTransfers",
          [period, currency, _budget_query("status", schema={"type": "string", "enum":
              ["suggested", "accepted", "review", "boundary", "rejected", "undone"], "default": "suggested"}), *page]),
-        ("recurring", "getBudgetAnalyticsRecurring", "BudgetAnalyticsRecurring", [currency]),
+        ("recurring", "getBudgetAnalyticsRecurring", "BudgetAnalyticsRecurring", [currency, {
+            **tx_contract_version,
+            "description": "Opt in to the latest debit's reporting date and evidence key from 0.80.0.",
+        }]),
         ("spending-limits", "getBudgetAnalyticsSpendingLimits", "BudgetAnalyticsSpendingLimits", [month, currency]),
         ("mortgages", "getBudgetAnalyticsMortgages", "BudgetAnalyticsMortgages", [mortgage_contract_version]),
         ("mortgage-reference-candidates", "getBudgetAnalyticsMortgageReferenceCandidates",
@@ -5879,12 +5906,14 @@ def _analytics_paths():
         ("forecast", "getBudgetAnalyticsForecast", "BudgetAnalyticsForecast", [horizon, currency, {
             **mortgage_contract_version,
             "description": mortgage_contract_version["description"]
-                           + " Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0.",
+                           + " Opt in to schedule coverage reasons and per-series masked reference hashes from 0.78.0."
+                           + " From 0.80.0, linked audits include evidence keys and up to 30 days for a recorded"
+                             " payment in its booked month.",
         }]),
         ("monthly-budget", "getBudgetAnalyticsMonthlyBudget", "BudgetAnalyticsMonthlyBudget",
-         [month_optional, month_currency]),
+         [month_optional, month_currency, month_pace_contract_version]),
         ("monthly-budget/charts", "getBudgetAnalyticsMonthlyBudgetCharts", "BudgetAnalyticsMonthlyBudgetCharts",
-         [month_optional, month_currency, month_history]),
+         [month_optional, month_currency, month_history, month_pace_contract_version]),
     )
     paths = {prefix + path: {"get": {"operationId": operation, "summary": "Read owner-private local budget analytics",
               "parameters": parameters, "responses": _analytics_responses(model)}}
