@@ -1,8 +1,8 @@
 # Informacje o wydaniu v2.0.0
 
-> **Status** · Projekt do UAT właściciela na podstawie `0391172b`. Zakres zmian od
+> **Status** · Projekt do UAT właściciela na podstawie `d5750bb6`. Zakres zmian od
 > `v1.8.0` obejmuje migracje SQLite `0020`–`0039` oraz kontrakt OpenAPI
-> `0.24.0` → `0.79.0`.
+> `0.24.0` → `0.80.0`.
 
 ## Podsumowanie
 
@@ -29,6 +29,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Oczekiwane daty wpływów mieszczą się w wybranym oknie, a zaksięgowany dochód w tym oknie jest widoczny jako aktywność. #234
 - Pulpit miesiąca pokazuje wykres tempa wydatków, porównanie miesięcy i podział na kategorie. #236
 - Na wykresie tempa wydatków prognoza rośnie skokowo w terminach płatności i wyróżnia zaległe zobowiązania. #250
+- Spending pace uses reporting dates. The chart and summary account for upcoming commitments and paid instalments and insurance covered by rent. Estimated upcoming amounts are marked in the chart. #376
 - Pulpit pokazuje zadłużenie kart kredytowych i pozwala ustawić limit dla każdej karty. #286
 - Odsyłacz przy wyniku tymczasowym otwiera listę transakcji ograniczoną do pozycji wymagających sprawdzenia. #247
 - **Kwarantanna** pokazuje, które zapisy bankowe pominięto w podsumowaniu i z jakiego powodu. #222
@@ -127,6 +128,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - **Prognoza** pokazuje przyszłe raty i wykryte cykliczne opłaty według miesiąca i waluty. #228
 - Szacunki nieregularnych rachunków mogą korzystać z historii wydatków skonfigurowanej kategorii. #249
 - Opłata miesięczna może pozostać w tej samej serii po zmianie ceny. #311
+- A confirmed document can supply a merchant name. The bank history keeps recurring payments together when a document is available for a single month. #376
 - Jednoznaczna referencja polisy pomaga utrzymać jedną serię po zmianie składki. #330
 - Gdy harmonogram obejmuje ratę i składkę, kwalifikująca się para obciążeń może zostać uwzględniona jako jedno zobowiązanie. Szczegóły prognozy pokazują, które obciążenia obejmuje harmonogram. #368
 - Szacowane kwoty są wyświetlane z dokładnością do jednostki rozliczeniowej waluty. #289
@@ -175,7 +177,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - **Zmiana limitu w `0.74.0`** · Dołączenie dowodu z tokenu urządzenia korzysta z limitu 30 żądań na minutę wspólnego ze szczegółami i wyszukiwaniem. Wymaga uprawnień właściciela `budget.receipts.match` i `budget.receipts.edit`. #359
 - **Zmiana kolejności w `0.76.0`** · Wyszukiwanie transakcji paragonu domyślnie sortuje po odległości daty. Klient z kontraktem poniżej `0.76.0` dostaje dotychczasową kolejność po różnicy kwoty. #363
 
-#### Od `0.24.0` do `0.79.0`
+#### Od `0.24.0` do `0.80.0`
 
 Wersje poniżej odpowiadają kontraktowi po scaleniu lub progowi negocjacji danej
 funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
@@ -233,6 +235,7 @@ funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
 - `0.77.0` · Wyszukiwanie obciążeń w PLN i ręczne powiązanie dla dokumentu w obcej walucie. #367
 - `0.78.0` · Opcjonalne przyczyny dopasowania i maskowane referencje w prognozie. #368
 - `0.79.0` · Opcjonalne `review_reason` w szczegółach przekazanego dokumentu. #371
+- `0.80.0` · Optional `last_report_date` and `last_evidence_key` for recurring payments, `matched_evidence_key` for forecast matches, and `mortgage_debit_keys` for rent pass-through. #376
 
 ## Przed UAT
 
