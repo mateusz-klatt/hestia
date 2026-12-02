@@ -941,7 +941,8 @@ def _linked_by_schedule(linked):
 
 def _complementary_linked_debits(first, second):
     kinds = {first.active.loan_kind, second.active.loan_kind}
-    return kinds == {"instalment", "insurance"} and _same_debit_window(first, second)
+    return ("instalment" in kinds and bool(kinds & {"insurance", "other_insurance"})
+            and _same_debit_window(first, second))
 
 
 def _eligible_late_paid_links(late_links, near_hints, near_links, other_near_schedules):

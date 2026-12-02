@@ -526,13 +526,15 @@ class BudgetForecastTests(unittest.TestCase):
         principal_ref, insurance_ref = "TESTLN1234", "TESTIN5678"
         schedule = _schedule("linked", amount="2200", due_day=5, paid_months=frozenset({"2026-11"}),
                              match_references=[_match_reference(principal_ref), _match_reference(insurance_ref)])
-        for principal_day, insurance_day, legacy_amounts in ((9, 12, ["2000"]), (12, 9, ["200"]), (11, 12, [])):
-            with self.subTest(principal_day=principal_day, insurance_day=insurance_day):
+        cases = ((9, 12, "UBEZPIECZENIE", ["2000"]), (9, 12, "UBEZPIECZENIE KREDYTU", ["2000"]),
+                 (12, 9, "UBEZPIECZENIE KREDYTU", ["200"]), (11, 12, "UBEZPIECZENIE KREDYTU", []))
+        for principal_day, insurance_day, insurance_label, legacy_amounts in cases:
+            with self.subTest(principal_day=principal_day, insurance_day=insurance_day, insurance_label=insurance_label):
                 principal_dates = [f"2026-{month:02d}-{principal_day:02d}" for month in (9, 10, 11)]
                 insurance_dates = [f"2026-{month:02d}-{insurance_day:02d}" for month in (9, 10, 11)]
                 principal, = _observed_hints(principal_dates, description=f"RATA KREDYTU NR {principal_ref}",
                                              amount="2000", entry_prefix="principal-")
-                insurance, = _observed_hints(insurance_dates, description=f"UBEZPIECZENIE KREDYTU NR {insurance_ref}",
+                insurance, = _observed_hints(insurance_dates, description=f"{insurance_label} NR {insurance_ref}",
                                              amount="200", entry_prefix="insurance-")
                 options = dict(evaluation_date="2026-11-22", months=2, schedules=[schedule], hints=[principal, insurance])
                 self.assertEqual([row["amount"] for row in _forecast(**options)["deduplications"]], legacy_amounts)
