@@ -13,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Compatibility tests read pinned historical revisions.
 
       # Re-run the gate so a tag can never publish an image that doesn't pass tests.
       - uses: actions/setup-python@v7
