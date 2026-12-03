@@ -1,5 +1,6 @@
 """Decode live Hestia responses with the pinned Vesta 0.9.0 OpenAPI contract."""
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -169,6 +170,33 @@ class Vesta090HTTPTests(unittest.IsolatedAsyncioTestCase):
         users = await self._decoded("GET", "/api/users", 200, headers=self.headers("alice"))
         self.assertTrue(users["users"])
         self.assertTrue(all(row["role"] in ("viewer", "operator", "admin") for row in users["users"]))
+
+    async def test_vesta_v1_1_0_bearer_receives_unversioned_sse_after_session_activation(self):
+        # Released Vesta v1.1.0 EventStream sends only Accept and its stored bearer.
+        bus = proxy.EventBus()
+        self.client.server.app[web._RT_KEY].event_bus = bus
+        self.assertEqual(store_sql.activate_sessions_v2(path=self.path), "activated")
+        self.client.session.cookie_jar.clear()
+        headers = {
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {self.preactivation_session}",
+        }
+
+        try:
+            async with await asyncio.wait_for(self.client.get("/api/events", headers=headers), 2.0) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.content_type, "text/event-stream")
+                bus.publish({"type": "state", "node": 7, "fields": {"on": True}})
+                body = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 2.0)
+        finally:
+            bus.close()
+
+        self.assertTrue(body.startswith(b"data: "))
+        frame, delimiter, rest = body.removeprefix(b"data: ").partition(b"\n\n")
+        self.assertEqual((delimiter, rest), (b"\n\n", b""))
+        payload = json.loads(frame)
+        self.assertEqual(payload["type"], "state")
+        self.assertEqual(payload["node"], 7)
 
     async def test_both_pairing_paths_receipts_and_self_revoke_decode(self):
         pair_response = await self._post(
