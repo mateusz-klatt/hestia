@@ -1856,6 +1856,63 @@ describe("receipts tab & capability gate", () => {
     expect(host.textContent).toContain("Tab Integration Market");
   });
 
+  it.each([true, false])("opens a linked expense document only with current receipt access (%s)", async (keepMatch) => {
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: withAnalytics }));
+    api.analyticsTransactions.mockImplementation((period) => ok(entriesOf(period, [entry("linked-receipt", { account_id: "local-a" })])));
+    const caps = (match: boolean) => ok({
+      ...authorization,
+      own_budget: {
+        ...authorization.own_budget,
+        permissions: ["budget.view", "budget.receipts.view", ...(match ? ["budget.receipts.match"] : [])],
+      },
+    });
+    api.capabilities.mockImplementation(() => caps(true));
+    const rApi = fakeReceiptsApi();
+    const fixture = await rApi.receiptDetail("seed");
+    if (!fixture.ok) throw new Error("receipt fixture unavailable");
+    const receipt = {
+      ...fixture.data.receipt, status: "confirmed", linked: true,
+      linked_account_id: "local-a", linked_entry_ref: "ab".repeat(32),
+    } as const;
+    vi.mocked(rApi.receiptsList).mockImplementation((request) => ok({
+      receipts: request?.linked === true ? [receipt] : [],
+      next_cursor: null,
+    }));
+    vi.mocked(rApi.receiptDetail).mockImplementation(() => ok({ receipt, candidates: [] }));
+    vi.mocked(rApi.receiptDetail).mockClear();
+    vi.stubGlobal("crypto", { subtle: { digest: () => Promise.resolve(new Uint8Array(32).fill(0xab).buffer) } });
+    try {
+      await renderWithReceipts(api, rApi, "owner");
+      await click(button("Month"));
+      const expense = host.querySelector<HTMLButtonElement>(".budget-entry-open");
+      if (expense === null) throw new Error("missing expense details button");
+      await click(expense);
+      const open = host.querySelector<HTMLButtonElement>(".budget-entry-documents button");
+      if (open === null) throw new Error("missing receipt details button");
+
+      api.capabilities.mockImplementation(() => caps(keepMatch));
+      await click(open);
+      expect(button("Receipts and documents").getAttribute("aria-pressed")).toBe("true");
+      if (keepMatch) {
+        expect(rApi.receiptDetail).toHaveBeenCalledWith(receipt.receipt_id);
+        expect(host.querySelector('[role="dialog"]')?.textContent).toContain("Synthetic Grocery");
+        await click(button("Close"));
+      } else {
+        expect(rApi.receiptDetail).not.toHaveBeenCalled();
+      }
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+      api.capabilities.mockImplementation(() => caps(true));
+      await click(button("Month"));
+      vi.mocked(rApi.receiptDetail).mockClear();
+      await click(button("Receipts and documents"));
+      expect(rApi.receiptDetail).not.toHaveBeenCalled();
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([true, false])("gates the owner bulk-preview action on the match grant (%s)", async (match) => {
     const preview = vi.fn<Required<BudgetApi>["receiptsBulkPreview"]>(() => ok({ rows: [], truncated: false }));
     const api = { ...fakeApi(), receiptsBulkPreview: preview };

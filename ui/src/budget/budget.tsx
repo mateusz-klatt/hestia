@@ -140,6 +140,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const [focusMonth, setFocusMonth] = useState<string | undefined>(undefined);
   const [focusToday, setFocusToday] = useState<(() => Date) | undefined>(undefined);
   const [focusCurrency, setFocusCurrency] = useState<string | undefined>(undefined);
+  const [focusReceiptId, setFocusReceiptId] = useState<string | undefined>(undefined);
   const [focusProvisional, setFocusProvisional] = useState<{
     keys: readonly string[];
     total: number;
@@ -197,6 +198,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       setReceiptAccess(true); setReceiptUnavailable(false);
       setLimits(null); setShowLimits(false); setShowConsentHealth(false); setConsents([]); setPending([]);
       setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setRulesFocus(undefined);
+      setFocusReceiptId(undefined);
       setView("accounts");
       setPendingView(null);
       setMoreOpen(false);
@@ -238,7 +240,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     setAuthorization(null); setDeviceAccess(true); setDeviceUnavailable(false);
     setReceiptAccess(true); setReceiptUnavailable(false);
     setLimits(null); setShowLimits(false); setShowConsentHealth(false); setConsents([]); setPending([]);
-    setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setRulesFocus(undefined); setView("accounts");
+    setFocusMonth(undefined); setFocusToday(undefined); setFocusCurrency(undefined); setFocusProvisional(undefined); setRulesFocus(undefined);
+    setFocusReceiptId(undefined);
+    setView("accounts");
     setPendingView(null);
     setMoreOpen(false);
     setDevicesFocus(0);
@@ -642,11 +646,20 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       if (!alive.current || startEpoch !== epoch.current || navToken !== navGeneration.current) return;
       setPendingView(null);
       if (allowed) {
+        setFocusReceiptId(undefined);
         beforeShow?.();
         setView(nextView);
       }
     });
   }, [refreshAuthorization]);
+
+  const openReceipt = useCallback((receiptId: string) => {
+    openAuthorizedView("receipts", () => { setFocusReceiptId(receiptId); });
+  }, [openAuthorizedView]);
+
+  const clearReceiptFocus = useCallback((receiptId: string) => {
+    setFocusReceiptId((current) => current === receiptId ? undefined : current);
+  }, []);
 
   const selectNavView = useCallback((item: View) => {
     openAuthorizedView(item, () => {
@@ -691,6 +704,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     && receiptPermissions?.includes("budget.receipts.view") === true
     && receiptPermissions.includes("budget.receipts.match")
     ? guardedReceiptsApi.receiptsList : undefined;
+  useEffect(() => {
+    if (focusReceiptId !== undefined && transactionReceiptsList === undefined) setFocusReceiptId(undefined);
+  }, [focusReceiptId, transactionReceiptsList]);
   // Analytics views are available only while the server offers analytics; receipts are gated independently.
   const shownView: View = view === "receipts"
     ? (receiptsAllowed ? "receipts" : "accounts")
@@ -812,6 +828,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           initialProvisionalKeys={focusProvisional?.keys}
           initialProvisionalTotal={focusProvisional?.total}
           initialProvisionalTruncated={focusProvisional?.truncated}
+          onOpenReceipt={transactionReceiptsList === undefined ? undefined : openReceipt}
           {...(focusToday === undefined ? {} : { today: focusToday })}
           onOpenMonthBudget={(month) => { openAuthorizedView("monthly_budget", () => { setFocusMonth(month); }); }}
           onOrganiseUncategorised={openUncategorisedRules}
@@ -849,6 +866,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       ) : shownView === "receipts" ? (
         <ReceiptsView key={`${principal ?? ""}:${String(sessionEpoch)}:${String(receiptEpoch)}`} receiptsApi={guardedReceiptsApi}
           pendingStore={pendingReceiptActions} actorKey={principal ?? ""} accounts={accounts}
+          initialReceiptId={transactionReceiptsList === undefined ? undefined : focusReceiptId}
+          onInitialReceiptOpened={clearReceiptFocus}
           certainMatchesSupported={receiptPermissions?.includes("budget.receipts.view") === true
             && receiptPermissions.includes("budget.receipts.add") && receiptPermissions.includes("budget.receipts.match")}
           transactionSearchSupported={capabilities?.receipt_transaction_search === true

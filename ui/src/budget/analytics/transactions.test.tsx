@@ -86,6 +86,7 @@ interface Options {
   rowCap?: number;
   locale?: string;
   receiptsList?: BudgetApi["receiptsList"];
+  onOpenReceipt?: (receiptId: string) => void;
 }
 async function show(api: ReturnType<typeof fakeApi>, options: Options = {}) {
   if (options.locale !== undefined) await loadLocale(options.locale.startsWith("pl") ? "pl" : "en");
@@ -95,7 +96,8 @@ async function show(api: ReturnType<typeof fakeApi>, options: Options = {}) {
   await act(async () => {
     root.render(<TransactionsPanel api={api} receiptsList={options.receiptsList} period={options.period ?? "2026-11"} currencies={["EUR", "PLN"]}
       accounts={accounts} locale={options.locale ?? "en"} revision={options.revision ?? 0}
-      onAccessLoss={onAccessLoss} onChanged={onChanged} rowCap={options.rowCap} onCreateRule={onCreateRule} />);
+      onAccessLoss={onAccessLoss} onChanged={onChanged} rowCap={options.rowCap} onCreateRule={onCreateRule}
+      onOpenReceipt={options.onOpenReceipt} />);
     await Promise.resolve();
   });
   await settle();
@@ -266,12 +268,22 @@ describe("period entries", () => {
     // Table rendering is the subject of this test. Map distinct synthetic references to repeatable digests.
     vi.stubGlobal("crypto", { subtle: { digest: (_algorithm: string, bytes: Uint8Array) => Promise.resolve(new Uint8Array(32).fill(bytes[0] ?? 0).buffer) } });
     try {
-      await show(fakeApi([entry("invoice"), entry("missing"), entry("payment"), entry("review")]), { receiptsList });
+      const onOpenReceipt = vi.fn<(receiptId: string) => void>();
+      await show(fakeApi([entry("invoice"), entry("missing"), entry("payment"), entry("review")]), { receiptsList, onOpenReceipt });
       const rows = [...host.querySelectorAll(".budget-transaction-table tbody tr")];
       expect(rows.map((row) => row.querySelector(".budget-entry-document")?.getAttribute("data-document-state")))
         .toEqual(["present", "missing", "payment", "review"]);
       await click(rowDetailsButton(rows[0]));
       expect(transactionDrawer().textContent).toContain("Synthetic linked invoice");
+      await click(button("Details", transactionDrawer().querySelector(".budget-entry-documents") as HTMLElement));
+      expect(onOpenReceipt).toHaveBeenLastCalledWith(invoice.receipt_id);
+      await pressEscape();
+      await click(rowDetailsButton(rows[2]));
+      await click(button("Details", transactionDrawer().querySelector(".budget-entry-documents") as HTMLElement));
+      expect(onOpenReceipt).toHaveBeenLastCalledWith("22222222-2222-4222-8222-222222222222");
+      await pressEscape();
+      await click(categoryButton(rows[0]));
+      expect(transactionDrawer().querySelector(".budget-entry-documents button")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

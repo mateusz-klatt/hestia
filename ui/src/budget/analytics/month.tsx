@@ -35,13 +35,14 @@ export interface MonthViewProps {
   /** Injected clock for tests. */
   today?: () => Date;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
+  onOpenReceipt?: ((receiptId: string) => void) | undefined;
   onOrganiseUncategorised?: (() => void) | undefined;
   onOpenMonthBudget: (month: string) => void;
 }
 
 export function MonthView({ api, receiptsList, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
   initialCurrency, initialProvisionalKeys, initialProvisionalTotal, initialProvisionalTruncated,
-  today = () => new Date(), onCreateRule, onOrganiseUncategorised, onOpenMonthBudget }: MonthViewProps) {
+  today = () => new Date(), onCreateRule, onOpenReceipt, onOrganiseUncategorised, onOpenMonthBudget }: MonthViewProps) {
   const latest = currentMonth(today());
   const initialPeriod = initialMonth !== undefined && isMonth(initialMonth) && initialMonth < latest ? initialMonth : latest;
   const [month, setMonth] = useState(initialPeriod);
@@ -80,7 +81,7 @@ export function MonthView({ api, receiptsList, accounts, connections = [], local
         locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed}
         initialCurrency={initialCurrency} initialProvisionalKeys={provisionalKeys}
         initialProvisionalTotal={provisionalTotal} initialProvisionalTruncated={provisionalTruncated}
-        focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule}
+        focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule} onOpenReceipt={onOpenReceipt}
         onUncategorisedCount={onOrganiseUncategorised === undefined ? undefined : countUncategorised} />
     </section>
   );
