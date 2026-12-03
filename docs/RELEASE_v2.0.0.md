@@ -1,6 +1,6 @@
 # Informacje o wydaniu v2.0.0
 
-> **Status** · Projekt do UAT właściciela na podstawie `d5750bb6`. Zakres zmian od
+> **Status** · Projekt do UAT właściciela na podstawie `f53cb9d2`. Zakres zmian od
 > `v1.8.0` obejmuje migracje SQLite `0020`–`0039` oraz kontrakt OpenAPI
 > `0.24.0` → `0.80.0`.
 
@@ -30,6 +30,8 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Pulpit miesiąca pokazuje wykres tempa wydatków, porównanie miesięcy i podział na kategorie. #236
 - Na wykresie tempa wydatków prognoza rośnie skokowo w terminach płatności i wyróżnia zaległe zobowiązania. #250
 - Spending pace uses reporting dates. The chart and summary account for upcoming commitments and paid instalments and insurance covered by rent. Estimated upcoming amounts are marked in the chart. #376
+- On wide screens, opening a Month Budget chart's data table expands its card across both columns. #379
+- The Month Budget cumulative spending chart fills its card and preserves its proportions. #380
 - Pulpit pokazuje zadłużenie kart kredytowych i pozwala ustawić limit dla każdej karty. #286
 - Odsyłacz przy wyniku tymczasowym otwiera listę transakcji ograniczoną do pozycji wymagających sprawdzenia. #247
 - **Kwarantanna** pokazuje, które zapisy bankowe pominięto w podsumowaniu i z jakiego powodu. #222
@@ -80,6 +82,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Wyszukiwanie transakcji dla dokumentu w obcej walucie może uwzględnić zaksięgowane obciążenia w PLN. Wyszukiwanie i ręczne powiązanie obciążenia w PLN w tym oknie wymagają dostępnego kursu NBP z pamięci podręcznej. #367
 - Powiązany dokument można dołączyć jako dowód płatności, gdy jest jeden kwalifikujący się, potwierdzony paragon z transakcją. #344
 - Dokument sprzedawcy oraz potwierdzenie od operatora płatności mogą uzupełnić się jako dowody, gdy jedno z nich ma już powiązanie bankowe i spełnione są warunki dopasowania. Pasujące obciążenie dostępne do powiązania jest nadal pokazywane w szczegółach. #365 #369 #374
+- A merchant receipt can be attached to a linked gateway payment confirmation when the receipt total plus the documented gateway fee equals the booked debit. The bank link stays with the gateway confirmation. #381
 - Niepełny odczyt pozycji można zatwierdzić według sumy dokumentu, z pozycją wyrównującą lub samą sumą. #321
 - OCR dokładniej odczytuje ilości, rabaty i podział płatności. #309
 - OCR zachowuje zweryfikowane pozycje bez nazw i odzyskuje rozdzielone rabaty. #314
@@ -120,6 +123,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - PDF w przekazaniu jest odczytywany także bez nazwy pliku i z zagnieżdżonej wiadomości. Gdy obok skrótu płatności jest czytelna faktura, zapisana zostaje faktura. Ponowienie obejmuje też nieudane, nieedytowane przekazy. Status importu Gmail pokazuje zbiorcze liczniki według przyczyny niepowodzenia odczytu. #366
 - Długie pliki PDF można odczytać z zachowaniem początku i końca. Faktura z przekazania może trafić do przeglądu z podstawowymi danymi. Gdy załącznika nie można odczytać, szczegóły mogą wskazać hasło, przekroczenie rozmiaru, błędny format lub przekroczony czas odczytu. #371
 - Ręcznie przekazane faktury i potwierdzenia wykorzystują także dane z treści i nagłówków przekazania. W **Paragonach i dowodach** właściciel może użyć **Ponów parsowanie**. Widok pokazuje stan zadania i odświeża listę po zakończeniu. #377
+- Gmail retry status distinguishes a running batch from one waiting to resume. The receipt list refreshes when the resumed batch completes. #378
 
 ### Prognoza
 
@@ -244,6 +248,8 @@ Próba aktualizacji obejmuje kopię SQLite ze schematem `0019` oraz migrację do
 Migracja `0039` przechowuje opcjonalną przyczynę przeglądu przekazania Gmail. #371
 Procedura wdrożeniowa opisuje sprawdzanie integralności i wycofanie
 migracji z jawną ścieżką bazy i rewizją. [Procedura wdrożeniowa](DEPLOY.md)
+
+A synthetic SQLite fixture passed the `0019` → `0039` migration, downgrade, and re-upgrade on `f53cb9d2`. Integrity and foreign-key checks passed and all three fixture rows were preserved.
 
 ### Dla operatora
 
