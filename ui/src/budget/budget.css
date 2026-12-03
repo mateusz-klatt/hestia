@@ -814,7 +814,8 @@
 .budget-month-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; min-width: 0; max-width: 100%; }
 .budget-month-chart > * { min-width: 0; }
 .budget-month-chart svg { display: block; width: 100%; max-width: min(100%, 38rem); height: auto; }
-.budget-month-charts > .budget-month-chart:first-child > svg { max-width: 100%; }
+.budget-month-charts > .budget-month-chart:first-child > svg,
+.budget-month-charts > .budget-month-chart:has(> details[open]) > svg { max-width: 100%; }
 @media (min-width: 900px) {
   .budget-month-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .budget-month-charts > :first-child { grid-column: 1 / -1; }
