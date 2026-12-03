@@ -4206,13 +4206,12 @@ describe("ReceiptsView", () => {
     expect(host.textContent).toContain("Group Member 1 Unlinked");
 
     // Unmounting while a dirty refresh is in flight cancels the follow-up pass completely.
-    const u1 = store.tryAcquire("coal-1", "group_unlink");
-    const u2 = store.tryAcquire("coal-2", "group_unlink");
-    if (u1 === null || u2 === null) throw new Error("expected locks");
     const refreshBeforeUnmount = deferred<ReceiptListResult>();
-    vi.mocked(clients.rApi.receiptsList).mockImplementationOnce(() => refreshBeforeUnmount.promise);
-
     await act(async () => {
+      const u1 = store.tryAcquire("coal-1", "group_unlink");
+      const u2 = store.tryAcquire("coal-2", "group_unlink");
+      if (u1 === null || u2 === null) throw new Error("expected locks");
+      vi.mocked(clients.rApi.receiptsList).mockImplementationOnce(() => refreshBeforeUnmount.promise);
       store.release("coal-1", u1, "group_unlinked");
       store.release("coal-2", u2, "group_unlinked");
       await Promise.resolve();
@@ -4618,9 +4617,9 @@ describe("ReceiptsView", () => {
     expect(host.textContent).not.toContain("Pass One Stale Row");
 
     // Once pass #2 finishes and clears inFlight in the same synchronous tick, a subsequent settlement starts a brand-new run.
-    const t3 = store.tryAcquire("interleave-3", "confirm");
-    if (t3 === null) throw new Error("expected lock 3");
     await act(async () => {
+      const t3 = store.tryAcquire("interleave-3", "confirm");
+      if (t3 === null) throw new Error("expected lock 3");
       store.release("interleave-3", t3, "confirmed");
       await Promise.resolve();
     });
@@ -4949,9 +4948,9 @@ describe("ReceiptsView", () => {
 
     // 2. Subsequent background list refresh with newer server version -> clean drawer reloads to Version 3.
     currentRow = v3Server;
-    const lock1 = store.tryAcquire("other-rec", "confirm");
-    if (lock1 === null) throw new Error("expected lock");
     await act(async () => {
+      const lock1 = store.tryAcquire("other-rec", "confirm");
+      if (lock1 === null) throw new Error("expected lock");
       store.release("other-rec", lock1, "confirmed");
       await Promise.resolve();
     });
@@ -4961,9 +4960,9 @@ describe("ReceiptsView", () => {
 
     // 3. Subsequent list refresh when receipt returns 404 -> closes drawer with "Dokument został usunięty".
     currentRow = null;
-    const lock2 = store.tryAcquire("other-rec-2", "delete");
-    if (lock2 === null) throw new Error("expected lock 2");
     await act(async () => {
+      const lock2 = store.tryAcquire("other-rec-2", "delete");
+      if (lock2 === null) throw new Error("expected lock 2");
       store.release("other-rec-2", lock2, "deleted");
       await Promise.resolve();
     });
