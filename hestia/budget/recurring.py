@@ -49,7 +49,8 @@ _CURRENCY = re.compile(r"[A-Z]{3}", re.ASCII)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_REMITTANCE_TOKEN = re.compile(r"\w+(?:(?:[-/]|(?<=\d)[.,](?=\d))\w+)*")
+# Separators are disjoint from word characters, so tokens need no backtracking.
+_REMITTANCE_TOKEN = re.compile(r"\w++(?:(?:[-/]|(?<=\d)[.,](?=\d))\w++)*+")
 _REFERENCE_DIGITS = re.compile(r"[0-9]+")
 _REFERENCE_ID = re.compile(
     r"(?=[a-z0-9/-]{5,40}\Z)(?=.*[a-z])(?=.*[0-9]{4})[a-z0-9]+(?:[-/][a-z0-9]+)*"
@@ -66,7 +67,7 @@ _INSURANCE_CONTEXT = re.compile(
 _PREMIUM_WORD = re.compile(rf"\b{_PREMIUM_TERM}\b")
 _YEAR_CODE = re.compile(r"[12][0-9]{3}")
 _COMPACT_DATE = re.compile(r"[0-9]{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])")
-_PHONE_PREFIX = re.compile(r"(?:\btel\.?\s*[:=]?\s*\+?|\+48[\s-]*|\+)\Z")
+_PHONE_PREFIX = re.compile(r"(?:\btel\.?\s*+(?:[:=]\s*+)?\+?|\+48[\s-]*+|\+)\Z")
 _INLINE_PHONE = re.compile(r"tel[-/]?[0-9]")
 
 
