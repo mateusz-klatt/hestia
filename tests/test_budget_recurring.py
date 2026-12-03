@@ -19,6 +19,7 @@ from hestia.budget.recurring import (
     RecurringLimitError,
     RecurringOccurrence,
     _reference_tokens,
+    _remittance_tokens,
     detect_recurring_charges,
 )
 
@@ -282,6 +283,17 @@ class RecurringChargeDetectionTests(unittest.TestCase):
                 self.assertCountEqual([(h.label, h.amount) for h in hints],
                                       [(old[0].description, amount.removesuffix(".00")),
                                        (new[0].description, replacement)])
+
+    def test_remittance_word_spans_preserve_reference_offsets_and_decimal_separators(self):
+        for value, expected in (
+            (" # \t ", []),
+            ("!ABC-123/XYZ ", [(1, "ABC-123/XYZ")]),
+            ("1,2.٣ /A.B _9.٨", [(0, "1,2.٣"), (7, "A"), (9, "B"), (11, "_9.٨")]),
+            ("1.x y.٢", [(0, "1"), (2, "x"), (4, "y"), (6, "٢")]),
+            ("a--b c//d", [(0, "a"), (3, "b"), (5, "c"), (8, "d")]),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(list(_remittance_tokens(value)), expected)
 
     def test_reference_token_disregards_dates_amounts_accounts_phones_and_years(self):
         self.assertEqual(

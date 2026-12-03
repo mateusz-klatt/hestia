@@ -26,7 +26,8 @@ _REMOVED = "[usunięto]"
 _JOIN_SEPARATORS = frozenset(" .,/-\n\t") | frozenset("‐‑‒–—―")
 _PESEL_WEIGHTS = (1, 3, 7, 9, 1, 3, 7, 9, 1, 3)
 _IBAN_MIN, _IBAN_MAX = 15, 34
-_IBAN_SPEC_GROUP = re.compile(r"(?<![0-9])([0-9]++)!([nac])", re.ASCII)
+# Group widths fit in two digits because an IBAN can contain at most 34 characters.
+_IBAN_SPEC_GROUP = re.compile(r"(?<![0-9])([0-9]{1,2})!([nac])", re.ASCII)
 # Official ISO 13616 BBAN specs from the SWIFT IBAN Registry (verified 2026-11-26 via
 # https://www.swift.com/resource/iban-registry-pdf and
 # https://www.swift.com/swift-resource/11971/download?language=en).

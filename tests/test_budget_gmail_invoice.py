@@ -8,6 +8,7 @@ from hestia.budget.gmail_invoice import (
     ImportedInvoice,
     _parse_pln_amount,
     _safe_field,
+    _without_email_addresses,
     extract_invoice,
     has_provider_invoice_number,
 )
@@ -493,6 +494,18 @@ class RespectCompatibilityTests(unittest.TestCase):
         self.assertIsNone(_parse_pln_amount(""))
         self.assertIsNone(_parse_pln_amount("12,19 PLN"))
         self.assertEqual(_parse_pln_amount("1 234,00 zł"), "1234")
+
+    def test_email_redaction_keeps_ascii_boundaries_and_non_overlapping_matches(self):
+        for value, expected in (
+            ("Contact @ example.test", "Contact @ example.test"),
+            ("@prefix@example.test", "@ "),
+            ("one@example.test@second.test", " @second.test"),
+            ("one@example.test+@second.test", " +@second.test"),
+            ("one@ next+tag@example.test", "one@  "),
+            ("éname@example.testä", "é ä"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(_without_email_addresses(value), expected)
 
 
 if __name__ == "__main__":
