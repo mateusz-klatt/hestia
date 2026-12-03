@@ -291,6 +291,7 @@ class RecurringChargeDetectionTests(unittest.TestCase):
             ("1,2.٣ /A.B _9.٨", [(0, "1,2.٣"), (7, "A"), (9, "B"), (11, "_9.٨")]),
             ("1.x y.٢", [(0, "1"), (2, "x"), (4, "y"), (6, "٢")]),
             ("a--b c//d", [(0, "a"), (3, "b"), (5, "c"), (8, "d")]),
+            ("!猫_𐐀e\u0301💡Ⅷ.٣ ²/٤", [(1, "猫_𐐀e"), (7, "Ⅷ"), (9, "٣"), (11, "²/٤")]),
         ):
             with self.subTest(value=value):
                 self.assertEqual(list(_remittance_tokens(value)), expected)
