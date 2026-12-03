@@ -2,6 +2,7 @@
 // The script under test lives outside the React app (hestia/budget/static/complete.js); it is loaded from
 // the repository and evaluated against the same static HTML, with fetch replaced by synthetic responses.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 
 // The bridge is outside the Vite root, so read it from disk (Node's fs is untyped here: no @types/node).
 const fsModule = "node:fs";
@@ -14,8 +15,8 @@ const { resolve } = (await import(/* @vite-ignore */ pathModule)) as {
 };
 const vmModule = "node:vm";
 const { Script } = (await import(/* @vite-ignore */ vmModule)) as {
-  Script: new (source: string, options: { filename: string }) => {
-    runInNewContext(context: { document: Document; fetch: typeof fetch }): unknown;
+  Script: new (source: string, options?: { filename: string }) => {
+    runInContext(context: object): unknown;
   };
 };
 // Vitest runs from ui/. Use the shipped filename so V8 attributes hits to the real bridge.
@@ -26,6 +27,16 @@ const bridge = new Script(readFileSync(bridgePath, "utf8"), { filename: bridgePa
 type Reply = { status: number; body?: unknown } | Error;
 interface Call { url: string; init: RequestInit }
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+type BrowserWindow = Window & { Storage: typeof Storage; fetch: Fetch };
+interface Browser {
+  window: BrowserWindow;
+  getInternalVMContext: () => object;
+}
+const jsdomModule = "jsdom";
+const { JSDOM } = (await import(/* @vite-ignore */ jsdomModule)) as {
+  JSDOM: new (html: string, options: { url: string; runScripts: "outside-only" }) => Browser;
+};
+const callbackUrl = "https://hestia.example.test/budget/connect/complete?code=SYNTHETIC-CODE-123&state=SYNTHETIC-STATE-456";
 
 function sentBody(call: Call | undefined): unknown {
   return JSON.parse(typeof call?.init.body === "string" ? call.init.body : "null");
@@ -33,6 +44,8 @@ function sentBody(call: Call | undefined): unknown {
 
 let calls: Call[];
 let replies: Map<string, Reply[]>;
+let mockFetch: Mock<Fetch>;
+let browser: Browser | undefined;
 
 function flow(id: string, status = "staged", connection = "bank") {
   return { id, connection_id: connection, intent: "connect", status, error: null, created_at: 1, expires_at: 2,
@@ -47,57 +60,79 @@ async function settle(): Promise<void> {
   for (let round = 0; round < 10; round += 1) await new Promise((done) => setTimeout(done, 0));
 }
 
-async function load(): Promise<void> {
-  const body = /<main>[\s\S]*<\/main>/.exec(html)?.[0] ?? "";
-  document.body.innerHTML = body;
-  // Each test gets a fresh classic-script scope against the prepared document.
-  bridge.runInNewContext({ document, fetch });
+function prepareBrowser(): Browser {
+  browser?.window.close();
+  browser = new JSDOM(html, { url: callbackUrl, runScripts: "outside-only" });
+  browser.window.fetch = mockFetch;
+  return browser;
+}
+
+async function load(fixture = prepareBrowser()): Promise<void> {
+  // Run the shipped script once in a fresh browser realm with access to the actual fixture URL and storage.
+  bridge.runInContext(fixture.getInternalVMContext());
   await settle();
 }
 
+function pageDocument(): Document {
+  if (browser === undefined) throw new Error("Bridge has not loaded");
+  return browser.window.document;
+}
+
 function message(): string {
-  return document.getElementById("message")?.textContent ?? "";
+  return pageDocument().getElementById("message")?.textContent ?? "";
 }
 
 function buttons(): HTMLButtonElement[] {
-  return [...document.querySelectorAll<HTMLButtonElement>("#flows button")];
+  return [...pageDocument().querySelectorAll<HTMLButtonElement>("#flows button")];
 }
 
 beforeEach(() => {
   calls = [];
   replies = new Map();
-  // A callback URL with secrets must never be read: it is only present to prove that.
-  window.history.replaceState(null, "", "/budget/connect/complete?code=SYNTHETIC-CODE-123&state=SYNTHETIC-STATE-456");
-  vi.stubGlobal("fetch", vi.fn<Fetch>((url, init = {}) => {
+  mockFetch = vi.fn<Fetch>((url, init = {}) => {
     calls.push({ url, init });
     const operation = url.replace("/api/budget/consent/", "");
     const next = replies.get(operation)?.shift();
     if (next === undefined) return Promise.reject(new Error(`unexpected request ${url}`));
     if (next instanceof Error) return Promise.reject(next);
     return Promise.resolve(new Response(JSON.stringify(next.body ?? {}), { status: next.status }));
-  }));
+  });
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+  browser?.window.close();
+  browser = undefined;
 });
 
 describe("static consent completion bridge", () => {
   it("never puts the callback code or state into requests, the document or browser storage", async () => {
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
     reply("pending", { status: 200, body: { pending: [flow("flow-1")] } });
     reply("complete", { status: 200, body: { ok: true, flow_id: "flow-1", status: "adopted" } });
-    await load();
-    const sent = JSON.stringify(calls.map((call) => [call.url, call.init.body ?? null]));
-    expect(sent).not.toContain("SYNTHETIC-CODE");
-    expect(sent).not.toContain("SYNTHETIC-STATE");
-    expect(document.documentElement.innerHTML).not.toContain("SYNTHETIC");
+    const fixture = prepareBrowser();
+    const { window } = fixture;
+    const browserGlobals = new Script(`({
+      href: location.href,
+      available: window === globalThis && window.document === document && window.location === location
+        && window.history === history && window.fetch === fetch && window.Storage === Storage
+        && window.localStorage === localStorage && localStorage instanceof Storage
+        && window.sessionStorage === sessionStorage && sessionStorage instanceof Storage,
+    })`);
+    expect(browserGlobals.runInContext(fixture.getInternalVMContext())).toEqual({ href: callbackUrl, available: true });
+    const setItem = vi.spyOn(window.Storage.prototype, "setItem");
+    await load(fixture);
+    expect(calls.map((call) => call.url)).toEqual(["/api/budget/consent/pending", "/api/budget/consent/complete"]);
+    const sent = calls.map(({ url, init }) => [url, init.body ?? null, [...new Headers(init.headers)]]);
+    expect(JSON.stringify(sent)).not.toMatch(/SYNTHETIC-(?:CODE|STATE)/);
+    expect(window.location.href).toBe(callbackUrl);
+    expect(window.document.documentElement.innerHTML).not.toContain("SYNTHETIC");
     expect(setItem).not.toHaveBeenCalled();
-    expect(html).toContain('<meta name="referrer" content="no-referrer">');
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+    expect(window.document.querySelector('meta[name="referrer"]')?.getAttribute("content")).toBe("no-referrer");
     for (const call of calls) {
       expect(call.init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
-      expect(Object.keys(call.init.headers ?? {})).not.toContain("Authorization");
+      expect(new Headers(call.init.headers).has("Authorization")).toBe(false);
     }
   });
 
@@ -145,7 +180,7 @@ describe("static consent completion bridge", () => {
     let finish: (value: Response) => void = () => undefined;
     replies.set("complete", []);
     await load();
-    vi.mocked(fetch as Fetch).mockImplementationOnce((url, init = {}) => {
+    mockFetch.mockImplementationOnce((url, init = {}) => {
       calls.push({ url, init });
       return new Promise<Response>((done) => { finish = done; });
     });
@@ -160,7 +195,7 @@ describe("static consent completion bridge", () => {
   });
 
   function respondOnce(response: () => Promise<Response>): void {
-    vi.mocked(fetch as Fetch).mockImplementationOnce((url, init = {}) => {
+    mockFetch.mockImplementationOnce((url, init = {}) => {
       calls.push({ url, init });
       return response();
     });
