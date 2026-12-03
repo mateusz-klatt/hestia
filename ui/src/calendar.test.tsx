@@ -155,6 +155,16 @@ describe("calendar date and payload semantics", () => {
   it("preserves leading-zero years when formatting legacy UTC records", () => {
     expect(localTime({ dateTime: "0008-10-24T09:00:00Z", timeZone: "UTC" }, "UTC")).toBe("0008-10-24T09:00");
   });
+  it("preserves local dates and precision when reusing formatters across time zones", () => {
+    const time = { dateTime: "2026-10-24T16:34:56Z", timeZone: "UTC" };
+    const later = { ...time, dateTime: "2026-10-24T17:35:57Z" };
+    expect(localTime(time, "Asia/Tokyo")).toBe("2026-10-25T01:34");
+    expect(localTime(time, "America/Los_Angeles", true)).toBe("2026-10-24T09:34:56");
+    expect(localTime(later, "Asia/Tokyo")).toBe("2026-10-25T02:35");
+    expect(localTime(later, "America/Los_Angeles", true)).toBe("2026-10-24T10:35:57");
+    expect(localTime(time, "Asia/Tokyo", true)).toBe("2026-10-25T01:34:56");
+    expect(localTime(time, "America/Los_Angeles")).toBe("2026-10-24T09:34");
+  });
   it("preserves separate arrival time zones when editing an imported journey", () => {
     const journey = event();
     journey.payload.start = { dateTime: "2026-10-24T09:00:00+02:00", timeZone: "Europe/Warsaw" };

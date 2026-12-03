@@ -64,6 +64,13 @@ export function weekStart(day: string): string {
   const date = new Date(`${day}T12:00:00`);
   return shiftDay(day, -(date.getDay() + 6) % 7);
 }
+
+// Keep one formatter per precision. A week can format thousands of timestamps in the same zone.
+const localTimeFormatters: Partial<Record<"minute" | "second", {
+  timezone: string;
+  formatter: Intl.DateTimeFormat;
+}>> = {};
+
 export function localTime(value: EventTime, timezone: string, includeSeconds = false): string {
   if (value.date !== undefined) return value.date;
   const dateTime = value.dateTime ?? "";
@@ -71,11 +78,18 @@ export function localTime(value: EventTime, timezone: string, includeSeconds = f
   if (!/(Z|[+-]\d{2}:\d{2})$/.test(dateTime)) {
     return includeSeconds ? `${dateTime.slice(0, 16)}:${dateTime.slice(17, 19) || "00"}` : dateTime.slice(0, 16);
   }
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    ...(includeSeconds ? { second: "2-digit" as const } : {}),
-  }).formatToParts(new Date(dateTime));
+  const precision = includeSeconds ? "second" : "minute";
+  let cached = localTimeFormatters[precision];
+  if (cached?.timezone !== timezone) {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      ...(includeSeconds ? { second: "2-digit" as const } : {}),
+    });
+    cached = { timezone, formatter };
+    localTimeFormatters[precision] = cached;
+  }
+  const parts = cached.formatter.formatToParts(new Date(dateTime));
   const part = (name: Intl.DateTimeFormatPartTypes): string => parts.find((item) => item.type === name)?.value ?? "";
   return `${part("year").padStart(4, "0")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}${includeSeconds ? `:${part("second")}` : ""}`;
 }
