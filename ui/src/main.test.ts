@@ -1,3 +1,4 @@
+import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const fsModule = "node:fs";
@@ -26,6 +27,8 @@ it.each([
   });
   vi.spyOn(window, "setInterval").mockReturnValue(0);
   vi.stubGlobal("EventSource", EventTarget);
+  let markStarted = (): void => undefined;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
   vi.stubGlobal("fetch", (url: URL) => {
     if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role }));
     if (url.pathname.endsWith("/me/capabilities") && permissions !== null) {
@@ -35,15 +38,17 @@ it.each([
     if (url.pathname.endsWith("/calendars")) {
       return Promise.resolve(Response.json({ enabled: true, groups: [{ id: "family" }], events: [], status: { endpoints: [], pending: [] } }));
     }
+    // The initial discovery starts after the view switch activates the Calendar root.
+    if (url.pathname.endsWith("/discovery")) markStarted();
     return Promise.resolve(new Response(null, { status: 404 }));
   });
 
-  await import("./main");
-
-  await vi.waitFor(() => {
-    expect(document.querySelector("#calendar-root .calendar-group select")?.textContent).toBe("family");
-    const add = document.querySelector<HTMLButtonElement>("#calendar-root .calendar-header button");
-    if (editable) expect(add?.textContent).toBe("+ Add event");
-    else expect(add).toBeNull();
+  await act(async () => {
+    await import("./main");
+    await started;
   });
+  expect(document.querySelector("#calendar-root .calendar-group select")?.textContent).toBe("family");
+  const add = document.querySelector<HTMLButtonElement>("#calendar-root .calendar-header button");
+  if (editable) expect(add?.textContent).toBe("+ Add event");
+  else expect(add).toBeNull();
 });
