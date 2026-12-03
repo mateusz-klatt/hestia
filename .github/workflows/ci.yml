@@ -67,7 +67,20 @@ jobs:
           python -m coverage report --fail-under=100
           python -m coverage xml
 
-      # Reads sonar-project.properties; uploads coverage.xml. SONAR_TOKEN is a repo secret.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Static bank-consent bridge coverage
+        working-directory: ui
+        run: |
+          npm ci
+          npm run test:bridge-coverage
+          grep -Fxq 'SF:hestia/budget/static/complete.js' ../.coverage.bridge/lcov.info
+
+      # Reads sonar-project.properties and uploads Python XML and bridge LCOV. SONAR_TOKEN is a repo secret.
       # Requires the SonarCloud project's Analysis Method = "CI-based" (Automatic Analysis OFF).
       - name: SonarCloud scan
         uses: SonarSource/sonarqube-scan-action@v8

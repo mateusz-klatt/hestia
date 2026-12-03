@@ -8,9 +8,20 @@ const fsModule = "node:fs";
 const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
   readFileSync: (path: string, encoding: "utf8") => string;
 };
-// Vitest runs from ui/, so the repository's static directory is one level up.
+const pathModule = "node:path";
+const { resolve } = (await import(/* @vite-ignore */ pathModule)) as {
+  resolve: (path: string) => string;
+};
+const vmModule = "node:vm";
+const { Script } = (await import(/* @vite-ignore */ vmModule)) as {
+  Script: new (source: string, options: { filename: string }) => {
+    runInNewContext(context: { document: Document; fetch: typeof fetch }): unknown;
+  };
+};
+// Vitest runs from ui/. Use the shipped filename so V8 attributes hits to the real bridge.
 const html = readFileSync("../hestia/budget/static/complete.html", "utf8");
-const script = readFileSync("../hestia/budget/static/complete.js", "utf8");
+const bridgePath = resolve("../hestia/budget/static/complete.js");
+const bridge = new Script(readFileSync(bridgePath, "utf8"), { filename: bridgePath });
 
 type Reply = { status: number; body?: unknown } | Error;
 interface Call { url: string; init: RequestInit }
@@ -39,10 +50,8 @@ async function settle(): Promise<void> {
 async function load(): Promise<void> {
   const body = /<main>[\s\S]*<\/main>/.exec(html)?.[0] ?? "";
   document.body.innerHTML = body;
-  // The bridge is a classic deferred script; evaluate it once against the prepared document.
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval -- evaluating the shipped classic script is the test's purpose
-  const run = new Function(script) as () => void;
-  run();
+  // Each test gets a fresh classic-script scope against the prepared document.
+  bridge.runInNewContext({ document, fetch });
   await settle();
 }
 
