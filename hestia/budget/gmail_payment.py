@@ -243,7 +243,7 @@ _GENERIC_ANCHORED_GATEWAYS = frozenset({"payu", "autopay"})
 _ADDRESS_WWW = re.compile(r"Adres\s+www\s*:\s*(\S+)", re.IGNORECASE)
 _PAYEE_URL = re.compile(r"\(\s*(https?://[^\s)]+)", re.IGNORECASE)
 _SUBJECT_PAYEE = re.compile(r"\bdla\s++(?:-\s++)?(.+)", re.IGNORECASE)
-_TRAILING_ID = re.compile(r"\s+\d{6,}$")
+_TRAILING_ID = re.compile(r" \d{6,}+\Z")
 _CARD = re.compile(r"(?<!\w)(?:[•]{4}|[*]{4}|x{4}|(?<!\S)-)\s+[0-9]{4}$", re.IGNORECASE)
 _CARD_LAST4_PATTERNS = (
     re.compile(r"(?<![./-])(?:[•·]{2,}|[*]{4,}|[xX]{4,})\s*([0-9]{4})(?![0-9-])"),
@@ -304,11 +304,12 @@ _SEPARATORS = str.maketrans("", "", " .,")
 _CURRENCIES = {"zł": "PLN", "€": "EUR", "$": "USD", "£": "GBP"}
 _REVIEW_CURRENCIES = {**_CURRENCIES, "zl": "PLN"}
 
-_ORDER = re.compile(r"Opis\s+zamówienia\s+w\s+([^:]+):\s*(.*)", re.IGNORECASE)
+# Leave the last separator in the merchant field when it contains only whitespace.
+_ORDER = re.compile(r"Opis\s++zamówienia\s++w\s(?:\s(?!:))*+([^:]++):\s*+(.*)", re.IGNORECASE)
 _TITLE = re.compile(r"(?:Tytuł|Opis\s++płatności)\s*+:\s*+(.*)", re.IGNORECASE)
 _DESCRIPTION_LABEL = re.compile(r"(?:Tytuł|Opis)\b", re.IGNORECASE)
 _VENUE = re.compile(r"Twoje\s++zamówienie\s++z\s++lokalu\s++(.+)", re.IGNORECASE)
-_VENUE_SUFFIX = re.compile(r"\s++zostanie\b", re.IGNORECASE)
+_VENUE_SUFFIX = re.compile(r"(?<=\s)zostanie\b", re.IGNORECASE)
 _PAYEE_LABEL = re.compile(
     r"\b(?:(?P<recipient>Odbiorca(?:\s++wpłaty)?\s*+:\s*+)"
     r"|(?P<host>dla\s*+-\s*+)|płatność\s++dla\s++(?!-)"
@@ -318,8 +319,8 @@ _PAYEE_LABEL = re.compile(
     re.IGNORECASE,
 )
 _PAYEE_HOST = re.compile(r"(?P<scheme>https?://)?(?P<domain>[a-z0-9.-]+)(?:[/:?#]\S*)?", re.IGNORECASE)
-_ON_BEHALF_OF = re.compile(r"^.{1,80}?\s+w\s+imieniu\s+(.+)$", re.IGNORECASE)
-_RECEIPT_SUFFIX = re.compile(r"\s++(?:Receipt\s++#|\(\s*+invoice\s++illustration\s++\[)", re.IGNORECASE)
+_ON_BEHALF_OF = re.compile(r"^.{1,80}?\s++w\s++imieniu\s++(.+)$", re.IGNORECASE)
+_RECEIPT_SUFFIX = re.compile(r"(?<=\s)(?:Receipt\s++#|\(\s*+invoice\s++illustration\s++\[)", re.IGNORECASE)
 _SUBJECT_RECEIPT_ID = r"[0-9]++(?:-[0-9]++)*+"
 _SUBJECT_PAYEES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"Your\s++receipt\s++from\s++(.+?)\s++#{_SUBJECT_RECEIPT_ID}",
@@ -843,8 +844,12 @@ def _payee_candidates(line: str, next_line: str):
             if _AMOUNT.fullmatch(amount.strip()):
                 yield kind, name
         elif kind == "receipt":
-            suffixes = (_RECEIPT_SUFFIX.search(value), _AMOUNT.search(value))
-            end = min((suffix.start() for suffix in suffixes if suffix), default=len(value))
+            receipt_suffix = _RECEIPT_SUFFIX.search(value)
+            amount_match = _AMOUNT.search(value)
+            end = min(
+                len(value[:receipt_suffix.start()].rstrip()) if receipt_suffix else len(value),
+                amount_match.start() if amount_match else len(value),
+            )
             yield kind, value[:end].rstrip()
             if link := _PAYEE_URL.search(value[end:]):
                 yield "host", link[1]
@@ -895,7 +900,7 @@ def _receipt_fields(lines: list[str], subjects: tuple[str, ...], gateway: bool):
             titles.append(title[1])
             continue
         if venue := _VENUE.fullmatch(line):
-            venues.append(_VENUE_SUFFIX.split(venue[1], maxsplit=1)[0])
+            venues.append(_VENUE_SUFFIX.split(venue[1], maxsplit=1)[0].rstrip())
         if not gateway:
             continue
         if label := _ADDRESS_WWW.search(line):

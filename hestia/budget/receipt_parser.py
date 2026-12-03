@@ -26,7 +26,7 @@ _REMOVED = "[usunięto]"
 _JOIN_SEPARATORS = frozenset(" .,/-\n\t") | frozenset("‐‑‒–—―")
 _PESEL_WEIGHTS = (1, 3, 7, 9, 1, 3, 7, 9, 1, 3)
 _IBAN_MIN, _IBAN_MAX = 15, 34
-_IBAN_SPEC_GROUP = re.compile(r"([0-9]+)!([nac])", re.ASCII)
+_IBAN_SPEC_GROUP = re.compile(r"(?<![0-9])([0-9]++)!([nac])", re.ASCII)
 # Official ISO 13616 BBAN specs from the SWIFT IBAN Registry (verified 2026-11-26 via
 # https://www.swift.com/resource/iban-registry-pdf and
 # https://www.swift.com/swift-resource/11971/download?language=en).
@@ -202,7 +202,7 @@ _DISCOUNT_AMOUNT = re.compile(
 _SPLIT_DISCOUNT_AMOUNT = re.compile(
     rf"(?P<amount>-{_OCR_ITEM_PRICE})\s*{_DISCOUNT_CURRENCY}(?P<ptu>[A-G])\Z", re.IGNORECASE | re.ASCII,
 )
-_ITEM_UNIT_SUFFIX = re.compile(r"(?:\s*,\s*szt?\.?|\s+szt\.)\s*\Z", re.IGNORECASE)
+_ITEM_UNIT_SUFFIX = re.compile(r"(?: ?, ?szt?\.?| szt\.)\Z", re.IGNORECASE)
 _RECEIPT_METADATA = re.compile(r"nr\s+(?:wydr(?:uku)?|kasy|paragonu|transakcji|terminala)\b", re.IGNORECASE | re.ASCII)
 _PRINT_SERIAL = re.compile(r"\s*nr\s+wydr\.?\s+[0-9]{6}/[0-9]{4}\s*\Z", re.IGNORECASE | re.ASCII)
 _DECIMAL_QUANTITY = re.compile(r"[0-9]+[.,][0-9]+\Z", re.ASCII)

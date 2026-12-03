@@ -9,9 +9,11 @@ from .gmail_payment import _AMOUNT, _CARD, _parse_amount, _parse_date
 from .receipt_parser import ReceiptError, redact_digit_field, redact_pan, validate_confirm_lines
 
 
-_DOCUMENT = re.compile(r"^(?:dokument|numer dokumentu)[ \t]*:?[ \t]*(?:\n[ \t]*)?([0-9]{6,20})[ \t]*$",
-                       re.IGNORECASE | re.MULTILINE)
-_INCLUDED_VAT = re.compile(r"Zawiera podatek VAT w wysokości [0-9]{1,2}%\s*:?\s*(.*)", re.IGNORECASE)
+_DOCUMENT = re.compile(
+    r"^(?:dokument|numer dokumentu)[ \t]*+(?::[ \t]*+)?(?:\n[ \t]*+)?([0-9]{6,20})[ \t]*+$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_INCLUDED_VAT = re.compile(r"Zawiera podatek VAT w wysokości [0-9]{1,2}%\s*+(?::\s*+)?(.*)", re.IGNORECASE)
 _CHARGED_VAT = re.compile(r"Naliczono podatek VAT w wysokości [0-9]{1,2}%", re.IGNORECASE)
 _RENEWAL = re.compile(r"Odnowienie:\s*([0-9]{1,2} [^\W\d_]+ [0-9]{4})", re.IGNORECASE)
 _CYCLE = re.compile(
@@ -22,7 +24,10 @@ _DEVICE_OWNER = r"[^\W\d_](?:[^\W\d_]|['’-]){0,63}"
 _DEVICE = re.compile(rf"\biPhone (?:{_DEVICE_OWNER}|\({_DEVICE_OWNER}\))(?!\w)", re.IGNORECASE)
 _PLAN = re.compile(r"Plan (?:rodzinny|indywidualny|studencki)", re.IGNORECASE)
 _PRODUCT_TEXT = re.compile(r"[^\W\d_](?:[^\W_]|[ +&'’():–-]){1,95}")
-_PRECEDING_ID = re.compile(r"(?:[A-Z0-9-]*[0-9]{5,}[A-Z0-9-]*|[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+)", re.IGNORECASE)
+_PRECEDING_ID = re.compile(
+    r"(?:(?=[A-Z0-9-]*[0-9]{5})[A-Z0-9-]++|[^@\s<>]++@[^@\s<>][^@.\s<>]*+\.[^@\s<>]++)",
+    re.IGNORECASE,
+)
 _PRIVATE_LABEL = re.compile(
     r"\b(?:netto|brutto|VAT|adres|konto|identyfikator|telefon|klient|klienta|imię|nazwisko|email|"
     r"odbiorca|nabywca|PESEL|płatność|zamówieni[ae]|faktura|dokument|mastercard|visa)\b", re.IGNORECASE,
