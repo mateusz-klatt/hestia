@@ -174,7 +174,6 @@ class Vesta090HTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_vesta_v1_1_0_bearer_receives_unversioned_sse_after_session_activation(self):
         # Released Vesta v1.1.0 EventStream sends only Accept and its stored bearer.
         bus = proxy.EventBus()
-        self.addCleanup(bus.close)
         self.client.server.app[web._RT_KEY].event_bus = bus
         self.assertEqual(store_sql.activate_sessions_v2(path=self.path), "activated")
         self.client.session.cookie_jar.clear()
@@ -183,12 +182,14 @@ class Vesta090HTTPTests(unittest.IsolatedAsyncioTestCase):
             "Authorization": f"Bearer {self.preactivation_session}",
         }
 
-        async with await asyncio.wait_for(self.client.get("/api/events", headers=headers), 2.0) as response:
-            self.assertEqual(response.status, 200)
-            self.assertEqual(response.content_type, "text/event-stream")
-            bus.publish({"type": "state", "node": 7, "fields": {"on": True}})
+        try:
+            async with await asyncio.wait_for(self.client.get("/api/events", headers=headers), 2.0) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.content_type, "text/event-stream")
+                bus.publish({"type": "state", "node": 7, "fields": {"on": True}})
+                body = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 2.0)
+        finally:
             bus.close()
-            body = await asyncio.wait_for(response.read(), 2.0)
 
         self.assertTrue(body.startswith(b"data: "))
         frame, delimiter, rest = body.removeprefix(b"data: ").partition(b"\n\n")
