@@ -379,6 +379,60 @@ describe("React calendar", () => {
     expect(weekDay(26).textContent).toContain("Current week occurrence");
     expect(host.textContent).not.toContain("Stale occurrence");
   });
+  it("replaces a previous occurrence result with a loading state during a refresh of the same week", async () => {
+    const fixture = data();
+    const series = annualSeries();
+    fixture.events.push(series);
+    let occurrenceReads = 0;
+    let finishRefresh: (response: Response) => void = () => { throw new Error("Instance read not pending"); };
+    const pendingRefresh = new Promise<Response>((resolve) => { finishRefresh = resolve; });
+    fetcher.mockImplementation((resource) => {
+      if (!isInstanceRead(resource)) return Promise.resolve(Response.json(fixture));
+      if (++occurrenceReads === 1) return Promise.resolve(instanceResponse(fixture, [annualOccurrence()]));
+      return pendingRefresh;
+    });
+
+    await flush(() => { root.render(<Calendar canWrite={false} />); });
+    expect(weekDay(22).textContent).toContain("Annual planning");
+    series.revision += 1;
+    await click(button("Refresh"));
+
+    expect(occurrenceReads).toBe(2);
+    expect(host.textContent).toContain("Loading recurring events…");
+    expect(weekDay(22).textContent).not.toContain("Annual planning");
+    expect(weekDay(22).textContent).not.toContain("Nothing planned");
+    expect(required(host.querySelector(".calendar-week")).textContent).toContain("Family walk");
+    const refreshed = { ...annualOccurrence(), summary: "Updated weekly occurrence", revision: series.revision };
+    await flush(() => { finishRefresh(instanceResponse(fixture, [refreshed])); });
+    expect(weekDay(22).textContent).toContain("Updated weekly occurrence");
+    expect(host.textContent).not.toContain("Loading recurring events…");
+  });
+  it("shows a timed occurrence with an unknown end only on its start day", async () => {
+    const start = { dateTime: new Date(2026, 9, 22, 23).toISOString(), timeZone: "UTC" };
+    const compatibilityEnd = { dateTime: new Date(2026, 9, 23, 1).toISOString(), timeZone: "UTC" };
+    const series = annualSeries();
+    const occurrence: CalendarInstance = {
+      ...annualOccurrence(), instance_id: `${series.id}/${start.dateTime}`,
+      summary: "Late meeting", all_day: false, start, end: compatibilityEnd, recurrence_id: start,
+    };
+    const originalStart = { dateTime: new Date(2025, 9, 22, 23).toISOString(), timeZone: "UTC" };
+    series.payload = {
+      ...series.payload, summary: occurrence.summary, start: originalStart, end: originalStart,
+      endTimeUnspecified: true,
+    };
+    const fixture = data();
+    fixture.events.push(series);
+    fetcher.mockImplementation((resource) => Promise.resolve(isInstanceRead(resource)
+      ? instanceResponse(fixture, [occurrence]) : Response.json(fixture)));
+
+    await flush(() => { root.render(<Calendar canWrite={false} />); });
+
+    expect(weekDay(22).textContent).toContain("Late meeting");
+    expect(weekDay(22).textContent).toContain("End time unknown");
+    expect(weekDay(23).textContent).toContain("Nothing planned");
+    await click(required(weekDay(22).querySelector<HTMLButtonElement>(".calendar-event")));
+    expect(required(host.querySelector(".calendar-editor")).textContent).toContain("End time unknown");
+  });
   it.each([
     { fail: true, message: "Recurring events could not be loaded. Try refreshing." },
     { fail: false, message: "Some recurring events are missing from this view." },
