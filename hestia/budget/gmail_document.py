@@ -138,7 +138,7 @@ _EU_VAT_VALUE = re.compile(
     r"^(?:AT|BE|BG|HR|CY|CZ|DK|EE|FI|FR|DE|EL|GR|HU|IE|IT|LV|LT|LU|MT|NL|PL|PT|RO|SK|SI|ES|SE|XI|CH|GB)"
     r"[\s-]*(?=[A-Z0-9 .-]*[0-9])[A-Z0-9 .-]+$", re.I | re.ASCII,
 )
-_SELLER_ADDRESS = re.compile(r"(?<!\s)\s++ul\.|,\s*+[0-9]{2}-[0-9]{3}\b", re.I)
+_SELLER_ADDRESS = re.compile(r"(?<=\s)ul\.|,\s*+[0-9]{2}-[0-9]{3}\b", re.I)
 _BUYER_INLINE = re.compile(rf"\b(?:{_BUYER_LABELS})\s*:", re.I)
 _BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS}|buyer|customer)\b", re.I)
 _VAT_SUMMARY = re.compile(r"^(?:suma\s*+:|wartość brutto(?:\s*+:)?)\s*+$", re.I)
