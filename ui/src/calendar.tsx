@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SyntheticEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { apiUrl } from "./api/client";
+import type { components } from "./api/openapi";
 import { currentLocale } from "./i18n";
 import {
-  changeDraftAllDay, dateKey, draftPayload, eventDraft, localTime, moveDraftStart, onDay, shiftDay, weekStart,
+  changeDraftAllDay, dateKey, draftPayload, eventDraft, localTime, moveDraftStart, onDay, shiftDay, timesOverlapDay, weekStart,
 } from "./calendar-model";
-import type { CalendarData, CalendarEvent, EventDraft } from "./calendar-model";
+import type { CalendarData, CalendarEvent, CalendarPayload, EventDraft, EventTime } from "./calendar-model";
 import "./calendar.css";
 
 const labels = {
@@ -36,7 +37,9 @@ const labels = {
     permission: "Calendar access is restricted. Check account authorization and sharing permissions for full read and write access.",
     exceptions: "Existing occurrence exceptions", save: "Save event", saving: "Saving…", cancel: "Cancel",
     delete: "Delete event", confirm: "Delete this event and all its calendar copies? For a recurring event this deletes the whole series.",
-    recurring: "Recurring series", recurringHelp: "Series are shown below with their original start. Individual occurrences are not expanded in this view.",
+    recurring: "Recurring series", recurringHelp: "Series settings apply to all occurrences.", editSeries: "Edit series",
+    occurrencesLoading: "Loading recurring events…", occurrencesError: "Recurring events could not be loaded. Try refreshing.",
+    occurrencesPartial: "Some recurring events are missing from this view.",
     sync: "Synchronization", queued: "pending operations", never: "Waiting for first synchronization", last: "Last synchronized",
     invalid: "Enter a title, a valid time zone and valid event times. Timed events may have equal start and end; all-day end dates must be later.", off: "Disabled endpoint",
   },
@@ -66,12 +69,28 @@ const labels = {
     permission: "Ograniczony dostęp do kalendarza. Sprawdź autoryzację konta i udostępnianie z pełnymi uprawnieniami odczytu i zapisu.",
     exceptions: "Istniejące wyjątki wystąpień", save: "Zapisz wydarzenie", saving: "Zapisywanie…", cancel: "Anuluj",
     delete: "Usuń wydarzenie", confirm: "Usunąć wydarzenie i wszystkie jego kopie? Wydarzenie cykliczne zostanie usunięte z całą serią.",
-    recurring: "Wydarzenia cykliczne", recurringHelp: "Poniżej pokazano serie z datą pierwszego wystąpienia. Ten widok nie rozwija pojedynczych wystąpień.",
+    recurring: "Wydarzenia cykliczne", recurringHelp: "Ustawienia serii dotyczą wszystkich wystąpień.", editSeries: "Edytuj serię",
+    occurrencesLoading: "Wczytywanie wydarzeń cyklicznych…", occurrencesError: "Nie udało się wczytać wydarzeń cyklicznych. Spróbuj odświeżyć.",
+    occurrencesPartial: "Niektórych wydarzeń cyklicznych brakuje w tym widoku.",
     sync: "Synchronizacja", queued: "oczekujących operacji", never: "Oczekiwanie na pierwszą synchronizację", last: "Ostatnia synchronizacja",
     invalid: "Podaj tytuł, poprawną strefę i czas wydarzenia. Początek i koniec mogą być równe dla wydarzenia godzinowego; całodniowa data końca musi być późniejsza.", off: "Wyłączony kalendarz",
   },
 };
 type Copy = typeof labels.en;
+type CalendarInstances = components["schemas"]["CalendarInstances"];
+type CalendarOccurrence = CalendarInstances["instances"][number];
+type CardContent = Pick<CalendarPayload, "summary" | "location" | "start" | "endTimeUnspecified" | "recurrence">;
+
+interface WeekRequest {
+  group: string;
+  week: string;
+  zone: string;
+}
+
+interface WeekInstances {
+  request: WeekRequest;
+  result: CalendarInstances | null;
+}
 
 async function readCalendar(group: string): Promise<CalendarData> {
   const url = apiUrl("calendars");
@@ -79,6 +98,31 @@ async function readCalendar(group: string): Promise<CalendarData> {
   const response = await fetch(url);
   if (!response.ok) throw new Error("calendar_load_failed");
   return await response.json() as CalendarData;
+}
+
+async function readCalendarWeek({ group, week, zone }: WeekRequest, signal: AbortSignal): Promise<CalendarInstances> {
+  const url = apiUrl("calendars/instances");
+  url.search = new URLSearchParams({ group, from: week, to: shiftDay(week, 7), tz: zone }).toString();
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("calendar_instances_load_failed");
+  const result = await response.json() as CalendarInstances;
+  if (!result.enabled || !Array.isArray(result.instances)) throw new Error("calendar_instances_unavailable");
+  return result;
+}
+
+function occurrenceNotes(instance: CalendarOccurrence, master: CalendarEvent | undefined) {
+  const slot = instance.recurrence_id;
+  if (master?.revision !== instance.revision || slot === null) return {};
+  const exception = master.payload.exceptions?.find((item) => {
+    const original = item.originalStartTime as EventTime | undefined;
+    if (original == null) return false;
+    return "date" in slot ? original.date === slot.date : Date.parse(original.dateTime ?? "") === Date.parse(slot.dateTime);
+  });
+  const content = exception ?? master.payload;
+  return {
+    description: typeof content.description === "string" ? content.description : "",
+    endTimeUnspecified: content.endTimeUnspecified === true ? true as const : undefined,
+  };
 }
 
 function createIdempotencyKey(): string {
@@ -212,13 +256,16 @@ function EventEditor({ event, group, day, copy, onClose, onSaved, onConflict }: 
 
 export function Calendar({ canWrite, active = true }: { canWrite: boolean; active?: boolean }) {
   const copy: Copy = currentLocale() === "pl" ? labels.pl : labels.en;
-  const [data, setData] = useState<CalendarData | null>(null);
+  const [loaded, setLoaded] = useState<{ group: string; data: CalendarData } | null>(null);
+  const data = loaded?.data ?? null;
   const [group, setGroup] = useState("");
   const [week, setWeek] = useState(() => weekStart(dateKey(new Date())));
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [editor, setEditor] = useState<{ id: number; event: CalendarEvent | null; day: string } | null>(null);
+  const [occurrence, setOccurrence] = useState<CalendarOccurrence | null>(null);
+  const [weekInstances, setWeekInstances] = useState<WeekInstances | null>(null);
   const editorNumber = useRef(0);
   const requestNumber = useRef(0);
   const refresh = useCallback(async (): Promise<void> => {
@@ -227,7 +274,7 @@ export function Calendar({ canWrite, active = true }: { canWrite: boolean; activ
     try {
       const result = await readCalendar(group);
       if (request !== requestNumber.current) return;
-      setData(result);
+      setLoaded({ group, data: result });
       setError("");
       if (group === "" && result.groups[0] !== undefined) setGroup(result.groups[0].id);
     } catch {
@@ -252,18 +299,58 @@ export function Calendar({ canWrite, active = true }: { canWrite: boolean; activ
   const errorLabel = (code: string): string => code === "google_event_type_restricted" ? copy.googleRestricted
     : /permission_denied|http_40[13]/.test(code) ? copy.permission : code;
   const series = events.filter((event) => (event.payload.recurrence?.length ?? 0) > 0);
+  const hasSeries = series.length > 0;
+  const weekRequest = useMemo((): WeekRequest | null => {
+    if (!active || group === "" || !hasSeries || loaded?.group !== group || !loaded.data.enabled) return null;
+    return { group, week, zone };
+  }, [active, group, hasSeries, loaded, week, zone]);
+  useEffect(() => {
+    if (weekRequest === null) return;
+    const controller = new AbortController();
+    const accept = (result: CalendarInstances | null): void => {
+      if (!controller.signal.aborted) setWeekInstances({ request: weekRequest, result });
+    };
+    void readCalendarWeek(weekRequest, controller.signal).then(accept, () => { accept(null); });
+    return () => { controller.abort(); };
+  }, [weekRequest]);
+  const weekResponse = weekInstances?.request === weekRequest ? weekInstances : null;
+  const seriesById = new Map(series.map((event) => [event.id, event]));
+  const occurrences = (weekResponse?.result?.instances ?? [])
+    .filter((instance) => instance.group === group && instance.recurrence_id !== null && seriesById.has(instance.event_id))
+    .map((instance) => {
+      const { endTimeUnspecified } = occurrenceNotes(instance, seriesById.get(instance.event_id));
+      const content = endTimeUnspecified === true ? { ...instance, endTimeUnspecified } : instance;
+      return { instance, content };
+    });
+  const completeWeek = loaded?.group === group && !loading && (!hasSeries || weekResponse?.result?.truncated === false);
+  const editSource = occurrence === null ? undefined : seriesById.get(occurrence.event_id);
+  const notes = occurrence === null ? {} : occurrenceNotes(occurrence, editSource);
   const open = (event: CalendarEvent | null, day: string): void => {
     setNotice("");
+    setOccurrence(null);
     setEditor({ id: ++editorNumber.current, event, day });
   };
-  const card = (event: CalendarEvent, recurring = false) => <button type="button" className="calendar-event" key={event.id}
-    onClick={() => { open(event, event.payload.start.date ?? localTime(event.payload.start, zone).slice(0, 10)); }}>
-    <span className="calendar-event-time">{event.payload.start.date !== undefined ? copy.allDay
-      : localTime(event.payload.start, zone).slice(11, 16)}{recurring ? ` · ${event.payload.start.date ?? localTime(event.payload.start, zone).slice(0, 10)}` : ""}</span>
-    {event.payload.endTimeUnspecified === true && <span>{copy.endUnknown}</span>}
-    <strong>{event.payload.summary}</strong>{event.payload.location !== "" && <span>{event.payload.location}</span>}
-    {recurring && <code>{event.payload.recurrence?.find((line) => line.startsWith("RRULE:"))}</code>}
-  </button>;
+  const showOccurrence = (instance: CalendarOccurrence): void => {
+    ++editorNumber.current;
+    setEditor(null);
+    setNotice("");
+    setOccurrence(instance);
+  };
+  const goToWeek = (day: string): void => {
+    setOccurrence(null);
+    setWeek(day);
+  };
+  const openEvent = (event: CalendarEvent): void => { open(event, localTime(event.payload.start, zone).slice(0, 10)); };
+  const card = (key: string, content: CardContent, activate: () => void, recurring = false) => {
+    const start = localTime(content.start, zone);
+    return <button type="button" className="calendar-event" key={key} onClick={activate}>
+      <span className="calendar-event-time">{content.start.date !== undefined ? copy.allDay
+        : start.slice(11, 16)}{recurring ? ` · ${start.slice(0, 10)}` : ""}</span>
+      {content.endTimeUnspecified === true && <span>{copy.endUnknown}</span>}
+      <strong>{content.summary}</strong>{content.location && <span>{content.location}</span>}
+      {recurring && <code>{content.recurrence?.find((line) => line.startsWith("RRULE:"))}</code>}
+    </button>;
+  };
   return <div className="calendar-app">
     <header className="calendar-header"><div><p className="calendar-eyebrow">HESTIA · {zone}</p><h2>{copy.title}</h2><p>{copy.subtitle}</p></div>
       {canWrite && data?.enabled === true && group !== "" && <button className="calendar-primary" type="button" onClick={() => { open(null, today); }}>+ {copy.add}</button>}</header>
@@ -273,11 +360,11 @@ export function Calendar({ canWrite, active = true }: { canWrite: boolean; activ
     {data?.enabled === true && data.groups.length === 0 && <p>{copy.noGroups}</p>}
     {data?.enabled === true && data.groups.length > 0 && <>
       <div className="calendar-toolbar"><label className="calendar-group">{copy.group}<select value={group} onChange={(e) => {
-        ++editorNumber.current; setGroup(e.target.value); setEditor(null); setNotice("");
+        ++editorNumber.current; setGroup(e.target.value); setEditor(null); setOccurrence(null); setNotice("");
       }}>{data.groups.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}</select></label>
-        <div className="calendar-navigation"><button type="button" aria-label={copy.previous} onClick={() => { setWeek(shiftDay(week, -7)); }}>←</button>
-          <button type="button" onClick={() => { setWeek(weekStart(today)); }}>{copy.today}</button>
-          <button type="button" aria-label={copy.next} onClick={() => { setWeek(shiftDay(week, 7)); }}>→</button></div>
+        <div className="calendar-navigation"><button type="button" aria-label={copy.previous} onClick={() => { goToWeek(shiftDay(week, -7)); }}>←</button>
+          <button type="button" onClick={() => { goToWeek(weekStart(today)); }}>{copy.today}</button>
+          <button type="button" aria-label={copy.next} onClick={() => { goToWeek(shiftDay(week, 7)); }}>→</button></div>
         <button type="button" onClick={() => { void refresh(); }} disabled={loading}>{copy.refresh}</button></div>
       <div className="calendar-range"><h3>{new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(new Date(`${week}T12:00:00`))}</h3>
         {!canWrite && <span>{copy.readonly}</span>}</div>
@@ -297,14 +384,35 @@ export function Calendar({ canWrite, active = true }: { canWrite: boolean; activ
         <p className="calendar-description">{editor.event.payload.description}</p>
         {editor.event.payload.recurrence?.map((line) => <p key={line}><code>{line}</code></p>)}
       </article>}
-      <div className="calendar-week">{days.map((day) => <section className={`calendar-day${day === today ? " is-today" : ""}`} key={day}>
-        <div className="calendar-day-heading"><h4><span>{new Intl.DateTimeFormat(locale, { weekday: "short" }).format(new Date(`${day}T12:00:00`))}</span><b>{Number(day.slice(-2))}</b></h4>
-          {canWrite && <button type="button" aria-label={`${copy.add} ${day}`} onClick={() => { open(null, day); }}>+</button>}</div>
-        <div className="calendar-day-events">{events.filter((event) => onDay(event, day, zone))
-          .sort((a, b) => localTime(a.payload.start, zone).localeCompare(localTime(b.payload.start, zone))).map((event) => card(event))}
-          {!events.some((event) => onDay(event, day, zone)) && <p className="calendar-no-events">{copy.empty}</p>}</div>
-      </section>)}</div>
-      {series.length > 0 && <section className="calendar-series"><h3>{copy.recurring}</h3><p className="calendar-note">{copy.recurringHelp}</p><div>{series.map((event) => card(event, true))}</div></section>}
+      {occurrence !== null && <article className="calendar-editor" aria-label={copy.details}>
+        <div className="calendar-editor-heading"><h3>{occurrence.summary}</h3><button type="button" onClick={() => { setOccurrence(null); }}>{copy.close}</button></div>
+        <p>{copy.start}: {localTime(occurrence.start, zone).replace("T", " ")}</p>
+        {notes.endTimeUnspecified === true ? <p>{copy.endUnknown}</p>
+          : <p>{occurrence.all_day ? copy.exclusive : copy.end}: {localTime(occurrence.end, zone).replace("T", " ")}</p>}
+        {occurrence.location && <p>{occurrence.location}</p>}
+        {notes.description && <p className="calendar-description">{notes.description}</p>}
+        {canWrite && editSource !== undefined && <button type="button" onClick={() => { openEvent(editSource); }}>{copy.editSeries}</button>}
+      </article>}
+      {weekRequest !== null && weekResponse === null && <p className="calendar-note" role="status">{copy.occurrencesLoading}</p>}
+      {weekResponse?.result === null && <p className="calendar-error" role="alert">{copy.occurrencesError}</p>}
+      {weekResponse?.result?.truncated && <p className="calendar-note" role="status">{copy.occurrencesPartial}</p>}
+      <div className="calendar-week">{days.map((day) => {
+        const cards = [
+          ...events.filter((event) => onDay(event, day, zone)).map((event) => ({
+            key: event.id, content: event.payload, activate: () => { openEvent(event); },
+          })),
+          ...occurrences.filter(({ content }) => timesOverlapDay(content, day, zone)).map(({ instance, content }) => ({
+            key: instance.instance_id, content, activate: () => { showOccurrence(instance); },
+          })),
+        ].sort((a, b) => localTime(a.content.start, zone).localeCompare(localTime(b.content.start, zone)));
+        return <section className={`calendar-day${day === today ? " is-today" : ""}`} key={day}>
+          <div className="calendar-day-heading"><h4><span>{new Intl.DateTimeFormat(locale, { weekday: "short" }).format(new Date(`${day}T12:00:00`))}</span><b>{Number(day.slice(-2))}</b></h4>
+            {canWrite && <button type="button" aria-label={`${copy.add} ${day}`} onClick={() => { open(null, day); }}>+</button>}</div>
+          <div className="calendar-day-events">{cards.map(({ key, content, activate }) => card(key, content, activate))}
+            {cards.length === 0 && completeWeek && <p className="calendar-no-events">{copy.empty}</p>}</div>
+        </section>;
+      })}</div>
+      {hasSeries && <section className="calendar-series"><h3>{copy.recurring}</h3><p className="calendar-note">{copy.recurringHelp}</p><div>{series.map((event) => card(event.id, event.payload, () => { openEvent(event); }, true))}</div></section>}
       <details className="calendar-sync"><summary>{copy.sync} · {pending.length} {copy.queued}</summary>
         <ul>{data.status.endpoints.filter((endpoint) => endpoint.group_id === group).map((endpoint) => <li key={endpoint.id}>
           <strong>{endpoint.id}</strong><span>{!endpoint.enabled ? copy.off : endpoint.last_success === null ? copy.never

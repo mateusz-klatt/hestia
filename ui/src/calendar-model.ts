@@ -174,15 +174,20 @@ export function draftPayload(draft: EventDraft, original: CalendarEvent | null):
   return payload;
 }
 /** Intervals use [start,end); point events and unknown ends belong to their start day. */
-export function onDay(event: CalendarEvent, day: string, timezone: string): boolean {
-  if (event.deleted || (event.payload.recurrence?.length ?? 0) > 0) return false;
-  const { start, end } = event.payload;
+export function timesOverlapDay(
+  { start, end, endTimeUnspecified }: Pick<CalendarPayload, "start" | "end" | "endTimeUnspecified">,
+  day: string, timezone: string,
+): boolean {
   if (start.date !== undefined) return start.date <= day && (end.date ?? start.date) > day;
   const startLocal = localTime(start, timezone, true);
   const endLocal = localTime(end, timezone, true);
   const nextDay = `${shiftDay(day, 1)}T00:00:00`;
-  if (event.payload.endTimeUnspecified === true || startLocal === endLocal) {
+  if (endTimeUnspecified === true || startLocal === endLocal) {
     return startLocal >= `${day}T00:00:00` && startLocal < nextDay;
   }
   return startLocal < nextDay && endLocal > `${day}T00:00:00`;
+}
+
+export function onDay(event: CalendarEvent, day: string, timezone: string): boolean {
+  return !event.deleted && (event.payload.recurrence?.length ?? 0) === 0 && timesOverlapDay(event.payload, day, timezone);
 }
