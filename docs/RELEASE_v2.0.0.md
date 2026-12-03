@@ -1,6 +1,6 @@
 # Informacje o wydaniu v2.0.0
 
-> **Status** · Projekt do UAT właściciela na podstawie `7f679e4b`. Zakres zmian od
+> **Status** · Projekt do UAT właściciela na podstawie `49f61658`. Zakres zmian od
 > `v1.8.0` obejmuje migracje SQLite `0020`–`0039` oraz kontrakt OpenAPI
 > `0.24.0` → `0.81.0`.
 
@@ -146,6 +146,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Adres użytkownika CalDAV jest ustalany od katalogu głównego usługi, a diagnostykę synchronizacji można włączyć przy rozwiązywaniu problemów. #329
 - Pełne pobranie CalDAV ponownie wykorzystuje rozpoznane, zweryfikowane zdarzenia i ich wyjątki. #349
 - Agenda w Vesta może pobrać wystąpienia cyklicznych zdarzeń w wybranym przedziale dat. #282
+- The weekly browser view shows recurring occurrences on their scheduled days, including moved exceptions. #384
 - Opcjonalne monitorowanie terminów zgłasza nowe i lepsze terminy w prywatnej **Skrzynce** właściciela. #304
 
 ### Czujniki
