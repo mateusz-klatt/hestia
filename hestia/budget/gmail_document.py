@@ -108,15 +108,17 @@ _REVIEW_LABELS = {
 }
 _REVIEW_LABEL = _label_pattern(_REVIEW_LABELS)
 _PARAGON = re.compile(r"^\s*paragon\b", re.I | re.M)
-_RECEIPT_HEADING = re.compile(r"^\s*(?:payment\s+|sales\s+)?receipt\s*:?\s*$", re.I | re.M)
+_RECEIPT_HEADING = re.compile(
+    r"^[^\S\n]*+(?:(?:payment|sales)[^\S\n]++)?receipt[^\S\n]*+(?::[^\S\n]*+)?$", re.I | re.M,
+)
 _PAID = re.compile(r"zapłacono|amount paid|payment history|płatność kartą", re.I)
 _EXCLUDED = re.compile(r"netto|\bnet\b|subtotal|excluding tax|podatek|\bvat\b", re.I)
 _RECEIPT_NUMBER = re.compile(r"[0-9A-Z-]{4,64}\Z", re.ASCII)
-_TABLE_OTHER = re.compile(r"^identyfikator płatności\s*:?\s*$", re.I)
+_TABLE_OTHER = re.compile(r"^identyfikator płatności\s*+(?::\s*+)?$", re.I)
 _KNOWN_HEADER = re.compile(r"^(?:identyfikator płatności|tax|vat id|nr vat|nip ue|netto|brutto|vat)\b", re.I)
-_CURRENCY_LABEL = re.compile(r"^w\s+(PLN|EUR|USD|GBP)\b\s*:?\s*(.*)$", re.I)
+_CURRENCY_LABEL = re.compile(r"^w\s++(PLN|EUR|USD|GBP)\b\s*+(?::\s*+)?(.*)$", re.I)
 _SETTLEMENT = re.compile(r"\bfaktura rozliczeniowa\b", re.I)
-_SETTLEMENT_NUMBER = re.compile(r"^nr\.\s*(\S+)\s+z\s+dnia\s*:\s*(.*)$", re.I)
+_SETTLEMENT_NUMBER = re.compile(r"^nr\.\s*+(\S++)\s++z\s++dnia\s*+:\s*+(.*)$", re.I)
 _LEADING_DATE = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{1,2}([./-])[0-9]{1,2}\1[0-9]{4})(?![0-9./-])")
 _CITY_PREFIX = re.compile(r"^[^\W\d_][^\d,;:]{0,40}$")
 _DECIMAL_MONEY_NUMBER = (
@@ -129,18 +131,18 @@ _INLINE_TRIPLE = re.compile(
     rf"^\s*({_DECIMAL_MONEY_NUMBER})\s+({_DECIMAL_MONEY_NUMBER})\s+({_DECIMAL_MONEY_NUMBER})\s*({_REVIEW_CURRENCY})(?!\w|[.,][0-9])\s*$",
     re.I,
 )
-_SELLER_BUYER = re.compile(r"^sprzedawca\s*:\s*nabywca\s*:?\s*$", re.I)
+_SELLER_BUYER = re.compile(r"^sprzedawca\s*+:\s*+nabywca\s*+(?::\s*+)?$", re.I)
 _INLINE_NIP = re.compile(r"\bNIP\s*:\s*((?:PL)?[0-9][0-9 -]{8,16}[0-9])", re.I)
 _EU_VAT_LABEL = re.compile(r"^(?:(?:nip\s+ue|vat\s*id|nr\s+vat)\b|ue\s*:)", re.I)
 _EU_VAT_VALUE = re.compile(
     r"^(?:AT|BE|BG|HR|CY|CZ|DK|EE|FI|FR|DE|EL|GR|HU|IE|IT|LV|LT|LU|MT|NL|PL|PT|RO|SK|SI|ES|SE|XI|CH|GB)"
     r"[\s-]*(?=[A-Z0-9 .-]*[0-9])[A-Z0-9 .-]+$", re.I | re.ASCII,
 )
-_SELLER_ADDRESS = re.compile(r"\s+ul\.|,\s*[0-9]{2}-[0-9]{3}\b", re.I)
+_SELLER_ADDRESS = re.compile(r"(?<!\s)\s++ul\.|,\s*+[0-9]{2}-[0-9]{3}\b", re.I)
 _BUYER_INLINE = re.compile(rf"\b(?:{_BUYER_LABELS})\s*:", re.I)
 _BUYER_PARTY_WORD = re.compile(rf"\b(?:{BUYER_PARTY_LABELS}|buyer|customer)\b", re.I)
-_VAT_SUMMARY = re.compile(r"^(?:suma\s*:|wartość brutto\s*:?)\s*$", re.I)
-_VAT_COLUMN = re.compile(r"^(?:wartość\s+|kwota\s+)?(netto|podatek(?:\s+vat)?|vat|brutto)\s*:?\s*$", re.I)
+_VAT_SUMMARY = re.compile(r"^(?:suma\s*+:|wartość brutto(?:\s*+:)?)\s*+$", re.I)
+_VAT_COLUMN = re.compile(r"^(?:(?:wartość|kwota)\s++)?(netto|podatek(?:\s++vat)?|vat|brutto)\s*+(?::\s*+)?$", re.I)
 
 
 def _parse_date_token(value: str, *, review_invoice: bool = False):

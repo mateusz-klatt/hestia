@@ -25,7 +25,7 @@ class ImportedInvoice:
     items: tuple[dict, ...] = field(default=(), compare=False)
 
 
-_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", re.ASCII)
+_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9.-]++", re.ASCII)
 _BRAND = re.compile(
     r"(?P<respect>respect[ \t]+energy)\b|"
     r"(?P<orange>orange[ \t]+polska[ \t]+s[.]a[.])|"
@@ -78,8 +78,8 @@ _PLN_AMOUNT = re.compile(
 )
 _SELLER_NIP = re.compile(r"NIP:?[ \t]*((?:PL)?[0-9][0-9 -]{8,16}[0-9])", re.IGNORECASE)
 
-_TMOBILE_NUMBER = re.compile(r"Numer faktury:[ \t]*(.*)", re.IGNORECASE)
-_TMOBILE_HEADER = re.compile(r"Faktura nr:[ \t]*(\S+)[ \t]+z dnia[ \t]*(.*)", re.IGNORECASE)
+_TMOBILE_NUMBER = re.compile(r"Numer faktury:[ \t]*+(.*)", re.IGNORECASE)
+_TMOBILE_HEADER = re.compile(r"Faktura nr:[ \t]*+(\S++)[ \t]++z dnia[ \t]*+(.*)", re.IGNORECASE)
 # The colon is required: "Termin płatności do ..." is prose.
 _TMOBILE_DUE = re.compile(r"Termin płatności:[ \t]*(.*)", re.IGNORECASE)
 _TMOBILE_ISSUE = re.compile(
@@ -94,8 +94,8 @@ _TMOBILE_FOOTER = re.compile(
 _TMOBILE_AMOUNT = re.compile(r"A\+C[ \t]+Prosimy o wpłatę\b[ \t]*(.*?)(?:[ \t]+brutto i)?", re.IGNORECASE)
 
 _PLAY_NUMBER_LABEL = re.compile(r"Numer faktury", re.IGNORECASE)
-_PLAY_ISSUE_LABEL = re.compile(r"Data wystawienia\b:?[ \t]*(.*)", re.IGNORECASE)
-_PLAY_DUE_LABEL = re.compile(r"TERMIN PŁATNOŚCI\b:?[ \t]*(.*)", re.IGNORECASE)
+_PLAY_ISSUE_LABEL = re.compile(r"Data wystawienia\b:?[ \t]*+(.*)", re.IGNORECASE)
+_PLAY_DUE_LABEL = re.compile(r"TERMIN PŁATNOŚCI\b:?[ \t]*+(.*)", re.IGNORECASE)
 # The value sits inline or on the next line, optionally followed by the bank
 # account label or the payment request. Anything else fails closed.
 _PLAY_DUE = re.compile(

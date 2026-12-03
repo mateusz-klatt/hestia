@@ -37,7 +37,7 @@ _SUMMARY_ROW = re.compile(
 )
 _SUMMARY_KEYS = {"wartość zamówienia": "subtotal", "koszt spakowania": "packing",
                  "kaucja": "deposit", "kwota do zapłaty": "grand_total"}
-_TAIL_HEADING = re.compile(r"oszczędności w tym zamówieniu(?:\s*:?\s*(.*))?", re.IGNORECASE)
+_TAIL_HEADING = re.compile(r"oszczędności w tym zamówieniu\s*+:?+\s*+(.*)", re.IGNORECASE)
 _SAVINGS_ROW = re.compile(
     r"(?P<label>kupony rabatowe|naliczone promocje|dostawa|suma oszczędności)"
     r"(?:\s*:\s*(?P<colon_val>.*)|\s+(?P<space_val>.+))?\Z", re.IGNORECASE,

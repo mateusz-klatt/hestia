@@ -906,9 +906,7 @@ def _category_totals(rows, categories, *, split_one_offs=False, pass_through_cat
 
     def ordering(item):
         one_off, label, identifier, currency = item[0]
-        if split_one_offs:
-            return (one_off, identifier or "", label or "", currency)
-        return (identifier or "", currency)
+        return (one_off, identifier or "", label or "", currency)
 
     result = []
     for (one_off, label, identifier, currency), values in sorted(grouped.items(), key=ordering):

@@ -10,7 +10,11 @@ _MONEY = r"(?:[0-9]{1,6}|[0-9]{1,3}(?: [0-9]{3}){1,2})(?:,[0-9]{1,2})?"
 _ENERGY = re.compile(rf"a\)\s*Sprzedaż energii elektrycznej\s+({_MONEY})\s+23", re.I)
 _DISTRIBUTION = re.compile(rf"b\)\s*Dystrybucja energii elektrycznej\s+({_MONEY})\s+23", re.I)
 _SUMMARY = re.compile(rf"(?:^|\s)({_MONEY})\s+23\s+({_MONEY})\s+({_MONEY})\Z")
-_QUANTITY = re.compile(r"\bEnergia czynna\s*[-–]\s*Całodobowa\s*[0-9. –-]+\s*kWh\s+([0-9]{1,6}(?:,[0-9]{1,10})?)(?=\s|$)", re.I)
+# The rendered period may contain only whitespace, including at least one ordinary space.
+_QUANTITY = re.compile(
+    r"\bEnergia czynna\s*+[-–]\s*+Całodobowa(?:\s*+[0-9. –-]++|[^\S ]*+ ++)\s*+kWh\s++"
+    r"([0-9]{1,6}(?:,[0-9]{1,10})?)(?=\s|$)", re.I,
+)
 _SLIP_TOTAL = re.compile(rf"^Kwota:\s*({_MONEY})\s*zł\s*$", re.M | re.I)
 _SLIP_NUMBER = re.compile(r"^Tytuł wpłaty:\s*faktura\s+([0-9]+)\s*$", re.M | re.I)
 _ADJUSTMENT = re.compile(rf"^\s*(?:saldo|nadpłat\w*|niedopłat\w*|rabat|upust|zaległoś\w*|korekt\w*)\b[^\d\n:]*:?\s*[+−-]?({_MONEY})\s*zł\b", re.M | re.I)
