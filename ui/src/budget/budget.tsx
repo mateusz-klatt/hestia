@@ -683,11 +683,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
   }, [active, load, capabilities]);
 
-  if (!active) return null;
   const shownLoad: Load = principal === committedPrincipal ? load : "loading";
-  if (shownLoad === "serverChanged") {
-    return <section className="budget-app"><p className="budget-notice" role="alert">{t("budget.main.serverChanged")}</p></section>;
-  }
   const analysis = shownLoad === "ready" && hasAnalytics(capabilities);
   const receiptsFlag = capabilities === null
     ? undefined
@@ -707,6 +703,11 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   useEffect(() => {
     if (focusReceiptId !== undefined && transactionReceiptsList === undefined) setFocusReceiptId(undefined);
   }, [focusReceiptId, transactionReceiptsList]);
+
+  if (!active) return null;
+  if (shownLoad === "serverChanged") {
+    return <section className="budget-app"><p className="budget-notice" role="alert">{t("budget.main.serverChanged")}</p></section>;
+  }
   // Analytics views are available only while the server offers analytics; receipts are gated independently.
   const shownView: View = view === "receipts"
     ? (receiptsAllowed ? "receipts" : "accounts")
