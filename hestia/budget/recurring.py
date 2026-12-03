@@ -29,6 +29,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
 from fractions import Fraction
+from itertools import groupby
 import re
 import unicodedata
 
@@ -49,7 +50,6 @@ _CURRENCY = re.compile(r"[A-Z]{3}", re.ASCII)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_REFERENCE_DIGITS = re.compile(r"[0-9]+")
 _REFERENCE_ID = re.compile(
     r"(?=[a-z0-9/-]{5,40}\Z)(?=.*[a-z])(?=.*[0-9]{4})[a-z0-9]+(?:[-/][a-z0-9]+)*"
 )
@@ -245,6 +245,12 @@ def _remittance_tokens(value: str) -> Iterator[tuple[int, str]]:
     yield start, value[start:end]
 
 
+def _ascii_digit_runs(value: str) -> Iterator[str]:
+    for is_digit, characters in groupby(value, key=lambda character: "0" <= character <= "9"):
+        if is_digit:
+            yield "".join(characters)
+
+
 def _reference_tokens(amount, *values):
     whole_amount = amount.partition(".")[0]
     references = {}
@@ -257,7 +263,7 @@ def _reference_tokens(amount, *values):
             explicit = True
             # Short numeric references require a contract marker. Longer
             # unmarked numbers are candidates for insurance bridges only.
-            if _REFERENCE_DIGITS.fullmatch(token):
+            if token.isascii() and token.isdecimal():
                 explicit = _CONTRACT_PREFIX.search(prefix) is not None
                 if len(token) < (6 if explicit else 8):
                     continue
@@ -265,7 +271,7 @@ def _reference_tokens(amount, *values):
                 continue
             phone_context = bool(_PHONE_PREFIX.search(prefix) or _INLINE_PHONE.match(token))
             if any(_is_reference_number(digits, whole_amount, phone_context)
-                   for digits in _REFERENCE_DIGITS.findall(token)):
+                   for digits in _ascii_digit_runs(token)):
                 references[token] = explicit or references.get(token, False)
                 if len(references) == MAX_REFERENCE_TOKENS:
                     return references
