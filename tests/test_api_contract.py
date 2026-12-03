@@ -60,7 +60,28 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.80.0")
+        self.assertEqual(document["info"]["version"], "0.81.0")
+        features = schemas["AuthFeatures"]
+        capability = "receipt_device_group_detail"
+        self.assertNotIn(capability, features["required"])
+        self.assertIn("0.81.0", features["properties"].pop(capability)["description"])
+        features_header, = paths["/api/auth/features"]["get"]["parameters"]
+        features_header["description"] = features_header["description"].removesuffix(
+            " Request receipt_device_group_detail from 0.81.0 with the same negotiation."
+        )
+        device_group = paths.pop("/api/budget/receipts/device-token/group-detail")["get"]
+        self.assertIn("0.81.0", device_group["parameters"][1]["description"])
+        self.assertEqual(
+            device_group["responses"]["200"]["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/BudgetReceiptDeviceGroupDetailResult"},
+        )
+        for name in ("BudgetReceiptDeviceGroupMember", "BudgetReceiptDeviceGroupDetailResult"):
+            schemas.pop(name)
+        document["info"]["version"] = "0.80.0"
+        canonical_0_80 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_80).hexdigest(),
+                         "5ef0fb0ba4575af1fc9f529e3d29f0f4582b1809e037c65d27d12f5c0e5116c3")
+
         recurring_hint = schemas["BudgetAnalyticsRecurringHint"]
         for field in ("last_report_date", "last_evidence_key"):
             self.assertNotIn(field, recurring_hint["required"])

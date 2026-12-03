@@ -59,6 +59,7 @@ TRANSACTION_SEARCH_PATH = PREFIX + "/device-token/transaction-search"
 DETAIL_PATH = PREFIX + "/detail"
 ATTACH_EVIDENCE_PATH = PREFIX + "/attach-evidence"
 GROUP_CANDIDATES_PATH = PREFIX + "/group/candidates"
+GROUP_DETAIL_PATH = PREFIX + "/device-token/group-detail"
 IMAGE_PATH = PREFIX + "/image"
 DELETE_PATH = PREFIX + "/delete"
 
@@ -83,6 +84,7 @@ NATIVE_READ_ALLOWED = frozenset({
     ("GET", "/api/budget/analytics/overview"),
     ("GET", "/api/budget/analytics/categories"),
 })
+NATIVE_RECEIPT_READ_ALLOWED = frozenset({("GET", GROUP_DETAIL_PATH)})
 
 PAIR_TTL = 300
 MAX_ACTIVE_CODES = 3
@@ -455,9 +457,11 @@ def decide(method, path, headers, cookies, secret, moment):
     if auth.decode_session(token, now=moment, secret=secret) is not None:
         return {"action": "pass"}
     modern = _modern_bearer(token) is not None
-    allow = (method, path) in ALLOWED or (modern and (method, path) in NATIVE_READ_ALLOWED)
+    route = method, path
+    native_receipt_read = route in NATIVE_RECEIPT_READ_ALLOWED
+    allow = route in ALLOWED or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read))
     if not modern and _bearer_token(token) is None:
-        if (method, path) in ALLOWED:
+        if route in ALLOWED or native_receipt_read:
             return {"action": "response", "status": 401, "code": "device_token_invalid"}
         return {"action": "pass"}
     if not allow:

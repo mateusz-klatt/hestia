@@ -28,6 +28,7 @@ PREFIX = "/api/budget/receipts"
 FLAG = "HESTIA_BUDGET_RECEIPTS_ENABLED"
 READS = ("detail", "image", "group/detail")
 _TX_SEARCH = "transaction-search"
+_DEVICE_GROUP_DETAIL = "device-token/group-detail"
 _ATTACH_EVIDENCE = "attach-evidence"
 _BULK_PREVIEW = "bulk-preview"
 WRITES = {
@@ -168,7 +169,7 @@ _DEVICE_BROWSER_REQUESTS = {
 
 def _receipt_contract(request, operation):
     if (operation not in _RECEIPT_RESULT_KEY
-            and operation not in ("gmail-status", _TX_SEARCH, _ATTACH_EVIDENCE, _BULK_PREVIEW)
+            and operation not in ("gmail-status", _TX_SEARCH, _DEVICE_GROUP_DETAIL, _ATTACH_EVIDENCE, _BULK_PREVIEW)
             and operation not in _GROUP_OPERATIONS):
         return (0, 0, 0)
     values = request.headers.getall(_CONTRACT_HEADER, [])
@@ -250,7 +251,10 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
         device_id = request.get(device_token.REQUEST_KEY)
         device_search = request.path == device_token.TRANSACTION_SEARCH_PATH
         operation = _TX_SEARCH if device_search else request.path.removeprefix(PREFIX + "/")
+        device_group_detail = operation == _DEVICE_GROUP_DETAIL
         try:
+            if device_group_detail and device_id is None:
+                raise api._Rejected(403, "budget_forbidden")
             owner = api._principal(request, auth_enabled)
             secret = api._secret(session_secret)
             if not enabled():
@@ -268,6 +272,11 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             version = _receipt_contract(request, operation)
             if device_search and version < _DEVICE_MANUAL_LINK_VERSION:
                 raise ReceiptError("budget_receipt_not_found", 404)
+            if device_group_detail:
+                if version < api_contract.RECEIPT_DEVICE_GROUP_DETAIL_VERSION:
+                    raise ReceiptError("budget_receipt_not_found", 404)
+                if "budget.receipts.view" not in request[device_token.PERMISSIONS_REQUEST_KEY]:
+                    raise api._Rejected(403, "budget_forbidden")
             evidence_version = (_EVIDENCE_TARGET_VERSION if device_id is None
                                 else api_contract.RECEIPT_DEVICE_EVIDENCE_VERSION)
             include_evidence = version >= evidence_version
@@ -278,14 +287,16 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             # Earlier device detail clients can still use their view grant alone.
             if device_search or device_attach or (device_detail and include_evidence):
                 _require_device_match(request)
-            if device_attach or device_search or (device_detail and version >= _DEVICE_MANUAL_LINK_VERSION):
+            if (device_attach or device_search or device_group_detail
+                    or (device_detail and version >= _DEVICE_MANUAL_LINK_VERSION)):
                 retry = device_token.detail_limited(device_id, time.monotonic())
                 if retry is not None:
                     return _device_error(429, "device_token_rate_limited", retry)
             if request.method == "GET":
                 if operation == "group/detail" and version < _MANY_TO_ONE_VERSION:
                     raise ReceiptError("budget_receipt_not_found", 404)
-                identifier = _receipt_id(request, field="group_id" if operation == "group/detail" else "receipt_id")
+                group_read = operation == "group/detail" or device_group_detail
+                identifier = _receipt_id(request, field="group_id" if group_read else "receipt_id")
                 result = await api._settled_thread(
                     lambda: _run_read(
                         owner, operation, identifier, secret, device_id, actor,
@@ -541,6 +552,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
         app.router.add_get(PREFIX + "/" + operation, handle, allow_head=False)
     for operation in WRITES:
         app.router.add_post(PREFIX + "/" + operation, handle)
+    app.router.add_get(device_token.GROUP_DETAIL_PATH, handle, allow_head=False)
     app.router.add_post(device_token.TRANSACTION_SEARCH_PATH, handle)
     for operation in _DEVICE_BROWSER_REQUESTS:
         app.router.add_post(PREFIX + "/device-token/" + operation, browser_device)
@@ -563,5 +575,7 @@ def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, 
                             include_evidence_target=include_evidence_target, include_fx=include_fx)
     if operation == "group/detail":
         return store.group_detail(owner, identifier)
+    if operation == _DEVICE_GROUP_DETAIL:
+        return store.device_group_detail(owner, identifier)
     store.image(owner, identifier)
     raise ReceiptError("budget_receipt_not_found", 404)

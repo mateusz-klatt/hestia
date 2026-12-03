@@ -1584,6 +1584,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/receipts/device-token/group-detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the visible part of a receipt link group with a modern receipt device bearer.
+         * @description Requires the receipt_device_group_detail capability and budget.receipts.view in the bound budget. The signed-in owner can see a verified linked payment summary with budget.receipts.match and budget.view. Cookie plus Authorization returns 400 budget_auth_ambiguous.
+         */
+        get: operations["getBudgetReceiptDeviceGroupDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/receipts/device-token/list": {
         parameters: {
             query?: never;
@@ -2681,6 +2701,11 @@ export interface components {
              * @description Whether the installation has enabled receipt device evidence attachment. Available from 0.74.0.
              */
             receipt_device_evidence?: boolean;
+            /**
+             * Receipt Device Group Detail
+             * @description Whether the installation supports receipt device group detail. Available from 0.81.0.
+             */
+            receipt_device_group_detail?: boolean;
             /**
              * Receipt Device Transaction Search
              * @description Whether the installation has enabled receipt device transaction search. Available from 0.71.0.
@@ -6728,6 +6753,38 @@ export interface components {
             /** Code Id */
             code_id: string;
         };
+        /** BudgetReceiptDeviceGroupDetailResult */
+        BudgetReceiptDeviceGroupDetailResult: {
+            evidence: components["schemas"]["BudgetReceiptDeviceGroupMember"] | null;
+            group: components["schemas"]["BudgetReceiptLinkGroupRef"];
+            linked_transaction: components["schemas"]["BudgetReceiptLinkedTransaction"] | null;
+            /** Members */
+            members: components["schemas"]["BudgetReceiptDeviceGroupMember"][];
+        };
+        /** BudgetReceiptDeviceGroupMember */
+        BudgetReceiptDeviceGroupMember: {
+            /** Currency */
+            currency: string | null;
+            /** Display Shop Name */
+            display_shop_name: string | null;
+            /** Document Kind */
+            document_kind: ("receipt" | "invoice" | "payment_confirmation") | null;
+            /** Due Date */
+            due_date: string | null;
+            /** Raw Shop Name */
+            raw_shop_name: string | null;
+            /** Receipt Date */
+            receipt_date: string | null;
+            /** Receipt Id */
+            receipt_id: string;
+            /**
+             * Receipt Kind
+             * @enum {string}
+             */
+            receipt_kind: "purchase" | "refund";
+            /** Total Amount */
+            total_amount: string | null;
+        };
         /** BudgetReceiptDeviceLoginRequest */
         BudgetReceiptDeviceLoginRequest: {
             /**
@@ -9300,7 +9357,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. */
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -16586,6 +16643,105 @@ export interface operations {
                 };
             };
             /** @description SQLite users backend is required (budget_requires_sqlite_users). This read does not accept a JSON body. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Device limit of 30 requests per minute shared by receipt detail and transaction search from 0.71.0 (device_token_rate_limited). Evidence attachment shares this limit from 0.74.0. */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    getBudgetReceiptDeviceGroupDetail: {
+        parameters: {
+            query: {
+                /** @description Opaque owned receipt group UUID. */
+                group_id: string;
+            };
+            header: {
+                /** @description Device group detail is available from 0.81.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetReceiptDeviceGroupDetailResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description A missing or invalid credential, device_token_expired, or device_token_revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Unknown or foreign group, no visible members, or contract version below 0.81.0. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description SQLite session users required */
             409: {
                 headers: {
                     [name: string]: unknown;

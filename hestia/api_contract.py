@@ -147,9 +147,11 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.78.0: opt-in schedule coverage reasons and masked reference hashes on forecast rows.
 # 0.79.0: optional review reason in Gmail-forward receipt details (migration 0039).
 # 0.80.0: reporting dates and linked-payment evidence for Month Budget pace.
-CONTRACT_VERSION = "0.80.0"
+# 0.81.0: opt-in, read-only receipt group detail for scoped device tokens.
+CONTRACT_VERSION = "0.81.0"
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
+RECEIPT_DEVICE_GROUP_DETAIL_VERSION = (0, 81, 0)
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -180,6 +182,7 @@ _P_BUDGET_BACKGROUND = _P_BUDGET + "background-selection"
 _P_BUDGET_REFRESH = _P_BUDGET + "refresh"
 _P_BUDGET_JOBS = _P_BUDGET + "jobs"
 _P_RECEIPT_DEVICE_TX_SEARCH = _P_BUDGET + "receipts/device-token/transaction-search"
+_P_RECEIPT_DEVICE_GROUP_DETAIL = _P_BUDGET + "receipts/device-token/group-detail"
 _ADMIN_ROLE_DESC = "Requires the admin role."
 _NO_SUCH_USER = "no such user"
 _LOGIN_RETRY_HEADERS = {
@@ -872,6 +875,10 @@ class AuthFeatures(BaseModel):
     receipt_device_evidence: Annotated[bool, Field(
         default=False, json_schema_extra=_OMIT,
         description="Whether the installation has enabled receipt device evidence attachment. Available from 0.74.0.",
+    )] = False
+    receipt_device_group_detail: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether the installation supports receipt device group detail. Available from 0.81.0.",
     )] = False
 
 
@@ -3850,6 +3857,27 @@ class BudgetReceiptGroupDetailResult(BaseModel):
     linked_entry_ref: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None
 
 
+class BudgetReceiptDeviceGroupMember(BaseModel):
+    model_config = _READ
+    receipt_id: BudgetReceiptId
+    raw_shop_name: str | None
+    display_shop_name: str | None
+    receipt_date: str | None
+    due_date: str | None
+    total_amount: str | None
+    currency: str | None
+    receipt_kind: Literal["purchase", "refund"]
+    document_kind: BudgetReceiptDocumentKind | None
+
+
+class BudgetReceiptDeviceGroupDetailResult(BaseModel):
+    model_config = _READ
+    group: BudgetReceiptLinkGroupRef
+    members: list[BudgetReceiptDeviceGroupMember]
+    evidence: BudgetReceiptDeviceGroupMember | None
+    linked_transaction: BudgetReceiptLinkedTransaction | None
+
+
 class BudgetReceiptConfirmResult(BaseModel):
     model_config = _READ
     ok: Literal[True]
@@ -3989,6 +4017,7 @@ _RECEIPT_MODELS = (
     BudgetReceiptGroupMemberInput, BudgetReceiptGroupLinkRequest, BudgetReceiptGroupUnlinkRequest,
     BudgetReceiptParseResult, BudgetReceiptGroupTransactionCandidate, BudgetReceiptGroupCandidate,
     BudgetReceiptGroupCandidatesResult, BudgetReceiptDetailResult, BudgetReceiptGroupDetailResult,
+    BudgetReceiptDeviceGroupMember, BudgetReceiptDeviceGroupDetailResult,
     BudgetReceiptGroupLinkResult, BudgetReceiptGroupUnlinkResult, BudgetReceiptConfirmResult,
     BudgetReceiptAttachEvidenceRequest, BudgetReceiptEvidenceTarget,
     BudgetReceiptBulkPreviewRequest, BudgetReceiptBulkPreviewResult,
@@ -4461,6 +4490,7 @@ _PATH_ROLES = {
     ("POST", _P_RECEIPT_DEVICE_TX_SEARCH): "admin",
     ("GET", "/api/budget/receipts/detail"): "admin",
     ("GET", "/api/budget/receipts/group/detail"): "admin",
+    ("GET", _P_RECEIPT_DEVICE_GROUP_DETAIL): "admin",
     ("POST", "/api/budget/receipts/group/candidates"): "admin",
     ("POST", "/api/budget/receipts/group/link"): "admin",
     ("POST", "/api/budget/receipts/group/unlink"): "admin",
@@ -4852,7 +4882,8 @@ def build_openapi() -> dict:
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "description": "Request the receipt_device_transaction_search capability from 0.71.0. "
                                        "An omitted, invalid, or unsupported version omits the field. "
-                                       "Request receipt_device_evidence from 0.74.0 with the same negotiation.",
+                                       "Request receipt_device_evidence from 0.74.0 with the same negotiation. "
+                                       "Request receipt_device_group_detail from 0.81.0 with the same negotiation.",
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -5549,18 +5580,39 @@ def _receipt_paths():
     group_responses = _budget_responses("BudgetReceiptGroupDetailResult")
     group_responses["404"] = _receipt_error("Unknown or foreign group, or contract version below 0.59.0.")
     group_responses["409"] = _receipt_error("SQLite users backend is required (budget_requires_sqlite_users).")
+    group_query = _budget_query(
+        "group_id", required=True,
+        schema={"type": "string", "pattern": r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+        description="Opaque owned receipt group UUID.",
+    )
     paths[prefix + "group/detail"] = {"get": {
         "operationId": "getBudgetReceiptGroupDetail",
         "summary": "Read an owned receipt link group, its member receipts and optional gateway evidence.",
         "description": "Browser session and budget.receipts.view required. Transaction account and reference digest "
                        "also require budget.receipts.match. Requires contract version 0.59.0 or later.",
         "parameters": [
-            _budget_query("group_id", required=True,
-                          schema={"type": "string", "pattern": r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
-                          description="Opaque owned receipt group UUID."),
+            group_query,
             {**contract_version, "required": True, "description": "Receipt group detail is available from 0.59.0."},
         ],
         "responses": group_responses,
+    }}
+    device_group_responses = _budget_responses("BudgetReceiptDeviceGroupDetailResult")
+    device_group_responses["401"] = _receipt_error(_DEVICE_UNAUTHENTICATED)
+    device_group_responses["404"] = _receipt_error(
+        "Unknown or foreign group, no visible members, or contract version below 0.81.0."
+    )
+    device_group_responses["429"] = device_read_limited
+    paths[_P_RECEIPT_DEVICE_GROUP_DETAIL] = {"get": {
+        "operationId": "getBudgetReceiptDeviceGroupDetail",
+        "summary": "Read the visible part of a receipt link group with a modern receipt device bearer.",
+        "description": "Requires the receipt_device_group_detail capability and budget.receipts.view in the bound "
+                       "budget. The signed-in owner can see a verified linked payment summary with "
+                       "budget.receipts.match and budget.view. " + _RECEIPT_AMBIGUITY,
+        "parameters": [
+            group_query,
+            {**contract_version, "required": True, "description": "Device group detail is available from 0.81.0."},
+        ],
+        "responses": device_group_responses,
     }}
     paths.update(_device_token_paths())
     return paths
