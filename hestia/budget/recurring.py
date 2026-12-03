@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import calendar
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date
 from fractions import Fraction
@@ -49,8 +49,7 @@ _CURRENCY = re.compile(r"[A-Z]{3}", re.ASCII)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-# Separators are disjoint from word characters, so tokens need no backtracking.
-_REMITTANCE_TOKEN = re.compile(r"\w++(?:(?:[-/]|(?<=\d)[.,](?=\d))\w++)*+")
+_REMITTANCE_WORD = re.compile(r"\w+")
 _REFERENCE_DIGITS = re.compile(r"[0-9]+")
 _REFERENCE_ID = re.compile(
     r"(?=[a-z0-9/-]{5,40}\Z)(?=.*[a-z])(?=.*[0-9]{4})[a-z0-9]+(?:[-/][a-z0-9]+)*"
@@ -215,14 +214,33 @@ def _is_reference_number(digits, whole_amount, phone_context):
     )
 
 
+def _remittance_tokens(value: str) -> Iterator[tuple[int, str]]:
+    """Scan word spans and join adjacent runs across a single allowed separator."""
+    words = _REMITTANCE_WORD.finditer(value)
+    first = next(words, None)
+    if first is None:
+        return
+    start, end = first.span()
+    for word in words:
+        left, right = word.span()
+        if left == end + 1 and (
+            value[end] in "-/"
+            or (value[end] in ".," and value[end - 1].isdecimal() and value[left].isdecimal())
+        ):
+            end = right
+        else:
+            yield start, value[start:end]
+            start, end = left, right
+    yield start, value[start:end]
+
+
 def _reference_tokens(amount, *values):
     whole_amount = amount.partition(".")[0]
     references = {}
     for value in values:
         folded = value.casefold()
-        for match in _REMITTANCE_TOKEN.finditer(folded):
-            token = match[0]
-            prefix = folded[max(0, match.start() - 64):match.start()]
+        for start, token in _remittance_tokens(folded):
+            prefix = folded[max(0, start - 64):start]
             if _NON_CONTRACT_PREFIX.search(prefix):
                 continue
             explicit = True

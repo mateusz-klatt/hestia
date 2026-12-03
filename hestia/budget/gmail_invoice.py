@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 import re
+from string import ascii_letters, digits
 import unicodedata
 
 from .analytics_core import canonical_money
@@ -25,7 +26,8 @@ class ImportedInvoice:
     items: tuple[dict, ...] = field(default=(), compare=False)
 
 
-_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]++@[A-Za-z0-9.-]++", re.ASCII)
+_EMAIL_LOCAL = frozenset(ascii_letters + digits + "._%+-")
+_EMAIL_DOMAIN = frozenset(ascii_letters + digits + ".-")
 _BRAND = re.compile(
     r"(?P<respect>respect[ \t]+energy)\b|"
     r"(?P<orange>orange[ \t]+polska[ \t]+s[.]a[.])|"
@@ -126,9 +128,37 @@ _MONTHS = {
 }
 
 
+def _email_spans(value: str) -> Iterable[tuple[int, int]]:
+    # Each candidate is anchored at an @. Neither surrounding run can contain another @.
+    cursor = 0
+    while (at := value.find("@", cursor)) != -1:
+        start = at
+        while start > cursor and value[start - 1] in _EMAIL_LOCAL:
+            start -= 1
+        cursor = at + 1
+        if start == at or (start > 0 and value[start - 1] in _EMAIL_LOCAL):
+            continue
+        end = cursor
+        while end < len(value) and value[end] in _EMAIL_DOMAIN:
+            end += 1
+        if end > cursor:
+            yield start, end
+            cursor = end
+
+
+def _without_email_addresses(value: str) -> str:
+    parts = []
+    previous_end = 0
+    for start, end in _email_spans(value):
+        parts.extend((value[previous_end:start], " "))
+        previous_end = end
+    parts.append(value[previous_end:])
+    return "".join(parts)
+
+
 def _safe_field(value: str) -> str | None:
     """Apply v1a's per-field digit gate as well as its PAN/IBAN/PESEL redactor."""
-    if not value or _EMAIL.search(value):
+    if not value or next(_email_spans(value), None) is not None:
         return None
     if redact_digit_field(value) != value or redact_pan(value) != value:
         return None
@@ -382,7 +412,7 @@ def extract_invoice(text: str) -> ImportedInvoice | None:
         if _is_correction(raw):
             return None
         sanitized = _bounded_lines(redact_pan("\n".join(raw)))
-        clean = _bounded_lines(redact_pan("\n".join(_EMAIL.sub(" ", line) for line in sanitized)))
+        clean = _bounded_lines(redact_pan("\n".join(_without_email_addresses(line) for line in sanitized)))
     except (ReceiptError, UnicodeEncodeError):
         return None
     issuers = {_ISSUERS[match.lastgroup] for line in clean for match in _BRAND.finditer(line)}
