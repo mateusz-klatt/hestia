@@ -279,6 +279,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", device_token.TRANSACTION_SEARCH_PATH): _ADMIN,
     ("GET", "/api/budget/receipts/detail"): _ADMIN,
     ("GET", _PATH_RECEIPT_GROUP_DETAIL): _ADMIN,
+    ("GET", device_token.GROUP_DETAIL_PATH): _ADMIN,
     ("POST", device_token.GROUP_CANDIDATES_PATH): _ADMIN,
     ("POST", _PATH_RECEIPT_GROUP_LINK): _ADMIN,
     ("POST", _PATH_RECEIPT_GROUP_UNLINK): _ADMIN,
@@ -365,6 +366,7 @@ _RECEIPT_DATA_ROUTES = frozenset({
     ("POST", device_token.SEARCH_PATH),
     ("GET", device_token.DETAIL_PATH),
     ("GET", _PATH_RECEIPT_GROUP_DETAIL),
+    ("GET", device_token.GROUP_DETAIL_PATH),
     ("POST", device_token.GROUP_CANDIDATES_PATH),
     ("POST", _PATH_RECEIPT_GROUP_LINK),
     ("POST", _PATH_RECEIPT_GROUP_UNLINK),
@@ -1178,7 +1180,8 @@ async def _auth_features(request):
     features = ["capabilities"]
     if qr_origin is not None:
         features.append("qr_login")
-    if native_auth and device_token.budget_http_enabled() and device_token.receipts_enabled():
+    native_receipts = native_auth and device_token.budget_http_enabled() and device_token.receipts_enabled()
+    if native_receipts:
         features.extend(["device_exchange", "budget_native_read"])
     if calendar_instances:
         features.append("calendar_instances")
@@ -1197,6 +1200,8 @@ async def _auth_features(request):
         payload["receipt_device_transaction_search"] = receipt_device_matching
         if version >= api_contract.RECEIPT_DEVICE_EVIDENCE_VERSION:
             payload["receipt_device_evidence"] = receipt_device_matching
+    if version >= api_contract.RECEIPT_DEVICE_GROUP_DETAIL_VERSION:
+        payload["receipt_device_group_detail"] = native_receipts
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response

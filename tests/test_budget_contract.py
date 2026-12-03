@@ -300,9 +300,15 @@ class BudgetOpenApiTests(unittest.TestCase):
                           "group/candidates", "group/link", "group/unlink", "image", "delete", "attach-evidence",
                           "device-token/pair-code", "device-token/pair-code-cancel", "device-token/login",
                           "device-token/redeem", "device-token/list", "device-token/transaction-search",
+                          "device-token/group-detail",
                           "device-token/revoke", "gmail-status", "gmail-grant", "gmail-sync", "gmail-revoke")})
         for path, methods in receipts.items():
             name = path.rsplit("/", 1)[1]
+            if name == "group-detail":
+                self.assertEqual(set(methods), {"get"})
+                self.assertEqual(methods["get"]["x-required-role"], "admin")
+                self.assertNotIn("requestBody", methods["get"])
+                continue
             if path.startswith("/api/budget/receipts/device-token/"):
                 self.assertEqual(set(methods), {"post"})
                 expected = "public" if name in ("redeem", "login") else "admin"

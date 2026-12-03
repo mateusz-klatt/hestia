@@ -53,7 +53,7 @@ from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTR
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
                              redact_digit_field, strip_legal_forms, valid_nip, validate_confirm,
                              validate_confirm_line_totals)
-from .receipt_reconcile import (_payload_party_name, audit_payload, entry_reference_digest, evidence_json,
+from .receipt_reconcile import (_fingerprint, _payload_party_name, audit_payload, entry_reference_digest, evidence_json,
                                 erase_receipt_audit, group_audit_payload, group_link_evidence, link_evidence,
                                 resolved_party_names, resolved_party_names_from_metadata, transaction_party_names,
                                 write_audit, write_group_audit)
@@ -745,6 +745,45 @@ def _group_ref(group, member_count):
         "member_count": member_count, "fee_amount": group.fee_amount,
         "evidence_receipt_id": group.evidence_receipt_id,
     }
+
+
+def _device_group_member(row, names):
+    return {
+        "receipt_id": row.id,
+        "raw_shop_name": redact_digit_field(row.raw_shop_name),
+        "display_shop_name": _display_shop_name(row, *names.get(row.raw_nip, (None, None))),
+        "receipt_date": row.receipt_date,
+        "due_date": row.due_date,
+        "total_amount": row.total_amount,
+        "currency": row.currency,
+        "receipt_kind": row.receipt_kind,
+        "document_kind": row.document_kind,
+    }
+
+
+def _device_group_transaction(session, owner, group):
+    transfer_leg = exists().where(
+        Leg.account_id == Transaction.account_id, Leg.entry_reference == Transaction.entry_reference,
+    )
+    row = session.execute(
+        select(Transaction, Connection.bank_name, AccountDisplay.product, AccountDisplay.masked_suffix)
+        .join(Account, Account.id == Transaction.account_id)
+        .join(Connection, Connection.id == Account.connection_id)
+        .outerjoin(AccountDisplay, AccountDisplay.account_id == Account.id)
+        .where(
+            Transaction.account_id == group.account_id, Transaction.entry_reference == group.entry_reference,
+            *_enabled_account_filters(owner, require_enabled_connection=True),
+            ~transfer_leg,
+        ),
+    ).one_or_none()
+    if row is None:
+        return None
+    transaction, bank_name, product, suffix = row
+    if _fingerprint(transaction) != group.linked_fingerprint:
+        return None
+    return _linked_transaction_summary(
+        bank_name, product, suffix, transaction.payload_json, group.tx_amount, group.currency,
+    )
 
 
 def _opt_payee_key(name):
@@ -2733,6 +2772,54 @@ class BudgetReceiptStore(BudgetHTTPStore):
             ).order_by(Receipt.receipt_date.desc(), Receipt.id)).all())
             evidence = None if group.evidence_receipt_id is None else self._owned(session, owner, group.evidence_receipt_id)
             return self._group_payload(session, group, members, evidence)
+
+    def device_group_detail(self, owner, group_id):
+        if self._device_id is None:
+            raise DeviceTokenError(403, "budget_forbidden")
+        with self._read(owner, permission=None) as session:
+            token = session.get(DeviceToken, self._device_id)
+            actor = self._session_actor
+            permissions = _issued_mask(token) & authz.effective_permissions(session, actor, owner=owner)
+            if "budget.receipts.view" not in permissions:
+                raise DeviceTokenError(403, "budget_forbidden")
+            if not isinstance(group_id, str) or not _UUID.fullmatch(group_id):
+                raise ReceiptError("budget_receipt_not_found", 404)
+            group = session.scalar(select(ReceiptLinkGroup).where(
+                ReceiptLinkGroup.id == group_id, ReceiptLinkGroup.owner == owner,
+            ))
+            if group is None:
+                raise ReceiptError("budget_receipt_not_found", 404)
+
+            # Keep inaccessible memberships in the count for the completeness check only.
+            rows = session.scalars(
+                select(Receipt).select_from(ReceiptLinkMember).outerjoin(Receipt, and_(
+                    Receipt.id == ReceiptLinkMember.receipt_id,
+                    ReceiptLinkMember.owner == owner, Receipt.owner == owner,
+                )).where(ReceiptLinkMember.group_id == group.id).order_by(Receipt.receipt_date.desc(), Receipt.id),
+            ).all()
+            members = [row for row in rows if row is not None]
+            if not members:
+                raise ReceiptError("budget_receipt_not_found", 404)
+            evidence = session.scalar(select(Receipt).where(
+                Receipt.id == group.evidence_receipt_id, Receipt.owner == owner,
+            ))
+            complete = len(members) == len(rows) and (group.evidence_receipt_id is None or evidence is not None)
+            reference = _group_ref(group, len(members))
+            if evidence is None:
+                reference["evidence_receipt_id"] = None
+            if not complete or evidence is None:
+                reference["fee_amount"] = None
+            transaction = None
+            if complete and actor == owner and {"budget.view", "budget.receipts.match"} <= permissions:
+                transaction = _device_group_transaction(session, owner, group)
+            visible = members if evidence is None else [*members, evidence]
+            names = _page_shop_names(session, owner, visible)
+            return {
+                "group": reference,
+                "members": [_device_group_member(row, names) for row in members],
+                "evidence": None if evidence is None else _device_group_member(evidence, names),
+                "linked_transaction": transaction,
+            }
 
     @staticmethod
     def _group_peer_rank(anchor_ctx, peer, *, peer_distance, tx_ctx, ev_domains):

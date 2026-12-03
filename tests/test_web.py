@@ -28,7 +28,7 @@ from aiohttp.web_middlewares import middleware
 
 from hestia import api_contract, auth, authz, db, proxy, store_sql, web
 from hestia.automations import AutomationEngine, AutomationStore, rule_vocab
-from hestia.budget import household, household_api
+from hestia.budget import device_token, household, household_api
 from hestia.protocol import Frame, build_frame, tlv
 
 
@@ -2279,6 +2279,7 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/budget/receipts/device-token/list"): 403,
     ("POST", "/api/budget/receipts/device-token/revoke"): 403,
     ("POST", "/api/budget/receipts/device-token/transaction-search"): 403,
+    ("GET", device_token.GROUP_DETAIL_PATH): 403,
 
     ("GET", "/api/budget/receipts/gmail-status"): 403,
     ("POST", "/api/budget/receipts/gmail-grant"): 403,

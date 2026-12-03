@@ -438,6 +438,28 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             self.assertIs((await response.json())[capability], False)
 
+    async def test_device_group_detail_capability_requires_contract_0_81_and_native_receipts(self):
+        path = "/api/auth/features"
+        header = "X-Hestia-Contract-Version"
+        capability = "receipt_device_group_detail"
+        with mock.patch.object(web, "_native_auth_available", return_value=True):
+            for versions in ([], ["0.80.0"], ["invalid"], ["0.81.0", "0.81.0"]):
+                with self.subTest(versions=versions):
+                    response = await self.client.get(path, headers=[(header, version) for version in versions])
+                    self.assertEqual(response.status, 200)
+                    self.assertNotIn(capability, await response.json())
+            negotiated = {header: "0.81.0"}
+            response = await self.client.get(path, headers=negotiated)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            model = api_contract.AuthFeatures.model_validate(await response.json())
+            self.assertIs(model.receipt_device_group_detail, True)
+            with mock.patch.dict(os.environ, {device_token.FLAG: "0"}):
+                response = await self.client.get(path, headers=negotiated)
+                self.assertIs((await response.json())[capability], False)
+        with mock.patch.object(web, "_native_auth_available", return_value=False):
+            response = await self.client.get(path, headers=negotiated)
+            self.assertIs((await response.json())[capability], False)
+
     async def test_capabilities_exact_shape_and_whoami_stays_vesta_compatible(self):
         response = await self.client.get("/api/me/capabilities", headers=self._cookie("admin"))
         self.assertEqual(response.status, 200)
