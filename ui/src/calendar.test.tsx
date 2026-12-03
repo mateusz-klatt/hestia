@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Calendar, mountCalendar } from "./calendar";
 import { changeDraftAllDay, dateKey, draftPayload, eventDraft, localTime, moveDraftStart, onDay, shiftDay, weekStart } from "./calendar-model";
 import type { CalendarData, CalendarEvent } from "./calendar-model";
+import type { components } from "./api/openapi";
 
 async function flush(action: () => void): Promise<void> {
   await act(async () => { action(); await Promise.resolve(); });
@@ -23,6 +24,37 @@ function data(): CalendarData {
   return { enabled: true, groups: [{ id: "family" }, { id: "work" }], events: [event()],
     status: { endpoints: [{ id: "icloud", group_id: "family", enabled: true, last_success: null,
       last_error: "write_permission_denied" }], pending: [{ endpoint_id: "icloud" }] } };
+}
+type CalendarInstance = components["schemas"]["CalendarExpandedInstance"];
+
+function annualSeries(): CalendarEvent {
+  return {
+    id: "annual-series", group_id: "family", revision: 6, deleted: false,
+    payload: {
+      summary: "Annual planning", location: "Sample hall",
+      start: { date: "2016-10-22" }, end: { date: "2016-10-24" },
+      recurrence: ["RRULE:FREQ=YEARLY"],
+    },
+  };
+}
+function annualOccurrence(): CalendarInstance {
+  return {
+    instance_id: "annual-series/2026-10-22", event_id: "annual-series", group: "family", revision: 6,
+    summary: "Annual planning", location: "Sample hall", all_day: true, status: "confirmed",
+    start: { date: "2026-10-22" }, end: { date: "2026-10-24" }, recurrence_id: { date: "2026-10-22" },
+  };
+}
+function instanceResponse(fixture: CalendarData, instances: CalendarInstance[], truncated = false): Response {
+  const body: components["schemas"]["CalendarInstances"] = {
+    enabled: fixture.enabled, groups: fixture.groups, instances, truncated,
+  };
+  return Response.json(body);
+}
+function requestUrl(input: Parameters<typeof fetch>[0]): URL {
+  return new URL(input instanceof Request ? input.url : input, location.href);
+}
+function isInstanceRead(input: Parameters<typeof fetch>[0]): boolean {
+  return requestUrl(input).pathname.endsWith("/api/calendars/instances");
 }
 
 describe("calendar date and payload semantics", () => {
@@ -223,6 +255,8 @@ describe("React calendar", () => {
   };
   const postBodies = (): Record<string, unknown>[] => fetcher.mock.calls.filter((call) => call[1]?.method === "POST")
     .map((call) => JSON.parse(typeof call[1]?.body === "string" ? call[1].body : "{}") as Record<string, unknown>);
+  const weekDay = (number: number): HTMLElement => required(Array.from(host.querySelectorAll<HTMLElement>(".calendar-day"))
+    .find((day) => day.querySelector("h4 b")?.textContent === String(number)) ?? null);
 
   it("loads groups and status, navigates weeks and keeps viewer read-only", async () => {
     await flush(() => { root.render(<Calendar canWrite={false} />); });
@@ -236,6 +270,133 @@ describe("React calendar", () => {
     const select = required(host.querySelector("select"));
     await flush(() => { select.value = "work"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(fetcher.mock.calls.some((call) => (call[0] instanceof URL ? call[0].href : typeof call[0] === "string" ? call[0] : call[0].url).includes("group=work"))).toBe(true);
+  });
+  it("shows a past year's all-day series on the correct days of the requested week", async () => {
+    const fixture = data();
+    fixture.events.push(annualSeries());
+    const oneOffEvent: CalendarInstance = {
+      instance_id: "local-1", event_id: "local-1", group: "family", revision: 3,
+      summary: "Family walk", location: "Warsaw", all_day: false, status: "confirmed", recurrence_id: null,
+      start: { dateTime: "2026-10-20T10:00:00+02:00", timeZone: "Europe/Warsaw" },
+      end: { dateTime: "2026-10-20T11:00:00+02:00", timeZone: "Europe/Warsaw" },
+    };
+    fetcher.mockImplementation((resource) => Promise.resolve(isInstanceRead(resource)
+      ? instanceResponse(fixture, [oneOffEvent, annualOccurrence()]) : Response.json(fixture)));
+
+    await flush(() => { root.render(<Calendar canWrite={false} />); });
+
+    const occurrenceRequests = fetcher.mock.calls.filter(([resource]) => isInstanceRead(resource));
+    expect(occurrenceRequests).toHaveLength(1);
+    const instanceRequest = occurrenceRequests[0];
+    const [resource, options] = required(instanceRequest ?? null);
+    expect(Object.fromEntries(requestUrl(resource).searchParams)).toEqual({
+      from: "2026-10-19", to: "2026-10-26", group: "family", tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    expect(options?.signal?.aborted).toBe(false);
+    const weeklyCards = Array.from(host.querySelectorAll(".calendar-week .calendar-event"));
+    expect(weeklyCards.filter((card) => card.textContent.includes("Family walk"))).toHaveLength(1);
+    expect(weekDay(21).textContent).not.toContain("Annual planning");
+    expect(weekDay(22).textContent).toContain("Annual planning");
+    expect(weekDay(23).textContent).toContain("Annual planning");
+    expect(weekDay(24).textContent).toContain("Nothing planned");
+    await click(required(weekDay(22).querySelector<HTMLButtonElement>(".calendar-event")));
+    const details = required(host.querySelector(".calendar-editor"));
+    expect(details.textContent).toContain("2026-10-22");
+    expect(details.textContent).toContain("Sample hall");
+    expect(details.textContent).not.toContain("Edit series");
+    expect(host.querySelector("form")).toBeNull();
+    expect(postBodies()).toHaveLength(0);
+  });
+  it("shows the moved occurrence and edits the original series only after an explicit action", async () => {
+    const fixture = data();
+    const series = annualSeries();
+    series.payload.description = "Notes for the whole series";
+    fixture.events.push(series);
+    const moved: CalendarInstance = {
+      ...annualOccurrence(), summary: "Rescheduled planning", location: "Alternate room",
+      start: { date: "2026-10-23" }, end: { date: "2026-10-24" },
+    };
+    series.payload.exceptions = [{
+      originalStartTime: moved.recurrence_id, start: moved.start, end: moved.end,
+      summary: moved.summary, location: moved.location, status: moved.status,
+      description: "Notes for the rescheduled date", endTimeUnspecified: true,
+    }];
+    fetcher.mockImplementation((resource) => Promise.resolve(isInstanceRead(resource)
+      ? instanceResponse(fixture, [moved]) : Response.json(fixture)));
+
+    await flush(() => { root.render(<Calendar canWrite />); });
+    expect(weekDay(22).textContent).not.toContain("Rescheduled planning");
+    await click(required(weekDay(23).querySelector<HTMLButtonElement>(".calendar-event")));
+    const details = required(host.querySelector(".calendar-editor"));
+    expect(details.textContent).toContain("Rescheduled planning");
+    expect(details.textContent).toContain("Alternate room");
+    expect(details.textContent).toContain("2026-10-23");
+    expect(details.textContent).toContain("Notes for the rescheduled date");
+    expect(details.textContent).toContain("End time unknown");
+    expect(details.textContent).not.toContain("Notes for the whole series");
+    expect(host.querySelector("form")).toBeNull();
+
+    await click(button("Edit series"));
+    expect(inputValue("Title")).toBe(series.payload.summary);
+    expect(inputValue("Starts")).toBe("2016-10-22");
+    expect(postBodies()).toHaveLength(0);
+    await input("Title", "Updated annual planning");
+    await flush(() => { required(host.querySelector("form")).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(postBodies()).toMatchObject([{
+      id: series.id, group: series.group_id, revision: series.revision,
+      payload: {
+        start: series.payload.start, end: series.payload.end,
+        recurrence: series.payload.recurrence, exceptions: series.payload.exceptions,
+      },
+    }]);
+  });
+  it("ignores an aborted occurrence response after navigating to a different week", async () => {
+    const fixture = data();
+    fixture.events.push(annualSeries());
+    let finishPrevious: (response: Response) => void = () => { throw new Error("Instance read not pending"); };
+    const pendingPrevious = new Promise<Response>((resolve) => { finishPrevious = resolve; });
+    const spanning: CalendarInstance = {
+      ...annualOccurrence(),
+      start: { date: "2026-10-25" }, end: { date: "2026-10-27" },
+    };
+    fetcher.mockImplementation((resource) => {
+      if (!isInstanceRead(resource)) return Promise.resolve(Response.json(fixture));
+      if (requestUrl(resource).searchParams.get("from") === "2026-10-19") return pendingPrevious;
+      return Promise.resolve(instanceResponse(fixture, [{ ...spanning, summary: "Current week occurrence" }]));
+    });
+    await flush(() => { root.render(<Calendar canWrite={false} />); });
+    const previous = fetcher.mock.calls.filter(([resource]) => isInstanceRead(resource)).at(-1);
+    expect(host.textContent).toContain("Loading recurring events…");
+    expect(host.querySelector(".calendar-week")?.textContent).not.toContain("Nothing planned");
+
+    await click(required(host.querySelector<HTMLButtonElement>('[aria-label="Next week"]')));
+    const next = fetcher.mock.calls.find(([resource]) => isInstanceRead(resource)
+      && requestUrl(resource).searchParams.get("from") === "2026-10-26");
+    expect(next).toBeDefined();
+    expect(previous?.[1]?.signal?.aborted).toBe(true);
+    expect(weekDay(26).textContent).toContain("Current week occurrence");
+    await flush(() => { finishPrevious(instanceResponse(fixture, [{ ...spanning, summary: "Stale occurrence" }], true)); });
+    expect(weekDay(26).textContent).toContain("Current week occurrence");
+    expect(host.textContent).not.toContain("Stale occurrence");
+  });
+  it.each([
+    { fail: true, message: "Recurring events could not be loaded. Try refreshing." },
+    { fail: false, message: "Some recurring events are missing from this view." },
+  ])("reports an incomplete series read and keeps one-off events: $message", async ({ fail, message }) => {
+    const fixture = data();
+    fixture.events.push(annualSeries());
+    fetcher.mockImplementation((resource) => {
+      if (!isInstanceRead(resource)) return Promise.resolve(Response.json(fixture));
+      return Promise.resolve(fail ? Response.json({}, { status: 503 }) : instanceResponse(fixture, [annualOccurrence()], true));
+    });
+
+    await flush(() => { root.render(<Calendar canWrite={false} />); });
+
+    const week = required(host.querySelector(".calendar-week"));
+    expect(host.textContent).toContain(message);
+    expect(week.textContent).toContain("Family walk");
+    expect(week.textContent).not.toContain("Nothing planned");
+    if (!fail) expect(weekDay(22).textContent).toContain("Annual planning");
   });
   it("creates an event and shows local save feedback", async () => {
     await flush(() => { root.render(<Calendar canWrite />); }); await click(button("Add event")); await input("Title", "Dinner together");
@@ -495,8 +656,10 @@ describe("React calendar", () => {
     series.payload.recurrence = ["RRULE:FREQ=WEEKLY;UNTIL=20261130T080000Z", "RDATE:20261123T080000Z", "EXDATE:20261116T080000Z"];
     series.payload.exceptions = [{ originalStartTime: { dateTime: "2026-11-09T08:00:00Z" }, status: "cancelled" }];
     fixture.events = [series];
-    fetcher.mockImplementation(() => Promise.resolve(new Response(JSON.stringify(fixture), { status: 200 })));
-    await flush(() => { root.render(<Calendar canWrite />); }); await click(button("Family walk"));
+    fetcher.mockImplementation((resource) => Promise.resolve(isInstanceRead(resource)
+      ? instanceResponse(fixture, []) : Response.json(fixture)));
+    await flush(() => { root.render(<Calendar canWrite />); });
+    await click(button("Family walk"));
     const allDay = required(Array.from(host.querySelectorAll("label"))
       .find((label) => label.textContent === "All day")?.querySelector("input") ?? null);
     expect(allDay.disabled).toBe(true); expect(host.textContent).toContain("disabled for recurring series");
