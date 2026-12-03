@@ -3023,6 +3023,73 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
         after = await self.client.get("/api/whoami", headers={"Authorization": f"Bearer {body['token']}"})
         self.assertEqual(after.status, 200)
 
+    async def test_vesta_v1_1_0_bearer_keeps_unversioned_ioc_after_session_activation(self):
+        # Vesta v1.1.0 (78e9e35c60a87ee2e66cf49df7ef5c031faf7d3a) sends the
+        # stored bearer without a contract header and sets blinds with one scene call.
+        await self.client.close()
+        self.rt = proxy.ProxyRuntime(
+            registry=self.rt.registry, engine=AutomationEngine(self.rt.engine.store),
+        )
+        self.client = TestClient(TestServer(web.make_app(self.rt)))
+        self.addAsyncCleanup(self.client.close)
+        await self.client.start_server()
+        device = _FakeDeviceSession()
+        self.rt.sessions.append(device)
+        self.rt.registry.nodes.update({
+            "7": {"type": "blind", "type_confirmed": True},
+            "8": {"type": "blind", "type_confirmed": True, "exclude_from_all": True},
+        })
+        self.rt.state.crib_humidity = 48.0
+
+        login_payload = {"user": "op", "password": "oppw12345678", "bearer": True}
+        login = await self.client.post("/api/login", json=login_payload)
+        self.assertEqual(login.status, 200)
+        body = await login.json()
+        self.assertIs(body["ok"], True)
+        self.assertEqual(body["user"], "op")
+        token = body["token"]
+        self.assertEqual(auth.decode_session(token, now=web._now(), secret=self.secret).version, 1)
+        self.client.session.cookie_jar.clear()
+        headers = {"Authorization": f"Bearer {token}"}
+
+        self.assertEqual(store_sql.activate_catalog_compat(path=self.db_path), "activated")
+        self.assertEqual(store_sql.activate_sessions_v2(path=self.db_path), "activated")
+        self.assertEqual((await self.client.get("/api/whoami")).status, 401)
+        self.assertEqual((await self.client.get("/api/discovery")).status, 401)
+        payload = {"op": "blinds_set", "value": 50}
+        self.assertEqual((await self.client.post("/api/scene", json=payload)).status, 401)
+        self.assertEqual(device.injected, [])
+        whoami = await self.client.get("/api/whoami", headers=headers)
+        self.assertEqual(whoami.status, 200)
+        self.assertEqual(await whoami.json(), {"user": "op", "role": "operator"})
+
+        discovery = await self.client.get("/api/discovery", headers=headers)
+        self.assertEqual(discovery.status, 200)
+        snapshot = await discovery.json()
+        self.assertGreaterEqual(snapshot.keys(), {
+            "devices", "summary", "globals", "ir_buttons", "klima", "rule_vocab", "mode", "target_mode",
+        })
+        self.assertEqual(snapshot["devices"]["7"]["type"], "blind")
+        self.assertNotIn("exclude_from_all", snapshot["devices"]["8"])
+        self.assertNotIn("crib_humidity", snapshot["globals"])
+
+        scene = await self.client.post("/api/scene", json=payload, headers=headers)
+        self.assertEqual(scene.status, 200)
+        self.assertEqual(await scene.json(), {"ok": True, "sent": 1, "total": 1})
+        self.assertEqual(len(device.injected), 1)
+        frame = Frame(device.injected[0][1:-1])
+        fields = {item.tag: item.value for item in frame.tlvs()}
+        self.assertEqual(fields[0x0047], b"\x07")
+        self.assertEqual(fields[0x0046], bytes((0x26, 0x01, 50)))
+
+        fresh_login = await self.client.post("/api/login", json=login_payload)
+        self.assertEqual(fresh_login.status, 200)
+        fresh_token = (await fresh_login.json())["token"]
+        self.client.session.cookie_jar.clear()
+        fresh_whoami = await self.client.get("/api/whoami", headers={"Authorization": f"Bearer {fresh_token}"})
+        self.assertEqual(fresh_whoami.status, 200)
+        self.assertEqual(await fresh_whoami.json(), {"user": "op", "role": "operator"})
+
     async def test_active_v2_login_cookie_native_separation_generation_and_concurrent_reset(self):
         store_sql.activate_sessions_v2(path=self.db_path)
 
