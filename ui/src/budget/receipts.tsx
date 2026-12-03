@@ -134,6 +134,8 @@ export interface ReceiptsViewProps {
   actorKey?: string | undefined;
   certainMatchesSupported?: boolean | undefined;
   transactionSearchSupported?: boolean | undefined;
+  initialReceiptId?: string | undefined;
+  onInitialReceiptOpened?: ((receiptId: string) => void) | undefined;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[] | undefined;
   locale: string;
@@ -479,6 +481,7 @@ type DrawerNavigationTarget =
       kind: "open";
       receiptId: string;
       trigger?: HTMLButtonElement | undefined;
+      openedFromTransaction?: boolean | undefined;
       preserveNotice?: string | null | undefined;
     }
   | { kind: "close"; preserveNotice?: string | null | undefined }
@@ -521,6 +524,8 @@ export function ReceiptsView({
   actorKey = "",
   certainMatchesSupported = false,
   transactionSearchSupported = false,
+  initialReceiptId,
+  onInitialReceiptOpened,
   accounts,
   connections = [],
   locale,
@@ -598,6 +603,7 @@ export function ReceiptsView({
   } | null>(null);
   const latestDetailVersionRef = useRef<{ receiptId: string; version: number } | null>(null);
   const openReceiptIndexRef = useRef<number>(0);
+  const openedFromTransactionRef = useRef(false);
   const navGenerationRef = useRef(0);
   const drawerSessionRef = useRef(0);
   const detailProbeGenRef = useRef(0);
@@ -739,6 +745,7 @@ export function ReceiptsView({
     navGenerationRef.current += 1;
     openReceiptIdRef.current = null;
     openReceiptIndexRef.current = 0;
+    openedFromTransactionRef.current = false;
     receiptDrawerTriggerRef.current = null;
     loadedReceiptIdRef.current = null;
     latestReadyCandidatesRef.current = null;
@@ -982,6 +989,7 @@ export function ReceiptsView({
         }
         navGenerationRef.current += 1;
         openReceiptIdRef.current = resolvedTarget.receiptId;
+        openedFromTransactionRef.current = resolvedTarget.openedFromTransaction === true;
         loadedReceiptIdRef.current = null;
         latestReadyCandidatesRef.current = null;
         latestDetailVersionRef.current = null;
@@ -1060,8 +1068,8 @@ export function ReceiptsView({
     pendingDrawerReconcileRef.current.delete(currentId);
     const refreshedShown = filterReceiptRows(refreshedRows, filterRef.current, searchModeRef.current);
     const nextIndex = refreshedShown.findIndex((row) => row.receipt_id === currentId);
-    if (nextIndex >= 0) {
-      openReceiptIndexRef.current = nextIndex;
+    if (nextIndex >= 0 || openedFromTransactionRef.current) {
+      if (nextIndex >= 0) openReceiptIndexRef.current = nextIndex;
       // INV-C: Clean drawer always follows the server after any list refresh via the detail generation guard.
       receiptFloorGenRef.current.set(currentId, ++detailGeneration.current);
       setDetailRefresh((current) => current + 1);
@@ -1434,7 +1442,8 @@ export function ReceiptsView({
       const openId = openReceiptIdRef.current;
       if (openId !== null && store.get(openId) === null) {
         reconcileDrawerAfterRefresh(result.data.receipts);
-        if (isStillOpen(openId) && !result.data.receipts.some((row) => row.receipt_id === openId)) {
+        if (isStillOpen(openId) && !openedFromTransactionRef.current
+          && !result.data.receipts.some((row) => row.receipt_id === openId)) {
           probeMissingOpenReceipt(openId);
         }
       }
@@ -1463,6 +1472,14 @@ export function ReceiptsView({
   const loadMore = useCallback(() => {
     void fetchNextPage();
   }, [fetchNextPage]);
+
+  useEffect(() => {
+    if (initialReceiptId !== undefined && requestDrawerNavigation({
+      kind: "open", receiptId: initialReceiptId, openedFromTransaction: true,
+    })) {
+      onInitialReceiptOpened?.(initialReceiptId);
+    }
+  }, [initialReceiptId, onInitialReceiptOpened, requestDrawerNavigation]);
 
   useEffect(() => {
     if (selectedId === null) {

@@ -114,6 +114,7 @@ export interface TransactionsProps {
   /** Scroll this section into view when mounted (e.g. opened from the provisional banner link). */
   focusOnMount?: boolean | undefined;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
+  onOpenReceipt?: ((receiptId: string) => void) | undefined;
   /** Reports an exact month-wide count, or null when the available rows cannot establish one. */
   onUncategorisedCount?: ((period: string, revision: number, count: number | null) => void) | undefined;
 }
@@ -163,7 +164,7 @@ function orderRows(
 
 export function TransactionsPanel({ api, receiptsList, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
   onChanged, rowCap = TRANSACTION_ROW_CAP, initialCurrency, initialProvisionalKeys, initialProvisionalTotal,
-  initialProvisionalTruncated, focusOnMount = false, onCreateRule, onUncategorisedCount }: TransactionsProps) {
+  initialProvisionalTruncated, focusOnMount = false, onCreateRule, onOpenReceipt, onUncategorisedCount }: TransactionsProps) {
   const [filter, setFilter] = useState<TransactionFilter>(() => ({
     ...NO_FILTER,
     currency: initialCurrency ?? "",
@@ -740,7 +741,8 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
           ) : null}
         </dl>
         {receiptsList !== undefined && isExpense(selectedRow) ? (
-          <EntryDocuments state={documents.state} rows={selectedDocuments} locale={locale} />
+          <EntryDocuments state={documents.state} rows={selectedDocuments} locale={locale}
+            onOpenReceipt={selectedEditing || selectedPairing || busy !== null ? undefined : onOpenReceipt} />
         ) : null}
         {notice === null ? null : <p className="budget-notice" role="alert">{notice}</p>}
         <div className="budget-entry-drawer-actions">
@@ -842,7 +844,12 @@ function EntryDocumentIndicator({ enabled, state, rows }: {
   return <span className="budget-entry-document" data-document-state={kind} role="img" aria-label={label} title={label} />;
 }
 
-function EntryDocuments({ state, rows, locale }: { state: DocumentIndexState; rows: readonly ReceiptSummary[]; locale: string }) {
+function EntryDocuments({ state, rows, locale, onOpenReceipt }: {
+  state: DocumentIndexState;
+  rows: readonly ReceiptSummary[];
+  locale: string;
+  onOpenReceipt: TransactionsProps["onOpenReceipt"];
+}) {
   return (
     <section className="budget-entry-documents">
       <h4>{t("budget.receipts.title")}</h4>
@@ -850,18 +857,28 @@ function EntryDocuments({ state, rows, locale }: { state: DocumentIndexState; ro
         : state === "unavailable" ? <p className="budget-muted">{t("budget.receipts.detailError")}</p>
           : rows.length === 0 ? <p className="budget-muted">{t("budget.receipts.unlinkedState")}</p> : (
             <ul>
-              {rows.map((row) => (
-                <li key={row.receipt_id}>
-                  <div className="budget-entry-document-summary">
-                    <strong>{documentKind(row)}</strong>
-                    <span className="budget-muted">{[row.raw_shop_name, row.invoice_number, row.receipt_date].filter(Boolean).join(" · ")}</span>
-                    {row.status === "needs_review" ? <span className="budget-warn">{t("budget.receipts.statuses.needs_review")}</span> : null}
-                  </div>
-                  {row.total_amount && row.currency ? (
-                    <span className="budget-entry-document-amount">{formatAmount(row.total_amount, row.currency, locale)}</span>
-                  ) : null}
-                </li>
-              ))}
+              {rows.map((row) => {
+                const kind = documentKind(row);
+                const description = [row.raw_shop_name, row.invoice_number, row.receipt_date].filter(Boolean).join(" · ");
+                const label = t("budget.receipts.open");
+                return (
+                  <li key={row.receipt_id}>
+                    <div className="budget-entry-document-summary">
+                      <strong>{kind}</strong>
+                      <span className="budget-muted">{description}</span>
+                      {row.status === "needs_review" ? <span className="budget-warn">{t("budget.receipts.statuses.needs_review")}</span> : null}
+                      {onOpenReceipt === undefined ? null : (
+                        <span><button type="button" aria-haspopup="dialog"
+                          aria-label={[label, kind, description].filter(Boolean).join(" · ")}
+                          onClick={() => { onOpenReceipt(row.receipt_id); }}>{label}</button></span>
+                      )}
+                    </div>
+                    {row.total_amount && row.currency ? (
+                      <span className="budget-entry-document-amount">{formatAmount(row.total_amount, row.currency, locale)}</span>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
     </section>
