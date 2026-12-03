@@ -319,6 +319,9 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         self.assertEqual(_reference_tokens("100", "Polisa 654321", "Policy no. 7654321"),
                          {"654321": True, "7654321": True})
         self.assertEqual(_reference_tokens("100", "654321 7654321 Customer 812345678"), {})
+        self.assertEqual(_reference_tokens("100", "Polisa ١٢٣٤٥٦", "Polisa １２３４５６",
+                                          "REF-1234²5678", "REF-2026/876543"),
+                         {"ref-2026/876543": True})
 
     def test_reference_tokens_are_capped_across_charge_texts(self):
         earlier = " ".join(f"POL-{800000 + index}" for index in range(7))
