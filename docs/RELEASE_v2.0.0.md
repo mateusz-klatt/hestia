@@ -1,8 +1,8 @@
 # Informacje o wydaniu v2.0.0
 
-> **Status** · Projekt do UAT właściciela na podstawie `f53cb9d2`. Zakres zmian od
+> **Status** · Projekt do UAT właściciela na podstawie `49f61658`. Zakres zmian od
 > `v1.8.0` obejmuje migracje SQLite `0020`–`0039` oraz kontrakt OpenAPI
-> `0.24.0` → `0.80.0`.
+> `0.24.0` → `0.81.0`.
 
 ## Podsumowanie
 
@@ -74,6 +74,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Dokładny identyfikator płatności ma pierwszeństwo w dopasowaniu. Opcjonalne powiązanie zbiorcze obejmuje jednoznaczne dopasowania po identyfikatorze. #300
 - Dwa lub więcej paragonów można powiązać z jedną transakcją bankową po uzgodnieniu ich sumy. #317
 - Powiązany dokument lub transakcję widać w **Miesiącu** i **Paragonach i dowodach**. #323
+- Open the linked document's details directly from an expense in **Miesiąc** when current receipt access allows it. #383
 - Gdy metoda płatności jest nieznana, potwierdzenie płatności może otrzymać propozycje z wszystkich aktywnych rachunków właściciela. #340
 - Właściciel może ręcznie wyszukać zaksięgowane obciążenie według daty, rachunku, opisu lub zakresu kwot i wybrać je w szczegółach paragonu. #341
 - Numer faktury lub silna referencja pomaga odnaleźć późną spłatę. Jednoznaczne zaokrąglenie płatności kartą jest widoczne osobno od sumy dokumentu. #339
@@ -83,6 +84,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Powiązany dokument można dołączyć jako dowód płatności, gdy jest jeden kwalifikujący się, potwierdzony paragon z transakcją. #344
 - Dokument sprzedawcy oraz potwierdzenie od operatora płatności mogą uzupełnić się jako dowody, gdy jedno z nich ma już powiązanie bankowe i spełnione są warunki dopasowania. Pasujące obciążenie dostępne do powiązania jest nadal pokazywane w szczegółach. #365 #369 #374
 - A merchant receipt can be attached to a linked gateway payment confirmation when the receipt total plus the documented gateway fee equals the booked debit. The bank link stays with the gateway confirmation. #381
+- A compatible Vesta build can read receipt groups and separate gateway evidence within the device's assigned budget. The owner can see a masked payment summary when the payment still matches and the token has the required access. #385
 - Niepełny odczyt pozycji można zatwierdzić według sumy dokumentu, z pozycją wyrównującą lub samą sumą. #321
 - OCR dokładniej odczytuje ilości, rabaty i podział płatności. #309
 - OCR zachowuje zweryfikowane pozycje bez nazw i odzyskuje rozdzielone rabaty. #314
@@ -144,6 +146,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - Adres użytkownika CalDAV jest ustalany od katalogu głównego usługi, a diagnostykę synchronizacji można włączyć przy rozwiązywaniu problemów. #329
 - Pełne pobranie CalDAV ponownie wykorzystuje rozpoznane, zweryfikowane zdarzenia i ich wyjątki. #349
 - Agenda w Vesta może pobrać wystąpienia cyklicznych zdarzeń w wybranym przedziale dat. #282
+- The weekly browser view shows recurring occurrences on their scheduled days, including moved exceptions. #384
 - Opcjonalne monitorowanie terminów zgłasza nowe i lepsze terminy w prywatnej **Skrzynce** właściciela. #304
 
 ### Czujniki
@@ -181,7 +184,7 @@ kalendarzy i rozszerza uprawnienia dla klientów przeglądarkowych i urządzeń.
 - **Zmiana limitu w `0.74.0`** · Dołączenie dowodu z tokenu urządzenia korzysta z limitu 30 żądań na minutę wspólnego ze szczegółami i wyszukiwaniem. Wymaga uprawnień właściciela `budget.receipts.match` i `budget.receipts.edit`. #359
 - **Zmiana kolejności w `0.76.0`** · Wyszukiwanie transakcji paragonu domyślnie sortuje po odległości daty. Klient z kontraktem poniżej `0.76.0` dostaje dotychczasową kolejność po różnicy kwoty. #363
 
-#### Od `0.24.0` do `0.80.0`
+#### Od `0.24.0` do `0.81.0`
 
 Wersje poniżej odpowiadają kontraktowi po scaleniu lub progowi negocjacji danej
 funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
@@ -240,6 +243,7 @@ funkcji. Pełny wykaz operacji i schematów jest w [OpenAPI](api/openapi.json).
 - `0.78.0` · Opcjonalne przyczyny dopasowania i maskowane referencje w prognozie. #368
 - `0.79.0` · Opcjonalne `review_reason` w szczegółach przekazanego dokumentu. #371
 - `0.80.0` · Optional `last_report_date` and `last_evidence_key` for recurring payments, `matched_evidence_key` for forecast matches, and `mortgage_debit_keys` for rent pass-through. #376
+- `0.81.0` · Read-only `GET /api/budget/receipts/device-token/group-detail`, advertised by `receipt_device_group_detail` in `GET /api/auth/features`. It requires a modern device token and an active receipt-view grant for its assigned budget. Earlier versions preserve the existing receipt and browser group responses. #385
 
 ## Przed UAT
 
