@@ -13,12 +13,14 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:bridge-coverage": "vitest run --config vitest.bridge-coverage.config.ts",
     "gen:types": "npx --yes openapi-typescript@7 ../docs/api/openapi.json -o src/api/openapi.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "5.1.2",
     "eslint": "^10.15.0",
     "jsdom": "^31.0.1",
     "typescript": "^6.0.3",
