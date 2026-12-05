@@ -19,7 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, false, func, literal, literal_column, or_, select, text, union_all
+from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
@@ -1083,6 +1083,37 @@ def _host_evidence_matches(session, owner, source, target, label, source_order, 
         filters.append(Receipt.gateway.is_(None))
     peers = session.scalars(select(Receipt).where(*filters))
     return not any(_positive_money(peer.total_amount) == amount and _matches_host_peer(peer, label)
+                   for peer in peers)
+
+
+def _evidence_seller_name(receipt):
+    # Keep category words so that sibling sellers sharing one distinctive word stay distinct.
+    words = frozenset(word.casefold() for word in merchant_word_tokens(receipt.raw_shop_name))
+    return words - _EVIDENCE_PROVIDER_WORDS
+
+
+def _trailing_hostless_evidence_matches(session, owner, source, target, amount, source_order, target_order):
+    """Corroborate a merchant receipt outside the legacy date window for a gateway confirmation without a host."""
+    if not _valid_date(target.receipt_date) or _conflicting_strong_order_reference(
+        session, source, target, source_order, target_order,
+    ):
+        return False
+    # Payment and order references carry no seller namespace, so the seller itself must match.
+    seller = _evidence_seller_name(source)
+    if (not merchant_tokens(source.raw_shop_name, source.raw_nip) - _EVIDENCE_PROVIDER_WORDS
+            or seller != _evidence_seller_name(target)
+            or (source.raw_nip and target.raw_nip and source.raw_nip != target.raw_nip)):
+        return False
+    source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
+    first = _shift_clamped(min(source_day, target_day), -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+    last = _shift_clamped(max(source_day, target_day), _EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
+    peers = session.scalars(select(Receipt).where(
+        Receipt.owner == owner, Receipt.id.not_in((source.id, target.id)), Receipt.currency == source.currency,
+        Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
+        Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
+        Receipt.receipt_date.between(first, last),
+    ))
+    return not any(_positive_money(peer.total_amount) == amount and _evidence_seller_name(peer) == seller
                    for peer in peers)
 
 
@@ -2603,7 +2634,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         elif source.payee_host is not None:
             payee_host_window = and_(Receipt.gateway.is_(None), bank_in_window(host_first, host_last))
         else:
-            payee_host_window = false()
+            # Without a payee host, a merchant receipt may trail inside the outer date bound when its linked
+            # debit stays inside the legacy window. Such rows need stronger corroboration below.
+            payee_host_window = and_(Receipt.gateway.is_(None), bank_in_window(first, last))
         targets = (
             select(Receipt, Transaction.payload_json, source_order.value, target_order.value,
                    source_payee.value, target_payee.value, legacy_window)
@@ -2642,10 +2675,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
             bank_amount = _positive_money(payload.get("amount"))
             if bank_amount is None or not _evidence_amount_matches(source, target, amount, bank_amount):
                 continue
-            if not self._related_payment_evidence(
-                session, owner, source, target, payload, source_order_ref, target_order_ref,
-                source_payee_ref, target_payee_ref, within_legacy_window=within_legacy_window,
-            ):
+            if source.gateway is not None and source.payee_host is None and not within_legacy_window:
+                related = _trailing_hostless_evidence_matches(
+                    session, owner, source, target, amount, source_order_ref, target_order_ref,
+                )
+            else:
+                related = self._related_payment_evidence(
+                    session, owner, source, target, payload, source_order_ref, target_order_ref,
+                    source_payee_ref, target_payee_ref, within_legacy_window=within_legacy_window,
+                )
+            if not related:
                 continue
             if match is not None:
                 return None

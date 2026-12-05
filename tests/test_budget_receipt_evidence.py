@@ -104,6 +104,12 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                 ))
                 session.add(db.AppMeta(key=key_for_receipt(receipt_id), value=value))
 
+    def add_strong_order(self, order, *receipt_ids):
+        self.add_payment_provenance(_payment_order_key, order, *receipt_ids)
+        with self.sessions.begin() as session:
+            session.add_all(db.AppMeta(key=_payment_strong_order_key(receipt_id), value=order)
+                            for receipt_id in receipt_ids)
+
     async def detail_response(self, receipt_id, *, user="alice", version="0.69.0", device_token_secret=None):
         return await self.client.get(
             receipt_api.PREFIX + "/detail", params={"receipt_id": receipt_id},
@@ -576,7 +582,7 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("evidence_target", d13_preview)
         self.assertEqual((await self.attach(d13_source, d13_target, version="0.73.0")).status, 409)
 
-        # Without payee_host on the gateway confirmation, D+3 does not widen beyond the ±2 legacy window.
+        # Without payee_host on the gateway confirmation, a D+3 linked bank date stays outside the ±2 window.
         no_host_source = self.source(
             shop_name="Quenvale", document_kind="payment_confirmation", gateway="PayU",
             payee_host=None, receipt_date="2026-09-15",
@@ -605,6 +611,133 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         case_c_preview = await self.detail(case_c_source, version="0.73.0")
         self.assertEqual(case_c_preview["candidates"], [])
         self.assertNotIn("evidence_target", case_c_preview)
+
+    async def test_hostless_gateway_confirmation_accepts_later_merchant_receipt_with_near_debit(self):
+        def hostless_source(day):
+            return self.source(
+                shop_name="Quenvale", document_kind="payment_confirmation", gateway="PayU",
+                payee_host=None, receipt_date=day,
+            )
+
+        # The merchant receipt trails by three days while the linked debit stays inside the legacy window.
+        source = hostless_source("2026-05-15")
+        target = self.target(
+            "hostless-receipt-d3", shop_name="Quenvale", receipt_date="2026-05-18",
+            tx={"transaction_date": "2026-05-15", "booking_date": "2026-05-16",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 200)
+
+        # A merchant receipt four days later stays outside the outer bound.
+        distant_source = hostless_source("2026-06-15")
+        distant_target = self.target(
+            "hostless-receipt-d4", shop_name="Quenvale", receipt_date="2026-06-19",
+            tx={"transaction_date": "2026-06-15", "booking_date": "2026-06-16",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertNotIn("evidence_target", await self.detail(distant_source, version="0.73.0"))
+        self.assertEqual((await self.attach(distant_source, distant_target, version="0.73.0")).status, 409)
+
+        # Another gateway confirmation is not a merchant receipt for the relaxed bound.
+        gateway_source = hostless_source("2026-07-15")
+        self.gateway_target(
+            "hostless-gateway-d3", payee_host=None, shop_name="Quenvale", receipt_date="2026-07-18",
+            tx={"transaction_date": "2026-07-15", "booking_date": "2026-07-15",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertNotIn("evidence_target", await self.detail(gateway_source, version="0.73.0"))
+
+        def trailing_target(ref, day, receipt_day, **overrides):
+            return self.target(
+                ref, receipt_date=receipt_day, **({"shop_name": "Quenvale"} | overrides),
+                tx={"transaction_date": day, "booking_date": day, "remittance_information": ["Płatność kartą"]},
+            )
+
+        # A sibling merchant sharing one token is not enough outside the legacy window.
+        sibling_source = self.source(
+            shop_name="Quenvale North", document_kind="payment_confirmation", gateway="PayU",
+            payee_host=None, receipt_date="2025-01-15",
+        )
+        trailing_target("hostless-sibling-d3", "2025-01-15", "2025-01-18", shop_name="Quenvale South")
+        self.assertNotIn("evidence_target", await self.detail(sibling_source, version="0.73.0"))
+
+        # A provider-only confirmation name carries no merchant identity.
+        provider_source = self.source(
+            shop_name="PayU", document_kind="payment_confirmation", gateway="PayU",
+            payee_host=None, receipt_date="2025-02-15",
+        )
+        trailing_target("hostless-provider-d3", "2025-02-15", "2025-02-18", shop_name="PayU")
+        self.assertNotIn("evidence_target", await self.detail(provider_source, version="0.73.0"))
+
+        # Conflicting strong order references reject an otherwise identical merchant (repeat order).
+        repeat_source = hostless_source("2025-03-15")
+        repeat_target = trailing_target("hostless-repeat-d3", "2025-03-15", "2025-03-18")
+        for receipt_id, order in ((repeat_source, "order-a"), (repeat_target, "order-b")):
+            self.add_strong_order(order, receipt_id)
+        self.assertNotIn("evidence_target", await self.detail(repeat_source, version="0.73.0"))
+        self.assertEqual((await self.attach(repeat_source, repeat_target, version="0.73.0")).status, 409)
+
+        # Order numbers have no seller namespace: an equal one does not bridge different sellers.
+        shared_source = hostless_source("2025-04-15")
+        shared_target = trailing_target("hostless-shared-d3", "2025-04-15", "2025-04-18", shop_name="Synth Holdings")
+        self.add_strong_order("A12345", shared_source, shared_target)
+        self.assertNotIn("evidence_target", await self.detail(shared_source, version="0.73.0"))
+        self.assertEqual((await self.attach(shared_source, shared_target, version="0.73.0")).status, 409)
+
+        # A shared payment reference does not bridge a differently named merchant receipt either.
+        blik_source = hostless_source("2025-07-15")
+        blik_target = trailing_target("hostless-blik-d3", "2025-07-15", "2025-07-18", shop_name="Synth Holdings")
+        for receipt_id in (blik_source, blik_target):
+            self.change(receipt_id, blik_ref_hmac="b" * 64)
+        self.assertNotIn("evidence_target", await self.detail(blik_source, version="0.73.0"))
+
+        # Category words keep sibling sellers with one shared distinctive word apart.
+        category_source = self.source(
+            shop_name="Quenvale Bistro", document_kind="payment_confirmation", gateway="PayU",
+            payee_host=None, receipt_date="2025-08-15",
+        )
+        trailing_target("hostless-category-d3", "2025-08-15", "2025-08-18", shop_name="Quenvale Pizzeria")
+        self.assertNotIn("evidence_target", await self.detail(category_source, version="0.73.0"))
+
+        # Conflicting tax identifiers reject an otherwise identical seller name.
+        nip_source = hostless_source("2025-09-15")
+        self.change(nip_source, raw_nip="0000000001")
+        nip_target = trailing_target("hostless-nip-d3", "2025-09-15", "2025-09-18")
+        self.change(nip_target, raw_nip="0000000002")
+        self.assertNotIn("evidence_target", await self.detail(nip_source, version="0.73.0"))
+
+        # A malformed stored target date is skipped instead of failing the request.
+        malformed_source = hostless_source("2025-02-26")
+        malformed_target = trailing_target("hostless-malformed", "2025-02-26", "2025-02-27")
+        self.change(malformed_target, receipt_date="2025-02-29")
+        self.assertNotIn("evidence_target", await self.detail(malformed_source, version="0.73.0"))
+        self.assertEqual((await self.attach(malformed_source, malformed_target, version="0.73.0")).status, 409)
+
+        # A competing open order with the same merchant and amount makes the trailing match ambiguous.
+        competing_source = hostless_source("2025-05-15")
+        trailing_target("hostless-competing-d3", "2025-05-15", "2025-05-18")
+        self._add_receipt(shop_name="Quenvale", receipt_date="2025-05-16", total_amount="37.42",
+                          forwarded_sender_domain=None)
+        self.assertNotIn("evidence_target", await self.detail(competing_source, version="0.73.0"))
+
+        # The symmetric -3 boundary is accepted with full identity.
+        before_source = hostless_source("2025-06-15")
+        before_target = trailing_target("hostless-before-d3", "2025-06-14", "2025-06-12")
+        self.assertEqual((await self.detail(before_source, version="0.73.0"))["evidence_target"]["receipt_id"],
+                         before_target)
+
+        # An unlinked exact-amount debit inside the window still makes the match ambiguous.
+        ambiguous_source = hostless_source("2026-08-15")
+        ambiguous_target = self.target(
+            "hostless-ambiguous-d3", shop_name="Quenvale", receipt_date="2026-08-18",
+            tx={"transaction_date": "2026-08-15", "booking_date": "2026-08-15",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.bank("hostless-unlinked-d2", "alice", booking_date="2026-08-17",
+                  remittance_information=["Płatność kartą"])
+        self.assertNotIn("evidence_target", await self.detail(ambiguous_source, version="0.73.0"))
+        self.assertEqual((await self.attach(ambiguous_source, ambiguous_target, version="0.73.0")).status, 409)
 
     @mock.patch.object(receipt_store, "_EVIDENCE_ORDER_PLATFORM_LABELS", frozenset({"example-food"}))
     async def test_reverse_food_platform_rejects_second_unlinked_same_amount_platform_payment(self):
