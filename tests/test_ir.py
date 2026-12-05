@@ -105,6 +105,14 @@ class KlimaSignalsConfigTests(unittest.TestCase):
         self.assertEqual(out["modes"], {"cool": [22]})
         self.assertEqual(out["presets"], ["cool_²", f"heat_{big}"])
 
+    def test_non_canonical_setpoints_are_presets(self):
+        # Clients rebuild "<mode>_<int>" from the advertised setpoint, so "on_cool_022" must not
+        # advertise 22 (its rebuilt name "on_cool_22" is absent). "0" itself is canonical.
+        out = proxy._klima_signals(self._write_ir(["on_cool_022", "heat_07", "on_dry_0", "cool_22"]), "/sd/k.ir")
+        self.assertEqual(out["power_on"], {"dry": [0]})
+        self.assertEqual(out["modes"], {"cool": [22]})
+        self.assertEqual(out["presets"], ["on_cool_022", "heat_07"])
+
 
 # --- engine: ir as an effect action ------------------------------------------
 
@@ -267,6 +275,7 @@ class ParseKlimaCommandTests(unittest.TestCase):
             for name in ("on_cool_99",       # temp not in the cool power_on group
                          "on_fan_18",        # fan is not a power_on mode
                          "cool_22",          # set-mode ADJUST (no on_ prefix) — not a power state
+                         "on_cool_022",      # non-canonical temp: never the name of an advertised setpoint
                          "on_cool_2x",       # non-digit temp
                          "on_cool_",         # empty temp
                          "on_",              # empty mode+temp
