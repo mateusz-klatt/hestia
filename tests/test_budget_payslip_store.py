@@ -25,6 +25,10 @@ def _synthetic_pesel():
     return body + str((10 - sum(int(digit) * weight for digit, weight in zip(body, weights)) % 10) % 10)
 
 
+def _synthetic_digits(count):
+    return "".join(str((index * 7 + 3) % 10) for index in range(count))
+
+
 def _synthetic_iban():
     bban = "10901014" + "0000071219812874"
     check = 98 - int(bban + "252100") % 97  # PL = 25 21
@@ -63,18 +67,18 @@ class PayslipStoreTests(unittest.TestCase):
 
     def test_confirmed_payslip_round_trip_with_ordered_components(self):
         created = self._create(fields=_HEADLINE, status="confirmed",
-                               components={"other_deduction": "5", "ppk_employee": "100.00"})
+                               components={"other_deduction": "5.00", "ppk_employee": "100.00"})
         self.assertEqual(created["status"], "confirmed")
         self.assertIsNone(self._row(created["id"]).draft_expires_at)
-        self.assertEqual(created["gross_amount"], "5000")
+        self.assertEqual(created["gross_amount"], "5000.00")
         self.assertEqual(created["net_amount"], "1234.56")
-        self.assertEqual(created["social_employee"], "685.5")
+        self.assertEqual(created["social_employee"], "685.50")
         self.assertEqual(created["employer_nip"], _NIP)
         self.assertEqual(created["currency"], "PLN")
         self.assertFalse(created["linked"])
         self.assertEqual(created["version"], 1)
-        self.assertEqual(created["components"], [{"code": "ppk_employee", "amount": "100"},
-                                                 {"code": "other_deduction", "amount": "5"}])
+        self.assertEqual(created["components"], [{"code": "ppk_employee", "amount": "100.00"},
+                                                 {"code": "other_deduction", "amount": "5.00"}])
         self.assertNotIn("owner", created)
         with self.sessions() as session:
             self.assertEqual(store.get_payslip(session, "alice", created["id"]), created)
@@ -118,7 +122,7 @@ class PayslipStoreTests(unittest.TestCase):
                     store.list_payslips(session, "alice", limit=limit)
 
     def test_delete_cascades_components(self):
-        created = self._create(components={"union_fee": "10"})
+        created = self._create(components={"union_fee": "10.00"})
         with self.sessions.begin() as session:
             store.delete_payslip(session, "alice", created["id"])
         with self.sessions() as session:
@@ -129,10 +133,13 @@ class PayslipStoreTests(unittest.TestCase):
         for label, value in {
             "pesel": f"{_EMPLOYER} {_synthetic_pesel()}",
             "pesel_split": f"{_EMPLOYER} {_synthetic_pesel()[:6]}-{_synthetic_pesel()[6:]}",
+            "pesel_grouped": f"{_EMPLOYER} {_synthetic_pesel()[:4]} {_synthetic_pesel()[4:8]} {_synthetic_pesel()[8:]}",
             "iban": f"{_EMPLOYER} {_synthetic_iban()}",
             "pan": f"{_EMPLOYER} {_synthetic_pan()}",
             "email": "payroll@example.test",
-            "control": f"{_EMPLOYER}\x00",
+            "digit_run": f"{_EMPLOYER} {_synthetic_digits(5)}",
+            "employee_number": f"{_EMPLOYER} {_synthetic_digits(8)}",
+            "fullwidth_digit_run": f"{_EMPLOYER} " + "".join(chr(0xFF10 + int(d)) for d in _synthetic_digits(6)),
         }.items():
             with self.subTest(label):
                 self.assertEqual(self._code(fields={"employer_name": value}), store.SENSITIVE_FIELD)
@@ -141,7 +148,12 @@ class PayslipStoreTests(unittest.TestCase):
 
     def test_guard_accepts_plain_names_and_rejects_bad_shapes(self):
         self.assertEqual(store._payslip_safe(_EMPLOYER), _EMPLOYER)
-        for value in ("", "E" * (store.MAX_TEXT_CHARS + 1), 12345, None):
+        self.assertEqual(store._money("0.50"), "0.50")
+        self.assertEqual(store._money("9999999.99"), "9999999.99")
+        self.assertEqual(store._payslip_safe("Example 1234 sp. z o.o."), "Example 1234 sp. z o.o.")
+        for value in ("", "E" * (store.MAX_TEXT_CHARS + 1), 12345, None, b"Example", "1234 - 56.78",
+                      f"{_EMPLOYER}\nul. Testowa 1", f"{_EMPLOYER}\u2028Example", f"{_EMPLOYER}\tExample",
+                      f"{_EMPLOYER}\u200b"):
             with self.subTest(value=value), self.assertRaises(store.PayslipError) as caught:
                 store._payslip_safe(value)
             self.assertEqual(caught.exception.code, store.INVALID_REQUEST)
@@ -167,11 +179,25 @@ class PayslipStoreTests(unittest.TestCase):
             "money_negative": dict(fields={"net_amount": "-1234.56"}),
             "money_comma": dict(fields={"net_amount": "1234,56"}),
             "money_type": dict(fields={"gross_amount": 5000}),
-            "money_long": dict(fields={"health": "1" * (store.MAX_MONEY_CHARS + 1)}),
+            "money_integer": dict(fields={"gross_amount": "5000"}),
+            "money_one_decimal": dict(fields={"gross_amount": "5000.5"}),
+            "money_three_decimals": dict(fields={"gross_amount": "5000.500"}),
+            "money_leading_zero": dict(fields={"gross_amount": "05000.00"}),
+            "money_no_integer": dict(fields={"gross_amount": ".50"}),
+            "money_two_dots": dict(fields={"gross_amount": "1.234.56"}),
+            "money_exponent": dict(fields={"gross_amount": "1e3.00"}),
+            "money_non_ascii": dict(fields={"gross_amount": "\uff15000.00"}),
+            "money_over_max": dict(fields={"health": "10000000.00"}),
+            "money_pesel": dict(fields={"net_amount": _synthetic_pesel()}),
+            "money_pesel_decimal": dict(fields={"net_amount": _synthetic_pesel() + ".00"}),
+            "money_nip": dict(fields={"net_amount": _NIP}),
             "components_type": dict(components=["ppk_employee"]),
             "component_employer": dict(components={"employer_social": "10"}),
-            "component_amount": dict(components={"ppk_employee": "-10"}),
-            "confirmed_missing": dict(status="confirmed", fields={"pay_period": "2026-11", "gross_amount": "5000"}),
+            "component_amount": dict(components={"ppk_employee": "-10.00"}),
+            "component_pesel": dict(components={"other_deduction": _synthetic_pesel()}),
+            "confirmed_missing": dict(status="confirmed", fields={"pay_period": "2026-11", "gross_amount": "5000.00"}),
+            "name_multiline": dict(fields={"employer_name": f"{_EMPLOYER}\nNetto do wyplaty 1234.56"}),
+            "name_no_letter": dict(fields={"employer_name": "1234 - 56.78"}),
         }
         for label, kwargs in cases.items():
             with self.subTest(label):

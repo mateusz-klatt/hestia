@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date
+from decimal import Decimal
+import unicodedata
 import uuid
 
 from sqlalchemy import delete, select
 
 from ..db import PAYSLIP_COMPONENT_CODES, BudgetPayslip as Payslip, BudgetPayslipComponent as Component
-from .analytics_core import AnalyticsError, canonical_money
 from .gmail_invoice import _safe_field
 from .receipt_parser import DRAFT_TTL_SECONDS, ReceiptError, valid_nip
 
@@ -36,7 +37,10 @@ PAYMENT_DATE = "payment_date"
 _FIELDS = frozenset((EMPLOYER_NAME, EMPLOYER_NIP, PAY_PERIOD, PAYMENT_DATE, *MONEY_FIELDS))
 _CONFIRMED_REQUIRED = (PAY_PERIOD, "gross_amount", "net_amount")
 MAX_TEXT_CHARS = 128
-MAX_MONEY_CHARS = 80
+MAX_DIGIT_RUN = 4
+MAX_AMOUNT = Decimal("9999999.99")
+_FRACTION_DIGITS = 2
+_LINE_BREAK_CATEGORIES = frozenset(("Zl", "Zp"))
 MAX_PAGE = 100
 
 
@@ -51,14 +55,33 @@ class PayslipError(ValueError):
         super().__init__(self.code)
 
 
+def _single_line(value):
+    return not any(unicodedata.category(char)[0] == "C" or unicodedata.category(char) in _LINE_BREAK_CATEGORIES
+                   for char in value)
+
+
+def _longest_digit_run(value):
+    longest = run = 0
+    for char in value:
+        run = run + 1 if char.isdecimal() else 0
+        longest = max(longest, run)
+    return longest
+
+
 def _payslip_safe(value):
     """Return ``value`` unchanged, or fail closed if it may carry personal data.
 
-    It reuses the Gmail invoice per-field gate: PESEL checksum, PAN, IBAN,
-    e-mail address and long digit runs.
+    A stored string is one line of 1 to 128 characters with at least one
+    letter, so pasted raw text cannot become a name. A run of five or more
+    digits may be an employee number or national ID and is refused. The Gmail
+    invoice per-field gate then checks PESEL checksums, PANs, IBANs and
+    e-mail addresses.
     """
-    if not isinstance(value, str) or not 1 <= len(value) <= MAX_TEXT_CHARS:
+    if (not isinstance(value, str) or not 1 <= len(value) <= MAX_TEXT_CHARS or not _single_line(value)
+            or not any(char.isalpha() for char in value)):
         raise PayslipError()
+    if _longest_digit_run(value) > MAX_DIGIT_RUN:
+        raise PayslipError(SENSITIVE_FIELD)
     try:
         safe = _safe_field(value)
     except ReceiptError:
@@ -68,14 +91,20 @@ def _payslip_safe(value):
     return value
 
 
+def _is_amount_shape(value):
+    """ASCII ``<integer>.<2 digits>`` with no leading zero, such as ``0.50`` or ``1234.56``."""
+    if not isinstance(value, str) or not value.isascii():
+        return False
+    integer, dot, fraction = value.partition(".")
+    return (bool(dot) and len(fraction) == _FRACTION_DIGITS and integer.isdigit() and fraction.isdigit()
+            and (integer == "0" or not integer.startswith("0")))
+
+
 def _money(value):
-    try:
-        amount = canonical_money(value)
-    except AnalyticsError:
-        raise PayslipError() from None
-    if amount.startswith("-") or len(amount) > MAX_MONEY_CHARS:
+    """An exact amount. Identifier-shaped input (a PESEL, an account number) is not a plausible amount."""
+    if not _is_amount_shape(value) or Decimal(value) > MAX_AMOUNT:
         raise PayslipError()
-    return amount
+    return value
 
 
 def _iso(value, length, suffix=""):

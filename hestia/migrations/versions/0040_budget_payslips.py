@@ -20,9 +20,19 @@ _COMPONENT_CODES = ("ppk_employee", "benefit_package", "union_fee", "employee_lo
                     "non_cash_benefit", "other_deduction")
 
 
+# Tab, line breaks and every other ASCII control character, as a GLOB character class.
+_CONTROL_CLASS = "'*[' || char(" + ", ".join(str(code) for code in (*range(1, 32), 127)) + ") || ']*'"
+
+
+def _text(column, body=""):
+    return f"{column} IS NULL OR (typeof({column}) = 'text'{' AND ' + body if body else ''})"
+
+
 def _money_check(column, *, nullable=True):
-    body = f"length({column}) BETWEEN 1 AND 80 AND {column} GLOB '[0-9]*' AND {column} NOT GLOB '*[^0-9.]*'"
-    return f"{column} IS NULL OR ({body})" if nullable else body
+    body = (f"length({column}) BETWEEN 4 AND 10 AND {column} NOT GLOB '*[^0-9.]*' "
+            f"AND {column} GLOB '*.[0-9][0-9]' AND instr({column}, '.') = length({column}) - 2 "
+            f"AND {column} NOT GLOB '0[0-9]*'")
+    return _text(column, body) if nullable else f"typeof({column}) = 'text' AND {body}"
 
 
 def upgrade() -> None:
@@ -41,7 +51,6 @@ def upgrade() -> None:
         sa.Column("linked_account_id", sa.String()),
         sa.Column("linked_entry_ref", sa.String()),
         sa.Column("linked_fingerprint", sa.String()),
-        sa.Column("linked_evidence", sa.Text()),
         sa.Column("draft_expires_at", sa.Float()),
         sa.Column("version", sa.Integer(), nullable=False),
         sa.Column("created_at", sa.Float(), nullable=False),
@@ -53,30 +62,36 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["linked_account_id", "owner"], ["budget_accounts.id", "budget_accounts.owner"],
                                 name="fk_budget_payslips_account_owner"),
         sa.UniqueConstraint("id", "owner", name="uq_budget_payslips_id_owner"),
+        sa.CheckConstraint("typeof(id) = 'text' AND typeof(owner) = 'text'", name="ck_budget_payslips_key_types"),
         sa.CheckConstraint("status IN ('draft', 'confirmed')", name="ck_budget_payslips_status"),
         sa.CheckConstraint("source_kind IN ('paste', 'pdf')", name="ck_budget_payslips_source"),
-        sa.CheckConstraint("employer_name IS NULL OR length(employer_name) BETWEEN 1 AND 128",
-                           name="ck_budget_payslips_employer_name"),
-        sa.CheckConstraint("employer_nip IS NULL OR (length(employer_nip) = 10 "
-                           "AND employer_nip NOT GLOB '*[^0-9]*')", name="ck_budget_payslips_employer_nip"),
-        sa.CheckConstraint("pay_period IS NULL OR (length(pay_period) = 7 "
-                           "AND pay_period GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]')", name="ck_budget_payslips_period"),
-        sa.CheckConstraint("payment_date IS NULL OR (length(payment_date) = 10 "
-                           "AND payment_date GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]')",
+        sa.CheckConstraint(_text("employer_name", (
+            "length(employer_name) BETWEEN 1 AND 128 "
+            f"AND employer_name NOT GLOB {_CONTROL_CLASS} "
+            "AND employer_name NOT GLOB '*[0-9][0-9][0-9][0-9][0-9]*'")),
+            name="ck_budget_payslips_employer_name"),
+        sa.CheckConstraint(_text("employer_nip", "length(employer_nip) = 10 AND employer_nip NOT GLOB '*[^0-9]*'"),
+                           name="ck_budget_payslips_employer_nip"),
+        sa.CheckConstraint(_text("pay_period", "length(pay_period) = 7 "
+                                               "AND date(pay_period || '-01') IS pay_period || '-01'"),
+                           name="ck_budget_payslips_period"),
+        sa.CheckConstraint(_text("payment_date", "date(payment_date) IS payment_date"),
                            name="ck_budget_payslips_payment_date"),
         sa.CheckConstraint("currency = 'PLN'", name="ck_budget_payslips_currency"),
         *(sa.CheckConstraint(_money_check(column), name=f"ck_budget_payslips_{column}") for column in _MONEY_COLUMNS),
         sa.CheckConstraint("status = 'draft' OR (pay_period IS NOT NULL AND net_amount IS NOT NULL "
                            "AND gross_amount IS NOT NULL)", name="ck_budget_payslips_confirmed_fields"),
         sa.CheckConstraint(
-            "(linked_account_id IS NULL AND linked_entry_ref IS NULL AND linked_fingerprint IS NULL "
-            "AND linked_evidence IS NULL) "
+            "(linked_account_id IS NULL AND linked_entry_ref IS NULL AND linked_fingerprint IS NULL) "
             "OR (status = 'confirmed' AND linked_account_id IS NOT NULL AND linked_entry_ref IS NOT NULL "
-            "AND linked_fingerprint IS NOT NULL AND linked_evidence IS NOT NULL)",
+            "AND linked_fingerprint IS NOT NULL)",
             name="ck_budget_payslips_link_fields",
         ),
-        sa.CheckConstraint("linked_evidence IS NULL OR length(linked_evidence) BETWEEN 1 AND 4096",
-                           name="ck_budget_payslips_evidence_len"),
+        sa.CheckConstraint(_text("linked_account_id"), name="ck_budget_payslips_linked_account_type"),
+        sa.CheckConstraint(_text("linked_entry_ref"), name="ck_budget_payslips_linked_entry_type"),
+        sa.CheckConstraint(_text("linked_fingerprint", "length(linked_fingerprint) = 64 "
+                                                       "AND linked_fingerprint NOT GLOB '*[^0-9a-f]*'"),
+                           name="ck_budget_payslips_linked_fingerprint"),
         sa.CheckConstraint("draft_expires_at IS NULL OR draft_expires_at >= 0", name="ck_budget_payslips_draft_expiry"),
         sa.CheckConstraint("version >= 1", name="ck_budget_payslips_version"),
     )

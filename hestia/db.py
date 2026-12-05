@@ -1292,12 +1292,21 @@ class BudgetGmailMessage(Base):
 _PAYSLIP_MONEY_COLUMNS = ("gross_amount", "net_amount", "pit_advance", "social_employee", "health")
 PAYSLIP_COMPONENT_CODES = ("ppk_employee", "benefit_package", "union_fee", "employee_loan",
                            "non_cash_benefit", "other_deduction")
+# Tab, line breaks and every other ASCII control character, as a GLOB character class.
+_PAYSLIP_CONTROL_CLASS = "'*[' || char(" + ", ".join(str(code) for code in (*range(1, 32), 127)) + ") || ']*'"
+
+
+def _payslip_text(column: str, body: str = "") -> str:
+    """A nullable TEXT column (SQLite is typeless, so BLOBs and numbers are refused too)."""
+    return f"{column} IS NULL OR (typeof({column}) = 'text'{' AND ' + body if body else ''})"
 
 
 def _payslip_money_check(column: str, *, nullable: bool = True) -> str:
-    """A canonical non-negative decimal string: digits first, then only digits and dots."""
-    body = f"length({column}) BETWEEN 1 AND 80 AND {column} GLOB '[0-9]*' AND {column} NOT GLOB '*[^0-9.]*'"
-    return f"{column} IS NULL OR ({body})" if nullable else body
+    """Exactly two fraction digits, no leading zero, at most 9999999.99."""
+    body = (f"length({column}) BETWEEN 4 AND 10 AND {column} NOT GLOB '*[^0-9.]*' "
+            f"AND {column} GLOB '*.[0-9][0-9]' AND instr({column}, '.') = length({column}) - 2 "
+            f"AND {column} NOT GLOB '0[0-9]*'")
+    return _payslip_text(column, body) if nullable else f"typeof({column}) = 'text' AND {body}"
 
 
 class BudgetPayslip(Base):
@@ -1315,16 +1324,20 @@ class BudgetPayslip(Base):
         Index("ix_budget_payslips_owner_period", "owner", "pay_period", "id"),
         Index("uq_budget_payslips_tx_link", "linked_account_id", "linked_entry_ref", unique=True,
               sqlite_where=text("linked_account_id IS NOT NULL")),
+        CheckConstraint("typeof(id) = 'text' AND typeof(owner) = 'text'", name="ck_budget_payslips_key_types"),
         CheckConstraint("status IN ('draft', 'confirmed')", name="ck_budget_payslips_status"),
         CheckConstraint("source_kind IN ('paste', 'pdf')", name="ck_budget_payslips_source"),
-        CheckConstraint("employer_name IS NULL OR length(employer_name) BETWEEN 1 AND 128",
-                        name="ck_budget_payslips_employer_name"),
-        CheckConstraint("employer_nip IS NULL OR (length(employer_nip) = 10 "
-                        "AND employer_nip NOT GLOB '*[^0-9]*')", name="ck_budget_payslips_employer_nip"),
-        CheckConstraint("pay_period IS NULL OR (length(pay_period) = 7 "
-                        "AND pay_period GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]')", name="ck_budget_payslips_period"),
-        CheckConstraint("payment_date IS NULL OR (length(payment_date) = 10 "
-                        "AND payment_date GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]')",
+        CheckConstraint(_payslip_text("employer_name", (
+            "length(employer_name) BETWEEN 1 AND 128 "
+            f"AND employer_name NOT GLOB {_PAYSLIP_CONTROL_CLASS} "
+            "AND employer_name NOT GLOB '*[0-9][0-9][0-9][0-9][0-9]*'")),
+            name="ck_budget_payslips_employer_name"),
+        CheckConstraint(_payslip_text("employer_nip", "length(employer_nip) = 10 AND employer_nip NOT GLOB '*[^0-9]*'"),
+                        name="ck_budget_payslips_employer_nip"),
+        CheckConstraint(_payslip_text("pay_period", "length(pay_period) = 7 "
+                                                    "AND date(pay_period || '-01') IS pay_period || '-01'"),
+                        name="ck_budget_payslips_period"),
+        CheckConstraint(_payslip_text("payment_date", "date(payment_date) IS payment_date"),
                         name="ck_budget_payslips_payment_date"),
         CheckConstraint("currency = 'PLN'", name="ck_budget_payslips_currency"),
         *(CheckConstraint(_payslip_money_check(column), name=f"ck_budget_payslips_{column}")
@@ -1332,14 +1345,16 @@ class BudgetPayslip(Base):
         CheckConstraint("status = 'draft' OR (pay_period IS NOT NULL AND net_amount IS NOT NULL "
                         "AND gross_amount IS NOT NULL)", name="ck_budget_payslips_confirmed_fields"),
         CheckConstraint(
-            "(linked_account_id IS NULL AND linked_entry_ref IS NULL AND linked_fingerprint IS NULL "
-            "AND linked_evidence IS NULL) "
+            "(linked_account_id IS NULL AND linked_entry_ref IS NULL AND linked_fingerprint IS NULL) "
             "OR (status = 'confirmed' AND linked_account_id IS NOT NULL AND linked_entry_ref IS NOT NULL "
-            "AND linked_fingerprint IS NOT NULL AND linked_evidence IS NOT NULL)",
+            "AND linked_fingerprint IS NOT NULL)",
             name="ck_budget_payslips_link_fields",
         ),
-        CheckConstraint("linked_evidence IS NULL OR length(linked_evidence) BETWEEN 1 AND 4096",
-                        name="ck_budget_payslips_evidence_len"),
+        CheckConstraint(_payslip_text("linked_account_id"), name="ck_budget_payslips_linked_account_type"),
+        CheckConstraint(_payslip_text("linked_entry_ref"), name="ck_budget_payslips_linked_entry_type"),
+        CheckConstraint(_payslip_text("linked_fingerprint", "length(linked_fingerprint) = 64 "
+                                                            "AND linked_fingerprint NOT GLOB '*[^0-9a-f]*'"),
+                        name="ck_budget_payslips_linked_fingerprint"),
         CheckConstraint("draft_expires_at IS NULL OR draft_expires_at >= 0", name="ck_budget_payslips_draft_expiry"),
         CheckConstraint("version >= 1", name="ck_budget_payslips_version"),
     )
@@ -1360,7 +1375,6 @@ class BudgetPayslip(Base):
     linked_account_id: Mapped[str | None]
     linked_entry_ref: Mapped[str | None]
     linked_fingerprint: Mapped[str | None]
-    linked_evidence: Mapped[str | None] = mapped_column(Text)
     draft_expires_at: Mapped[float | None]
     version: Mapped[int]
     created_at: Mapped[float]
