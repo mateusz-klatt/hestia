@@ -359,6 +359,31 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(parsed.flags, (parser.FLAG_SOCIAL_PARTS_MISMATCH,))
                 self.assert_private(parsed)
 
+    def test_two_column_header_rows_never_carry_a_label(self):
+        dob = f"{_PESEL[4:6]}.{_PESEL[2:4]}.19{_PESEL[:2]}"
+        for header, values, field in (("Date of birth   Payment date", f"{dob}   ", "payment_date"),
+                                      ("Data urodzenia\tData wypłaty", dob, "payment_date"),
+                                      ("Okres   Data wypłaty", "11/2026   28.11.2026", "payment_date"),
+                                      ("Brutto   Do wypłaty", "5 000,00   3 624,12", "net_amount")):
+            with self.subTest(header=header):
+                parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{header}\n{values}\nNetto 3 674,12\n")
+                self.assertIsNone(parsed.fields[field])
+                self.assertEqual(parsed.fields["gross_amount"], "5000.00")
+                self.assertIn(f"{field}_invalid", parsed.flags)
+                self.assert_private(parsed)
+
+    def test_carried_labels_need_clean_single_column_rows(self):
+        for text in ("Data wypłaty (pracownik):\n28.11.2026", "Do wypłaty:\n3 624,12   PESEL",
+                     f"Do wypłaty:\n3 624,12 {_PESEL}", "Do wypłaty:\nData urodzenia 3 624,12",
+                     "Do wypłaty:\nEmployer 3 624,12", "Do wypłaty:   Name:\n3 624,12"):
+            with self.subTest(text=text):
+                parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{text}\nNetto 3 674,12\n")
+                self.assertIsNone(parsed.fields["net_amount" if "Do" in text else "payment_date"])
+                self.assert_private(parsed)
+        for text in ("Do wypłaty:\n3 624,12", "Do wypłaty:\n\n3 624,12", "Do wypłaty:   3 624,12"):
+            with self.subTest(text=text):
+                self.assertEqual(self.parse(f"Payslip\n{text}\n").fields["net_amount"], "3624.12")
+
     def test_zus_parts_never_fill_the_employee_total(self):
         parsed = self.parse("Payslip\nNet pay 1,00\nSkładka emerytalna 488,00\nSkładka rentowa 75,00\n")
         self.assertIsNone(parsed.fields["social_employee"])

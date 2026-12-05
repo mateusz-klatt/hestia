@@ -30,6 +30,11 @@ Known limits (heuristics that fail closed but may drop real values):
 - Two digits split by anything but one space, NBSP or thin space make the
   whole row unreadable; a foreign currency word or symbol anywhere refuses
   the document.
+- A value is paired with an empty label only in the next column of the same
+  row, or on the next row when both rows are single-column; a row with a role
+  word or an identity cue (PESEL, birth date, name, address, ID, 11 digits)
+  pairs nothing, and a discarded carried label leaves its field empty
+  (``<field>_invalid``). Header rows over value rows are never paired.
 - Integers without a decimal fraction are amounts on the label's own line
   only; a carried-over value needs two decimals.
 """
@@ -465,6 +470,7 @@ class _Collector:
         self.pending = None
         self.carried = False
         self.employer_section = False
+        self.row_cue = False
         self.flags = set()
 
     def offer(self, key, value, priority=0, code=AMBIGUOUS):
@@ -500,12 +506,26 @@ class _Collector:
         """
         words = [word for column in columns for word in _fold(column)]
         if _has_role(words, _EMPLOYER_ROLE):
-            self.employer_section, self.pending = True, None
+            self.employer_section = True
+            self._drop_pending()
             return
         if not columns or _has_role(words, _EMPLOYEE_ROLE):
             self.employer_section = False
+        # A label carries to the next row only between two single-column rows without identity cues.
+        self.row_cue = _identity_cue(words, columns)
+        unsafe = len(columns) > 1 or self.row_cue
+        if unsafe:
+            self._drop_pending()
         for column in columns:
             self.feed(column, readable)
+        if unsafe:
+            self._drop_pending()
+
+    def _drop_pending(self):
+        """A discarded carried label leaves its field empty: nothing of lower rank may fill it."""
+        if self.pending is not None:
+            self.invalidate(self.pending)
+            self.pending = None
 
     def feed(self, line, readable=True):
         tokens = _tokens(line)
@@ -540,8 +560,10 @@ class _Collector:
     def _labelled(self, spec, rest):
         if rest:
             _HANDLERS[spec.kind](self, spec, rest)
+        elif self.row_cue:
+            self.invalidate(spec)  # No value is paired with a label on a row that carries an identity cue.
         else:
-            self.pending = spec
+            self.pending = spec  # The next column of this row, or the next single-column row.
 
     def _money(self, spec, tokens):
         # A label's next line must be an amount, not an employee number.
@@ -627,6 +649,17 @@ _RANKED_KINDS = frozenset((_MONEY, _SOCIAL_TOTAL))
 _SPOILABLE_KINDS = frozenset((_MONEY, _SOCIAL_TOTAL, _COMPONENT, _PERIOD, _PAY_DATE))
 _FIELD_FOR_KIND = {_PERIOD: store.PAY_PERIOD, _PAY_DATE: store.PAYMENT_DATE, _SOCIAL_TOTAL: "social_employee"}
 _EMPLOYEE_DETAIL_KINDS = frozenset((_SOCIAL_TOTAL, _SOCIAL_PART, _COMPONENT))
+
+
+_IDENTITY_CUE_WORDS = frozenset(("pesel", "urodzenia", "birth", "imie", "nazwisko", "name", "adres", "address",
+                                 "ewidencyjny", "identyfikator"))
+_NATIONAL_ID_DIGITS = 11
+
+
+def _identity_cue(words, columns):
+    """A role word, an identity word (PESEL, birth date, name, address, ID) or 11 digits in a row."""
+    return (_has_role(words, _EMPLOYEE_ROLE) or bool(_IDENTITY_CUE_WORDS.intersection(words))
+            or any(store._longest_digit_run(column) >= _NATIONAL_ID_DIGITS for column in columns))
 
 
 def _has_role(words, prefixes):
