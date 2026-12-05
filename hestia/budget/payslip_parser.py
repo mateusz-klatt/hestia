@@ -12,6 +12,26 @@ read only after an employer label and must pass the store's ``_payslip_safe``
 guard. Lines after an employee label are never read until another field label
 appears, so the employee's name, national ID, address, employee number and
 bank account cannot become output.
+
+Known limits (heuristics that fail closed but may drop real values):
+
+- Columns are split on a tab or three spaces; column order in rendered PDF
+  text is trusted, and a value-only row under a label-only row is not paired.
+- A label is matched only at the start of a line or column, from a fixed PL/EN
+  table; unseen wordings are dropped, and a one-word label (``Netto``,
+  ``Podatek``, ``Okres``) also matches longer phrases that start with it.
+- The employer block lasts at most four unlabelled lines; a NIP printed later
+  is not read. A row naming both roles opens no employer block.
+- Any line with an employer qualifier (``pracodawc*``, ``employer``,
+  ``płatnik``) that is not a role label is skipped, even if it is an
+  employee-side amount described with that word.
+- Two digits split by anything but one space, NBSP or thin space make the
+  whole row unreadable; a foreign currency word or symbol anywhere refuses
+  the document.
+- Integers without a decimal fraction are amounts on the label's own line
+  only; a carried-over value needs two decimals.
+- Unreadable ZUS parts and components are skipped rather than spoiling the
+  total, so a missing part shows up only as ``social_parts_mismatch``.
 """
 from __future__ import annotations
 
@@ -284,8 +304,10 @@ def _tokens(line):
 def _match(tokens):
     """``(specs, value tokens)`` for a labelled line, or ``None``.
 
-    A bilingual ``PL / EN`` label must name the same field twice; otherwise the
-    value tokens are ``None`` and every named field is unreadable.
+    A bilingual ``PL / EN`` label must name the same field twice (aliases of
+    different rank, such as ``Netto / Net pay``, agree and the higher rank
+    counts); otherwise the value tokens are ``None`` and every named field is
+    unreadable.
     """
     match = _prefix_match(tokens)
     if match is None:
@@ -296,9 +318,9 @@ def _match(tokens):
     second = _prefix_match(rest[1:])
     if second is None:
         return (spec,), None
-    if second[0] != spec:
+    if _slot_key(second[0]) != _slot_key(spec):
         return (spec, second[0]), None
-    return (spec,), second[1]
+    return (max(spec, second[0], key=lambda alias: alias.priority),), second[1]
 
 
 def _split_currency(text):
@@ -474,6 +496,7 @@ class _Collector:
         self.carried = False
         self.multi_column = False
         self.mixed_row = False
+        self.both_roles = False
         self.flags = set()
 
     def offer(self, key, value, priority=0, code=AMBIGUOUS):
@@ -502,17 +525,27 @@ class _Collector:
         return [value for (slot_kind, _key, _slot), (_priority, value) in self.slots.items() if slot_kind == kind]
 
     def feed_row(self, columns, readable=True):
-        """A row that has employee-side text in any column never fills employer fields."""
+        """A row that has employee-side text in any column never fills employer fields.
+
+        A row naming both roles never opens an employer block: it is read as an
+        employee block until the next role label on an unambiguous row.
+        """
         self.multi_column = len(columns) > 1
-        self.mixed_row = self.multi_column and any(_employee_side(column) for column in columns)
+        employee_side = any(_employee_side(column) for column in columns)
+        self.mixed_row = self.multi_column and employee_side
+        self.both_roles = employee_side and any(_employer_word(_fold(column)) for column in columns)
         for column in columns:
             self.feed(column, readable)
+        if self.both_roles:
+            self.section, self.pending = _EMPLOYEE, None
 
     def feed(self, line, readable=True):
         tokens = _tokens(line)
         match = _match(tokens)
         pending, self.pending = self.pending, None
-        if match is None:
+        if match is not None and _employer_qualified(match[0], tokens):
+            self._enter(_IGNORE_SPEC)  # Employer-side costs are skipped and never spoil employee fields.
+        elif match is None:
             self._unlabelled(pending, tokens, readable)
         elif match[1] is None or not readable:
             self._discard(match[0])
@@ -548,6 +581,10 @@ class _Collector:
             return False
         if spec.kind == _NIP:
             return self.section == _EMPLOYER  # Only the employer's NIP is read; an employee NIP never is.
+        if spec.kind == _EMPLOYER and self.both_roles:
+            self.section = _EMPLOYEE
+            self.flags.add(FLAG_EMPLOYER_AMBIGUOUS)
+            return False
         if spec.kind == _EMPLOYER:
             self.section, self.employer_lines = _EMPLOYER, _EMPLOYER_BLOCK_LINES
         else:
@@ -684,6 +721,21 @@ _SOCIAL_TOTAL_KEY = (_SOCIAL_TOTAL, "", "")
 _RANKED_KINDS = frozenset((_MONEY, _SOCIAL_TOTAL))
 _FIELD_FOR_KIND = {_EMPLOYER: store.EMPLOYER_NAME, _NIP: store.EMPLOYER_NIP, _PERIOD: store.PAY_PERIOD,
                    _PAY_DATE: store.PAYMENT_DATE, _SOCIAL_TOTAL: "social_employee", _SOCIAL_PART: "social_employee"}
+
+
+_IGNORE_SPEC = _Spec(_IGNORE)
+_ROLE_KINDS = frozenset((_EMPLOYER, _EMPLOYEE, _NIP))
+_EMPLOYER_PREFIXES = ("pracodawc", "employer", "platnik")
+
+
+def _employer_word(words):
+    """``pracodawca``/``pracodawcy``, ``employer``/``employers'`` or ``płatnik`` in any form."""
+    return any(word.startswith(_EMPLOYER_PREFIXES) for word in words)
+
+
+def _employer_qualified(specs, tokens):
+    """A field line qualified as the employer's (``Składki ZUS (pracodawca)``), not a role label."""
+    return all(spec.kind not in _ROLE_KINDS for spec in specs) and _employer_word(_fold(" ".join(tokens)))
 
 
 def _employee_side(column):

@@ -274,6 +274,81 @@ class ParserTests(unittest.TestCase):
                              "Net pay 1,00\n")
         self.assertIsNone(crossed.fields["employer_nip"])
 
+    def test_row_naming_both_roles_opens_no_employer_block(self):
+        for row in (f"Employee: {_EMPLOYEE} ID 12  3   Employer: {_EMPLOYER}",
+                    f"Pracownik: {_EMPLOYEE}   Pracodawca: {_EMPLOYER}",
+                    f"Pracownik / Pracodawca: {_EMPLOYER}"):
+            with self.subTest(row=row):
+                parsed = self.parse(f"Payslip\n{row}\nNIP: {_EMPLOYEE_NIP}\n{_EMPLOYER}\nNet pay 1,00\n")
+                self.assertEqual((parsed.fields["employer_name"], parsed.fields["employer_nip"]), (None, None))
+                self.assertIn(parser.FLAG_EMPLOYER_AMBIGUOUS, parsed.flags)
+                self.assert_private(parsed)
+
+    def test_bilingual_aliases_of_one_field_agree(self):
+        for text in ("Netto / Net pay 3 624,12", "Netto 3 674,12\nNetto / Net pay 3 624,12",
+                     "Do wypłaty / Net 3 624,12"):
+            with self.subTest(text=text):
+                parsed = self.parse(f"Payslip\n{text}\n")
+                self.assertEqual((parsed.fields["net_amount"], parsed.flags), ("3624.12", ()))
+
+    def test_employer_qualified_lines_never_spoil_employee_fields(self):
+        for line in ("Składki ZUS (pracodawca) 1 024,50", "Składki ZUS pracodawcy 1  024,50",
+                     "Social security (employer) 1,024.50", "Składki ZUS płatnika 1 024,50",
+                     "Do wypłaty przez pracodawcę"):
+            with self.subTest(line=line):
+                parsed = self.parse(f"Payslip\nNet pay 1,00\nSkładki ZUS 685,50\n{line}\n")
+                self.assertEqual((parsed.fields["social_employee"], parsed.fields["net_amount"], parsed.flags),
+                                 ("685.50", "1.00", ()))
+
+    def test_edge_case_classes_fail_closed(self):
+        cases = {
+            "mixed_role": (f"Pracownik: {_EMPLOYEE}   Pracodawca: {_EMPLOYER}\nNIP: {_EMPLOYEE_NIP}", "employer_nip"),
+            "mixed_role_name": (f"Pracodawca: {_EMPLOYER} Pracownik {_EMPLOYEE}", "employer_name"),
+            "carried_id": (f"Do wypłaty:\n00{len(_PESEL)}\nNetto 3 674,12", "net_amount"),
+            "carried_nip": (f"Pracodawca: {_EMPLOYER}\nNIP:\n{_NIP} {_PESEL}", "employer_nip"),
+            "grouping_gap": ("Do wypłaty 3  624,12\nNetto 3 674,12", "net_amount"),
+            "grouping_mixed": ("Do wypłaty 1.234 567,00\nNetto 3 674,12", "net_amount"),
+            "detached_currency": ("Do wypłaty 3 624,12   EUR", "net_amount"),
+            "currency_elsewhere": ("Do wypłaty 3 624,12\nKwoty w USD", "net_amount"),
+            "unreadable_total": ("Do wypłaty 3 624,1\nNetto 3 674,12", "net_amount"),
+            "unreadable_zus": ("Składki ZUS 6  85,50\nSkładka rentowa 75,00", "social_employee"),
+            "bilingual_mismatch": ("Do wypłaty / Gross pay 9 999,00\nNetto 1 000,00", "net_amount"),
+            "employer_qualified": ("Składki ZUS (pracodawca) 1 024,50", "social_employee"),
+        }
+        for name, (body, field) in cases.items():
+            with self.subTest(case=name):
+                try:
+                    parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{body}\n")
+                except parser.PayslipParseError:
+                    continue
+                self.assertIsNone(parsed.fields[field])
+                self.assert_private(parsed)
+
+    def test_identifiers_in_every_position_never_reach_output(self):
+        employee_id = "00" + str(len(_PESEL) * 389)
+        allowed_flags = {parser.FLAG_EMPLOYER_AMBIGUOUS, parser.FLAG_EMPLOYER_NAME_REJECTED,
+                         parser.FLAG_SOCIAL_PARTS_MISMATCH, parser.FLAG_NET_MISMATCH,
+                         *(f"{name}_invalid" for name in (*_EXPECTED, *_EXPECTED_COMPONENTS))}
+        for secret in (_PESEL, _IBAN, employee_id, f"{_PESEL[:4]} {_PESEL[4:8]} {_PESEL[8:]}"):
+            positions = (f"Pracodawca: {secret}", f"Pracodawca:\n{secret}", f"Employer: Example {secret}",
+                         f"Pracodawca: {_EMPLOYER}\nNIP: {secret}", f"Pracodawca: {_EMPLOYER}\nNIP:\n{secret}",
+                         f"Pracownik: {_EMPLOYEE}\n{secret}", f"Employee ID: {secret}",
+                         f"Do wypłaty: {secret}", f"Do wypłaty:\n{secret}", f"Okres: {secret}",
+                         f"Data wypłaty: {secret}", f"PPK {secret}", f"{secret}", f"Składki ZUS\n{secret}")
+            for position in positions:
+                with self.subTest(secret=secret, position=position):
+                    try:
+                        parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{position}\n")
+                    except parser.PayslipParseError:
+                        continue
+                    self.assertTrue(set(parsed.flags) <= allowed_flags)
+                    for value in (*parsed.fields.values(), *parsed.components.values(), *parsed.flags):
+                        if value is not None:
+                            compact = value.replace(" ", "")
+                            self.assertNotIn(secret.replace(" ", ""), compact)
+                            self.assertNotIn(secret[-6:], compact)
+                    self.assert_private(parsed)
+
     def test_negative_amounts_are_refused(self):
         for value in ("-3 624,12", "- 3 624,12", "−3624,12", "-0,00"):
             with self.subTest(value=value):
