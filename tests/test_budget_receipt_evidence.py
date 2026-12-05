@@ -678,12 +678,44 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("evidence_target", await self.detail(repeat_source, version="0.73.0"))
         self.assertEqual((await self.attach(repeat_source, repeat_target, version="0.73.0")).status, 409)
 
-        # A shared strong order reference corroborates even a differently named merchant receipt.
+        # Order numbers have no seller namespace: an equal one does not bridge different sellers.
         shared_source = hostless_source("2025-04-15")
         shared_target = trailing_target("hostless-shared-d3", "2025-04-15", "2025-04-18", shop_name="Synth Holdings")
-        self.add_strong_order("order-shared", shared_source, shared_target)
-        self.assertEqual((await self.detail(shared_source, version="0.73.0"))["evidence_target"]["receipt_id"],
-                         shared_target)
+        self.add_strong_order("A12345", shared_source, shared_target)
+        self.assertNotIn("evidence_target", await self.detail(shared_source, version="0.73.0"))
+        self.assertEqual((await self.attach(shared_source, shared_target, version="0.73.0")).status, 409)
+
+        # A shared BLIK reference does bridge a differently named merchant receipt.
+        blik_source = hostless_source("2025-07-15")
+        blik_target = trailing_target("hostless-blik-d3", "2025-07-15", "2025-07-18", shop_name="Synth Holdings")
+        for receipt_id in (blik_source, blik_target):
+            self.change(receipt_id, blik_ref_hmac="b" * 64)
+        self.assertEqual((await self.detail(blik_source, version="0.73.0"))["evidence_target"]["receipt_id"],
+                         blik_target)
+
+        # Category words keep sibling sellers with one shared distinctive word apart.
+        category_source = self.source(
+            shop_name="Quenvale Bistro", document_kind="payment_confirmation", gateway="PayU",
+            payee_host=None, receipt_date="2025-08-15",
+        )
+        trailing_target("hostless-category-d3", "2025-08-15", "2025-08-18", shop_name="Quenvale Pizzeria")
+        self.assertNotIn("evidence_target", await self.detail(category_source, version="0.73.0"))
+
+        # Conflicting tax identifiers reject an otherwise identical seller name.
+        nip_source = hostless_source("2025-09-15")
+        self.change(nip_source, raw_nip="0000000001")
+        nip_target = trailing_target("hostless-nip-d3", "2025-09-15", "2025-09-18")
+        self.change(nip_target, raw_nip="0000000002")
+        self.assertNotIn("evidence_target", await self.detail(nip_source, version="0.73.0"))
+
+        # A malformed stored target date is skipped instead of failing the request, even with a shared BLIK.
+        malformed_source = hostless_source("2025-02-26")
+        malformed_target = trailing_target("hostless-malformed", "2025-02-26", "2025-02-27")
+        self.change(malformed_target, receipt_date="2025-02-29")
+        for receipt_id in (malformed_source, malformed_target):
+            self.change(receipt_id, blik_ref_hmac="c" * 64)
+        self.assertNotIn("evidence_target", await self.detail(malformed_source, version="0.73.0"))
+        self.assertEqual((await self.attach(malformed_source, malformed_target, version="0.73.0")).status, 409)
 
         # A competing open order with the same merchant and amount makes the trailing match ambiguous.
         competing_source = hostless_source("2025-05-15")

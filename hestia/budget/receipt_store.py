@@ -1086,19 +1086,25 @@ def _host_evidence_matches(session, owner, source, target, label, source_order, 
                    for peer in peers)
 
 
-def _evidence_merchant_identity(receipt):
-    return merchant_tokens(receipt.raw_shop_name, receipt.raw_nip) - _EVIDENCE_PROVIDER_WORDS
+def _evidence_seller_name(receipt):
+    # Keep category words so that sibling sellers sharing one distinctive word stay distinct.
+    words = frozenset(word.casefold() for word in merchant_word_tokens(receipt.raw_shop_name))
+    return words - _EVIDENCE_PROVIDER_WORDS
 
 
 def _trailing_hostless_evidence_matches(session, owner, source, target, amount, source_order, target_order):
     """Corroborate a merchant receipt outside the legacy date window for a gateway confirmation without a host."""
-    if _conflicting_strong_order_reference(session, source, target, source_order, target_order):
+    if not _valid_date(target.receipt_date) or _conflicting_strong_order_reference(
+        session, source, target, source_order, target_order,
+    ):
         return False
-    if _shared_platform_payment_reference(session, source, target, source_order, target_order):
+    # Order numbers carry no seller namespace, so only a shared BLIK reference may bridge different names.
+    if source.blik_ref_hmac and source.blik_ref_hmac == target.blik_ref_hmac:
         return True
-    # A single shared token is too weak here: require the full merchant identity and no competing open order.
-    identity = _evidence_merchant_identity(source)
-    if not identity or identity != _evidence_merchant_identity(target):
+    seller = _evidence_seller_name(source)
+    if (not merchant_tokens(source.raw_shop_name, source.raw_nip) - _EVIDENCE_PROVIDER_WORDS
+            or seller != _evidence_seller_name(target)
+            or (source.raw_nip and target.raw_nip and source.raw_nip != target.raw_nip)):
         return False
     source_day, target_day = map(date.fromisoformat, (source.receipt_date, target.receipt_date))
     first = _shift_clamped(min(source_day, target_day), -_EVIDENCE_PAYEE_HOST_WINDOW_DAYS).isoformat()
@@ -1109,7 +1115,7 @@ def _trailing_hostless_evidence_matches(session, owner, source, target, amount, 
         Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
         Receipt.receipt_date.between(first, last),
     ))
-    return not any(_positive_money(peer.total_amount) == amount and _evidence_merchant_identity(peer) == identity
+    return not any(_positive_money(peer.total_amount) == amount and _evidence_seller_name(peer) == seller
                    for peer in peers)
 
 
