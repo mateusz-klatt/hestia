@@ -310,10 +310,24 @@ def _ir_buttons(raw: "str | None") -> list:
 IR_BUTTONS = _ir_buttons(os.environ.get("HESTIA_IR_BUTTONS"))
 
 
+def _klima_temp(temp: str) -> "int | None":
+    """The setpoint encoded by a signal-name suffix, or ``None`` when the suffix is not canonical.
+
+    ASCII decimal + bounded length so ``int()`` is ALWAYS safe: ``str.isdigit()`` is also true for
+    superscripts / other-script digits (e.g. "²") that ``int()`` REJECTS, and a giant digit run trips
+    ``int()``'s string-conversion limit. The suffix must also round-trip (``"22"``, not ``"022"``):
+    clients rebuild the button as ``<mode>_<int>``, so a non-canonical name would be advertised as a
+    setpoint whose rebuilt name is absent from the ``.ir`` file."""
+    if not (temp.isascii() and temp.isdigit() and len(temp) <= 3):
+        return None
+    value = int(temp)
+    return value if str(value) == temp else None
+
+
 def _klima_signals(path: str, sd_file: str) -> dict:
     """Parse the signal NAMES of a Flipper ``.ir`` file into a structured klima control map for the
     dashboard: ``{"file", "modes": {mode:[sorted temps]}, "power_on": {mode:[sorted temps]}, "presets":
-    [...]}``. ``"<mode>_<temp>"`` (temp all-digits) is a SET-MODE signal (adjusts a running unit) →
+    [...]}``. ``"<mode>_<temp>"`` (temp canonical ASCII digits, no leading zero) is a SET-MODE signal (adjusts a running unit) →
     ``modes``; an ``"on_"`` prefix marks the POWER-ON-to-mode class (turns an OFF unit on directly into
     that mode+temp) → ``power_on``; any other name (``off``, ``fan``, ``on_fan``) is a preset. A missing/
     unreadable file, or one with no signals, → ``{}`` (the panel just doesn't show). Data-driven (no
@@ -333,11 +347,9 @@ def _klima_signals(path: str, sd_file: str) -> dict:
             continue
         group, key = (power_on, name[3:]) if name.startswith("on_") else (modes, name)
         mode, sep, temp = key.rpartition("_")
-        # ASCII decimal + bounded length so int() is ALWAYS safe: str.isdigit() is also true for
-        # superscripts / other-script digits (e.g. "²") that int() REJECTS, and a giant digit run trips
-        # int()'s string-conversion limit — either would raise at import. Such names fall to presets.
-        if sep and mode and temp.isascii() and temp.isdigit() and len(temp) <= 3:
-            group.setdefault(mode, set()).add(int(temp))
+        value = _klima_temp(temp)
+        if sep and mode and value is not None:
+            group.setdefault(mode, set()).add(value)
         elif name not in presets:
             presets.append(name)
     if not modes and not power_on and not presets:
@@ -364,8 +376,8 @@ def parse_klima_command(button: str) -> "dict | None":
         return {"power": False}
     if button.startswith("on_"):
         mode, sep, temp = button[3:].rpartition("_")
-        if sep and mode and temp.isascii() and temp.isdigit() and len(temp) <= 3:
-            value = int(temp)
+        value = _klima_temp(temp)
+        if sep and mode and value is not None:
             if value in KLIMA.get("power_on", {}).get(mode, ()):
                 return {"power": True, "mode": mode, "temp": value}
     return None
