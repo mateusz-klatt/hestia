@@ -3,6 +3,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from hestia import db
 from hestia.budget import payslip_parser as parser
@@ -163,8 +164,8 @@ class ParserTests(unittest.TestCase):
     def test_number_formats(self):
         cases = {"1 234,56": "1234.56", "1234,56 zł": "1234.56", "1.234,56": "1234.56", "1,234.56": "1234.56",
                  "1234.56": "1234.56", "1\u00a0234,56\u00a0zł": "1234.56", "1\u202f234,56": "1234.56",
-                 "5000": "5000.00", "5000,00zł": "5000.00", "PLN 12,30": "12.30", "-0,50": "0.50",
-                 "- 7,00": "7.00", "1 000 000,00": "1000000.00", "0,05 ZŁ": "0.05"}
+                 "5000": "5000.00", "5000,00zł": "5000.00", "PLN 12,30": "12.30", "0,50": "0.50",
+                 "1.000.000,00": "1000000.00", "1 000 000,00": "1000000.00", "0,05 ZŁ": "0.05"}
         for value, expected in cases.items():
             with self.subTest(value=value):
                 parsed = self.parse(f"Payslip\nGross pay: {value}\n")
@@ -173,7 +174,8 @@ class ParserTests(unittest.TestCase):
 
     def test_malformed_numbers_are_not_amounts(self):
         for value in ("1234,5", "1.234", "12 34,56", "1234 567,00", "1,2,3", "abc", "5000 sztuk", ",56",
-                      "1234567890", "12345,678", "x5"):
+                      "1234567890", "12345,678", "x5", "004217",
+                      "05,00", "1 234.567,89", "2,²²", "1²", "²,00", "1..234,56"):
             with self.subTest(value=value):
                 self.assertEqual(self.code(f"Payslip\nGross pay {value}\n"), parser.NO_TOTALS)
 
@@ -186,6 +188,8 @@ class ParserTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(self.code(f"Payslip\nNet pay {value}\n"), parser.UNSUPPORTED_CURRENCY)
         self.assertEqual(self.code("Payslip\nWaluta: EUR\nNet pay 10,00\n"), parser.UNSUPPORTED_CURRENCY)
+        self.assertEqual(self.code("Payslip\nWaluta: dolary\nNet pay 10,00\n"), parser.UNSUPPORTED_CURRENCY)
+        self.assertEqual(self.parse("Payslip\nNet pay = 10,00\n").fields["net_amount"], "10.00")
         self.assertEqual(self.parse("Payslip\nWaluta: PLN\nNet pay 10,00\n").fields["net_amount"], "10.00")
         self.assertEqual(self.parse("Payslip\nCurrency: złoty\nNet pay 10,00\n").fields["net_amount"], "10.00")
         self.assertEqual(self.code("Payslip\nNet pay 1 000 000,01\n"), parser.AMOUNT_OUT_OF_RANGE)
@@ -197,8 +201,70 @@ class ParserTests(unittest.TestCase):
                                    "Sickness contribution 600 000,00\n"), parser.AMOUNT_OUT_OF_RANGE)
 
     def test_long_words_in_an_amount_position_are_not_a_currency(self):
-        self.assertEqual(self.code("Payslip\nNet pay 10,00 euros\n"), parser.NO_TOTALS)
+        self.assertEqual(self.code("Payslip\nNet pay 10,00 euros\n"), parser.UNSUPPORTED_CURRENCY)
+        self.assertEqual(self.code("Payslip\nNet pay 10,00 dollars\n"), parser.NO_TOTALS)
         self.assertEqual(self.code("Payslip\nNet pay ZL\n"), parser.NO_TOTALS)
+        self.assertEqual(self.code("Payslip\nNet pay 10,00GBP\n"), parser.UNSUPPORTED_CURRENCY)
+
+    def test_detached_foreign_currency_anywhere_fails_closed(self):
+        amount = f"{len(_NIP)} 624,12"
+        for text in (f"Net pay {amount}   EUR", f"Net pay {amount} CHF", f"Net pay {amount}\nKwoty w USD",
+                     f"EUR\nNet pay {amount}", f"Net pay {amount}\t£"):
+            with self.subTest(text=text):
+                self.assertEqual(self.code(f"Payslip\n{text}\n"), parser.UNSUPPORTED_CURRENCY)
+
+    def test_split_numbers_drop_the_row(self):
+        head, tail = str(len(_NIP) - 7), "624,12"
+        for gap in ("   ", "  ", "\t", "\u2003", " \u00a0"):
+            with self.subTest(gap=repr(gap)):
+                self.assertEqual(self.code(f"Payslip\nNet pay {head}{gap}{tail}\n"), parser.NO_TOTALS)
+        for gap in (" ", "\u00a0", "\u2009", "\u202f"):
+            with self.subTest(gap=repr(gap)):
+                self.assertEqual(self.parse(f"Payslip\nNet pay {head}{gap}{tail}\n").fields["net_amount"], "3624.12")
+
+    def test_negative_amounts_are_refused(self):
+        for value in ("-3 624,12", "- 3 624,12", "−3624,12", "-0,00"):
+            with self.subTest(value=value):
+                self.assertEqual(self.code(f"Payslip\nNet pay {value}\n"), parser.NEGATIVE_AMOUNT)
+        self.assertEqual(self.code("Payslip\nNet pay 1,00\nPPK -5,00\n"), parser.NEGATIVE_AMOUNT)
+
+    def test_decimal_errors_map_to_a_code(self):
+        with mock.patch.object(parser, "Decimal", side_effect=ArithmeticError):
+            with self.assertRaises(parser.PayslipParseError) as caught:
+                parser._number("12,34")
+        self.assertEqual(caught.exception.code, parser.AMOUNT_INVALID)
+
+    def test_two_column_employer_and_employee_row_fills_no_employer_field(self):
+        text = (f"Payslip\nPracodawca: {_EMPLOYER}   Pracownik: {_EMPLOYEE}\n"
+                f"NIP: {_NIP}   PESEL: {_PESEL}\nNet pay 1,00\n")
+        parsed = self.parse(text)
+        self.assertIsNone(parsed.fields["employer_name"])
+        self.assertIsNone(parsed.fields["employer_nip"])
+        self.assertEqual(parsed.flags, (parser.FLAG_EMPLOYER_AMBIGUOUS,))
+        self.assert_private(parsed)
+        employer_row = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}   NIP: {_NIP}\nNet pay 1,00\n")
+        self.assertEqual((employer_row.fields["employer_name"], employer_row.fields["employer_nip"]),
+                         (_EMPLOYER, _NIP))
+        nip_row = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}\nNIP: {_NIP}   Employee: {_EMPLOYEE}\n"
+                             "Net pay 1,00\n")
+        self.assertIsNone(nip_row.fields["employer_nip"])
+
+    def test_carried_employer_name_needs_a_single_column_row(self):
+        parsed = self.parse(f"Payslip\nPracodawca:\n{_EMPLOYER}   {_EMPLOYEE}\nNet pay 1,00\n")
+        self.assertIsNone(parsed.fields["employer_name"])
+        self.assertEqual(parsed.flags, (parser.FLAG_EMPLOYER_AMBIGUOUS,))
+        self.assert_private(parsed)
+
+    def test_pending_label_only_takes_a_value_of_its_type(self):
+        employee_id = "00" + str(len(_PESEL) * 389)
+        for value in (employee_id, employee_id.lstrip("0"), _EMPLOYEE, f"{_PESEL[:3]} {_PESEL[3:6]}"):
+            with self.subTest(value=value):
+                parsed = self.parse(f"Payslip\nGross pay 5000,00\nDo wypłaty:\n{value}\n")
+                self.assertIsNone(parsed.fields["net_amount"])
+                self.assert_private(parsed)
+        nip = self.parse(f"Payslip\nNet pay 1,00\nPracodawca: {_EMPLOYER}\nNIP:\n{_NIP} PESEL {_PESEL}\n")
+        self.assertIsNone(nip.fields["employer_nip"])
+        self.assert_private(nip)
 
     def test_component_mapping_and_summing(self):
         text = ("Payslip\nNet pay 100\nPPK 10,00\nKarta sportowa 1,00\nMultisport 1,00\nPakiet medyczny 2,00\n"
@@ -317,9 +383,10 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(parsed.flags, (parser.FLAG_EMPLOYER_NAME_REJECTED,))
                 self.assert_private(parsed)
 
-    def test_employer_name_is_cut_at_identifier_and_employee_words(self):
-        parsed = self.parse(f"Payslip\nNet pay 1\nPracodawca: {_EMPLOYER} Pracownik {_EMPLOYEE}\n")
-        self.assertEqual(parsed.fields["employer_name"], _EMPLOYER)
+    def test_employer_name_is_cut_at_identifiers_and_dropped_at_employee_words(self):
+        parsed = self.parse(f"Payslip\nNet pay 1\nPracodawca: {_EMPLOYER} NIP {_NIP} Pracownik {_EMPLOYEE}\n")
+        self.assertEqual((parsed.fields["employer_name"], parsed.fields["employer_nip"]), (None, None))
+        self.assertEqual(parsed.flags, (parser.FLAG_EMPLOYER_AMBIGUOUS,))
         self.assert_private(parsed)
         regon = self.parse(f"Payslip\nNet pay 1\nEmployer: {_EMPLOYER}, REGON 123\nNIP: {_NIP}, KRS 1\n")
         self.assertEqual((regon.fields["employer_name"], regon.fields["employer_nip"]), (_EMPLOYER, _NIP))

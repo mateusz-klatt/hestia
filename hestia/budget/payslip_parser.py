@@ -41,17 +41,21 @@ MULTI_PERIOD = "budget_payslip_multi_period"
 UNSUPPORTED_CURRENCY = "budget_payslip_unsupported_currency"
 AMOUNT_OUT_OF_RANGE = "budget_payslip_amount_out_of_range"
 NO_TOTALS = "budget_payslip_no_totals"
+NEGATIVE_AMOUNT = "budget_payslip_negative_amount"
+AMOUNT_INVALID = "budget_payslip_amount_invalid"
 
 FLAG_EMPLOYER_NAME_REJECTED = "employer_name_rejected"
 FLAG_SOCIAL_PARTS_MISMATCH = "social_parts_mismatch"
 FLAG_NET_MISMATCH = "net_mismatch"
+FLAG_EMPLOYER_AMBIGUOUS = "employer_ambiguous"
 
 
 class PayslipParseError(ValueError):
     """A fixed diagnostic code. The message never carries input text."""
 
     CODES = frozenset({TEXT_INVALID, TEXT_TOO_LARGE, NOT_A_PAYSLIP, UNSUPPORTED_DOCUMENT, AMBIGUOUS,
-                       MULTI_PERIOD, UNSUPPORTED_CURRENCY, AMOUNT_OUT_OF_RANGE, NO_TOTALS})
+                       MULTI_PERIOD, UNSUPPORTED_CURRENCY, AMOUNT_OUT_OF_RANGE, NO_TOTALS, NEGATIVE_AMOUNT,
+                       AMOUNT_INVALID})
 
     def __init__(self, code=TEXT_INVALID):
         self.code = code if code in self.CODES else TEXT_INVALID
@@ -162,10 +166,13 @@ _MONTHS = {
 }
 _PLN = frozenset(("pln", "zł", "zl"))
 _CURRENCY_SYMBOLS = frozenset("€$£¥")
-_SEPARATOR_TOKEN = frozenset(":=-–—|")
+_FOREIGN_CURRENCY_WORDS = frozenset(("eur", "euro", "euros", "usd", "gbp", "chf"))
+_SEPARATOR_TOKEN = frozenset(":=–—|")
+_GROUP_SPACES = frozenset(" \u00a0\u2009\u202f")
 _NEGATIVE_SIGNS = ("-", "−")
 _THOUSANDS_FOR_DECIMAL = {",": ".", ".": ","}
-_NAME_STOP_WORDS = frozenset(("nip", "regon", "krs", "pesel", "pracownik", "employee", "adres", "address"))
+_NAME_STOP_WORDS = frozenset(("nip", "regon", "krs", "adres", "address"))
+_EMPLOYEE_WORDS = frozenset(("pracownik", "pracownika", "employee", "pesel"))
 _LETTER_FOLD = str.maketrans({"ł": "l", "Ł": "L"})
 
 
@@ -197,6 +204,25 @@ def _columns(line):
     return [part.strip() for part in line.replace("\t", _COLUMN_GAP).split(_COLUMN_GAP) if part.strip()]
 
 
+def _digits(text):
+    """ASCII decimal digits only: superscripts and other scripts' digits are not amounts."""
+    return text.isascii() and text.isdigit()
+
+
+def _broken_number(line):
+    """True when anything but one grouping space separates two digits, as in ``3   624,12``."""
+    previous_digit, gap = False, ""
+    for char in line:
+        if char.isspace():
+            gap += char
+            continue
+        digit = _digits(char)
+        if digit and previous_digit and gap and (len(gap) > 1 or gap not in _GROUP_SPACES):
+            return True
+        previous_digit, gap = digit, ""
+    return False
+
+
 def _lines(text):
     if not isinstance(text, str) or not text.strip():
         raise PayslipParseError(TEXT_INVALID)
@@ -205,15 +231,19 @@ def _lines(text):
     raw = text.splitlines()
     if len(raw) > MAX_TEXT_LINES:
         raise PayslipParseError(TEXT_TOO_LARGE)
-    return [column for line in raw if len(line) <= MAX_LINE_CHARS for column in _columns(line)]
+    # A row with a split number is dropped whole: guessing which digits belong together could mis-assign them.
+    rows = (_columns(line) for line in raw if len(line) <= MAX_LINE_CHARS and not _broken_number(line))
+    return [row for row in rows if row]
 
 
-def _check_document(lines):
+def _check_document(rows):
     found = False
-    for line in lines:
+    for line in (column for row in rows for column in row):
         words = _fold(line)
         if _contains(words, _REJECT_MARKERS):
             raise PayslipParseError(UNSUPPORTED_DOCUMENT)
+        if _FOREIGN_CURRENCY_WORDS.intersection(words) or _CURRENCY_SYMBOLS.intersection(line):
+            raise PayslipParseError(UNSUPPORTED_CURRENCY)
         found = found or _contains(words, _MARKERS)
     if not found:
         raise PayslipParseError(NOT_A_PAYSLIP)
@@ -261,35 +291,51 @@ def _split_currency(text):
     return text[start:end].strip(), (text[:start] + text[end:]).casefold()
 
 
-def _number(body):
-    """A Polish or English formatted amount (``1 234,56``, ``1.234,56``, ``1,234.56``, ``5000``)."""
-    if body.startswith(_NEGATIVE_SIGNS):
-        body = body[1:].lstrip()
-    mark = body[-3:-2] if len(body) >= 4 and body[-2:].isdigit() else ""
-    if mark in _THOUSANDS_FOR_DECIMAL:
-        integer, fraction = body[:-3], body[-2:]
-        integer = integer.replace(_THOUSANDS_FOR_DECIMAL[mark], " ")
-    else:
-        integer, fraction = body, "00"
-    groups = integer.split(" ")
-    if not all(group.isascii() and group.isdigit() for group in groups):
+def _grouped_integer(integer, grouping):
+    """The digits of ``1 234`` or ``1.234`` (one separator kind, groups of three), or ``None``."""
+    separators = {char for char in integer if not _digits(char)}
+    if len(separators) > 1 or not separators <= {" ", grouping}:
+        return None
+    groups = integer.split(separators.pop()) if separators else [integer]
+    if not all(_digits(group) for group in groups):
         return None
     if len(groups) > 1 and (len(groups[0]) > 3 or any(len(group) != 3 for group in groups[1:])):
         return None
     digits = "".join(groups)
     if len(digits) > _MAX_INTEGER_DIGITS:
         return None
-    return Decimal(f"{digits}.{fraction}")
+    return digits if digits == "0" or not digits.startswith("0") else None
+
+
+def _number(body):
+    """A Polish or English formatted amount (``1 234,56``, ``1.234,56``, ``1,234.56``, ``5000``)."""
+    if body.startswith(_NEGATIVE_SIGNS):
+        raise PayslipParseError(NEGATIVE_AMOUNT)
+    mark = body[-3:-2] if len(body) >= 4 and _digits(body[-2:]) else ""
+    if mark in _THOUSANDS_FOR_DECIMAL:
+        integer, fraction, grouping = body[:-3], body[-2:], _THOUSANDS_FOR_DECIMAL[mark]
+    else:
+        integer, fraction, grouping = body, "00", ""
+    digits = _grouped_integer(integer, grouping)
+    if digits is None:
+        return None
+    try:
+        return Decimal(f"{digits}.{fraction}")
+    except ArithmeticError:
+        raise PayslipParseError(AMOUNT_INVALID) from None
+
+
+def _explicit_fraction(tokens):
+    """True when the value ends in a two-digit fraction, as a carried-over amount must."""
+    body = _split_currency(" ".join(tokens))[0]
+    return len(body) >= 3 and body[-3] in _THOUSANDS_FOR_DECIMAL and _digits(body[-2:])
 
 
 def _amount(tokens):
     """A non-negative amount in PLN, or ``None``. A foreign currency or an implausible size fails closed."""
     while tokens and tokens[0].endswith("%"):
         tokens = tokens[1:]  # "Składka zdrowotna 9% 388,26": the rate is not the amount.
-    text = " ".join(tokens)
-    if any(char in _CURRENCY_SYMBOLS for char in text):
-        raise PayslipParseError(UNSUPPORTED_CURRENCY)
-    body, currency = _split_currency(text)
+    body, currency = _split_currency(" ".join(tokens))  # Currency symbols were refused document-wide.
     if not body:
         return None
     if currency and currency not in _PLN:
@@ -362,18 +408,20 @@ def _payment_date(tokens):
     return _iso_date(words) if len(words) == 3 else None
 
 
-def _nip(tokens):
+def _nip(tokens, strict=False):
+    """A checksum-valid NIP; ``strict`` also refuses any trailing text."""
     text = "".join(_strip_separators(tokens))
     if text[:2].upper() == "PL":
         text = text[2:]
-    digits = []
-    for char in text:
-        if char.isascii() and char.isdigit():
+    digits, rest = [], ""
+    for index, char in enumerate(text):
+        if _digits(char):
             digits.append(char)
         elif char != "-":
+            rest = text[index:]
             break
     value = "".join(digits)
-    return value if valid_nip(value) else None
+    return value if valid_nip(value) and not (strict and rest) else None
 
 
 def _sum(values):
@@ -395,6 +443,9 @@ class _Collector:
         self.section = None
         self.employer_lines = 0
         self.pending = None
+        self.carried = False
+        self.multi_column = False
+        self.mixed_row = False
         self.flags = set()
 
     def offer(self, key, value, priority=0, code=AMBIGUOUS):
@@ -414,6 +465,13 @@ class _Collector:
     def values(self, kind):
         return [value for (slot_kind, _key, _slot), (_priority, value) in self.slots.items() if slot_kind == kind]
 
+    def feed_row(self, columns):
+        """A row that has employee-side text in any column never fills employer fields."""
+        self.multi_column = len(columns) > 1
+        self.mixed_row = self.multi_column and any(_employee_side(column) for column in columns)
+        for column in columns:
+            self.feed(column)
+
     def feed(self, line):
         tokens = line.replace("/", " / ").split()  # "Karta sportowa/Sports card" has two labels.
         match = _match(tokens)
@@ -427,7 +485,9 @@ class _Collector:
         if self.section == _EMPLOYEE:
             return  # The employee block is never read.
         if pending is not None:
+            self.carried = True
             self._take(pending, tokens)
+            self.carried = False
         if self.section == _EMPLOYER:
             self.employer_lines -= 1
             if not self.employer_lines:
@@ -452,7 +512,17 @@ class _Collector:
     def _take(self, spec, tokens):
         _HANDLERS[spec.kind](self, spec, tokens)
 
+    def _employer_role_unclear(self, tokens):
+        """Employer fields come only from rows and lines without employee-side text."""
+        unclear = (self.mixed_row or (self.carried and self.multi_column)
+                   or any(_EMPLOYEE_WORDS.intersection(_fold(token)) for token in tokens))
+        if unclear:
+            self.flags.add(FLAG_EMPLOYER_AMBIGUOUS)
+        return unclear
+
     def _employer_name(self, _spec, tokens):
+        if self._employer_role_unclear(tokens):
+            return
         cut = len(tokens)
         for index, token in enumerate(tokens):
             words = _fold(token)
@@ -462,10 +532,7 @@ class _Collector:
                     self._employer_nip(None, tokens[index + 1:])
                 break
         name = " ".join(tokens[:cut]).strip(" ,;")
-        if not name:
-            return
-        last = tokens[cut - 1]
-        if ("," in last or "." in last) and _amount([last]) is not None:
+        if not name or _explicit_fraction(tokens[:cut]):
             return  # "Employer ... 1 000,00" is an employer-side cost, not a name.
         try:
             store._payslip_safe(name)
@@ -475,9 +542,12 @@ class _Collector:
         self.offer((_EMPLOYER, "", ""), name)
 
     def _employer_nip(self, _spec, tokens):
-        self.offer((_NIP, "", ""), _nip(tokens))
+        if not self._employer_role_unclear(tokens):
+            self.offer((_NIP, "", ""), _nip(tokens, strict=self.carried))
 
     def _money(self, spec, tokens):
+        if self.carried and not _explicit_fraction(tokens):
+            return  # A label's next line must be an amount, not an employee number.
         amount = _amount(tokens)
         self.offer((spec.kind, spec.key, spec.slot), amount, spec.priority)
 
@@ -538,6 +608,11 @@ class _Collector:
                              tuple(sorted(self.flags)))
 
 
+def _employee_side(column):
+    match = _match(column.replace("/", " / ").split())
+    return (match is not None and match[0].kind == _EMPLOYEE) or bool(_EMPLOYEE_WORDS.intersection(_fold(column)))
+
+
 def _validated(name, value):
     """The store's own validator decides; a value it refuses (a year out of range) is dropped."""
     if value is None:
@@ -567,12 +642,12 @@ def parse_payslip_text(text):
 
     A partial parse is returned when the gross or the net total is present;
     ``missing`` names the fields a confirmed payslip still needs. ``flags``
-    lists review hints: ``employer_name_rejected``, ``social_parts_mismatch``
-    and ``net_mismatch``.
+    lists review hints: ``employer_ambiguous``, ``employer_name_rejected``,
+    ``social_parts_mismatch`` and ``net_mismatch``.
     """
-    lines = _lines(text)
-    _check_document(lines)
+    rows = _lines(text)
+    _check_document(rows)
     collector = _Collector()
-    for line in lines:
-        collector.feed(line)
+    for row in rows:
+        collector.feed_row(row)
     return collector.result()
