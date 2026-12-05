@@ -160,10 +160,14 @@ def _reject_owner_name(name, owner):
     """The owner's own username is never an employer name; this catches a pasted employee block."""
     if name is None:
         return
-    owner_tokens, name_tokens = _word_tokens(owner), _word_tokens(name)
-    width = len(owner_tokens)
-    if width and any(name_tokens[start:start + width] == owner_tokens
-                     for start in range(len(name_tokens) - width + 1)):
+    owner_tokens = _word_tokens(owner)
+    if not owner_tokens or not owner.isascii():
+        # Tokenless usernames and scripts written without spaces keep the strict substring check.
+        if owner.casefold() in name.casefold():
+            raise PayslipError(SENSITIVE_FIELD)
+        return
+    name_tokens, width = _word_tokens(name), len(owner_tokens)
+    if any(name_tokens[start:start + width] == owner_tokens for start in range(len(name_tokens) - width + 1)):
         raise PayslipError(SENSITIVE_FIELD)
 
 

@@ -185,6 +185,15 @@ class PayslipStoreTests(unittest.TestCase):
         store._reject_owner_name("Example Works", "...")
         store._reject_owner_name(None, "alice")
 
+    def test_tokenless_and_non_ascii_usernames_keep_the_substring_check(self):
+        for owner, name in (("...", "Payroll for ..."), ("\u5f20\u4f1f", "\u5458\u5de5\u5f20\u4f1f"),
+                            ("Zo\u00eb", "ExampleZO\u00cbWorks")):
+            with self.subTest(owner=owner):
+                with self.assertRaises(store.PayslipError) as raised:
+                    store._reject_owner_name(name, owner)
+                self.assertEqual(raised.exception.code, store.SENSITIVE_FIELD)
+        store._reject_owner_name("Example Works", "\u5f20\u4f1f")
+
     def test_rejects_invalid_input(self):
         cases = {
             "source": dict(source_kind="email"),
