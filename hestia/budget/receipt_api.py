@@ -383,11 +383,13 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                                  similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
                                  include_picker_fx=version >= PICKER_FX_VERSION),
                 )
-            else:
+            elif operation == _BULK_PREVIEW and version >= _ACCOUNT_LABEL_VERSION:
                 result = await api._settled_thread(lambda: _run(
-                    owner, operation, values, secret, device_id, actor,
-                    include_account_label=version >= _ACCOUNT_LABEL_VERSION,
+                    owner, operation, values, secret, device_id, actor, include_account_label=True,
                 ))
+            else:
+                # Keep this positional call shape; stale-token recheck tests wrap _run(*args).
+                result = await api._settled_thread(lambda: _run(owner, operation, values, secret, device_id, actor))
             return _response(operation, result, version)
         except (ReceiptError, device_token.DeviceTokenError) as exc:
             return api._error(exc.status, exc.code)

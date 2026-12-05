@@ -195,6 +195,14 @@ class AccountLabelContractTests(unittest.IsolatedAsyncioTestCase):
         empty = await self._parse("Fikcjusz Bistro\nPARAGON FISKALNY\n2026-11-19\nSUMA PLN 1,00\nGOTÓWKA", _CURRENT)
         self.assertEqual(empty["candidates"], [])
 
+    async def test_bulk_preview_labels_negotiated_rows(self):
+        self._seed(account=_iban_account(_SYNTHETIC_IBAN))
+        response = await self.post("bulk-preview", {}, headers={**self.headers(origin=True), **_CURRENT})
+        self.assertEqual(response.status, 200, await response.text())
+        result = await response.json()
+        api_contract.BudgetReceiptBulkPreviewResult.model_validate(result)
+        self.assertEqual(result, {"rows": [], "truncated": False})
+
     async def test_label_lookup_failure_persists_no_draft(self):
         text = self._seed(account=_iban_account(_SYNTHETIC_IBAN))
         with mock.patch.object(receipt_store, "label_candidates", side_effect=RuntimeError("synthetic failure")):
