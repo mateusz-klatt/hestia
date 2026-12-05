@@ -16,6 +16,8 @@ _COMPONENTS = "budget_payslip_components"
 _PERIOD_INDEX = "ix_budget_payslips_owner_period"
 _LINK_INDEX = "uq_budget_payslips_tx_link"
 _MONEY_COLUMNS = ("gross_amount", "net_amount", "pit_advance", "social_employee", "health")
+_MIN_YEAR = 2000
+_MAX_YEAR = 2100
 _COMPONENT_CODES = ("ppk_employee", "benefit_package", "union_fee", "employee_loan",
                     "non_cash_benefit", "other_deduction")
 
@@ -24,15 +26,25 @@ _COMPONENT_CODES = ("ppk_employee", "benefit_package", "union_fee", "employee_lo
 _CONTROL_CLASS = "'*[' || char(" + ", ".join(str(code) for code in (*range(1, 32), 127)) + ") || ']*'"
 
 
+def _required_text(*columns):
+    """NOT NULL TEXT columns. SQLite is typeless and GLOB stops at NUL, so both are refused."""
+    return " AND ".join(f"typeof({column}) = 'text' AND instr({column}, char(0)) = 0" for column in columns)
+
+
 def _text(column, body=""):
-    return f"{column} IS NULL OR (typeof({column}) = 'text'{' AND ' + body if body else ''})"
+    """A nullable TEXT column with the same type and NUL checks."""
+    return f"{column} IS NULL OR ({_required_text(column)}{' AND ' + body if body else ''})"
+
+
+def _year_range(column):
+    return f"substr({column}, 1, 4) BETWEEN '{_MIN_YEAR}' AND '{_MAX_YEAR}'"
 
 
 def _money_check(column, *, nullable=True):
     body = (f"length({column}) BETWEEN 4 AND 10 AND {column} NOT GLOB '*[^0-9.]*' "
             f"AND {column} GLOB '*.[0-9][0-9]' AND instr({column}, '.') = length({column}) - 2 "
             f"AND {column} NOT GLOB '0[0-9]*'")
-    return _text(column, body) if nullable else f"typeof({column}) = 'text' AND {body}"
+    return _text(column, body) if nullable else f"{_required_text(column)} AND {body}"
 
 
 def upgrade() -> None:
@@ -62,7 +74,8 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["linked_account_id", "owner"], ["budget_accounts.id", "budget_accounts.owner"],
                                 name="fk_budget_payslips_account_owner"),
         sa.UniqueConstraint("id", "owner", name="uq_budget_payslips_id_owner"),
-        sa.CheckConstraint("typeof(id) = 'text' AND typeof(owner) = 'text'", name="ck_budget_payslips_key_types"),
+        sa.CheckConstraint(_required_text("id", "owner", "status", "source_kind", "currency"),
+                           name="ck_budget_payslips_key_types"),
         sa.CheckConstraint("status IN ('draft', 'confirmed')", name="ck_budget_payslips_status"),
         sa.CheckConstraint("source_kind IN ('paste', 'pdf')", name="ck_budget_payslips_source"),
         sa.CheckConstraint(_text("employer_name", (
@@ -73,9 +86,11 @@ def upgrade() -> None:
         sa.CheckConstraint(_text("employer_nip", "length(employer_nip) = 10 AND employer_nip NOT GLOB '*[^0-9]*'"),
                            name="ck_budget_payslips_employer_nip"),
         sa.CheckConstraint(_text("pay_period", "length(pay_period) = 7 "
-                                               "AND date(pay_period || '-01') IS pay_period || '-01'"),
+                                 "AND date(pay_period || '-01') IS pay_period || '-01' AND "
+                                 + _year_range("pay_period")),
                            name="ck_budget_payslips_period"),
-        sa.CheckConstraint(_text("payment_date", "date(payment_date) IS payment_date"),
+        sa.CheckConstraint(_text("payment_date",
+                                 "date(payment_date) IS payment_date AND " + _year_range("payment_date")),
                            name="ck_budget_payslips_payment_date"),
         sa.CheckConstraint("currency = 'PLN'", name="ck_budget_payslips_currency"),
         *(sa.CheckConstraint(_money_check(column), name=f"ck_budget_payslips_{column}") for column in _MONEY_COLUMNS),
@@ -92,8 +107,11 @@ def upgrade() -> None:
         sa.CheckConstraint(_text("linked_fingerprint", "length(linked_fingerprint) = 64 "
                                                        "AND linked_fingerprint NOT GLOB '*[^0-9a-f]*'"),
                            name="ck_budget_payslips_linked_fingerprint"),
-        sa.CheckConstraint("draft_expires_at IS NULL OR draft_expires_at >= 0", name="ck_budget_payslips_draft_expiry"),
-        sa.CheckConstraint("version >= 1", name="ck_budget_payslips_version"),
+        sa.CheckConstraint("draft_expires_at IS NULL OR (typeof(draft_expires_at) = 'real' AND draft_expires_at >= 0)",
+                           name="ck_budget_payslips_draft_expiry"),
+        sa.CheckConstraint("typeof(version) = 'integer' AND version >= 1", name="ck_budget_payslips_version"),
+        sa.CheckConstraint("typeof(created_at) = 'real' AND typeof(updated_at) = 'real'",
+                           name="ck_budget_payslips_timestamps"),
     )
     op.create_index(_PERIOD_INDEX, _PAYSLIPS, ["owner", "pay_period", "id"])
     op.create_index(_LINK_INDEX, _PAYSLIPS, ["linked_account_id", "linked_entry_ref"], unique=True,
@@ -106,6 +124,8 @@ def upgrade() -> None:
         sa.Column("amount", sa.String(), nullable=False),
         sa.ForeignKeyConstraint(["payslip_id", "owner"], [f"{_PAYSLIPS}.id", f"{_PAYSLIPS}.owner"],
                                 name="fk_budget_payslip_components_payslip_owner", ondelete="CASCADE"),
+        sa.CheckConstraint(_required_text("payslip_id", "owner", "code"),
+                           name="ck_budget_payslip_components_key_types"),
         sa.CheckConstraint(f"code IN ({', '.join(repr(code) for code in _COMPONENT_CODES)})",
                            name="ck_budget_payslip_components_code"),
         sa.CheckConstraint(_money_check("amount", nullable=False), name="ck_budget_payslip_components_amount"),

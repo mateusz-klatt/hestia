@@ -16,7 +16,8 @@ import uuid
 
 from sqlalchemy import delete, select
 
-from ..db import PAYSLIP_COMPONENT_CODES, BudgetPayslip as Payslip, BudgetPayslipComponent as Component
+from ..db import (PAYSLIP_COMPONENT_CODES, PAYSLIP_MAX_YEAR, PAYSLIP_MIN_YEAR, BudgetPayslip as Payslip,
+                  BudgetPayslipComponent as Component)
 from .gmail_invoice import _safe_field
 from .receipt_parser import DRAFT_TTL_SECONDS, ReceiptError, valid_nip
 
@@ -115,7 +116,7 @@ def _iso(value, length, suffix=""):
         parsed = date.fromisoformat(value + suffix)
     except ValueError:
         raise PayslipError() from None
-    if parsed.isoformat() != value + suffix:
+    if parsed.isoformat() != value + suffix or not PAYSLIP_MIN_YEAR <= parsed.year <= PAYSLIP_MAX_YEAR:
         raise PayslipError()
     return value
 
@@ -141,6 +142,12 @@ def _clean_fields(fields):
     return {name: None if value is None else _VALIDATORS[name](value) for name, value in fields.items()}
 
 
+def _reject_owner_name(name, owner):
+    """The owner's own username is never an employer name; this catches a pasted employee block."""
+    if name is not None and owner.casefold() in name.casefold():
+        raise PayslipError(SENSITIVE_FIELD)
+
+
 def _clean_components(components):
     if not isinstance(components, Mapping) or not set(PAYSLIP_COMPONENT_CODES).issuperset(components):
         raise PayslipError()
@@ -159,6 +166,7 @@ def create_payslip(session, owner, *, source_kind, now, fields=None, components=
     if source_kind not in SOURCE_KINDS or status not in STATUSES:
         raise PayslipError()
     values = _clean_fields({} if fields is None else fields)
+    _reject_owner_name(values.get(EMPLOYER_NAME), owner)
     parts = _clean_components({} if components is None else components)
     if status == STATUS_CONFIRMED and any(values.get(name) is None for name in _CONFIRMED_REQUIRED):
         raise PayslipError()

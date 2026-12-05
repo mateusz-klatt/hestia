@@ -162,6 +162,17 @@ class PayslipStoreTests(unittest.TestCase):
                 store._payslip_safe(_EMPLOYER)
         self.assertEqual(caught.exception.code, store.SENSITIVE_FIELD)
 
+    def test_year_bounds_are_inclusive(self):
+        created = self._create(fields={"pay_period": "2000-01", "payment_date": "2100-12-31"})
+        self.assertEqual((created["pay_period"], created["payment_date"]), ("2000-01", "2100-12-31"))
+
+    def test_employer_name_must_not_contain_the_owner_username(self):
+        for value in ("alice", "Example ALICE Consulting", "Payroll for Alice"):
+            with self.subTest(value=value):
+                self.assertEqual(self._code(fields={"employer_name": value}), store.SENSITIVE_FIELD)
+        self.assertEqual(self._create("bob", fields={"employer_name": "Example Alice Consulting"})["employer_name"],
+                         "Example Alice Consulting")
+
     def test_rejects_invalid_input(self):
         cases = {
             "source": dict(source_kind="email"),
@@ -198,6 +209,16 @@ class PayslipStoreTests(unittest.TestCase):
             "confirmed_missing": dict(status="confirmed", fields={"pay_period": "2026-11", "gross_amount": "5000.00"}),
             "name_multiline": dict(fields={"employer_name": f"{_EMPLOYER}\nNetto do wyplaty 1234.56"}),
             "name_no_letter": dict(fields={"employer_name": "1234 - 56.78"}),
+            "name_nul": dict(fields={"employer_name": f"{_EMPLOYER}\x00{_synthetic_digits(11)}"}),
+            "nip_nul": dict(fields={"employer_nip": _NIP + "\x00"}),
+            "period_nul": dict(fields={"pay_period": "2026-11\x00"}),
+            "date_nul": dict(fields={"payment_date": "2026-11-2\x00"}),
+            "money_nul": dict(fields={"net_amount": "1234.56\x00"}),
+            "period_before_2000": dict(fields={"pay_period": "1999-12"}),
+            "period_after_2100": dict(fields={"pay_period": "2101-01"}),
+            "date_before_2000": dict(fields={"payment_date": "1999-12-31"}),
+            "date_after_2100": dict(fields={"payment_date": "2101-01-01"}),
+            "date_year_zero": dict(fields={"payment_date": "0000-01-01"}),
         }
         for label, kwargs in cases.items():
             with self.subTest(label):

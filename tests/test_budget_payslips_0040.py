@@ -73,7 +73,9 @@ class Payslips0040MigrationTests(unittest.TestCase):
     def _rejects(self, table, values):
         with self.assertRaises(IntegrityError):
             with self.engine.begin() as conn:
-                conn.execute(table.insert().values(**values))
+                # Raw SQL keeps BLOB and text values away from SQLAlchemy's type coercion.
+                conn.exec_driver_sql(f"INSERT INTO {table.name} ({', '.join(values)}) "
+                                     f"VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
 
     def test_upgrade_matches_models_and_downgrade_drops_tables(self):
         with self.engine.connect() as conn:
@@ -120,7 +122,10 @@ class Payslips0040MigrationTests(unittest.TestCase):
                 social_employee=None, health=None, draft_expires_at=2.0)))
             conn.execute(_PAYSLIPS.insert().values(**_payslip(
                 "bounds", gross_amount="9999999.99", net_amount="0.50", pit_advance="0.00",
-                employer_name="Example 1234 sp. z o.o.", payment_date="2028-02-29")))
+                employer_name="Example 1234 sp. z o.o.", payment_date="2028-02-29", pay_period="2000-01",
+                version="2", created_at=0, updated_at="3.5")))
+            conn.execute(_PAYSLIPS.insert().values(**_payslip("upper-bound", payment_date="2100-12-31",
+                                                              pay_period="2100-12")))
             conn.execute(_COMPONENTS.insert(), [
                 dict(payslip_id="p1", owner="alice", code=code, amount="12.50") for code in db.PAYSLIP_COMPONENT_CODES
             ])
@@ -161,6 +166,27 @@ class Payslips0040MigrationTests(unittest.TestCase):
             "fingerprint_short": _LINK | dict(linked_fingerprint="fp"),
             "fingerprint_upper": _LINK | dict(linked_fingerprint=_FINGERPRINT.upper()),
             "fingerprint_blob": _LINK | dict(linked_fingerprint=_FINGERPRINT.encode()),
+            "id_nul": dict(id="p\x00hidden"),
+            "name_nul": dict(employer_name=f"Example\x00 {_synthetic_pesel()}"),
+            "nip_nul": dict(employer_nip=_SYNTHETIC_NIP[:9] + "\x00"),
+            "period_nul": dict(pay_period="2026-11\x00"),
+            "date_nul": dict(payment_date="2026-11-28\x00hidden"),
+            "net_nul": dict(net_amount="12.00\x00" + _synthetic_pesel()),
+            "account_nul": _LINK | dict(linked_account_id="account\x00"),
+            "entry_nul": _LINK | dict(linked_entry_ref="salary\x00"),
+            "fingerprint_nul": _LINK | dict(linked_fingerprint=_FINGERPRINT[:63] + "\x00"),
+            "period_year_zero": dict(pay_period="0000-01"),
+            "period_before_2000": dict(pay_period="1999-12"),
+            "period_after_2100": dict(pay_period="2101-01"),
+            "date_year_zero": dict(payment_date="0000-01-01"),
+            "date_before_2000": dict(payment_date="1999-12-31"),
+            "date_after_2100": dict(payment_date="2101-01-01"),
+            "version_blob": dict(version=b"\x01"),
+            "version_real": dict(version=1.5),
+            "version_text": dict(version="one"),
+            "created_blob": dict(created_at=b"\x01"),
+            "updated_text": dict(updated_at="yesterday"),
+            "draft_expiry_blob": dict(status="draft", draft_expires_at=b"\x01"),
             "period": dict(pay_period="2026-1"),
             "period_text": dict(pay_period="11/2026"),
             "payment_date": dict(payment_date="28.11.2026"),
@@ -196,6 +222,9 @@ class Payslips0040MigrationTests(unittest.TestCase):
             "integer": dict(amount="10"),
             "pesel": dict(amount=_synthetic_pesel()),
             "blob": dict(amount=b"10.00"),
+            "amount_nul": dict(amount="10.00\x00" + _synthetic_pesel()),
+            "payslip_id_nul": dict(payslip_id="p1\x00"),
+            "code_blob": dict(code=b"other_deduction"),
             "empty": dict(amount=""),
             "duplicate_code": dict(code="union_fee"),
             "other_owner": dict(owner="bob"),
