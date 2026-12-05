@@ -449,6 +449,18 @@ class PayslipRaceTests(unittest.TestCase):
         self.assertEqual((caught.exception.code, caught.exception.status), (store.CONFLICT, 409))
         self.assertEqual((self._row(payslip_id).status, self._row(payslip_id).version), ("confirmed", 2))
 
+    def test_an_out_of_range_version_is_a_conflict_or_not_found_never_an_overflow(self):
+        payslip_id, huge = self._draft(), 2 ** 64
+        for call in (lambda session: store.delete_payslip(session, "alice", payslip_id, huge, now=3.0),
+                     lambda session: self._confirm(session, payslip_id, huge, "Example Employer")):
+            with self.sessions.begin() as session, self.assertRaises(store.PayslipError) as caught:
+                call(session)
+            self.assertEqual((caught.exception.code, caught.exception.status), (store.CONFLICT, 409))
+        with self.sessions.begin() as session, self.assertRaises(store.PayslipError) as caught:
+            store.delete_payslip(session, "alice", "00000000-0000-4000-8000-000000000000", huge, now=3.0)
+        self.assertEqual((caught.exception.code, caught.exception.status), (store.NOT_FOUND, 404))
+        self.assertEqual(self._row(payslip_id).version, 1)
+
     def test_the_purge_never_erases_a_payslip_confirmed_after_its_draft_expired(self):
         payslip_id = self._draft(now=1.0)
         expiry = self._row(payslip_id).draft_expires_at

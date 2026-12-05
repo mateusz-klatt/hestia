@@ -303,8 +303,17 @@ def page_payslips(session, owner, *, limit=50, cursor=None):
     return {"payslips": page, "next_cursor": page[-1]["id"] if len(rows) > limit else None}
 
 
+_SQLITE_MAX_INT = 2**63 - 1
+
+
 def _version_match(owner, payslip_id, expected_version):
-    """The compare-and-swap predicate: the owner's row, still at the version the caller saw."""
+    """The compare-and-swap predicate: the owner's row, still at the version the caller saw.
+
+    A version beyond SQLite's signed 64-bit range can never be current, so it binds as 0
+    (stored versions are >= 1) and the swap fails as a conflict instead of overflowing.
+    """
+    if expected_version > _SQLITE_MAX_INT:
+        expected_version = 0
     return Payslip.id == payslip_id, Payslip.owner == owner, Payslip.version == expected_version
 
 
