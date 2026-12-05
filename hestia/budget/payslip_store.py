@@ -142,9 +142,28 @@ def _clean_fields(fields):
     return {name: None if value is None else _VALIDATORS[name](value) for name, value in fields.items()}
 
 
+def _word_tokens(value):
+    """Casefolded alphanumeric runs, so a username only matches as whole words."""
+    tokens, current = [], []
+    for char in value.casefold():
+        if char.isalnum():
+            current.append(char)
+        elif current:
+            tokens.append("".join(current))
+            current = []
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
 def _reject_owner_name(name, owner):
     """The owner's own username is never an employer name; this catches a pasted employee block."""
-    if name is not None and owner.casefold() in name.casefold():
+    if name is None:
+        return
+    owner_tokens, name_tokens = _word_tokens(owner), _word_tokens(name)
+    width = len(owner_tokens)
+    if width and any(name_tokens[start:start + width] == owner_tokens
+                     for start in range(len(name_tokens) - width + 1)):
         raise PayslipError(SENSITIVE_FIELD)
 
 

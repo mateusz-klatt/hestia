@@ -173,6 +173,18 @@ class PayslipStoreTests(unittest.TestCase):
         self.assertEqual(self._create("bob", fields={"employer_name": "Example Alice Consulting"})["employer_name"],
                          "Example Alice Consulting")
 
+    def test_owner_username_only_matches_whole_words(self):
+        for value in ("Malice Studio", "Alicetown Works", "Example Alices Bakery"):
+            with self.subTest(value=value):
+                self.assertEqual(self._create(fields={"employer_name": value})["employer_name"], value)
+        self.assertEqual(self._code(fields={"employer_name": "Example (alice) Works"}), store.SENSITIVE_FIELD)
+
+    def test_word_tokens_split_on_non_alphanumerics(self):
+        self.assertEqual(store._word_tokens("A.b  c-1"), ["a", "b", "c", "1"])
+        self.assertEqual(store._word_tokens("..."), [])
+        store._reject_owner_name("Example Works", "...")
+        store._reject_owner_name(None, "alice")
+
     def test_rejects_invalid_input(self):
         cases = {
             "source": dict(source_kind="email"),
