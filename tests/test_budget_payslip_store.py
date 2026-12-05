@@ -166,6 +166,11 @@ class PayslipStoreTests(unittest.TestCase):
         created = self._create(fields={"pay_period": "2000-01", "payment_date": "2100-12-31"})
         self.assertEqual((created["pay_period"], created["payment_date"]), ("2000-01", "2100-12-31"))
 
+    def test_employer_name_with_any_at_sign_is_refused(self):
+        for value in ("\u00e9@example.test", "Example \uff20 Works", "Example\ufe6bWorks", "Example @ Works"):
+            with self.subTest(value=value):
+                self.assertEqual(self._code(fields={"employer_name": value}), store.SENSITIVE_FIELD)
+
     def test_employer_name_must_not_contain_the_owner_username(self):
         for value in ("alice", "Example ALICE Consulting", "Payroll for Alice"):
             with self.subTest(value=value):

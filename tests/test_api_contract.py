@@ -60,7 +60,22 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.82.0")
+        self.assertEqual(document["info"]["version"], "0.83.0")
+        payslip_paths = sorted(path for path in paths if path.startswith("/api/budget/payslips/"))
+        self.assertEqual(payslip_paths, [f"/api/budget/payslips/{name}"
+                                         for name in ("confirm", "delete", "detail", "list", "parse-text")])
+        for path in payslip_paths:
+            operation, = paths.pop(path).values()
+            self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")
+        payslip_schemas = sorted(name for name in schemas if name.startswith("BudgetPayslip"))
+        self.assertEqual(payslip_schemas, sorted(model.__name__ for model in api_contract._PAYSLIP_MODELS))
+        for name in payslip_schemas:
+            schemas.pop(name)
+        document["info"]["version"] = "0.82.0"
+        canonical_0_82 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_82).hexdigest(),
+                         "779636523bf1054c422ae1c1b24bdc00b856f244697c02116951864be4a96790")
+
         candidate = schemas["BudgetReceiptCandidate"]
         self.assertNotIn("account_label", candidate["required"])
         account_label = candidate["properties"].pop("account_label")
@@ -1361,6 +1376,8 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetReceiptDeviceBrowserRequest", "BudgetReceiptDeviceRedeemRequest",
         "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
         "BudgetReceiptGmailGrantRequest", "BudgetReceiptGmailRevokeRequest", "BudgetReceiptGmailSyncRequest",
+        "BudgetPayslipParseTextRequest", "BudgetPayslipComponentInput", "BudgetPayslipConfirmRequest",
+        "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest",
         "AddUserRequest", "ChangePasswordRequest", "QrCodeRequest", "QrRedeemRequest",
         "AuthDeviceTokenRequest", "UpdateUserGrantsRequest", "ControlCover", "ControlLevel", "ControlRequest",
         "ControlSwitch", "ControlThermostat", "ControlThermostatPower", "IrRequest", "LoginRequest",

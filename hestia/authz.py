@@ -278,6 +278,18 @@ def is_active_budget_owner(session, actor: str) -> bool:
     return _is_active_owner(session.get(User, actor), phase)
 
 
+PAYSLIPS_MANAGE = "budget.payslips.manage"
+
+
+def can_manage_payslips(session, actor: str) -> bool:
+    """``budget.payslips.manage`` is granted in code, only to the active budget owner on their own ledger.
+
+    It is deliberately outside the grantable catalog, so it can never be delegated or given to a device.
+    Every phase requires a provisioned budget owner; in the legacy phase that also means an enabled admin.
+    """
+    return is_active_budget_owner(session, actor)
+
+
 def has_legacy_receipt_profile(session, actor: str, *, owner: "str | None" = None) -> bool:
     """PR 2's legacy receipt surface is self-only and requires the complete effective profile."""
     target = actor if owner is None else owner

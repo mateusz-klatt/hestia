@@ -43,7 +43,7 @@ from aiohttp import ClientConnectionError, web
 
 from . import api_contract, auth, auth_qr, authz, store_sql
 from .budget import api as budget_api
-from .budget import consent_api, consent_context, device_token
+from .budget import consent_api, consent_context, device_token, payslip_api
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetUsersBackendRequired
@@ -296,6 +296,11 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/budget/receipts/gmail-revoke"): _ADMIN,
     ("POST", "/api/budget/receipts/gmail-sync"): _ADMIN,
     ("GET", "/api/budget/receipts/gmail-status"): _ADMIN,
+    ("POST", "/api/budget/payslips/parse-text"): _ADMIN,
+    ("POST", "/api/budget/payslips/confirm"): _ADMIN,
+    ("POST", "/api/budget/payslips/list"): _ADMIN,
+    ("GET", "/api/budget/payslips/detail"): _ADMIN,
+    ("POST", "/api/budget/payslips/delete"): _ADMIN,
     ("GET", "/api/budget/connections"): _ADMIN,
     ("GET", "/api/budget/accounts"): _ADMIN,
     ("GET", "/api/budget/status"): _ADMIN,
@@ -418,6 +423,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return _AUTHENTICATED
     if path.startswith("/api/budget/household/"):
         return "household.view"
+    if path.startswith("/api/budget/payslips/"):
+        return authz.PAYSLIPS_MANAGE
     if route in _RECEIPT_DATA_ROUTES or route == ("POST", device_token.PAIR_PATH):
         return _LEGACY_RECEIPTS
     if route in {
@@ -614,6 +621,8 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         return True
     if requirement == _OWNER_ONLY or requirement == _DEVICE_ADMIN:
         return authz.is_active_budget_owner(session, actor)
+    if requirement == authz.PAYSLIPS_MANAGE:
+        return authz.can_manage_payslips(session, actor)
     if requirement == _LEGACY_RECEIPTS:
         if authz.has_legacy_receipt_profile(session, actor):
             return True
@@ -704,6 +713,9 @@ async def _auth_middleware(request, handler):
         return await handler(request)
     if device_token.receipts_path(request.path) and not device_token.receipts_enabled():
         return device_token.disabled_response()
+    if request.path.startswith(payslip_api.PREFIX + "/") and not payslip_api.enabled():
+        # Before any credential check: with the flag off nobody learns that the routes exist.
+        return payslip_api.disabled_response()
     authorization = request.headers.get("Authorization", "")
     if (
         _AUTH_ENABLED and "Authorization" in request.headers

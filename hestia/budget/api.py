@@ -268,7 +268,7 @@ def _failure(exc, operation):
 
 
 def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter, secure_cookie=lambda: False):
-    from . import analytics_api, consent_api, gmail_api, receipt_api
+    from . import analytics_api, consent_api, gmail_api, payslip_api, receipt_api
     async def private_headers(request, response):
         if request.path == PREFIX or request.path.startswith(PREFIX + "/"):
             response.headers.update(PRIVATE_HEADERS)
@@ -312,6 +312,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
     receipt_api.register(app, read_json_body, auth_enabled=auth_enabled, session_secret=session_secret,
                          login_limiter=login_limiter)
     gmail_api.register(app, read_json_body, auth_enabled=auth_enabled, session_secret=session_secret)
+    payslip_api.register(app, read_json_body, auth_enabled=auth_enabled, session_secret=session_secret)
     jobs.register(app, JOBS_KEY, auth_enabled=auth_enabled)
     for operation in READS:
         app.router.add_get(PREFIX + "/" + operation, handle, allow_head=False)

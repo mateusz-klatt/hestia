@@ -565,7 +565,9 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
     assert_private_headers = fixture.BudgetAPITests.assert_private_headers
 
     async def asyncSetUp(self):
-        patch = mock.patch.dict(os.environ, {receipt_api.FLAG: "1", "HESTIA_BUDGET_JOBS_ENABLED": "0",
+        # Payslips are on too, so route-map sweeps prove 403 there rather than the flag-off 404.
+        patch = mock.patch.dict(os.environ, {receipt_api.FLAG: "1", "HESTIA_BUDGET_PAYSLIPS_ENABLED": "1",
+                                             "HESTIA_BUDGET_JOBS_ENABLED": "0",
                                              "HESTIA_BUDGET_POLLER_ENABLED": "0", "HESTIA_BUDGET_CONSENT_ENABLED": "0"})
         patch.start()
         self.addCleanup(patch.stop)

@@ -1484,6 +1484,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/payslips/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a payslip with every headline field submitted explicitly.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Only submitted values are stored. 409 budget_payslip_conflict on a stale expected_version; 422 budget_payslip_sensitive_field when employer_name looks like personal data.
+         */
+        post: operations["confirmBudgetPayslip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/payslips/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete a payslip and its components.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. 409 budget_payslip_conflict on a stale expected_version.
+         */
+        post: operations["deleteBudgetPayslip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/payslips/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one owned payslip with its components.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Unknown and foreign ids both return 404.
+         */
+        get: operations["getBudgetPayslip"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/payslips/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keyset-page payslip summaries, newest pay period first.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input.
+         */
+        post: operations["listBudgetPayslips"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/payslips/parse-text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Parse pasted payslip text into a 48-hour draft; JSON body cap 96 KiB.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Parser refusals are 422 with a fixed budget_payslip_* code. 413 also means the owner already has 20 active drafts (budget_payslip_quota_exceeded).
+         */
+        post: operations["parseBudgetPayslipText"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/receipts/attach-evidence": {
         parameters: {
             query?: never;
@@ -6408,6 +6508,276 @@ export interface components {
             amount: string;
             /** Currency */
             currency: string;
+        };
+        /** BudgetPayslipComponent */
+        BudgetPayslipComponent: {
+            /** Amount */
+            amount: string;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "ppk_employee" | "benefit_package" | "union_fee" | "employee_loan" | "non_cash_benefit" | "other_deduction";
+        };
+        /** BudgetPayslipComponentInput */
+        BudgetPayslipComponentInput: {
+            /**
+             * Amount
+             * @description Exact PLN amount with two decimals.
+             */
+            amount: string;
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "ppk_employee" | "benefit_package" | "union_fee" | "employee_loan" | "non_cash_benefit" | "other_deduction";
+        };
+        /**
+         * BudgetPayslipConfirmRequest
+         * @description Every headline field is required: a value or an explicit null. Nothing is copied from the draft.
+         */
+        BudgetPayslipConfirmRequest: {
+            /**
+             * Components
+             * @description Unique codes; replaces the stored set.
+             */
+            components: components["schemas"]["BudgetPayslipComponentInput"][];
+            /** Employer Name */
+            employer_name: string | null;
+            /** Employer Nip */
+            employer_nip: string | null;
+            /** Expected Version */
+            expected_version: number;
+            /** Gross Amount */
+            gross_amount: string | null;
+            /** Health */
+            health: string | null;
+            /** Net Amount */
+            net_amount: string | null;
+            /** Pay Period */
+            pay_period: string | null;
+            /** Payment Date */
+            payment_date: string | null;
+            /** Payslip Id */
+            payslip_id: string;
+            /** Pit Advance */
+            pit_advance: string | null;
+            /** Social Employee */
+            social_employee: string | null;
+        };
+        /** BudgetPayslipDeleteRequest */
+        BudgetPayslipDeleteRequest: {
+            /** Expected Version */
+            expected_version: number;
+            /** Payslip Id */
+            payslip_id: string;
+        };
+        /** BudgetPayslipDeleteResult */
+        BudgetPayslipDeleteResult: {
+            /**
+             * Deleted
+             * @constant
+             */
+            deleted: true;
+        };
+        /** BudgetPayslipDetail */
+        BudgetPayslipDetail: {
+            /** Components */
+            components: components["schemas"]["BudgetPayslipComponent"][];
+            /** Created At */
+            created_at: number;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "PLN";
+            /** Draft Expires At */
+            draft_expires_at: number | null;
+            /** Employer Name */
+            employer_name: string | null;
+            /** Employer Nip */
+            employer_nip: string | null;
+            /** Gross Amount */
+            gross_amount: string | null;
+            /** Health */
+            health: string | null;
+            /** Id */
+            id: string;
+            /** Linked */
+            linked: boolean;
+            /** Net Amount */
+            net_amount: string | null;
+            /** Pay Period */
+            pay_period: string | null;
+            /** Payment Date */
+            payment_date: string | null;
+            /** Pit Advance */
+            pit_advance: string | null;
+            /** Social Employee */
+            social_employee: string | null;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "paste" | "pdf";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "confirmed";
+            /** Updated At */
+            updated_at: number;
+            /** Version */
+            version: number;
+        };
+        /** BudgetPayslipDraft */
+        BudgetPayslipDraft: {
+            /** Components */
+            components: components["schemas"]["BudgetPayslipComponent"][];
+            /** Created At */
+            created_at: number;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "PLN";
+            /** Draft Expires At */
+            draft_expires_at: number | null;
+            /** Employer Name */
+            employer_name: string | null;
+            /** Employer Nip */
+            employer_nip: string | null;
+            /**
+             * Flags
+             * @description Fixed review hints, such as net_mismatch or <field>_invalid.
+             */
+            flags: string[];
+            /** Gross Amount */
+            gross_amount: string | null;
+            /** Health */
+            health: string | null;
+            /** Id */
+            id: string;
+            /** Linked */
+            linked: boolean;
+            /**
+             * Missing
+             * @description Fields a confirmed payslip still needs.
+             */
+            missing: string[];
+            /** Net Amount */
+            net_amount: string | null;
+            /** Pay Period */
+            pay_period: string | null;
+            /** Payment Date */
+            payment_date: string | null;
+            /** Pit Advance */
+            pit_advance: string | null;
+            /** Social Employee */
+            social_employee: string | null;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "paste" | "pdf";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "confirmed";
+            /** Updated At */
+            updated_at: number;
+            /** Version */
+            version: number;
+        };
+        /** BudgetPayslipListRequest */
+        BudgetPayslipListRequest: {
+            /**
+             * Cursor
+             * @description next_cursor from the previous page.
+             * @default null
+             */
+            cursor: string | null;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+        };
+        /** BudgetPayslipListResult */
+        BudgetPayslipListResult: {
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Payslips */
+            payslips: components["schemas"]["BudgetPayslipSummary"][];
+        };
+        /** BudgetPayslipParseResult */
+        BudgetPayslipParseResult: {
+            draft: components["schemas"]["BudgetPayslipDraft"];
+            /** Payslip Id */
+            payslip_id: string;
+            /** Version */
+            version: number;
+        };
+        /** BudgetPayslipParseTextRequest */
+        BudgetPayslipParseTextRequest: {
+            /**
+             * Text
+             * @description UTF-8 text is additionally capped at 64 KiB and 2000 lines. It is parsed in memory and never stored or echoed.
+             */
+            text: string;
+        };
+        /** BudgetPayslipResult */
+        BudgetPayslipResult: {
+            payslip: components["schemas"]["BudgetPayslipDetail"];
+        };
+        /** BudgetPayslipSummary */
+        BudgetPayslipSummary: {
+            /** Created At */
+            created_at: number;
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "PLN";
+            /** Draft Expires At */
+            draft_expires_at: number | null;
+            /** Employer Name */
+            employer_name: string | null;
+            /** Employer Nip */
+            employer_nip: string | null;
+            /** Gross Amount */
+            gross_amount: string | null;
+            /** Health */
+            health: string | null;
+            /** Id */
+            id: string;
+            /** Linked */
+            linked: boolean;
+            /** Net Amount */
+            net_amount: string | null;
+            /** Pay Period */
+            pay_period: string | null;
+            /** Payment Date */
+            payment_date: string | null;
+            /** Pit Advance */
+            pit_advance: string | null;
+            /** Social Employee */
+            social_employee: string | null;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "paste" | "pdf";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "confirmed";
+            /** Updated At */
+            updated_at: number;
+            /** Version */
+            version: number;
         };
         /** BudgetReceiptAttachEvidenceRequest */
         BudgetReceiptAttachEvidenceRequest: {
@@ -16085,6 +16455,584 @@ export interface operations {
             };
             /** @description SQLite session users required */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    confirmBudgetPayslip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    deleteBudgetPayslip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipDeleteResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    getBudgetPayslip: {
+        parameters: {
+            query: {
+                /** @description Owned payslip UUID. */
+                id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description SQLite users backend is required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    listBudgetPayslips: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipListRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipListResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    parseBudgetPayslipText: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipParseTextRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipParseResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 98304 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

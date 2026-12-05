@@ -289,6 +289,7 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.env = mock.patch.dict(os.environ, {
             "HESTIA_PERSIST": "sqlite", "HESTIA_DB": str(self.path),
             "HESTIA_BUDGET_HTTP_ENABLED": "1", "HESTIA_BUDGET_RECEIPTS_ENABLED": "1",
+            "HESTIA_BUDGET_PAYSLIPS_ENABLED": "1",
             "HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_PUBLIC_ORIGIN": "https://unused.example",
         })
         self.env.start()

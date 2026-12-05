@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
-from . import api, consent_context, device_token, gmail_config
+from . import api, consent_context, device_token, gmail_config, payslip_store
 from .account_label import label_candidates
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
@@ -101,7 +101,7 @@ def _store(secret, device_id=None, actor=None, *, extended_matching=False, simil
 
 
 def retain_expired(path=None, clock=time.time):
-    """Purge expired drafts and raw text without the route flag or a browser secret.
+    """Purge expired receipt and payslip drafts and raw text without the route flags or a browser secret.
 
     A constant non-session key satisfies the store constructor. The sweep never
     reads or writes a cursor, and it skips a database that is not the users backend.
@@ -112,7 +112,10 @@ def retain_expired(path=None, clock=time.time):
         authz.require_supported_policy_phase(session)
     if not store_sql.is_users_db_authoritative(engine):
         return {"drafts_purged": 0, "raw_texts_purged": 0}
-    return BudgetReceiptStore(sessions, clock=clock, cursor_secret=_RETENTION_SECRET).purge_expired()
+    result = BudgetReceiptStore(sessions, clock=clock, cursor_secret=_RETENTION_SECRET).purge_expired()
+    with sessions.begin() as session:
+        payslip_store.purge_expired_drafts(session, None, clock())
+    return result
 
 
 def _prefetch_rates():
