@@ -251,8 +251,18 @@ class BudgetOpenApiTests(unittest.TestCase):
         analytics = {path: methods for path, methods in budget.items() if "/analytics/" in path}
         household = {path: methods for path, methods in budget.items() if "/household/" in path}
         receipts = {path: methods for path, methods in budget.items() if "/receipts/" in path}
+        payslips = {path: methods for path, methods in budget.items() if "/payslips/" in path}
         stored = {path: methods for path, methods in budget.items()
-                  if path not in consent and path not in analytics and path not in household and path not in receipts}
+                  if path not in consent and path not in analytics and path not in household and path not in receipts
+                  and path not in payslips}
+        payslip_methods = {"parse-text": "post", "confirm": "post", "list": "post", "detail": "get", "delete": "post"}
+        self.assertEqual(set(payslips), {"/api/budget/payslips/" + name for name in payslip_methods})
+        for path, methods in payslips.items():
+            method = payslip_methods[path.rsplit("/", 1)[1]]
+            self.assertEqual(set(methods), {method})
+            self.assertEqual(methods[method]["x-required-role"], "admin")
+            self.assertEqual(methods[method]["x-required-permission"], "budget.payslips.manage")
+            self.assertEqual("requestBody" in methods[method], method == "post")
         self.assertEqual({path.rsplit("/", 1)[1] for path in stored},
                          {"connections", "accounts", "status", "transactions", "balances", "limits", "jobs", *posts})
         for path, methods in stored.items():
@@ -814,7 +824,9 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "BudgetReceiptGroupUnlinkRequest", "BudgetReceiptDeviceBrowserRequest",
                               "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
                               "BudgetReceiptDeviceRedeemRequest", "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptGmailGrantRequest",
-                              "BudgetReceiptGmailRevokeRequest", "BudgetReceiptGmailSyncRequest"})
+                              "BudgetReceiptGmailRevokeRequest", "BudgetReceiptGmailSyncRequest",
+                              "BudgetPayslipParseTextRequest", "BudgetPayslipComponentInput",
+                              "BudgetPayslipConfirmRequest", "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest"})
         for name, schema in schemas.items():
             if name in request_names:
                 self.assertIs(schema["additionalProperties"], False)
