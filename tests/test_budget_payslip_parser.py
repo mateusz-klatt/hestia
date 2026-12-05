@@ -384,6 +384,28 @@ class ParserTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.parse(f"Payslip\n{text}\n").fields["net_amount"], "3624.12")
 
+    def test_any_identity_token_outside_labels_blanks_the_row(self):
+        dob = f"{_PESEL[4:6]}.{_PESEL[2:4]}.19{_PESEL[:2]}"
+        for row, field in ((f"Payment date   2026-11-28   DOB", "payment_date"),
+                           (f"Payment date 2026-11-28 DOB {dob}", "payment_date"),
+                           ("Gross pay   4217,00   ID", "gross_amount"), ("Gross pay 4217,00 ID", "gross_amount"),
+                           ("Gross pay 4217,00 nr", "gross_amount"), ("Gross pay 4217,00 (konto)", "gross_amount"),
+                           ("Gross pay 4217,00   IBAN", "gross_amount"), ("Gross pay 4217,00 Name", "gross_amount"),
+                           ("Gross pay 4217,00 employee", "gross_amount"), ("Gross pay 4217,00 NIP", "gross_amount"),
+                           (f"Gross pay 4217,00 x{_PESEL}", "gross_amount")):
+            with self.subTest(row=row):
+                parsed = self.parse(f"Payslip\nOkres: 11/2026\nNet pay 1,00\n{row}\nBrutto 4 000,00\n")
+                self.assertIsNone(parsed.fields[field])
+                self.assertIn(f"{field}_invalid", parsed.flags)
+                self.assert_private(parsed)
+
+    def test_field_labels_containing_identity_tokens_still_parse(self):
+        for row in ("Do wypłaty na konto: 3 000,00", "Kwota do wypłaty na konto 3 000,00 zł",
+                    "Przelew na konto: 3 000,00", "Składki ZUS pracownika / Employee social security 3 000,00"):
+            with self.subTest(row=row):
+                parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{row}\n")
+                self.assertEqual(parsed.fields["social_employee" if "ZUS" in row else "net_amount"], "3000.00")
+
     def test_zus_parts_never_fill_the_employee_total(self):
         parsed = self.parse("Payslip\nNet pay 1,00\nSkładka emerytalna 488,00\nSkładka rentowa 75,00\n")
         self.assertIsNone(parsed.fields["social_employee"])

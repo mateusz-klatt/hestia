@@ -30,11 +30,16 @@ Known limits (heuristics that fail closed but may drop real values):
 - Two digits split by anything but one space, NBSP or thin space make the
   whole row unreadable; a foreign currency word or symbol anywhere refuses
   the document.
+- A row with an identity token (``id``, ``nr``, ``no``, ``numer``, ``number``,
+  ``pesel``, ``nip``, ``iban``, ``konto``, ``account``, ``adres``, ``address``,
+  ``name``, ``imie``, ``nazwisko``, DOB forms) or an employee role word
+  anywhere outside its field labels, or 11 digits in a row, yields nothing:
+  its labels only mark their fields ``<field>_invalid``. Ordinary rows such as
+  ``Lista płac nr 11/2026`` or ``Net pay to account`` are therefore dropped.
 - A value is paired with an empty label only in the next column of the same
-  row, or on the next row when both rows are single-column; a row with a role
-  word or an identity cue (PESEL, birth date, name, address, ID, 11 digits)
-  pairs nothing, and a discarded carried label leaves its field empty
-  (``<field>_invalid``). Header rows over value rows are never paired.
+  row, or on the next row when both rows are single-column; a discarded
+  carried label leaves its field empty. Header rows over value rows are
+  never paired.
 - ``payment_date`` is kept only when a pay period was parsed and the date
   falls from 31 days before that month to 62 days after it; otherwise it is
   ``None`` with ``payment_date_unverified``. A row is multi-column when its raw
@@ -121,8 +126,9 @@ _LABEL_GROUPS = (
     (_Spec(_MONEY, "gross_amount", 2), ("razem brutto", "brutto razem", "wynagrodzenie brutto razem",
                                         "total gross", "gross total", "total gross pay")),
     (_Spec(_MONEY, "gross_amount", 1), ("wynagrodzenie brutto", "brutto", "gross pay", "gross salary", "gross")),
-    (_Spec(_MONEY, "net_amount", 2), ("do wyplaty", "kwota do wyplaty", "netto do wyplaty", "razem do wyplaty",
-                                      "net pay", "amount payable", "take home pay", "net to pay")),
+    (_Spec(_MONEY, "net_amount", 2), ("do wyplaty", "kwota do wyplaty", "do wyplaty na konto",
+                                      "kwota do wyplaty na konto", "przelew na konto", "netto do wyplaty",
+                                      "razem do wyplaty", "net pay", "amount payable", "take home pay", "net to pay")),
     (_Spec(_MONEY, "net_amount", 1), ("netto", "wynagrodzenie netto", "net", "net salary")),
     (_Spec(_MONEY, "pit_advance", 1), ("zaliczka na podatek", "zaliczka na podatek dochodowy", "zaliczka pit",
                                        "podatek", "podatek dochodowy", "income tax advance", "income tax",
@@ -477,7 +483,6 @@ class _Collector:
         self.pending = None
         self.carried = False
         self.employer_section = False
-        self.row_cue = False
         self.flags = set()
 
     def offer(self, key, value, priority=0, code=AMBIGUOUS):
@@ -518,13 +523,15 @@ class _Collector:
             return
         if not columns or _has_role(words, _EMPLOYEE_ROLE):
             self.employer_section = False
+        # The one identity gate: a row with an identity cue or employee role word outside its field
+        # labels yields nothing. Its labels still spoil their fields, as on an unreadable row.
+        cue = any(_column_cue(column) for column in columns)
         # A label carries to the next row only between two single-column rows without identity cues.
-        self.row_cue = _identity_cue(words, columns)
-        unsafe = multi_column or self.row_cue
+        unsafe = multi_column or cue
         if unsafe:
             self._drop_pending()
         for column in columns:
-            self.feed(column, readable)
+            self.feed(column, readable and not cue)
         if unsafe:
             self._drop_pending()
 
@@ -567,8 +574,6 @@ class _Collector:
     def _labelled(self, spec, rest):
         if rest:
             _HANDLERS[spec.kind](self, spec, rest)
-        elif self.row_cue:
-            self.invalidate(spec)  # No value is paired with a label on a row that carries an identity cue.
         else:
             self.pending = spec  # The next column of this row, or the next single-column row.
 
@@ -669,18 +674,25 @@ _FIELD_FOR_KIND = {_PERIOD: store.PAY_PERIOD, _PAY_DATE: store.PAYMENT_DATE, _SO
 _EMPLOYEE_DETAIL_KINDS = frozenset((_SOCIAL_TOTAL, _SOCIAL_PART, _COMPONENT))
 
 
-_IDENTITY_CUE_WORDS = frozenset(("pesel", "birth", "dob", "ur", "imie", "nazwisko", "name", "adres", "address",
+# Whole folded tokens; field labels may contain them, because only the text outside a label is checked.
+_IDENTITY_CUE_WORDS = frozenset(("id", "nr", "no", "numer", "number", "pesel", "nip", "iban", "konto", "account",
+                                 "adres", "address", "name", "imie", "nazwisko", "birth", "dob", "ur",
                                  "ewidencyjny", "identyfikator"))
 _IDENTITY_CUE_PREFIXES = ("urodz",)
 _IDENTITY_CUE_PHRASES = (("d", "o", "b"), ("data", "ur"), ("date", "of", "birth"))
 _NATIONAL_ID_DIGITS = 11
 
 
-def _identity_cue(words, columns):
-    """A role word, an identity word (PESEL, birth date, name, address, ID) or 11 digits in a row."""
+def _column_cue(column):
+    """An employee role word, an identity token (ID, PESEL, NIP, account, name, birth date) outside the
+    column's field label, or 11 digits in a row."""
+    tokens = _tokens(column)
+    match = _match(tokens)
+    outside = tokens if match is None or match[1] is None else match[1]
+    words = _fold(" ".join(outside))
     return (_has_role(words, _EMPLOYEE_ROLE) or bool(_IDENTITY_CUE_WORDS.intersection(words))
             or _has_role(words, _IDENTITY_CUE_PREFIXES) or _contains(words, _IDENTITY_CUE_PHRASES)
-            or any(store._longest_digit_run(column) >= _NATIONAL_ID_DIGITS for column in columns))
+            or store._longest_digit_run(column) >= _NATIONAL_ID_DIGITS)
 
 
 _PAY_WINDOW_BEFORE = timedelta(days=31)
