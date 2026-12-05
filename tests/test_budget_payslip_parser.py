@@ -349,8 +349,7 @@ class ParserTests(unittest.TestCase):
 
     def test_employee_section_after_an_employer_section_works(self):
         details = "Pension contribution 488,00\nSkładki ZUS 685,50\nPPK 5,00\n"
-        for boundary in ("", "Employee contributions:", "Składki pracownika", "Ubezpieczony:",
-                         f"Pracownik: {_EMPLOYEE}", "Gross pay 5 000,00"):
+        for boundary in ("", "Employee contributions:", "Składki pracownika", "Gross pay 5 000,00"):
             with self.subTest(boundary=boundary):
                 parsed = self.parse(f"Payslip\nNet pay 1,00\nEmployer contributions:\nSocial security 9,00\n"
                                     f"{boundary}\n{details}")
@@ -405,6 +404,16 @@ class ParserTests(unittest.TestCase):
             with self.subTest(row=row):
                 parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{row}\n")
                 self.assertEqual(parsed.fields["social_employee" if "ZUS" in row else "net_amount"], "3000.00")
+
+    def test_rejected_rows_never_end_an_employer_section(self):
+        after = "Składki ZUS 1 024,50\nPension contribution 488,00\nPPK 75,00\n"
+        for row in ("Gross pay   ID", "Gross pay 4217,00 ID", f"Pracownik: {_EMPLOYEE}", "Ubezpieczony:",
+                    "Ubezpieczony nr 7", "Gross pay 4  217,00", f"Employee ID: {_PESEL}"):
+            with self.subTest(row=row):
+                parsed = self.parse(f"Payslip\nNet pay 1,00\nEmployer contributions:\n{row}\n{after}")
+                self.assertEqual((parsed.fields["social_employee"], parsed.fields["gross_amount"]), (None, None))
+                self.assertEqual(dict(parsed.components), {})
+                self.assert_private(parsed)
 
     def test_zus_parts_never_fill_the_employee_total(self):
         parsed = self.parse("Payslip\nNet pay 1,00\nSkładka emerytalna 488,00\nSkładka rentowa 75,00\n")

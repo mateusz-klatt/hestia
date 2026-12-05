@@ -21,10 +21,12 @@ Known limits (heuristics that fail closed but may drop real values):
   ``Podatek``, ``Okres``) also matches longer phrases that start with it.
 - A row with an employer word in any column (``pracodawc*``, ``employer*``,
   ``płatnik*``) gives nothing and opens an employer-only section, which hides
-  ZUS totals, parts and components until a blank line, a row with an employee
-  word (``pracownik*``, ``employee*``, ``ubezpieczon*``) or a gross, net, PIT
-  or health label. Employee ZUS lines after an unbounded employer section,
-  or described with an employer word, are lost.
+  ZUS totals, parts and components until a blank line, an employee heading
+  label (``Składki pracownika``, ``Employee contributions``) or a gross, net,
+  PIT or health label on a readable row that the identity gate did not
+  reject; a rejected row (``Pracownik: …``, ``Ubezpieczony:``) never ends
+  it. Employee ZUS lines after an unbounded employer section, or described
+  with an employer word, are lost.
 - ``social_employee`` comes only from an explicit ZUS total label; the parts
   never fill it and only feed the ``social_parts_mismatch`` flag.
 - Two digits split by anything but one space, NBSP or thin space make the
@@ -521,11 +523,12 @@ class _Collector:
             self.employer_section = True
             self._drop_pending()
             return
-        if not columns or _has_role(words, _EMPLOYEE_ROLE):
-            self.employer_section = False
         # The one identity gate: a row with an identity cue or employee role word outside its field
         # labels yields nothing. Its labels still spoil their fields, as on an unreadable row.
         cue = any(_column_cue(column) for column in columns)
+        # Only a readable, non-rejected row may end an employer section: a blank row or an employee heading.
+        if not columns or (readable and not cue and _has_role(words, _EMPLOYEE_ROLE)):
+            self.employer_section = False
         # A label carries to the next row only between two single-column rows without identity cues.
         unsafe = multi_column or cue
         if unsafe:
@@ -549,7 +552,7 @@ class _Collector:
             self._unlabelled(pending, tokens, readable)
         elif match[1] is None or not readable:
             for spec in match[0]:
-                if self._enter(spec):
+                if self._enter(spec, may_close=False):
                     self.invalidate(spec)  # An unreadable label still spoils the field it names.
         elif self._enter(match[0][0]):
             self._labelled(match[0][0], match[1])
@@ -562,12 +565,16 @@ class _Collector:
             _HANDLERS[pending.kind](self, pending, tokens)
             self.carried = False
 
-    def _enter(self, spec):
-        """``False`` for an employee-side detail row inside an employer-only section."""
+    def _enter(self, spec, may_close=True):
+        """``False`` for an employee-side detail row inside an employer-only section.
+
+        A gross, net, PIT or health label ends the section, but only on a readable,
+        non-rejected row: a rejected row may make the state stricter, never looser.
+        """
         if not self.employer_section:
             return True
         if spec.kind == _MONEY:
-            self.employer_section = False  # A gross, net, PIT or health label ends the employer section.
+            self.employer_section = not may_close
             return True
         return spec.kind not in _EMPLOYEE_DETAIL_KINDS
 
