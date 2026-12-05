@@ -307,10 +307,16 @@ def _grouped_integer(integer, grouping):
     return digits if digits == "0" or not digits.startswith("0") else None
 
 
-def _number(body):
-    """A Polish or English formatted amount (``1 234,56``, ``1.234,56``, ``1,234.56``, ``5000``)."""
+def _number(body, signed=False):
+    """A Polish or English formatted amount (``1 234,56``, ``1.234,56``, ``1,234.56``, ``5000``).
+
+    ``signed`` accepts one leading minus and returns the magnitude: component
+    deductions are often printed as ``-50,00``. Otherwise a minus is refused.
+    """
     if body.startswith(_NEGATIVE_SIGNS):
-        raise PayslipParseError(NEGATIVE_AMOUNT)
+        if not signed:
+            raise PayslipParseError(NEGATIVE_AMOUNT)
+        body = body[1:].lstrip()
     mark = body[-3:-2] if len(body) >= 4 and _digits(body[-2:]) else ""
     if mark in _THOUSANDS_FOR_DECIMAL:
         integer, fraction, grouping = body[:-3], body[-2:], _THOUSANDS_FOR_DECIMAL[mark]
@@ -331,7 +337,7 @@ def _explicit_fraction(tokens):
     return len(body) >= 3 and body[-3] in _THOUSANDS_FOR_DECIMAL and _digits(body[-2:])
 
 
-def _amount(tokens):
+def _amount(tokens, signed=False):
     """A non-negative amount in PLN, or ``None``. A foreign currency or an implausible size fails closed."""
     while tokens and tokens[0].endswith("%"):
         tokens = tokens[1:]  # "Składka zdrowotna 9% 388,26": the rate is not the amount.
@@ -342,7 +348,7 @@ def _amount(tokens):
         if len(currency) == 3 and currency.isascii():
             raise PayslipParseError(UNSUPPORTED_CURRENCY)
         return None
-    value = _number(body)
+    value = _number(body, signed)
     if value is not None and value > MAX_AMOUNT:
         raise PayslipParseError(AMOUNT_OUT_OF_RANGE)
     return value
@@ -548,7 +554,7 @@ class _Collector:
     def _money(self, spec, tokens):
         if self.carried and not _explicit_fraction(tokens):
             return  # A label's next line must be an amount, not an employee number.
-        amount = _amount(tokens)
+        amount = _amount(tokens, signed=spec.kind == _COMPONENT)
         self.offer((spec.kind, spec.key, spec.slot), amount, spec.priority)
 
     def _period(self, spec, tokens):

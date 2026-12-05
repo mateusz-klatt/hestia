@@ -226,7 +226,15 @@ class ParserTests(unittest.TestCase):
         for value in ("-3 624,12", "- 3 624,12", "−3624,12", "-0,00"):
             with self.subTest(value=value):
                 self.assertEqual(self.code(f"Payslip\nNet pay {value}\n"), parser.NEGATIVE_AMOUNT)
-        self.assertEqual(self.code("Payslip\nNet pay 1,00\nPPK -5,00\n"), parser.NEGATIVE_AMOUNT)
+        for label in ("Gross pay", "Zaliczka na podatek", "Składki ZUS", "Składka emerytalna", "Health insurance"):
+            with self.subTest(label=label):
+                self.assertEqual(self.code(f"Payslip\nNet pay 1,00\n{label} -5,00\n"), parser.NEGATIVE_AMOUNT)
+
+    def test_negative_components_are_stored_as_magnitudes(self):
+        parsed = self.parse("Payslip\nNet pay 1,00\nPPK pracownik -50,00\nKarta sportowa - 20,00 zł\n"
+                            "Union fee −3,00\nPożyczka --4,00\n")
+        self.assertEqual(dict(parsed.components),
+                         {"ppk_employee": "50.00", "benefit_package": "20.00", "union_fee": "3.00"})
 
     def test_decimal_errors_map_to_a_code(self):
         with mock.patch.object(parser, "Decimal", side_effect=ArithmeticError):
