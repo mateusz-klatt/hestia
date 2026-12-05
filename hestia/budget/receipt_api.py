@@ -154,8 +154,8 @@ def _run(owner, operation, values, secret, device_id, actor=None, *,
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
                    similar_amount_matching=similar_amount_matching)
     if operation == "parse-text":
-        result = store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx)
-        return _with_account_labels(store, result, result["candidates"]) if include_account_label else result
+        return store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx,
+                                include_account_label=include_account_label)
     if operation == "confirm":
         return store.confirm(owner, values, include_fx=include_fx)
     if operation == _ATTACH_EVIDENCE:

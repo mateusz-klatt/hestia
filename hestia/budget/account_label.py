@@ -1,8 +1,10 @@
 """Short, non-identifying account labels for receipt bank-transaction candidates.
 
-A label is only ever a masked suffix such as ``•• 1234``. It never carries a full
-account identifier, and never a bank-provided product, display or owner name,
-because those can contain the account holder's personal name. Hestia keeps no
+A label is only ever a masked four-digit suffix such as ``•• 1234``. It never carries
+a full account identifier, and never a bank-provided product, display or owner name,
+because those can contain the account holder's personal name. Providers can put any
+printable text in non-IBAN identifiers, so only verified account numbers qualify: a
+checksummed IBAN whose body is all digits, or a digits-only number. Hestia keeps no
 user-set account nickname, so the masked suffix is the only label source.
 """
 from __future__ import annotations
@@ -12,25 +14,30 @@ import json
 from sqlalchemy import and_, select
 
 from ..db import BudgetAccount, BudgetAccountDisplay, BudgetAccountIdentity
+from .bank_metadata import _iban
 
 MASK_PREFIX = "•• "
 SUFFIX_LENGTH = 4
-# Shorter identifiers would reveal most of themselves through a four-character suffix.
-MIN_IDENTIFIER_LENGTH = 8
+# Shorter numbers would reveal most of themselves through a four-digit suffix.
+MIN_IDENTIFIER_DIGITS = 8
+_IBAN_PREFIX = 2
 
 
-def _suffix(value):
-    return isinstance(value, str) and len(value) == SUFFIX_LENGTH and value.isascii() and value.isalnum()
+def _digits(value):
+    return isinstance(value, str) and value.isascii() and value.isdigit()
 
 
 def masked_identifier_label(identifier):
-    """Return ``•• NNNN`` from the last four ASCII alphanumerics, or None when unsafe."""
+    """Return ``•• NNNN`` for a verified account number, or None when unverifiable."""
     if not isinstance(identifier, str):
         return None
-    chars = [char for char in identifier if char.isascii() and char.isalnum()]
-    if len(chars) < MIN_IDENTIFIER_LENGTH:
+    compact = identifier.replace(" ", "").replace("-", "")
+    if _iban(compact) is not None:
+        # Country code and check digits aside, any letter could be part of a name.
+        compact = compact[_IBAN_PREFIX:]
+    if not _digits(compact) or len(compact) < MIN_IDENTIFIER_DIGITS:
         return None
-    return MASK_PREFIX + "".join(chars[-SUFFIX_LENGTH:]).upper()
+    return MASK_PREFIX + compact[-SUFFIX_LENGTH:]
 
 
 def _identity_label(identities_json):
@@ -49,8 +56,8 @@ def _identity_label(identities_json):
 
 def account_label(masked_suffix, identities_json):
     """Prefer the imported masked suffix, then the account's own identifier."""
-    if _suffix(masked_suffix):
-        return MASK_PREFIX + masked_suffix.upper()
+    if _digits(masked_suffix) and len(masked_suffix) == SUFFIX_LENGTH:
+        return MASK_PREFIX + masked_suffix
     return None if identities_json is None else _identity_label(identities_json)
 
 

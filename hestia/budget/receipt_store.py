@@ -31,6 +31,7 @@ from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as Acc
                   BudgetShop as Shop,
                   BudgetTransaction as Transaction, BudgetTransactionMetadata as TransactionMetadata,
                   BudgetTransferLeg as Leg)
+from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import DeviceTokenError, _issued_mask, _legacy_bearer_allowed, write_device_audit
 from .gmail_address import canonical_domain
@@ -1372,7 +1373,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             retain_imports(session, owner, now)
             return self._purge(session, owner, now)
 
-    def parse_text(self, owner, text, *, source_kind="paste", include_fx=False):
+    def parse_text(self, owner, text, *, source_kind="paste", include_fx=False, include_account_label=False):
         stored_kind = {"paste": "live_text", "local_ocr": "local_ocr"}.get(source_kind)
         if stored_kind is None:
             raise ReceiptError()
@@ -1431,6 +1432,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
             write_receipt_conversion(session, owner, identifier, fx_fields)
             write_audit(session, owner, row, "create", None, audit_payload(row, "create", self._actor), now)
             detail = self._detail(session, row)
+            if include_account_label:
+                # Inside the draft transaction, so a failed lookup commits no draft.
+                label_candidates(session, candidates)
         return {
             "receipt_id": identifier, "draft": detail,
             "candidates": candidates if self._match_allowed else [], "version": 1,
