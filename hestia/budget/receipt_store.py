@@ -2603,6 +2603,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         elif source.payee_host is not None:
             payee_host_window = and_(Receipt.gateway.is_(None), bank_in_window(host_first, host_last))
         else:
+            # Without a payee host, a merchant receipt may sit anywhere inside the outer date bound as long as
+            # its linked debit stays inside the legacy window around the gateway confirmation.
+            legacy_window = or_(legacy_window, and_(Receipt.gateway.is_(None), bank_in_window(first, last)))
             payee_host_window = false()
         targets = (
             select(Receipt, Transaction.payload_json, source_order.value, target_order.value,

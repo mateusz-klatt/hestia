@@ -606,6 +606,54 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(case_c_preview["candidates"], [])
         self.assertNotIn("evidence_target", case_c_preview)
 
+    async def test_hostless_gateway_confirmation_accepts_later_merchant_receipt_with_near_debit(self):
+        def hostless_source(day):
+            return self.source(
+                shop_name="Quenvale", document_kind="payment_confirmation", gateway="PayU",
+                payee_host=None, receipt_date=day,
+            )
+
+        # The merchant receipt trails by three days while the linked debit stays inside the legacy window.
+        source = hostless_source("2026-05-15")
+        target = self.target(
+            "hostless-receipt-d3", shop_name="Quenvale", receipt_date="2026-05-18",
+            tx={"transaction_date": "2026-05-15", "booking_date": "2026-05-16",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertEqual((await self.detail(source, version="0.73.0"))["evidence_target"]["receipt_id"], target)
+        self.assertEqual((await self.attach(source, target, version="0.73.0")).status, 200)
+
+        # A merchant receipt four days later stays outside the outer bound.
+        distant_source = hostless_source("2026-06-15")
+        distant_target = self.target(
+            "hostless-receipt-d4", shop_name="Quenvale", receipt_date="2026-06-19",
+            tx={"transaction_date": "2026-06-15", "booking_date": "2026-06-16",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertNotIn("evidence_target", await self.detail(distant_source, version="0.73.0"))
+        self.assertEqual((await self.attach(distant_source, distant_target, version="0.73.0")).status, 409)
+
+        # Another gateway confirmation is not a merchant receipt for the relaxed bound.
+        gateway_source = hostless_source("2026-07-15")
+        self.gateway_target(
+            "hostless-gateway-d3", payee_host=None, shop_name="Quenvale", receipt_date="2026-07-18",
+            tx={"transaction_date": "2026-07-15", "booking_date": "2026-07-15",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.assertNotIn("evidence_target", await self.detail(gateway_source, version="0.73.0"))
+
+        # An unlinked exact-amount debit inside the window still makes the match ambiguous.
+        ambiguous_source = hostless_source("2026-08-15")
+        ambiguous_target = self.target(
+            "hostless-ambiguous-d3", shop_name="Quenvale", receipt_date="2026-08-18",
+            tx={"transaction_date": "2026-08-15", "booking_date": "2026-08-15",
+                "remittance_information": ["Płatność kartą"]},
+        )
+        self.bank("hostless-unlinked-d2", "alice", booking_date="2026-08-17",
+                  remittance_information=["Płatność kartą"])
+        self.assertNotIn("evidence_target", await self.detail(ambiguous_source, version="0.73.0"))
+        self.assertEqual((await self.attach(ambiguous_source, ambiguous_target, version="0.73.0")).status, 409)
+
     @mock.patch.object(receipt_store, "_EVIDENCE_ORDER_PLATFORM_LABELS", frozenset({"example-food"}))
     async def test_reverse_food_platform_rejects_second_unlinked_same_amount_platform_payment(self):
         source = self.source(
