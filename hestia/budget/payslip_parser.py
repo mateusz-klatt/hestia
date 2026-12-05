@@ -20,11 +20,19 @@ Known limits (heuristics that fail closed but may drop real values):
 - A label is matched only at the start of a line or column, from a fixed PL/EN
   table; unseen wordings are dropped, and a one-word label (``Netto``,
   ``Podatek``, ``Okres``) also matches longer phrases that start with it.
-- The employer block lasts at most four unlabelled lines; a NIP printed later
-  is not read. A row naming both roles opens no employer block.
+- A bare ``NIP`` is read only on the employer-name row or the row right after
+  it; a NIP printed after the employer address is dropped unless its label
+  names the employer (``NIP pracodawcy``, ``Employer NIP``). A row naming both
+  roles opens no employer block.
+- Employee cues (PESEL, ID, name, address, birth-date words or 11 digits in a
+  row) close the employer block, so an employer line that happens to contain
+  ``name``/``adres`` loses its carried values.
 - Any line with an employer qualifier (``pracodawc*``, ``employer``,
   ``płatnik``) that is not a role label is skipped, even if it is an
-  employee-side amount described with that word.
+  employee-side amount described with that word. An employer heading
+  suppresses ZUS parts and components until a blank line, an employee heading
+  or a headline total; an employer section without such a boundary hides
+  employee parts that follow it.
 - Two digits split by anything but one space, NBSP or thin space make the
   whole row unreadable; a foreign currency word or symbol anywhere refuses
   the document.
@@ -49,7 +57,6 @@ MAX_TEXT_LINES = 2000
 MAX_LINE_CHARS = 512
 MAX_AMOUNT = Decimal("1000000.00")
 _MAX_INTEGER_DIGITS = 9
-_EMPLOYER_BLOCK_LINES = 4
 _COLUMN_GAP = "   "
 
 TEXT_INVALID = "budget_payslip_text_invalid"
@@ -119,7 +126,10 @@ _LABEL_GROUPS = (
                         "employer details", "company")),
     (_Spec(_EMPLOYEE), ("pracownik", "dane pracownika", "imie i nazwisko", "nazwisko i imie", "employee",
                         "employee details", "employee name", "name")),
-    (_Spec(_NIP), ("nip", "nip pracodawcy", "employer nip", "tax id", "vat id")),
+    # A bare NIP is read only next to the employer name; an employer-qualified one wherever it stands.
+    (_Spec(_NIP), ("nip", "tax id", "vat id")),
+    (_Spec(_NIP, priority=1), ("nip pracodawcy", "nip platnika", "employer nip", "employer tax id",
+                               "employer vat id")),
     (_Spec(_MONEY, "gross_amount", 2), ("razem brutto", "brutto razem", "wynagrodzenie brutto razem",
                                         "total gross", "gross total", "total gross pay")),
     (_Spec(_MONEY, "gross_amount", 1), ("wynagrodzenie brutto", "brutto", "gross pay", "gross salary", "gross")),
@@ -157,7 +167,11 @@ _LABEL_GROUPS = (
     (_Spec(_PAY_DATE), ("data wyplaty", "data wyplaty wynagrodzenia", "payment date", "pay date", "paid on")),
     (_Spec(_CURRENCY), ("waluta", "currency")),
     # Employer-side costs and tax bases are never deductions from the employee's pay.
-    (_Spec(_IGNORE), ("skladki pracodawcy", "skladki zus pracodawcy", "skladka emerytalna pracodawca",
+    # Employee-side headings end an employer-only section.
+    (_Spec(_IGNORE, "employee_heading"), ("skladki pracownika", "skladki pracownik", "potracenia pracownika",
+                                          "employee contributions", "employee deductions")),
+    (_Spec(_IGNORE), ("koszty pracodawcy", "employer costs", "skladki pracodawcy", "skladki zus pracodawcy",
+                      "skladka emerytalna pracodawca",
                       "skladka rentowa pracodawca", "skladka wypadkowa", "ppk pracodawca", "wplata ppk pracodawcy",
                       "employer ppk", "employer contributions", "employer social security", "fundusz pracy",
                       "fgsp", "podstawa opodatkowania", "koszty uzyskania przychodu", "ulga podatkowa",
@@ -255,13 +269,13 @@ def _raw_lines(text):
 
 
 def _rows(raw):
-    """``(columns, readable)`` per non-empty line.
+    """``(columns, readable)`` per line; a blank line has no columns and ends an employer-only section.
 
     An over-long row or one with a split number is unreadable: its values are
     never used, but its labels still move role blocks and spoil their fields.
     """
     rows = ((_columns(line), len(line) <= MAX_LINE_CHARS and not _broken_number(line)) for line in raw)
-    return [(columns, readable) for columns, readable in rows if columns]
+    return list(rows)
 
 
 def _check_document(raw):
@@ -490,7 +504,7 @@ class _Collector:
     def __init__(self):
         self.slots = {}
         self.section = None
-        self.employer_lines = 0
+        self.nip_rows = 0
         self.pending = None
         self.invalid = {}
         self.carried = False
@@ -534,23 +548,39 @@ class _Collector:
         employee_side = any(_employee_side(column) for column in columns)
         self.mixed_row = self.multi_column and employee_side
         self.both_roles = employee_side and any(_employer_word(_fold(column)) for column in columns)
+        if not columns and self.section == _EMPLOYER_COSTS:
+            self.section = None
         for column in columns:
             self.feed(column, readable)
         if self.both_roles:
-            self.section, self.pending = _EMPLOYEE, None
+            self._close_employer()
+        self.nip_rows = max(self.nip_rows - 1, 0)
+
+    def _close_employer(self):
+        self.section, self.pending, self.nip_rows = _EMPLOYEE, None, 0
 
     def feed(self, line, readable=True):
         tokens = _tokens(line)
         match = _match(tokens)
         pending, self.pending = self.pending, None
+        if _employee_cue(line) and (match is None or match[0][0].kind not in (_EMPLOYER, _NIP)):
+            self._close_employer()  # Employee identity closes the employer block before anything is read.
+            pending = None
         if match is not None and _employer_qualified(match[0], tokens):
-            self._enter(_IGNORE_SPEC)  # Employer-side costs are skipped and never spoil employee fields.
+            self._employer_side_line(match[1])
         elif match is None:
             self._unlabelled(pending, tokens, readable)
         elif match[1] is None or not readable:
             self._discard(match[0])
         else:
             self._labelled(match[0][0], match[1])
+
+    def _employer_side_line(self, rest):
+        """Employer costs are skipped; a heading opens an employer-only section for its detail rows."""
+        if rest:
+            self._enter(_IGNORE_SPEC)
+        else:
+            self.section = _EMPLOYER_COSTS
 
     def _discard(self, specs):
         """Unreadable labels still open and close role blocks, and spoil the fields they name."""
@@ -569,10 +599,6 @@ class _Collector:
             self.carried = True
             self._take(pending, tokens)
             self.carried = False
-        if self.section == _EMPLOYER:
-            self.employer_lines -= 1
-            if not self.employer_lines:
-                self.section = None
 
     def _enter(self, spec):
         """Apply a label's role change; ``False`` when its value must not be read."""
@@ -580,15 +606,15 @@ class _Collector:
             self.section = _EMPLOYEE
             return False
         if spec.kind == _NIP:
-            return self.section == _EMPLOYER  # Only the employer's NIP is read; an employee NIP never is.
+            # Only the employer's NIP is read: employer-qualified, or on the row after the employer name.
+            return spec.priority > 0 or self.nip_rows > 0
         if spec.kind == _EMPLOYER and self.both_roles:
             self.section = _EMPLOYEE
             self.flags.add(FLAG_EMPLOYER_AMBIGUOUS)
             return False
-        if spec.kind == _EMPLOYER:
-            self.section, self.employer_lines = _EMPLOYER, _EMPLOYER_BLOCK_LINES
-        else:
-            self.section = None
+        if spec.kind != _EMPLOYER and self.section == _EMPLOYER_COSTS and not _ends_employer_costs(spec):
+            return spec.kind not in _EMPLOYEE_DETAIL_KINDS  # Detail rows under an employer heading.
+        self.section = spec.kind if spec.kind == _EMPLOYER else None
         return True
 
     def _labelled(self, spec, rest):
@@ -630,6 +656,7 @@ class _Collector:
             self.flags.add(FLAG_EMPLOYER_NAME_REJECTED)
             return
         self.offer((_EMPLOYER, "", ""), name)
+        self.nip_rows = 2  # This row and the next may carry the employer's NIP.
 
     def _employer_nip(self, _spec, tokens):
         if not self._employer_role_unclear(tokens):
@@ -724,6 +751,24 @@ _FIELD_FOR_KIND = {_EMPLOYER: store.EMPLOYER_NAME, _NIP: store.EMPLOYER_NIP, _PE
 
 
 _IGNORE_SPEC = _Spec(_IGNORE)
+_EMPLOYER_COSTS = "employer_costs"
+_EMPLOYEE_DETAIL_KINDS = frozenset((_SOCIAL_PART, _COMPONENT))
+_EMPLOYEE_CUE_WORDS = frozenset(("pesel", "imie", "nazwisko", "adres", "address", "name"))
+_EMPLOYEE_CUE_PHRASES = (("nr", "ewidencyjny"), ("numer", "pracownika"), ("employee", "id"),
+                         ("employee", "number"), ("data", "urodzenia"), ("date", "of", "birth"))
+_NATIONAL_ID_DIGITS = 11
+
+
+def _employee_cue(line):
+    """Text that identifies the employee: a PESEL, ID, name, address or birth date cue, or 11 digits in a row."""
+    words = _fold(line)
+    return (bool(_EMPLOYEE_CUE_WORDS.intersection(words)) or _contains(words, _EMPLOYEE_CUE_PHRASES)
+            or store._longest_digit_run(line) >= _NATIONAL_ID_DIGITS)
+
+
+def _ends_employer_costs(spec):
+    """A headline total or an employee-side heading ends an employer-only section."""
+    return spec.kind in _RANKED_KINDS or spec.key == "employee_heading"
 _ROLE_KINDS = frozenset((_EMPLOYER, _EMPLOYEE, _NIP))
 _EMPLOYER_PREFIXES = ("pracodawc", "employer", "platnik")
 
