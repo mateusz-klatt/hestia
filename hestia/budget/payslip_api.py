@@ -11,6 +11,7 @@ import time
 
 from aiohttp import web
 from pydantic import ValidationError
+from sqlalchemy import text
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
@@ -96,6 +97,10 @@ def _run(owner, operation, values, clock=time.time):
         # Parse in this worker thread, before the transaction; the text itself is dropped here.
         values = {"parsed": parse_payslip_text(values["text"])}
     with _sessions().begin() as session:
+        # Take the writer lock first, so the owner check and the operation see one state:
+        # an account disabled or demoted concurrently cannot slip between them.
+        session.execute(text("BEGIN IMMEDIATE"))
+        store_sql.auth_session_phase(session)
         if not authz.can_manage_payslips(session, owner):
             raise api._Rejected(403, _FORBIDDEN)
         now = clock()

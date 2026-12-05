@@ -285,12 +285,9 @@ def can_manage_payslips(session, actor: str) -> bool:
     """``budget.payslips.manage`` is granted in code, only to the active budget owner on their own ledger.
 
     It is deliberately outside the grantable catalog, so it can never be delegated or given to a device.
-    In the legacy phase every enabled admin owns their own ledger, as for the other budget routes.
+    Every phase requires a provisioned budget owner; in the legacy phase that also means an enabled admin.
     """
-    if require_supported_policy_phase(session) != POLICY_PHASE_LEGACY:
-        return is_active_budget_owner(session, actor)
-    user_row = session.get(User, actor) if actor else None
-    return user_row is not None and not user_row.disabled and user_row.role == "admin"
+    return is_active_budget_owner(session, actor)
 
 
 def has_legacy_receipt_profile(session, actor: str, *, owner: "str | None" = None) -> bool:

@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -96,6 +97,8 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
         await fixture.BudgetAPITests.asyncSetUp(self)
         with self.sessions.begin() as session:
             session.add(db.User(username="nonowner", password_hash="unused", role="admin", budget_owner=False))
+            for owner in ("alice", "bob"):  # payslips need a provisioned budget owner
+                session.get(db.User, owner).budget_owner = True
 
     async def post(self, operation, body, *, user="alice", headers=None, raw=None):
         headers = self.headers(user, origin=True) if headers is None else headers
@@ -221,8 +224,45 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_error(await self.post("list", {}, headers=self.headers()), 403, "budget_origin_required")
         self.assertFalse(authz.PAYSLIPS_MANAGE in authz.CATALOG)
 
+    async def test_legacy_admin_without_budget_owner_is_refused(self):
+        await self.assert_error(await self.post("list", {}, user="nonowner"), 403, "budget_forbidden")
+        await self.assert_error(await self.detail(_UNKNOWN_ID, user="nonowner"), 403, "budget_forbidden")
+        with self.sessions() as session:
+            self.assertEqual(authz.policy_phase(session), authz.POLICY_PHASE_LEGACY)
+            self.assertFalse(authz.can_manage_payslips(session, "nonowner"))
+            self.assertTrue(authz.can_manage_payslips(session, "alice"))
+
+    def test_owner_check_reads_under_the_writer_lock(self):
+        """A concurrent disable either waits for the operation or commits before the check, never between."""
+        real_check = authz.can_manage_payslips
+        attempts = []
+
+        def concurrent_disable_then_check(session, actor):
+            other = sqlite3.connect(self.path, timeout=0.05, isolation_level=None)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):  # BEGIN IMMEDIATE holds the writer lock
+                    other.execute("UPDATE users SET disabled = 1 WHERE username = ?", (actor,))
+            finally:
+                other.close()
+            attempts.append(actor)
+            return real_check(session, actor)
+
+        values = {"limit": 1, "cursor": None}
+        with mock.patch.object(authz, "can_manage_payslips", concurrent_disable_then_check):
+            self.assertEqual(payslip_api._run("alice", "list", values)["payslips"], [])
+        self.assertEqual(attempts, ["alice"])
+
+        def disabled_before_check(session, actor):
+            # The disable that committed first is visible to the check inside the same locked transaction.
+            session.execute(update(db.User).where(db.User.username == actor).values(disabled=True))
+            return real_check(session, actor)
+
+        with mock.patch.object(authz, "can_manage_payslips", disabled_before_check), \
+                self.assertRaises(api._Rejected) as caught:
+            payslip_api._run("alice", "list", values)
+        self.assertEqual((caught.exception.status, caught.exception.code), (403, "budget_forbidden"))
+
     async def test_catalog_phase_admits_only_the_active_budget_owner(self):
-        self.assertEqual((await self.post("list", {}, user="nonowner")).status, 200)
         db.reset_engine_cache()
         self.assertEqual(store_sql.activate_catalog_compat(path=self.path), "activated")
         engine, self.sessions = db.init_db()
