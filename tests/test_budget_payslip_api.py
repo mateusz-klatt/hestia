@@ -227,6 +227,10 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_admin_without_budget_owner_is_refused(self):
         await self.assert_error(await self.post("list", {}, user="nonowner"), 403, "budget_forbidden")
         await self.assert_error(await self.detail(_UNKNOWN_ID, user="nonowner"), 403, "budget_forbidden")
+        # A non-owner never reaches the parser: not a payslip and a valid one both get the same 403.
+        for text in ("not a payslip", _payslip_text()):
+            await self.assert_error(await self.post("parse-text", {"text": text}, user="nonowner"),
+                                    403, "budget_forbidden")
         with self.sessions() as session:
             self.assertEqual(authz.policy_phase(session), authz.POLICY_PHASE_LEGACY)
             self.assertFalse(authz.can_manage_payslips(session, "nonowner"))

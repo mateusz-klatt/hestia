@@ -76,6 +76,9 @@ def _longest_digit_run(value):
     return longest
 
 
+_AT_SIGNS = frozenset("@\uff20\ufe6b")
+
+
 def _payslip_safe(value):
     """Return ``value`` unchanged, or fail closed if it may carry personal data.
 
@@ -88,7 +91,8 @@ def _payslip_safe(value):
     if (not isinstance(value, str) or not 1 <= len(value) <= MAX_TEXT_CHARS or not _single_line(value)
             or not any(char.isalpha() for char in value)):
         raise PayslipError()
-    if _longest_digit_run(value) > MAX_DIGIT_RUN:
+    if _longest_digit_run(value) > MAX_DIGIT_RUN or any(char in _AT_SIGNS for char in value):
+        # Any at sign may be an e-mail address, including internationalised ones the gate misses.
         raise PayslipError(SENSITIVE_FIELD)
     try:
         safe = _safe_field(value)

@@ -93,9 +93,6 @@ _OPERATIONS = {"parse-text": _parse_text, "confirm": _confirm, "list": _list, DE
 
 def _run(owner, operation, values, clock=time.time):
     """One owner-checked transaction: purge expired drafts, then the operation."""
-    if operation == "parse-text":
-        # Parse in this worker thread, before the transaction; the text itself is dropped here.
-        values = {"parsed": parse_payslip_text(values["text"])}
     with _sessions().begin() as session:
         # Take the writer lock first, so the owner check and the operation see one state:
         # an account disabled or demoted concurrently cannot slip between them.
@@ -103,6 +100,10 @@ def _run(owner, operation, values, clock=time.time):
         store_sql.auth_session_phase(session)
         if not authz.can_manage_payslips(session, owner):
             raise api._Rejected(403, _FORBIDDEN)
+        if operation == "parse-text":
+            # Only the owner reaches the parser, so a non-owner never sees its diagnostics.
+            # The parse is bounded (64 KiB, linear); the text itself is dropped here.
+            values = {"parsed": parse_payslip_text(values["text"])}
         now = clock()
         store.purge_expired_drafts(session, owner, now)
         return _OPERATIONS[operation](session, owner, values, now)
