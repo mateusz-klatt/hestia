@@ -1289,6 +1289,134 @@ class BudgetGmailMessage(Base):
     created_at: Mapped[float]
 
 
+_PAYSLIP_MONEY_COLUMNS = ("gross_amount", "net_amount", "pit_advance", "social_employee", "health")
+PAYSLIP_MIN_YEAR = 2000
+PAYSLIP_MAX_YEAR = 2100
+PAYSLIP_COMPONENT_CODES = ("ppk_employee", "benefit_package", "union_fee", "employee_loan",
+                           "non_cash_benefit", "other_deduction")
+# Tab, line breaks and every other ASCII control character, as a GLOB character class.
+_PAYSLIP_CONTROL_CLASS = "'*[' || char(" + ", ".join(str(code) for code in (*range(1, 32), 127)) + ") || ']*'"
+
+
+def _payslip_required_text(*columns: str) -> str:
+    """NOT NULL TEXT columns. SQLite is typeless and GLOB stops at NUL, so both are refused."""
+    return " AND ".join(f"typeof({column}) = 'text' AND instr({column}, char(0)) = 0" for column in columns)
+
+
+def _payslip_text(column: str, body: str = "") -> str:
+    """A nullable TEXT column with the same type and NUL checks."""
+    return f"{column} IS NULL OR ({_payslip_required_text(column)}{' AND ' + body if body else ''})"
+
+
+def _payslip_year_range(column: str) -> str:
+    return f"substr({column}, 1, 4) BETWEEN '{PAYSLIP_MIN_YEAR}' AND '{PAYSLIP_MAX_YEAR}'"
+
+
+def _payslip_money_check(column: str, *, nullable: bool = True) -> str:
+    """Exactly two fraction digits, no leading zero, at most 9999999.99."""
+    body = (f"length({column}) BETWEEN 4 AND 10 AND {column} NOT GLOB '*[^0-9.]*' "
+            f"AND {column} GLOB '*.[0-9][0-9]' AND instr({column}, '.') = length({column}) - 2 "
+            f"AND {column} NOT GLOB '0[0-9]*'")
+    return _payslip_text(column, body) if nullable else f"{_payslip_required_text(column)} AND {body}"
+
+
+class BudgetPayslip(Base):
+    """Owner-only payslip headline figures. No employee identifiers, raw text or PDF bytes."""
+
+    __tablename__ = "budget_payslips"
+    __table_args__ = (
+        ForeignKeyConstraint(["owner"], ["users.username"], name="fk_budget_payslips_owner"),
+        ForeignKeyConstraint(["linked_account_id", "linked_entry_ref"],
+                             ["budget_transactions.account_id", "budget_transactions.entry_reference"],
+                             name="fk_budget_payslips_transaction"),
+        ForeignKeyConstraint(["linked_account_id", "owner"], ["budget_accounts.id", "budget_accounts.owner"],
+                             name="fk_budget_payslips_account_owner"),
+        UniqueConstraint("id", "owner", name="uq_budget_payslips_id_owner"),
+        Index("ix_budget_payslips_owner_period", "owner", "pay_period", "id"),
+        Index("uq_budget_payslips_tx_link", "linked_account_id", "linked_entry_ref", unique=True,
+              sqlite_where=text("linked_account_id IS NOT NULL")),
+        CheckConstraint(_payslip_required_text("id", "owner", "status", "source_kind", "currency"),
+                        name="ck_budget_payslips_key_types"),
+        CheckConstraint("status IN ('draft', 'confirmed')", name="ck_budget_payslips_status"),
+        CheckConstraint("source_kind IN ('paste', 'pdf')", name="ck_budget_payslips_source"),
+        CheckConstraint(_payslip_text("employer_name", (
+            "length(employer_name) BETWEEN 1 AND 128 "
+            f"AND employer_name NOT GLOB {_PAYSLIP_CONTROL_CLASS} "
+            "AND employer_name NOT GLOB '*[0-9][0-9][0-9][0-9][0-9]*'")),
+            name="ck_budget_payslips_employer_name"),
+        CheckConstraint(_payslip_text("employer_nip", "length(employer_nip) = 10 AND employer_nip NOT GLOB '*[^0-9]*'"),
+                        name="ck_budget_payslips_employer_nip"),
+        CheckConstraint(_payslip_text("pay_period", "length(pay_period) = 7 "
+                                      "AND date(pay_period || '-01') IS pay_period || '-01' AND "
+                                      + _payslip_year_range("pay_period")),
+                        name="ck_budget_payslips_period"),
+        CheckConstraint(_payslip_text("payment_date",
+                                      "date(payment_date) IS payment_date AND " + _payslip_year_range("payment_date")),
+                        name="ck_budget_payslips_payment_date"),
+        CheckConstraint("currency = 'PLN'", name="ck_budget_payslips_currency"),
+        *(CheckConstraint(_payslip_money_check(column), name=f"ck_budget_payslips_{column}")
+          for column in _PAYSLIP_MONEY_COLUMNS),
+        CheckConstraint("status = 'draft' OR (pay_period IS NOT NULL AND net_amount IS NOT NULL "
+                        "AND gross_amount IS NOT NULL)", name="ck_budget_payslips_confirmed_fields"),
+        CheckConstraint(
+            "(linked_account_id IS NULL AND linked_entry_ref IS NULL AND linked_fingerprint IS NULL) "
+            "OR (status = 'confirmed' AND linked_account_id IS NOT NULL AND linked_entry_ref IS NOT NULL "
+            "AND linked_fingerprint IS NOT NULL)",
+            name="ck_budget_payslips_link_fields",
+        ),
+        CheckConstraint(_payslip_text("linked_account_id"), name="ck_budget_payslips_linked_account_type"),
+        CheckConstraint(_payslip_text("linked_entry_ref"), name="ck_budget_payslips_linked_entry_type"),
+        CheckConstraint(_payslip_text("linked_fingerprint", "length(linked_fingerprint) = 64 "
+                                                            "AND linked_fingerprint NOT GLOB '*[^0-9a-f]*'"),
+                        name="ck_budget_payslips_linked_fingerprint"),
+        CheckConstraint("draft_expires_at IS NULL OR (typeof(draft_expires_at) = 'real' AND draft_expires_at >= 0)",
+                        name="ck_budget_payslips_draft_expiry"),
+        CheckConstraint("typeof(version) = 'integer' AND version >= 1", name="ck_budget_payslips_version"),
+        CheckConstraint("typeof(created_at) = 'real' AND typeof(updated_at) = 'real'",
+                        name="ck_budget_payslips_timestamps"),
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    owner: Mapped[str]
+    status: Mapped[str]
+    source_kind: Mapped[str]
+    employer_name: Mapped[str | None]
+    employer_nip: Mapped[str | None]
+    pay_period: Mapped[str | None]
+    payment_date: Mapped[str | None]
+    currency: Mapped[str] = mapped_column(server_default=text("'PLN'"))
+    gross_amount: Mapped[str | None]
+    net_amount: Mapped[str | None]
+    pit_advance: Mapped[str | None]
+    social_employee: Mapped[str | None]
+    health: Mapped[str | None]
+    linked_account_id: Mapped[str | None]
+    linked_entry_ref: Mapped[str | None]
+    linked_fingerprint: Mapped[str | None]
+    draft_expires_at: Mapped[float | None]
+    version: Mapped[int]
+    created_at: Mapped[float]
+    updated_at: Mapped[float]
+
+
+class BudgetPayslipComponent(Base):
+    """One coded deduction or benefit total per payslip. Free-text labels are never stored."""
+
+    __tablename__ = "budget_payslip_components"
+    __table_args__ = (
+        ForeignKeyConstraint(["payslip_id", "owner"], ["budget_payslips.id", "budget_payslips.owner"],
+                             name="fk_budget_payslip_components_payslip_owner", ondelete="CASCADE"),
+        CheckConstraint(_payslip_required_text("payslip_id", "owner", "code"),
+                        name="ck_budget_payslip_components_key_types"),
+        CheckConstraint(f"code IN ({', '.join(repr(code) for code in PAYSLIP_COMPONENT_CODES)})",
+                        name="ck_budget_payslip_components_code"),
+        CheckConstraint(_payslip_money_check("amount", nullable=False), name="ck_budget_payslip_components_amount"),
+    )
+    payslip_id: Mapped[str] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(primary_key=True)
+    owner: Mapped[str]
+    amount: Mapped[str]
+
+
 class AppointmentsWatchState(Base):
     """Minimal per-watch health, opaque config key (never doctor/clinic/specialty IDs), and backoff state."""
 
