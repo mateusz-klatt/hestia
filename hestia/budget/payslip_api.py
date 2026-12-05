@@ -30,10 +30,15 @@ WRITES = {
 }
 _INVALID = store.INVALID_REQUEST
 _FORBIDDEN = "budget_forbidden"
+_DISABLED = "budget_payslips_disabled"
 
 
 def enabled():
     return os.environ.get(FLAG) == "1"
+
+
+def disabled_response():
+    return api._error(404, _DISABLED)
 
 
 def _sessions():
@@ -115,7 +120,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
         owner = api._principal(request, auth_enabled)
         secret = api._secret(session_secret)
         if not enabled():
-            raise api._Rejected(404, "budget_payslips_disabled")
+            raise api._Rejected(404, _DISABLED)
         # A device token always arrives as Authorization, which the browser-context check refuses with 403.
         if request.method == "GET":
             api.validate_browser_context(request, actor=owner, now=api._now())

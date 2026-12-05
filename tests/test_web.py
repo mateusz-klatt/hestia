@@ -2452,6 +2452,7 @@ class HouseholdRouteTests(_WebTestBase):
             "HESTIA_BUDGET_HTTP_ENABLED": "1",
             "HESTIA_BUDGET_ANALYTICS_ENABLED": "1",
             "HESTIA_BUDGET_RECEIPTS_ENABLED": "1",
+            "HESTIA_BUDGET_PAYSLIPS_ENABLED": "1",
             "HESTIA_BUDGET_MONTH_CONFIG": "",
             "HESTIA_BUDGET_CONSENT_ENABLED": "0",
         }

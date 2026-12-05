@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 
 from hestia import api_contract, authz, db, store_sql
 from hestia.budget import api, device_token, payslip_api, payslip_store as store, receipt_api
@@ -20,6 +20,7 @@ from tests import test_budget_api as fixture
 _EMPLOYER = "Example Employer sp. z o.o."
 _EMPLOYEE = "Jan Przykladowy"
 _FIELDS = api_contract.PAYSLIP_HEADLINE_FIELDS
+_UNKNOWN_ID = "00000000-0000-4000-8000-000000000000"
 
 
 def _synthetic_nip(body="123456321"):
@@ -131,6 +132,65 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
             return json.dumps([[list(map(str, row)) for row in session.execute(select(table))]
                                for table in db.Base.metadata.sorted_tables], ensure_ascii=False)
 
+    async def every_route(self, headers):
+        """(status, body bytes) for each new route, with an empty JSON body or an unknown id."""
+        results = []
+        for operation in payslip_api.WRITES:
+            response = await self.client.post(payslip_api.PREFIX + "/" + operation, data="{}",
+                                              headers={**headers, "Content-Type": "application/json"})
+            results.append((response.status, await response.read()))
+        response = await self.client.get(payslip_api.PREFIX + "/detail", params={"id": _UNKNOWN_ID}, headers=headers)
+        results.append((response.status, await response.read()))
+        return results
+
+    def device_bearer(self):
+        token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        return {"Authorization": "Bearer " + device_token.DEVICE_TOKEN_PREFIX + token, "Origin": fixture.ORIGIN}
+
+    async def test_flag_off_is_404_for_every_caller_before_authorization(self):
+        callers = ({}, self.headers(origin=True), self.headers("viewer", origin=True),
+                   self.headers("operator", origin=True), self.headers(bearer=True, origin=True), self.device_bearer(),
+                   {"Authorization": "Bearer not-a-token"})
+        with mock.patch.dict(os.environ, {payslip_api.FLAG: "0"}):
+            results = {result for headers in callers for result in await self.every_route(headers)}
+        disabled = json.dumps({"ok": False, "error": "budget_payslips_disabled"}).encode()
+        self.assertEqual(results, {(404, disabled)})
+
+    async def test_device_and_delegate_tokens_are_refused_on_every_route(self):
+        for headers in (self.device_bearer(), self.headers(bearer=True, origin=True), self.headers("viewer", origin=True)):
+            self.assertEqual({status for status, _ in await self.every_route(headers)}, {403})
+        db.reset_engine_cache()
+        self.assertEqual(store_sql.activate_catalog_compat(path=self.path), "activated")
+        engine, self.sessions = db.init_db()
+        with self.sessions.begin() as session:
+            session.add(db.User(username="delegate", password_hash="unused", role="viewer"))
+            session.flush()
+            session.add_all(db.PermissionGrant(username="delegate", permission_id=permission, target_owner="alice")
+                            for permission in (*authz.LEGACY_RECEIPT_PERMISSIONS, "budget.view", "household.view"))
+        with self.sessions() as session:
+            self.assertEqual(authz.resolve_budget_target(session, "delegate"), "alice")
+            self.assertFalse(authz.can_manage_payslips(session, "delegate"))
+        for user in ("delegate", "viewer"):
+            self.assertEqual({status for status, _ in await self.every_route(self.headers(user, origin=True))}, {403})
+        self.assertEqual({status for status, _ in await self.every_route(self.device_bearer())}, {403})
+
+    async def test_foreign_ids_are_indistinguishable_from_unknown_ids(self):
+        parsed = await self.parse()
+        mine = parsed["payslip_id"]
+        for payslip_id in (mine, _UNKNOWN_ID):
+            self.assertEqual((await self.detail(payslip_id, user="bob")).status, 404)
+
+        async def as_bob(payslip_id):
+            confirm = await self.post("confirm", _confirm_body(parsed, payslip_id=payslip_id), user="bob")
+            delete = await self.post("delete", {"payslip_id": payslip_id, "expected_version": 1}, user="bob")
+            detail = await self.detail(payslip_id, user="bob")
+            return [(response.status, await response.read()) for response in (confirm, delete, detail)]
+
+        foreign, unknown = await as_bob(mine), await as_bob(_UNKNOWN_ID)
+        self.assertEqual(foreign, unknown)
+        self.assertEqual({status for status, _ in foreign}, {404})
+        self.assertEqual((await self.ok(await self.detail(mine), api_contract.BudgetPayslipResult))["payslip"]["version"], 1)
+
     async def test_flag_off_returns_404_on_every_route(self):
         with mock.patch.dict(os.environ, {payslip_api.FLAG: "0"}):
             for operation in payslip_api.WRITES:
@@ -139,8 +199,9 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
         seen = {"n": 0}
 
         def enabled():
+            # The middleware and the first handler gate see it on; the gate after the body read sees it off.
             seen["n"] += 1
-            return seen["n"] == 1
+            return seen["n"] <= 2
 
         with mock.patch.object(payslip_api, "enabled", enabled):
             await self.assert_error(await self.post("list", {}), 404, "budget_payslips_disabled")
@@ -323,6 +384,83 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
                          {("action", "payslip_id", "source_kind", "status", "version")})
 
 
+class PayslipRaceTests(unittest.TestCase):
+    """Deterministic interleavings: a write that lands between the read and the compare-and-swap."""
+
+    setUp = None  # replaced below
+
+    _FULL = dict.fromkeys(_FIELDS) | {"pay_period": "2026-11", "gross_amount": "1.00", "net_amount": "1.00"}
+
+    def _draft(self, now=1.0):
+        with self.sessions.begin() as session:
+            return store.create_payslip(session, "alice", source_kind="paste", now=now)["id"]
+
+    def _confirm(self, session, payslip_id, version, name, now=2.0):
+        return store.confirm_payslip(session, "alice", payslip_id, expected_version=version,
+                                     fields=self._FULL | {"employer_name": name}, components={}, now=now)
+
+    def _row(self, payslip_id):
+        with self.sessions() as session:
+            return session.get(db.BudgetPayslip, payslip_id)
+
+    def test_a_confirm_racing_another_confirm_at_the_same_version_conflicts(self):
+        payslip_id = self._draft()
+        original = store._owned
+
+        def read_then_concurrent_confirm(session, owner, identifier):
+            row = original(session, owner, identifier)
+            # The competing confirm commits after this read and before our UPDATE.
+            session.execute(update(db.BudgetPayslip).where(db.BudgetPayslip.id == identifier)
+                            .values(version=2, status="confirmed", draft_expires_at=None, pay_period="2026-11",
+                                    gross_amount="9.00", net_amount="9.00", employer_name="First Writer Example"))
+            return row
+
+        with self.sessions.begin() as session, mock.patch.object(store, "_owned", read_then_concurrent_confirm), \
+                self.assertRaises(store.PayslipError) as caught:
+            self._confirm(session, payslip_id, 1, "Second Writer Example")
+        self.assertEqual((caught.exception.code, caught.exception.status), (store.CONFLICT, 409))
+        # The competing write committed; the stale writer's values never landed.
+        with self.sessions.begin() as session, self.assertRaises(store.PayslipError) as caught:
+            self._confirm(session, payslip_id, 1, "Second Writer Example")
+        self.assertEqual(caught.exception.status, 409)
+        row = self._row(payslip_id)
+        self.assertEqual((row.version, row.employer_name), (2, "First Writer Example"))
+
+    def test_a_concurrently_deleted_payslip_is_not_found_on_confirm(self):
+        payslip_id = self._draft()
+        original = store._owned
+
+        def read_then_concurrent_delete(session, owner, identifier):
+            row = original(session, owner, identifier)
+            session.execute(delete(db.BudgetPayslip).where(db.BudgetPayslip.id == identifier))
+            return row
+
+        with self.sessions.begin() as session, mock.patch.object(store, "_owned", read_then_concurrent_delete), \
+                self.assertRaises(store.PayslipError) as caught:
+            self._confirm(session, payslip_id, 1, "Example Employer")
+        self.assertEqual((caught.exception.code, caught.exception.status), (store.NOT_FOUND, 404))
+
+    def test_a_stale_delete_never_erases_a_freshly_confirmed_payslip(self):
+        payslip_id = self._draft()
+        with self.sessions.begin() as session:
+            self._confirm(session, payslip_id, 1, "Example Employer")
+        with self.sessions.begin() as session, self.assertRaises(store.PayslipError) as caught:
+            store.delete_payslip(session, "alice", payslip_id, 1, now=3.0)
+        self.assertEqual((caught.exception.code, caught.exception.status), (store.CONFLICT, 409))
+        self.assertEqual((self._row(payslip_id).status, self._row(payslip_id).version), ("confirmed", 2))
+
+    def test_the_purge_never_erases_a_payslip_confirmed_after_its_draft_expired(self):
+        payslip_id = self._draft(now=1.0)
+        expiry = self._row(payslip_id).draft_expires_at
+        with self.sessions.begin() as session:
+            self.assertEqual(store.purge_expired_drafts(session, None, expiry), 0)  # strictly before ``now``
+            self._confirm(session, payslip_id, 1, "Example Employer", now=expiry + 100)
+        with self.sessions.begin() as session:
+            self.assertEqual(store.purge_expired_drafts(session, None, expiry + 10 ** 6), 0)
+            self.assertEqual(store.purge_expired_drafts(session, "alice", expiry + 10 ** 6), 0)
+        self.assertEqual(self._row(payslip_id).status, "confirmed")
+
+
 class PayslipStoreFlowTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -375,6 +513,9 @@ class PayslipStoreFlowTests(unittest.TestCase):
                 mock.patch.object(payslip_api.store_sql, "is_users_db_authoritative", return_value=False):
             with self.assertRaises(payslip_api.BudgetUsersBackendRequired):
                 payslip_api._run("alice", "list", {"limit": 1, "cursor": None})
+
+
+PayslipRaceTests.setUp = PayslipStoreFlowTests.setUp
 
 
 if __name__ == "__main__":

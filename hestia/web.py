@@ -43,7 +43,7 @@ from aiohttp import ClientConnectionError, web
 
 from . import api_contract, auth, auth_qr, authz, store_sql
 from .budget import api as budget_api
-from .budget import consent_api, consent_context, device_token
+from .budget import consent_api, consent_context, device_token, payslip_api
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetUsersBackendRequired
@@ -713,6 +713,9 @@ async def _auth_middleware(request, handler):
         return await handler(request)
     if device_token.receipts_path(request.path) and not device_token.receipts_enabled():
         return device_token.disabled_response()
+    if request.path.startswith(payslip_api.PREFIX + "/") and not payslip_api.enabled():
+        # Before any credential check: with the flag off nobody learns that the routes exist.
+        return payslip_api.disabled_response()
     authorization = request.headers.get("Authorization", "")
     if (
         _AUTH_ENABLED and "Authorization" in request.headers

@@ -15,7 +15,7 @@ import json
 import unicodedata
 import uuid
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 
 from ..db import (PAYSLIP_COMPONENT_CODES, PAYSLIP_MAX_YEAR, PAYSLIP_MIN_YEAR, BudgetAnalyticsAudit as Audit,
                   BudgetPayslip as Payslip, BudgetPayslipComponent as Component)
@@ -197,13 +197,12 @@ def _audit_payload(row, action):
             "source_kind": row.source_kind}
 
 
-def _write_audit(session, owner, row, action, before, now):
+def _write_audit(session, owner, action, before, after, now):
     def encode(value):
         return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
-    session.add(Audit(owner=owner, subject_type=AUDIT_SUBJECT, subject_id=row.id, action=action,
-                      before_json=encode(before), after_json=encode(_audit_payload(row, action)),
-                      changed_at=now))
+    session.add(Audit(owner=owner, subject_type=AUDIT_SUBJECT, subject_id=after["payslip_id"], action=action,
+                      before_json=encode(before), after_json=encode(after), changed_at=now))
 
 
 def _add_components(session, owner, payslip_id, parts):
@@ -234,13 +233,14 @@ def create_payslip(session, owner, *, source_kind, now, fields=None, components=
     session.add(row)
     session.flush()
     _add_components(session, owner, row.id, parts)
-    _write_audit(session, owner, row, "create", None, now)
+    _write_audit(session, owner, "create", None, _audit_payload(row, "create"), now)
     return get_payslip(session, owner, row.id)
 
 
 def get_payslip(session, owner, payslip_id):
     """The owner's payslip with its components, or ``None`` (also for another owner's id)."""
-    row = session.scalar(select(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
+    row = session.scalar(select(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner)
+                         .execution_options(populate_existing=True))
     if row is None:
         return None
     order = {code: index for index, code in enumerate(PAYSLIP_COMPONENT_CODES)}
@@ -276,7 +276,8 @@ def _after(last):
 
 
 def _owned(session, owner, payslip_id):
-    row = session.scalar(select(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
+    row = session.scalar(select(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner)
+                         .execution_options(populate_existing=True))
     if row is None:
         raise PayslipError(NOT_FOUND, 404)
     return row
@@ -302,23 +303,34 @@ def page_payslips(session, owner, *, limit=50, cursor=None):
     return {"payslips": page, "next_cursor": page[-1]["id"] if len(rows) > limit else None}
 
 
-def _check_version(row, expected_version):
-    if row.version != expected_version:
-        raise PayslipError(CONFLICT, 409)
+def _version_match(owner, payslip_id, expected_version):
+    """The compare-and-swap predicate: the owner's row, still at the version the caller saw."""
+    return Payslip.id == payslip_id, Payslip.owner == owner, Payslip.version == expected_version
+
+
+def _swap_failed(session, owner, payslip_id):
+    """A compare-and-swap matched no row. Re-read: gone (or foreign) is 404, otherwise a stale version is 409."""
+    if session.scalar(select(Payslip.id).where(Payslip.id == payslip_id, Payslip.owner == owner)) is None:
+        raise PayslipError(NOT_FOUND, 404)
+    raise PayslipError(CONFLICT, 409)
 
 
 def delete_payslip(session, owner, payslip_id, expected_version=None, *, now=None):
     """Delete the owner's payslip; its components cascade. Another owner's id is not found.
 
-    With ``expected_version`` a stale version is a conflict and the delete is audited at ``now``.
+    With ``expected_version`` the delete is one compare-and-swap statement, so a
+    payslip changed since that version is never erased (409); it is audited at ``now``.
     """
+    match = ((Payslip.id == payslip_id, Payslip.owner == owner) if expected_version is None
+             else _version_match(owner, payslip_id, expected_version))
+    deleted = session.execute(delete(Payslip).where(*match).returning(
+        Payslip.id, Payslip.status, Payslip.version, Payslip.source_kind,
+    ).execution_options(synchronize_session=False)).all()
+    if not deleted:
+        _swap_failed(session, owner, payslip_id)
     if expected_version is not None:
-        row = _owned(session, owner, payslip_id)
-        _check_version(row, expected_version)
-        _write_audit(session, owner, row, "delete", _audit_payload(row, "delete"), now)
-    deleted = session.execute(delete(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
-    if deleted.rowcount != 1:
-        raise PayslipError(NOT_FOUND, 404)
+        state = _audit_payload(deleted[0], "delete")
+        _write_audit(session, owner, "delete", state, state, now)
 
 
 def count_drafts(session, owner):
@@ -327,15 +339,19 @@ def count_drafts(session, owner):
 
 
 def purge_expired_drafts(session, owner, now):
-    """Delete expired drafts (all owners when ``owner`` is None) and their audit trail. Returns the count."""
-    query = select(Payslip.id, Payslip.owner).where(Payslip.status == STATUS_DRAFT, Payslip.draft_expires_at <= now)
+    """Delete expired drafts (all owners when ``owner`` is None) and their audit trail. Returns the count.
+
+    The draft status and expiry are checked in the DELETE itself, so a payslip
+    confirmed concurrently (status confirmed, no expiry) is never erased.
+    """
+    query = delete(Payslip).where(Payslip.status == STATUS_DRAFT, Payslip.draft_expires_at < now)
     if owner is not None:
         query = query.where(Payslip.owner == owner)
-    expired = session.execute(query).all()
+    expired = session.execute(query.returning(Payslip.id, Payslip.owner)
+                              .execution_options(synchronize_session=False)).all()
     for payslip_id, row_owner in expired:
         session.execute(delete(Audit).where(Audit.owner == row_owner, Audit.subject_type == AUDIT_SUBJECT,
                                             Audit.subject_id == payslip_id))
-        session.execute(delete(Payslip).where(Payslip.id == payslip_id, Payslip.owner == row_owner))
     return len(expired)
 
 
@@ -359,15 +375,23 @@ def confirm_payslip(session, owner, payslip_id, *, expected_version, fields, com
     _reject_owner_name(values[EMPLOYER_NAME], owner)
     parts = _clean_components(components)
     _require_confirmable(values)
-    row = _owned(session, owner, payslip_id)
-    _check_version(row, expected_version)
-    before = _audit_payload(row, "confirm")
-    for name, value in values.items():
-        setattr(row, name, value)
-    row.status, row.draft_expires_at = STATUS_CONFIRMED, None
-    row.version, row.updated_at = row.version + 1, now
-    session.execute(delete(Component).where(Component.payslip_id == row.id, Component.owner == owner))
+    current = _owned(session, owner, payslip_id)
+    if current.version != expected_version:
+        raise PayslipError(CONFLICT, 409)
+    before = _audit_payload(current, "confirm")
+    # Versions only grow, so a matching swap below leaves the state read above; of two
+    # confirms at the same version only one statement matches.
+    swapped = session.execute(
+        update(Payslip).where(*_version_match(owner, payslip_id, expected_version))
+        .values(**values, status=STATUS_CONFIRMED, draft_expires_at=None, version=expected_version + 1,
+                updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if swapped.rowcount != 1:
+        _swap_failed(session, owner, payslip_id)
+    session.execute(delete(Component).where(Component.payslip_id == payslip_id, Component.owner == owner))
     session.flush()
-    _add_components(session, owner, row.id, parts)
-    _write_audit(session, owner, row, "confirm", before, now)
-    return get_payslip(session, owner, row.id)
+    _add_components(session, owner, payslip_id, parts)
+    _write_audit(session, owner, "confirm", before, _audit_payload(_owned(session, owner, payslip_id), "confirm"),
+                 now)
+    return get_payslip(session, owner, payslip_id)
