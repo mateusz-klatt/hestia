@@ -49,7 +49,7 @@ _EXPECTED_COMPONENTS = {"ppk_employee": "50.00", "benefit_package": "50.00"}
 def _polish():
     return f"""Lista płac nr 11/2026
 Pracodawca: {_EMPLOYER}
-NIP: {_NIP[:3]}-{_NIP[3:6]}-{_NIP[6:8]}-{_NIP[8:]}
+NIP pracodawcy: {_NIP[:3]}-{_NIP[3:6]}-{_NIP[6:8]}-{_NIP[8:]}
 ul. Firmowa 2, 00-001 Example
 Pracownik: {_EMPLOYEE}
 PESEL: {_PESEL}
@@ -148,7 +148,7 @@ class ParserTests(unittest.TestCase):
                 f"Do wypłaty / Net pay:\n"
                 f"3 674,12 zł\n")
         parsed = self.parse(text)
-        expected = _EXPECTED | {"payment_date": None, "net_amount": "3674.12"}
+        expected = _EXPECTED | {"payment_date": None, "net_amount": "3674.12", "employer_nip": None}
         self.assertEqual(dict(parsed.fields), expected)
         self.assertEqual(dict(parsed.components), {"benefit_package": "50.00"})
         self.assertEqual(parsed.flags, ())
@@ -364,14 +364,17 @@ class ParserTests(unittest.TestCase):
                 self.assert_private(pending)
                 self.assert_private(same_row)
 
-    def test_employer_nip_needs_an_employer_label_or_the_next_row(self):
-        for text in (f"Pracodawca: {_EMPLOYER}, NIP {_NIP}", f"Pracodawca: {_EMPLOYER}   NIP: {_NIP}",
-                     f"Pracodawca: {_EMPLOYER}\nNIP: {_NIP}", f"Pracownik: {_EMPLOYEE}\nEmployer NIP: {_NIP}",
-                     f"NIP pracodawcy: {_NIP}", f"Employer tax ID: PL {_NIP}"):
+    def test_employer_nip_needs_an_explicit_employer_label(self):
+        for text in (f"Pracodawca: {_EMPLOYER}, NIP {_NIP}", f"Pracownik: {_EMPLOYEE}\nEmployer NIP: {_NIP}",
+                     f"NIP pracodawcy: {_NIP}", f"Employer tax ID: PL {_NIP}", f"NIP płatnika: {_NIP}",
+                     f"Employer contributions:\nNIP pracodawcy: {_NIP}"):
             with self.subTest(text=text):
                 self.assertEqual(self.parse(f"Payslip\nNet pay 1,00\n{text}\n").fields["employer_nip"], _NIP)
-        for text in (f"Pracodawca: {_EMPLOYER}\nul. Firmowa 2\nNIP: {_NIP}", f"NIP: {_NIP}",
-                     f"Pracodawca: {_EMPLOYER}\n\nNIP: {_NIP}", f"NIP: {_NIP}   Pracodawca: {_EMPLOYER}"):
+        for text in (f"Pracodawca: {_EMPLOYER}\nNIP: {_NIP}", f"NIP: {_NIP}", f"Pracodawca: {_EMPLOYER}   NIP: {_NIP}",
+                     f"NIP: {_NIP}   Pracodawca: {_EMPLOYER}", f"NIP pracodawcy:\n{_NIP}",
+                     f"Pracodawca:\n{_EMPLOYER} NIP {_NIP}",
+                     f"Employer NIP: {_NIP} Data urodzenia: 01.01.1900",
+                     f"Employer NIP: {_NIP}   PESEL: {_PESEL}", f"Pracodawca: {_EMPLOYER}, NIP {_NIP}   x{_PESEL}"):
             with self.subTest(text=text):
                 self.assertIsNone(self.parse(f"Payslip\nNet pay 1,00\n{text}\n").fields["employer_nip"])
 
@@ -393,6 +396,38 @@ class ParserTests(unittest.TestCase):
                               f"{details}")
         self.assertEqual((employer.fields["employer_name"], employer.fields["social_employee"]),
                          (_EMPLOYER, "610.50"))
+
+    def test_nip_before_an_employee_cue_on_one_row_is_never_the_employer_nip(self):
+        for row in (f"NIP: {_EMPLOYEE_NIP} Data urodzenia: 01.01.1900",
+                    f"Pracodawca: {_EMPLOYER}, NIP {_EMPLOYEE_NIP} Data urodzenia: 01.01.1900",
+                    f"Employer NIP: {_EMPLOYEE_NIP}   Date of birth: 1900-01-01"):
+            with self.subTest(row=row):
+                parsed = self.parse(f"Payslip\nNet pay 1,00\n{row}\n")
+                self.assertIsNone(parsed.fields["employer_nip"])
+                self.assert_private(parsed)
+
+    def test_employer_qualifier_anywhere_opens_an_employer_section(self):
+        for heading in ("Social security (employer):", "Ubezpieczenia (płatnik)", "Składki – pracodawcy",
+                        "Social security (employer): 1 024,50\nEmployers' share:"):
+            with self.subTest(heading=heading):
+                parsed = self.parse(f"Payslip\nNet pay 1,00\n{heading}\nPension contribution 488,00\n")
+                self.assertIsNone(parsed.fields["social_employee"])
+
+    def test_employer_subtotal_does_not_end_the_employer_section(self):
+        parsed = self.parse("Payslip\nNet pay 1,00\nEmployer contributions:\nSocial security 1 024,50\n"
+                            "Gross pay (employer) 9 000,00\nPension contribution 488,00\nPPK 5,00\n")
+        self.assertIsNone(parsed.fields["social_employee"])
+        self.assertIsNone(parsed.fields["gross_amount"])
+        self.assertEqual(dict(parsed.components), {})
+        after = self.parse("Payslip\nNet pay 1,00\nEmployer contributions:\nSocial security 1 024,50\n"
+                           "Ubezpieczony:\nPension contribution 488,00\nPPK 5,00\n")
+        self.assertEqual((after.fields["social_employee"], dict(after.components)),
+                         ("488.00", {"ppk_employee": "5.00"}))
+
+    def test_valid_employee_total_ignores_part_sums(self):
+        parsed = self.parse("Payslip\nNet pay 1,00\nSkładki ZUS 685,50\nSkładka emerytalna 900,00\n")
+        self.assertEqual(parsed.fields["social_employee"], "685.50")
+        self.assertEqual(parsed.flags, (parser.FLAG_SOCIAL_PARTS_MISMATCH,))
 
     def test_negative_amounts_are_refused(self):
         for value in ("-3 624,12", "- 3 624,12", "−3624,12", "-0,00"):
@@ -422,10 +457,10 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(parsed.fields["employer_nip"])
         self.assertEqual(parsed.flags, (parser.FLAG_EMPLOYER_AMBIGUOUS,))
         self.assert_private(parsed)
-        employer_row = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}   NIP: {_NIP}\nNet pay 1,00\n")
+        employer_row = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}   NIP pracodawcy: {_NIP}\nNet pay 1,00\n")
         self.assertEqual((employer_row.fields["employer_name"], employer_row.fields["employer_nip"]),
                          (_EMPLOYER, _NIP))
-        nip_row = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}\nNIP: {_NIP}   Employee: {_EMPLOYEE}\n"
+        nip_row = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}\nNIP pracodawcy: {_NIP}   Employee: {_EMPLOYEE}\n"
                              "Net pay 1,00\n")
         self.assertIsNone(nip_row.fields["employer_nip"])
 
@@ -461,7 +496,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(self.code("Payslip\nDo wypłaty 3624,12\nNet pay 3600,00\n"), parser.AMBIGUOUS)
         self.assertEqual(self.code("Payslip\nNet pay 1\nPracodawca: Example Employer sp. z o.o.\n"
                                    "Employer: Other Example sp. z o.o.\n"), parser.AMBIGUOUS)
-        self.assertEqual(self.code(f"Payslip\nNet pay 1\nPracodawca: {_EMPLOYER}\nNIP {_NIP}\n"
+        self.assertEqual(self.code(f"Payslip\nNet pay 1\nPracodawca: {_EMPLOYER}\nEmployer NIP {_NIP}\n"
                                    f"Employer NIP {_EMPLOYEE_NIP}\n"), parser.AMBIGUOUS)
 
     def test_social_parts_total_and_employer_side_lines(self):
@@ -571,7 +606,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((parsed.fields["employer_name"], parsed.fields["employer_nip"]), (None, None))
         self.assertEqual(parsed.flags, (parser.FLAG_EMPLOYER_AMBIGUOUS,))
         self.assert_private(parsed)
-        regon = self.parse(f"Payslip\nNet pay 1\nEmployer: {_EMPLOYER}, REGON 123\nNIP: {_NIP}, KRS 1\n")
+        regon = self.parse(f"Payslip\nNet pay 1\nEmployer: {_EMPLOYER}, REGON 123\nEmployer NIP: {_NIP}, KRS 1\n")
         self.assertEqual((regon.fields["employer_name"], regon.fields["employer_nip"]), (_EMPLOYER, _NIP))
         empty = self.parse(f"Payslip\nNet pay 1\nEmployer: ,\nNIP {_NIP}\n")
         self.assertEqual((empty.fields["employer_name"], empty.fields["employer_nip"]), (None, None))
@@ -587,9 +622,9 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(late_nip.fields["employer_nip"])
         after_field = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}\nNet pay 1\nNIP {_NIP}\n")
         self.assertIsNone(after_field.fields["employer_nip"])
-        next_line_nip = self.parse(f"Payslip\nPłatnik: {_EMPLOYER}\nNIP:\nPL {_NIP}\nNet pay 1\n")
-        self.assertEqual(next_line_nip.fields["employer_nip"], _NIP)
-        bad_nip = self.parse(f"Payslip\nPłatnik: {_EMPLOYER}\nNIP: {_NIP[:-1]}0\nNet pay 1\n")
+        next_line_nip = self.parse(f"Payslip\nPłatnik: {_EMPLOYER}\nNIP płatnika:\nPL {_NIP}\nNet pay 1\n")
+        self.assertIsNone(next_line_nip.fields["employer_nip"])
+        bad_nip = self.parse(f"Payslip\nPłatnik: {_EMPLOYER}\nNIP płatnika: {_NIP[:-1]}0\nNet pay 1\n")
         self.assertIsNone(bad_nip.fields["employer_nip"])
         label_after_label = self.parse("Payslip\nPracodawca:\nNet pay 1\n")
         self.assertIsNone(label_after_label.fields["employer_name"])
