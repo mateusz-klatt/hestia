@@ -1,17 +1,16 @@
 """Pure payslip text parser (issue #372).
 
 ``parse_payslip_text`` reads the rendered text of one Polish or English
-payslip and returns only the headline figures and employee-side component
-totals that ``payslip_store`` accepts, already in its exact formats. It has no
-I/O, no logging and no regular expressions.
+payslip and returns only the pay period, the payment date, the headline
+amounts and the employee-side component totals that ``payslip_store``
+accepts, already in its exact formats, plus fixed review flags. It has no I/O,
+no logging and no regular expressions.
 
+The output holds no free text and no identifiers: ``employer_name`` and
+``employer_nip`` are always ``None`` and are entered by the owner on confirm.
 Extraction is label-driven: a line is used only when it starts with a known
-label, with the value on the same line or on the next non-empty line. Every
-other line is dropped. The employer name is the only free-text output; it is
-read only from an employer label's own line and must pass the store's
-``_payslip_safe`` guard. Lines after an employee label are never read until another field label
-appears, so the employee's name, national ID, address, employee number and
-bank account cannot become output.
+label, with the value on the same line or on the next non-empty line; every
+other line, including anything about the employee, is dropped.
 
 Known limits (heuristics that fail closed but may drop real values):
 
@@ -20,32 +19,19 @@ Known limits (heuristics that fail closed but may drop real values):
 - A label is matched only at the start of a line or column, from a fixed PL/EN
   table; unseen wordings are dropped, and a one-word label (``Netto``,
   ``Podatek``, ``Okres``) also matches longer phrases that start with it.
-- A bare ``NIP`` is never read; an explicit employer label is required
-  (``NIP pracodawcy``, ``NIP płatnika``, ``Employer NIP``/``tax ID``, or
-  ``Pracodawca: … NIP …`` on one line), with the value on the same line and
-  no employee cue or 11-digit run anywhere on that row. Most real payslips
-  print a bare ``NIP`` under the employer name, so ``employer_nip`` is often
-  null. A row naming both roles opens no employer block.
-- The employer name must be on its label's own line (``Pracodawca: …``); a
-  name printed on the line under a bare ``Pracodawca:`` heading is not read.
-  It is also refused when any column of its row has an employee cue (PESEL,
-  ID, name, address, birth-date words or 11 digits in a row), so a label like
-  ``Employer name:`` (the word ``name``) is not supported.
-- A row with an employer token in any column (``pracodawc*``, ``employer*``,
-  ``płatnik*``) gives no amount: its non-role columns are skipped if the row
-  has digits, and otherwise open an employer-only section. That section hides ZUS totals,
-  parts and components until a blank line, an employee heading
-  (``pracownik*``, ``employee*``, ``ubezpieczon*``) or a gross, net, PIT or
-  health label; employee parts after an unbounded employer section are lost.
-- A valid ZUS total always wins over the parts, which only feed the
-  ``social_parts_mismatch`` flag.
+- A row with an employer word in any column (``pracodawc*``, ``employer*``,
+  ``płatnik*``) gives nothing and opens an employer-only section, which hides
+  ZUS totals, parts and components until a blank line, a row with an employee
+  word (``pracownik*``, ``employee*``, ``ubezpieczon*``) or a gross, net, PIT
+  or health label. Employee ZUS lines after an unbounded employer section,
+  or described with an employer word, are lost.
+- ``social_employee`` comes only from an explicit ZUS total label; the parts
+  never fill it and only feed the ``social_parts_mismatch`` flag.
 - Two digits split by anything but one space, NBSP or thin space make the
   whole row unreadable; a foreign currency word or symbol anywhere refuses
   the document.
 - Integers without a decimal fraction are amounts on the label's own line
   only; a carried-over value needs two decimals.
-- Unreadable ZUS parts and components are skipped rather than spoiling the
-  total, so a missing part shows up only as ``social_parts_mismatch``.
 """
 from __future__ import annotations
 
@@ -56,7 +42,6 @@ from types import MappingProxyType
 import unicodedata
 
 from . import payslip_store as store
-from .receipt_parser import valid_nip
 
 MAX_TEXT_BYTES = 64 * 1024
 MAX_TEXT_LINES = 2000
@@ -77,10 +62,8 @@ NO_TOTALS = "budget_payslip_no_totals"
 NEGATIVE_AMOUNT = "budget_payslip_negative_amount"
 AMOUNT_INVALID = "budget_payslip_amount_invalid"
 
-FLAG_EMPLOYER_NAME_REJECTED = "employer_name_rejected"
 FLAG_SOCIAL_PARTS_MISMATCH = "social_parts_mismatch"
 FLAG_NET_MISMATCH = "net_mismatch"
-FLAG_EMPLOYER_AMBIGUOUS = "employer_ambiguous"
 
 
 class PayslipParseError(ValueError):
@@ -97,7 +80,7 @@ class PayslipParseError(ValueError):
 
 @dataclass(frozen=True)
 class ParsedPayslip:
-    """Store-ready values. ``fields`` has every store field (``None`` when not found)."""
+    """Store-ready values. ``fields`` has every store field (``None`` when not found or not extracted)."""
 
     fields: MappingProxyType
     components: MappingProxyType
@@ -106,9 +89,6 @@ class ParsedPayslip:
 
 
 # Label kinds.
-_EMPLOYER = "employer"
-_EMPLOYEE = "employee"
-_NIP = "nip"
 _MONEY = "money"
 _SOCIAL_TOTAL = "social_total"
 _SOCIAL_PART = "social_part"
@@ -128,14 +108,6 @@ class _Spec:
 
 
 _LABEL_GROUPS = (
-    (_Spec(_EMPLOYER), ("pracodawca", "dane pracodawcy", "nazwa pracodawcy", "platnik", "platnik skladek",
-                        "firma", "employer", "employer details", "company")),
-    (_Spec(_EMPLOYEE), ("pracownik", "dane pracownika", "imie i nazwisko", "nazwisko i imie", "employee",
-                        "employee details", "employee name", "name")),
-    # A bare NIP is never read: only an employer-labelled NIP on a row free of employee cues is.
-    (_Spec(_NIP), ("nip", "tax id", "vat id")),
-    (_Spec(_NIP, priority=1), ("nip pracodawcy", "nip platnika", "employer nip", "employer tax id",
-                               "employer vat id")),
     (_Spec(_MONEY, "gross_amount", 2), ("razem brutto", "brutto razem", "wynagrodzenie brutto razem",
                                         "total gross", "gross total", "total gross pay")),
     (_Spec(_MONEY, "gross_amount", 1), ("wynagrodzenie brutto", "brutto", "gross pay", "gross salary", "gross")),
@@ -172,13 +144,9 @@ _LABEL_GROUPS = (
                       "month", "for the month")),
     (_Spec(_PAY_DATE), ("data wyplaty", "data wyplaty wynagrodzenia", "payment date", "pay date", "paid on")),
     (_Spec(_CURRENCY), ("waluta", "currency")),
-    # Employer-side costs and tax bases are never deductions from the employee's pay.
+    # Tax bases and employee-side headings are not deductions; employer-side rows are skipped by role words.
     (_Spec(_IGNORE), ("skladki pracownika", "skladki pracownik", "potracenia pracownika",
-                                          "employee contributions", "employee deductions")),
-    (_Spec(_IGNORE), ("koszty pracodawcy", "employer costs", "skladki pracodawcy", "skladki zus pracodawcy",
-                      "skladka emerytalna pracodawca",
-                      "skladka rentowa pracodawca", "skladka wypadkowa", "ppk pracodawca", "wplata ppk pracodawcy",
-                      "employer ppk", "employer contributions", "employer social security", "fundusz pracy",
+                      "employee contributions", "employee deductions", "skladka wypadkowa", "fundusz pracy",
                       "fgsp", "podstawa opodatkowania", "koszty uzyskania przychodu", "ulga podatkowa",
                       "kwota zmniejszajaca podatek", "podstawa wymiaru skladek", "taxable income",
                       "tax deductible costs")),
@@ -210,8 +178,9 @@ _SEPARATOR_TOKEN = frozenset(":=–—|")
 _GROUP_SPACES = frozenset(" \u00a0\u2009\u202f")
 _NEGATIVE_SIGNS = ("-", "−")
 _THOUSANDS_FOR_DECIMAL = {",": ".", ".": ","}
-_NAME_STOP_WORDS = frozenset(("nip", "regon", "krs", "adres", "address"))
-_EMPLOYEE_WORDS = frozenset(("pracownik", "pracownika", "employee", "pesel"))
+# The one shared role vocabulary: word prefixes, matched on folded words.
+_EMPLOYER_ROLE = ("pracodawc", "employer", "platnik")
+_EMPLOYEE_ROLE = ("pracownik", "employee", "ubezpieczon")
 _LETTER_FOLD = str.maketrans({"ł": "l", "Ł": "L"})
 
 
@@ -277,7 +246,7 @@ def _rows(raw):
     """``(columns, readable)`` per line; a blank line has no columns and ends an employer-only section.
 
     An over-long row or one with a split number is unreadable: its values are
-    never used, but its labels still move role blocks and spoil their fields.
+    never used, but its role words still apply and its labels spoil their fields.
     """
     rows = ((_columns(line), len(line) <= MAX_LINE_CHARS and not _broken_number(line)) for line in raw)
     return list(rows)
@@ -476,21 +445,6 @@ def _payment_date(tokens):
     return _iso_date(words) if len(words) == 3 else None
 
 
-def _nip(tokens):
-    """A checksum-valid NIP at the start of ``tokens``."""
-    text = "".join(_strip_separators(tokens))
-    if text[:2].upper() == "PL":
-        text = text[2:]
-    digits = []
-    for char in text:
-        if _digits(char):
-            digits.append(char)
-        elif char != "-":
-            break
-    value = "".join(digits)
-    return value if valid_nip(value) else None
-
-
 def _sum(values):
     total = sum(values, Decimal("0.00"))
     if total > MAX_AMOUNT:
@@ -507,16 +461,10 @@ class _Collector:
 
     def __init__(self):
         self.slots = {}
-        self.section = None
-        self.row_clean = True
-        self.row_employer = False
-        self.row_digits = False
-        self.pending = None
         self.invalid = {}
+        self.pending = None
         self.carried = False
-        self.multi_column = False
-        self.mixed_row = False
-        self.both_roles = False
+        self.employer_section = False
         self.flags = set()
 
     def offer(self, key, value, priority=0, code=AMBIGUOUS):
@@ -537,7 +485,7 @@ class _Collector:
         return slot[1]
 
     def invalidate(self, spec):
-        if spec.kind not in (_IGNORE, _CURRENCY):
+        if spec.kind in _SPOILABLE_KINDS:
             key = _slot_key(spec)
             self.invalid[key] = max(self.invalid.get(key, -1), spec.priority)
 
@@ -545,133 +493,55 @@ class _Collector:
         return [value for (slot_kind, _key, _slot), (_priority, value) in self.slots.items() if slot_kind == kind]
 
     def feed_row(self, columns, readable=True):
-        """A row that has employee-side text in any column never fills employer fields.
+        """Role words are checked on the whole raw row before any value on it is read.
 
-        A row naming both roles never opens an employer block: it is read as an
-        employee block until the next role label on an unambiguous row.
+        A row with an employer word anywhere gives nothing and opens an
+        employer-only section. A blank row or a row with an employee word ends it.
         """
-        self.multi_column = len(columns) > 1
-        employee_side = any(_employee_side(column) for column in columns)
-        self.mixed_row = self.multi_column and employee_side
-        self.both_roles = employee_side and any(_employer_word(_fold(column)) for column in columns)
-        self.row_clean = not any(_employee_cue(column) for column in columns)
-        self.row_employer = any(_employer_word(_fold(column)) for column in columns)
-        self.row_digits = any(_has_digit(column) for column in columns)
-        if not columns and self.section == _EMPLOYER_COSTS:
-            self.section = None
+        words = [word for column in columns for word in _fold(column)]
+        if _has_role(words, _EMPLOYER_ROLE):
+            self.employer_section, self.pending = True, None
+            return
+        if not columns or _has_role(words, _EMPLOYEE_ROLE):
+            self.employer_section = False
         for column in columns:
             self.feed(column, readable)
-        if self.both_roles:
-            self._close_employer()
-
-    def _close_employer(self):
-        self.section, self.pending = _EMPLOYEE, None
 
     def feed(self, line, readable=True):
         tokens = _tokens(line)
         match = _match(tokens)
         pending, self.pending = self.pending, None
-        if _employee_cue(line) and (match is None or match[0][0].kind not in (_EMPLOYER, _NIP)):
-            self._close_employer()  # Employee identity closes the employer block before anything is read.
-            pending = None
-        words = _fold(line)
-        if self.section == _EMPLOYER_COSTS and _employee_heading(words, line):
-            self.section = None
-        if self.row_employer and not _role_label(match):
-            self._employer_side_line()  # No amount is read from a row that mentions the employer anywhere.
-        elif match is None:
+        if match is None:
             self._unlabelled(pending, tokens, readable)
         elif match[1] is None or not readable:
-            self._discard(match[0])
-        else:
+            for spec in match[0]:
+                if self._enter(spec):
+                    self.invalidate(spec)  # An unreadable label still spoils the field it names.
+        elif self._enter(match[0][0]):
             self._labelled(match[0][0], match[1])
 
-    def _employer_side_line(self):
-        """Employer costs are skipped; a heading opens an employer-only section for its detail rows."""
-        if self.row_digits:
-            self._enter(_IGNORE_SPEC)
-        else:
-            self.section = _EMPLOYER_COSTS
-
-    def _discard(self, specs):
-        """Unreadable labels still open and close role blocks, and spoil the fields they name."""
-        for spec in specs:
-            if self._enter(spec):
-                self.invalidate(spec)
-        if any(spec.kind == _EMPLOYEE for spec in specs):
-            self.section = _EMPLOYEE
-
     def _unlabelled(self, pending, tokens, readable):
-        if self.section == _EMPLOYEE:
-            return  # The employee block is never read.
         if pending is not None and not readable:
             self.invalidate(pending)
         elif pending is not None:
             self.carried = True
-            self._take(pending, tokens)
+            _HANDLERS[pending.kind](self, pending, tokens)
             self.carried = False
 
     def _enter(self, spec):
-        """Apply a label's role change; ``False`` when its value must not be read."""
-        if spec.kind == _EMPLOYEE:
-            self.section = _EMPLOYEE
-            return False
-        if spec.kind == _NIP:
-            # Only the employer's NIP is read: employer-qualified, or on the row after the employer name.
-            return spec.priority > 0
-        if spec.kind == _EMPLOYER and self.both_roles:
-            self.section = _EMPLOYEE
-            self.flags.add(FLAG_EMPLOYER_AMBIGUOUS)
-            return False
-        if spec.kind != _EMPLOYER and self.section == _EMPLOYER_COSTS and not _ends_employer_costs(spec):
-            return spec.kind not in _EMPLOYEE_DETAIL_KINDS  # Detail rows under an employer heading.
-        self.section = spec.kind if spec.kind == _EMPLOYER else None
-        return True
+        """``False`` for an employee-side detail row inside an employer-only section."""
+        if not self.employer_section:
+            return True
+        if spec.kind == _MONEY:
+            self.employer_section = False  # A gross, net, PIT or health label ends the employer section.
+            return True
+        return spec.kind not in _EMPLOYEE_DETAIL_KINDS
 
     def _labelled(self, spec, rest):
-        if not self._enter(spec):
-            return
         if rest:
-            self._take(spec, rest)
-        elif spec.kind != _EMPLOYER:
-            self.pending = spec  # The employer name is read only from its label's own line.
-
-    def _take(self, spec, tokens):
-        _HANDLERS[spec.kind](self, spec, tokens)
-
-    def _employer_role_unclear(self, tokens):
-        """Employer fields come only from rows with no employee cue and lines without employee-side text."""
-        unclear = (not self.row_clean or self.mixed_row
-                   or any(_EMPLOYEE_WORDS.intersection(_fold(token)) for token in tokens))
-        if unclear:
-            self.flags.add(FLAG_EMPLOYER_AMBIGUOUS)
-        return unclear
-
-    def _employer_name(self, _spec, tokens):
-        if self._employer_role_unclear(tokens):
-            return
-        cut = len(tokens)
-        for index, token in enumerate(tokens):
-            words = _fold(token)
-            if words and words[0] in _NAME_STOP_WORDS:
-                cut = index
-                if words[0] == _NIP:
-                    self._employer_nip(None, tokens[index + 1:])
-                break
-        name = " ".join(tokens[:cut]).strip(" ,;")
-        if not name or _explicit_fraction(tokens[:cut]):
-            return  # "Employer ... 1 000,00" is an employer-side cost, not a name.
-        try:
-            store._payslip_safe(name)
-        except store.PayslipError:
-            self.flags.add(FLAG_EMPLOYER_NAME_REJECTED)
-            return
-        self.offer((_EMPLOYER, "", ""), name)
-
-    def _employer_nip(self, _spec, tokens):
-        """Only a NIP labelled as the employer's, on its label's own row, with no employee cue on that row."""
-        if not self.carried and not self._employer_role_unclear(tokens):
-            self.offer((_NIP, "", ""), _nip(tokens))
+            _HANDLERS[spec.kind](self, spec, rest)
+        else:
+            self.pending = spec
 
     def _money(self, spec, tokens):
         # A label's next line must be an amount, not an employee number.
@@ -682,26 +552,23 @@ class _Collector:
         self.offer(_slot_key(spec), amount, spec.priority)
 
     def _period(self, spec, tokens):
-        self.offer((spec.kind, "", ""), _period(tokens), code=MULTI_PERIOD)
+        self.offer(_slot_key(spec), _period(tokens), code=MULTI_PERIOD)
 
     def _payment_date(self, spec, tokens):
-        self.offer((spec.kind, "", ""), _payment_date(tokens))
+        self.offer(_slot_key(spec), _payment_date(tokens))
 
     def _currency(self, _spec, tokens):
         if not set(_fold(" ".join(tokens))) <= {"pln", "zl", "zloty", "zlotych"}:
             raise PayslipParseError(UNSUPPORTED_CURRENCY)
 
     def _ignore(self, _spec, _tokens):
-        """A known non-deduction line: it only ends the previous block."""
+        """A known non-deduction line: it only ends a carried label."""
 
     def _social(self):
+        """Only an explicit ZUS total fills ``social_employee``; the parts only cross-check it."""
         total = self.value(_SOCIAL_TOTAL_KEY)
         parts = self.values(_SOCIAL_PART)
-        if total is None:
-            if _SOCIAL_TOTAL_KEY in self.invalid or any(key[0] == _SOCIAL_PART for key in self.invalid):
-                return None  # A spoiled total or part never falls back to a partial sum.
-            return _sum(parts) if parts else None
-        if parts and _sum(parts) != total:
+        if total is not None and parts and _sum(parts) != total:
             self.flags.add(FLAG_SOCIAL_PARTS_MISMATCH)
         return total
 
@@ -736,8 +603,8 @@ class _Collector:
         components = self._components()
         self._check_net(money, components)
         fields = {
-            store.EMPLOYER_NAME: self.value((_EMPLOYER, "", "")),
-            store.EMPLOYER_NIP: self.value((_NIP, "", "")),
+            store.EMPLOYER_NAME: None,  # Identity is never extracted; the owner enters it on confirm.
+            store.EMPLOYER_NIP: None,
             store.PAY_PERIOD: self.value((_PERIOD, "", "")),
             store.PAYMENT_DATE: self.value((_PAY_DATE, "", "")),
             **{name: _money_text(value) for name, value in money.items()},
@@ -754,60 +621,17 @@ def _slot_key(spec):
 
 
 _SOCIAL_TOTAL_KEY = (_SOCIAL_TOTAL, "", "")
-# Headline totals outrank other labels (a total beats ``Netto`` or the ZUS parts); parts and components
-# do not, so an unreadable "Składka emerytalna pracodawcy" line spoils nothing.
+# Headline totals outrank other labels (a total beats ``Netto``); parts and components do not.
 _RANKED_KINDS = frozenset((_MONEY, _SOCIAL_TOTAL))
-_FIELD_FOR_KIND = {_EMPLOYER: store.EMPLOYER_NAME, _NIP: store.EMPLOYER_NIP, _PERIOD: store.PAY_PERIOD,
-                   _PAY_DATE: store.PAYMENT_DATE, _SOCIAL_TOTAL: "social_employee", _SOCIAL_PART: "social_employee"}
-
-
-_IGNORE_SPEC = _Spec(_IGNORE)
-_EMPLOYER_COSTS = "employer_costs"
+# ZUS parts never fill a field, so an unreadable part spoils nothing.
+_SPOILABLE_KINDS = frozenset((_MONEY, _SOCIAL_TOTAL, _COMPONENT, _PERIOD, _PAY_DATE))
+_FIELD_FOR_KIND = {_PERIOD: store.PAY_PERIOD, _PAY_DATE: store.PAYMENT_DATE, _SOCIAL_TOTAL: "social_employee"}
 _EMPLOYEE_DETAIL_KINDS = frozenset((_SOCIAL_TOTAL, _SOCIAL_PART, _COMPONENT))
-_EMPLOYEE_CUE_WORDS = frozenset(("pesel", "imie", "nazwisko", "adres", "address", "name"))
-_EMPLOYEE_CUE_PHRASES = (("nr", "ewidencyjny"), ("numer", "pracownika"), ("employee", "id"),
-                         ("employee", "number"), ("data", "urodzenia"), ("date", "of", "birth"))
-_NATIONAL_ID_DIGITS = 11
 
 
-def _employee_cue(line):
-    """Text that identifies the employee: a PESEL, ID, name, address or birth date cue, or 11 digits in a row."""
-    words = _fold(line)
-    return (bool(_EMPLOYEE_CUE_WORDS.intersection(words)) or _contains(words, _EMPLOYEE_CUE_PHRASES)
-            or store._longest_digit_run(line) >= _NATIONAL_ID_DIGITS)
-
-
-def _ends_employer_costs(spec):
-    """A headline total that is not employer-qualified ends an employer-only section; a ZUS subtotal does not."""
-    return spec.kind == _MONEY
-
-
-def _has_digit(line):
-    return any(_digits(char) for char in line)
-
-
-def _employee_heading(words, line):
-    """An employee-qualified heading without an amount (``Składki pracownika``, ``Employee contributions``)."""
-    return (not _has_digit(line) and not _employer_word(words)
-            and any(word.startswith(_EMPLOYEE_PREFIXES) for word in words))
-_ROLE_KINDS = frozenset((_EMPLOYER, _EMPLOYEE, _NIP))
-_EMPLOYER_PREFIXES = ("pracodawc", "employer", "platnik")
-_EMPLOYEE_PREFIXES = ("pracownik", "employee", "ubezpieczon")
-
-
-def _employer_word(words):
-    """``pracodawca``/``pracodawcy``, ``employer``/``employers'`` or ``płatnik`` in any form."""
-    return any(word.startswith(_EMPLOYER_PREFIXES) for word in words)
-
-
-def _role_label(match):
-    return match is not None and any(spec.kind in _ROLE_KINDS for spec in match[0])
-
-
-def _employee_side(column):
-    match = _match(_tokens(column))
-    return ((match is not None and any(spec.kind == _EMPLOYEE for spec in match[0]))
-            or bool(_EMPLOYEE_WORDS.intersection(_fold(column))))
+def _has_role(words, prefixes):
+    """True when a folded word starts with a role prefix, such as ``pracodawcy`` or ``employers``."""
+    return any(word.startswith(prefixes) for word in words)
 
 
 def _validated(name, value):
@@ -821,8 +645,6 @@ def _validated(name, value):
 
 
 _HANDLERS = {
-    _EMPLOYER: _Collector._employer_name,
-    _NIP: _Collector._employer_nip,
     _MONEY: _Collector._money,
     _SOCIAL_TOTAL: _Collector._money,
     _SOCIAL_PART: _Collector._money,
@@ -839,9 +661,8 @@ def parse_payslip_text(text):
 
     A partial parse is returned when the gross or the net total is present;
     ``missing`` names the fields a confirmed payslip still needs. ``flags``
-    lists review hints: ``employer_ambiguous``, ``employer_name_rejected``,
-    ``social_parts_mismatch``, ``net_mismatch`` and ``<field>_invalid`` for a
-    field whose only label sat on an unreadable line.
+    lists fixed review hints: ``social_parts_mismatch``, ``net_mismatch`` and
+    ``<field>_invalid`` for a field whose label sat on an unreadable line.
     """
     raw = _raw_lines(text)
     _check_document(raw)
