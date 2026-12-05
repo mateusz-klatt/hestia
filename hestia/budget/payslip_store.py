@@ -1,0 +1,177 @@
+"""Owner-only payslip persistence (issue #372).
+
+Every accessor takes the owner and filters by it, so one user can never read,
+list or delete another user's payslip. Only allowlisted headline figures and
+coded component totals are stored: no employee identifiers, raw text or PDF
+bytes. Every stored free-text string passes ``_payslip_safe``, which fails
+closed instead of redacting.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import date
+import uuid
+
+from sqlalchemy import delete, select
+
+from ..db import PAYSLIP_COMPONENT_CODES, BudgetPayslip as Payslip, BudgetPayslipComponent as Component
+from .analytics_core import AnalyticsError, canonical_money
+from .gmail_invoice import _safe_field
+from .receipt_parser import DRAFT_TTL_SECONDS, ReceiptError, valid_nip
+
+INVALID_REQUEST = "budget_payslip_invalid_request"
+SENSITIVE_FIELD = "budget_payslip_sensitive_field"
+NOT_FOUND = "budget_payslip_not_found"
+
+STATUS_DRAFT = "draft"
+STATUS_CONFIRMED = "confirmed"
+STATUSES = (STATUS_DRAFT, STATUS_CONFIRMED)
+SOURCE_KINDS = ("paste", "pdf")
+CURRENCY = "PLN"
+MONEY_FIELDS = ("gross_amount", "net_amount", "pit_advance", "social_employee", "health")
+EMPLOYER_NAME = "employer_name"
+EMPLOYER_NIP = "employer_nip"
+PAY_PERIOD = "pay_period"
+PAYMENT_DATE = "payment_date"
+_FIELDS = frozenset((EMPLOYER_NAME, EMPLOYER_NIP, PAY_PERIOD, PAYMENT_DATE, *MONEY_FIELDS))
+_CONFIRMED_REQUIRED = (PAY_PERIOD, "gross_amount", "net_amount")
+MAX_TEXT_CHARS = 128
+MAX_MONEY_CHARS = 80
+MAX_PAGE = 100
+
+
+class PayslipError(ValueError):
+    """A fixed diagnostic code. The message never carries input text."""
+
+    CODES = frozenset({INVALID_REQUEST, SENSITIVE_FIELD, NOT_FOUND})
+
+    def __init__(self, code=INVALID_REQUEST, status=400):
+        self.code = code if code in self.CODES else INVALID_REQUEST
+        self.status = status if type(status) is int and status in (400, 404) else 400
+        super().__init__(self.code)
+
+
+def _payslip_safe(value):
+    """Return ``value`` unchanged, or fail closed if it may carry personal data.
+
+    It reuses the Gmail invoice per-field gate: PESEL checksum, PAN, IBAN,
+    e-mail address and long digit runs.
+    """
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_TEXT_CHARS:
+        raise PayslipError()
+    try:
+        safe = _safe_field(value)
+    except ReceiptError:
+        safe = None
+    if safe is None:
+        raise PayslipError(SENSITIVE_FIELD)
+    return value
+
+
+def _money(value):
+    try:
+        amount = canonical_money(value)
+    except AnalyticsError:
+        raise PayslipError() from None
+    if amount.startswith("-") or len(amount) > MAX_MONEY_CHARS:
+        raise PayslipError()
+    return amount
+
+
+def _iso(value, length, suffix=""):
+    """An exact ISO date (``YYYY-MM-DD``) or month (``YYYY-MM``)."""
+    if not isinstance(value, str) or len(value) != length:
+        raise PayslipError()
+    try:
+        parsed = date.fromisoformat(value + suffix)
+    except ValueError:
+        raise PayslipError() from None
+    if parsed.isoformat() != value + suffix:
+        raise PayslipError()
+    return value
+
+
+def _nip(value):
+    if not valid_nip(value):
+        raise PayslipError()
+    return value
+
+
+_VALIDATORS = {
+    EMPLOYER_NAME: _payslip_safe,
+    EMPLOYER_NIP: _nip,
+    PAY_PERIOD: lambda value: _iso(value, 7, "-01"),
+    PAYMENT_DATE: lambda value: _iso(value, 10),
+    **dict.fromkeys(MONEY_FIELDS, _money),
+}
+
+
+def _clean_fields(fields):
+    if not isinstance(fields, Mapping) or not _FIELDS.issuperset(fields):
+        raise PayslipError()
+    return {name: None if value is None else _VALIDATORS[name](value) for name, value in fields.items()}
+
+
+def _clean_components(components):
+    if not isinstance(components, Mapping) or not set(PAYSLIP_COMPONENT_CODES).issuperset(components):
+        raise PayslipError()
+    return {code: _money(amount) for code, amount in components.items()}
+
+
+def _summary(row):
+    result = {name: getattr(row, name) for name in ("id", "status", "source_kind", "currency", *_FIELDS)}
+    result.update(linked=row.linked_account_id is not None, version=row.version,
+                  created_at=row.created_at, updated_at=row.updated_at)
+    return result
+
+
+def create_payslip(session, owner, *, source_kind, now, fields=None, components=None, status=STATUS_DRAFT):
+    """Validate and insert one payslip for ``owner``. Returns its detail dict."""
+    if source_kind not in SOURCE_KINDS or status not in STATUSES:
+        raise PayslipError()
+    values = _clean_fields({} if fields is None else fields)
+    parts = _clean_components({} if components is None else components)
+    if status == STATUS_CONFIRMED and any(values.get(name) is None for name in _CONFIRMED_REQUIRED):
+        raise PayslipError()
+    row = Payslip(
+        id=str(uuid.uuid4()), owner=owner, status=status, source_kind=source_kind, currency=CURRENCY,
+        draft_expires_at=now + DRAFT_TTL_SECONDS if status == STATUS_DRAFT else None,
+        version=1, created_at=now, updated_at=now, **values,
+    )
+    session.add(row)
+    session.flush()
+    session.add_all(Component(payslip_id=row.id, owner=owner, code=code, amount=amount)
+                    for code, amount in parts.items())
+    session.flush()
+    return get_payslip(session, owner, row.id)
+
+
+def get_payslip(session, owner, payslip_id):
+    """The owner's payslip with its components, or ``None`` (also for another owner's id)."""
+    row = session.scalar(select(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
+    if row is None:
+        return None
+    order = {code: index for index, code in enumerate(PAYSLIP_COMPONENT_CODES)}
+    parts = session.scalars(select(Component).where(Component.payslip_id == row.id, Component.owner == owner)).all()
+    result = _summary(row)
+    result["components"] = [{"code": part.code, "amount": part.amount}
+                            for part in sorted(parts, key=lambda part: order[part.code])]
+    return result
+
+
+def list_payslips(session, owner, *, limit=MAX_PAGE):
+    """The owner's payslips, newest pay period first, without components."""
+    if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
+        raise PayslipError()
+    rows = session.scalars(
+        select(Payslip).where(Payslip.owner == owner)
+        .order_by(Payslip.pay_period.desc().nulls_last(), Payslip.id).limit(limit)
+    ).all()
+    return [_summary(row) for row in rows]
+
+
+def delete_payslip(session, owner, payslip_id):
+    """Delete the owner's payslip; its components cascade. Another owner's id is not found."""
+    deleted = session.execute(delete(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
+    if deleted.rowcount != 1:
+        raise PayslipError(NOT_FOUND, 404)

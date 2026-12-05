@@ -1,0 +1,186 @@
+"""Owner-only payslip store: validation, privacy guard, owner isolation and cascade."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+from sqlalchemy import func, select
+
+from hestia import db
+from hestia.budget import payslip_store as store
+from hestia.budget.receipt_parser import DRAFT_TTL_SECONDS, ReceiptError
+
+_EMPLOYER = "Example Employer sp. z o.o."
+_NIP = "1234563218"  # Synthetic; it passes the NIP checksum.
+_NOW = 1_800_000_000.0
+_HEADLINE = {"employer_name": _EMPLOYER, "employer_nip": _NIP, "pay_period": "2026-11",
+             "payment_date": "2026-11-28", "gross_amount": "5000.00", "net_amount": "1234.56",
+             "pit_advance": "123.00", "social_employee": "685.50", "health": "388.26"}
+
+
+def _synthetic_pesel():
+    """A checksum-valid national-ID shape for a 1900 placeholder date, built at runtime."""
+    body = "000101" + "1234"
+    weights = (1, 3, 7, 9, 1, 3, 7, 9, 1, 3)
+    return body + str((10 - sum(int(digit) * weight for digit, weight in zip(body, weights)) % 10) % 10)
+
+
+def _synthetic_iban():
+    bban = "10901014" + "0000071219812874"
+    check = 98 - int(bban + "252100") % 97  # PL = 25 21
+    return f"PL{check:02d} {bban[:4]} {bban[4:8]} {bban[8:12]} {bban[12:16]} {bban[16:20]} {bban[20:]}"
+
+
+def _synthetic_pan():
+    body = "400000000000123"
+    total = 0
+    for index, digit in enumerate(reversed(body)):
+        value = int(digit) * (2 if index % 2 == 0 else 1)
+        total += value - 9 if value > 9 else value
+    pan = body + str((10 - total % 10) % 10)
+    return " ".join(pan[index:index + 4] for index in range(0, 16, 4))
+
+
+class PayslipStoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        engine, self.sessions = db.init_db(Path(directory.name) / "payslips.db")
+        self.addCleanup(engine.dispose)
+        with self.sessions.begin() as session:
+            session.add_all(db.User(username=owner, password_hash="synthetic") for owner in ("alice", "bob"))
+
+    def _create(self, owner="alice", **kwargs):
+        options = dict(source_kind="paste", now=_NOW) | kwargs
+        with self.sessions.begin() as session:
+            return store.create_payslip(session, owner, **options)
+
+    def _code(self, *, owner="alice", **kwargs):
+        with self.assertRaises(store.PayslipError) as caught:
+            self._create(owner, **kwargs)
+        return caught.exception.code
+
+    def test_confirmed_payslip_round_trip_with_ordered_components(self):
+        created = self._create(fields=_HEADLINE, status="confirmed",
+                               components={"other_deduction": "5", "ppk_employee": "100.00"})
+        self.assertEqual(created["status"], "confirmed")
+        self.assertIsNone(self._row(created["id"]).draft_expires_at)
+        self.assertEqual(created["gross_amount"], "5000")
+        self.assertEqual(created["net_amount"], "1234.56")
+        self.assertEqual(created["social_employee"], "685.5")
+        self.assertEqual(created["employer_nip"], _NIP)
+        self.assertEqual(created["currency"], "PLN")
+        self.assertFalse(created["linked"])
+        self.assertEqual(created["version"], 1)
+        self.assertEqual(created["components"], [{"code": "ppk_employee", "amount": "100"},
+                                                 {"code": "other_deduction", "amount": "5"}])
+        self.assertNotIn("owner", created)
+        with self.sessions() as session:
+            self.assertEqual(store.get_payslip(session, "alice", created["id"]), created)
+
+    def test_draft_defaults_expire_and_allow_missing_fields(self):
+        created = self._create(source_kind="pdf", fields={"employer_name": None})
+        self.assertEqual(created["status"], "draft")
+        self.assertIsNone(created["employer_name"])
+        self.assertEqual(created["components"], [])
+        self.assertEqual(self._row(created["id"]).draft_expires_at, _NOW + DRAFT_TTL_SECONDS)
+
+    def _row(self, payslip_id):
+        with self.sessions() as session:
+            return session.get(db.BudgetPayslip, payslip_id)
+
+    def test_owner_isolation(self):
+        mine = self._create(fields={"pay_period": "2026-10"})
+        theirs = self._create("bob", fields={"pay_period": "2026-11"})
+        with self.sessions() as session:
+            self.assertIsNone(store.get_payslip(session, "bob", mine["id"]))
+            self.assertIsNone(store.get_payslip(session, "alice", theirs["id"]))
+            self.assertEqual([row["id"] for row in store.list_payslips(session, "bob")], [theirs["id"]])
+            self.assertEqual([row["id"] for row in store.list_payslips(session, "alice")], [mine["id"]])
+        with self.assertRaises(store.PayslipError) as caught, self.sessions.begin() as session:
+            store.delete_payslip(session, "bob", mine["id"])
+        self.assertEqual((caught.exception.code, caught.exception.status), (store.NOT_FOUND, 404))
+        with self.sessions() as session:
+            self.assertIsNotNone(store.get_payslip(session, "alice", mine["id"]))
+
+    def test_list_orders_newest_period_first_and_limits(self):
+        older = self._create(fields={"pay_period": "2026-09"})
+        undated = self._create()
+        newer = self._create(fields={"pay_period": "2026-11"})
+        with self.sessions() as session:
+            listed = store.list_payslips(session, "alice")
+            self.assertEqual([row["id"] for row in listed], [newer["id"], older["id"], undated["id"]])
+            self.assertNotIn("components", listed[0])
+            self.assertEqual(len(store.list_payslips(session, "alice", limit=1)), 1)
+            for limit in (0, store.MAX_PAGE + 1, True, "5"):
+                with self.subTest(limit=limit), self.assertRaises(store.PayslipError):
+                    store.list_payslips(session, "alice", limit=limit)
+
+    def test_delete_cascades_components(self):
+        created = self._create(components={"union_fee": "10"})
+        with self.sessions.begin() as session:
+            store.delete_payslip(session, "alice", created["id"])
+        with self.sessions() as session:
+            self.assertIsNone(store.get_payslip(session, "alice", created["id"]))
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetPayslipComponent)), 0)
+
+    def test_guard_rejects_personal_data_in_employer_name(self):
+        for label, value in {
+            "pesel": f"{_EMPLOYER} {_synthetic_pesel()}",
+            "pesel_split": f"{_EMPLOYER} {_synthetic_pesel()[:6]}-{_synthetic_pesel()[6:]}",
+            "iban": f"{_EMPLOYER} {_synthetic_iban()}",
+            "pan": f"{_EMPLOYER} {_synthetic_pan()}",
+            "email": "payroll@example.test",
+            "control": f"{_EMPLOYER}\x00",
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(self._code(fields={"employer_name": value}), store.SENSITIVE_FIELD)
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetPayslip)), 0)
+
+    def test_guard_accepts_plain_names_and_rejects_bad_shapes(self):
+        self.assertEqual(store._payslip_safe(_EMPLOYER), _EMPLOYER)
+        for value in ("", "E" * (store.MAX_TEXT_CHARS + 1), 12345, None):
+            with self.subTest(value=value), self.assertRaises(store.PayslipError) as caught:
+                store._payslip_safe(value)
+            self.assertEqual(caught.exception.code, store.INVALID_REQUEST)
+        with mock.patch.object(store, "_safe_field", side_effect=ReceiptError()):
+            with self.assertRaises(store.PayslipError) as caught:
+                store._payslip_safe(_EMPLOYER)
+        self.assertEqual(caught.exception.code, store.SENSITIVE_FIELD)
+
+    def test_rejects_invalid_input(self):
+        cases = {
+            "source": dict(source_kind="email"),
+            "status": dict(status="needs_review"),
+            "fields_type": dict(fields=[("pay_period", "2026-11")]),
+            "unknown_field": dict(fields={"employee_name": "Jan Przykladowy"}),
+            "nip_checksum": dict(fields={"employer_nip": "1234563219"}),
+            "nip_shape": dict(fields={"employer_nip": "123-456-32-18"}),
+            "period_shape": dict(fields={"pay_period": "11/2026"}),
+            "period_month": dict(fields={"pay_period": "2026-13"}),
+            "period_type": dict(fields={"pay_period": 202611}),
+            "date_shape": dict(fields={"payment_date": "2026-11-2"}),
+            "date_day": dict(fields={"payment_date": "2026-02-30"}),
+            "date_week": dict(fields={"payment_date": "2026-W48-1"}),
+            "money_negative": dict(fields={"net_amount": "-1234.56"}),
+            "money_comma": dict(fields={"net_amount": "1234,56"}),
+            "money_type": dict(fields={"gross_amount": 5000}),
+            "money_long": dict(fields={"health": "1" * (store.MAX_MONEY_CHARS + 1)}),
+            "components_type": dict(components=["ppk_employee"]),
+            "component_employer": dict(components={"employer_social": "10"}),
+            "component_amount": dict(components={"ppk_employee": "-10"}),
+            "confirmed_missing": dict(status="confirmed", fields={"pay_period": "2026-11", "gross_amount": "5000"}),
+        }
+        for label, kwargs in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._code(**kwargs), store.INVALID_REQUEST)
+
+    def test_error_codes_are_fixed(self):
+        error = store.PayslipError("free text", 500)
+        self.assertEqual((error.code, error.status, str(error)), (store.INVALID_REQUEST, 400, store.INVALID_REQUEST))
+
+
+if __name__ == "__main__":
+    unittest.main()
