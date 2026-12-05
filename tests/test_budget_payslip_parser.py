@@ -485,8 +485,36 @@ class ParserTests(unittest.TestCase):
                  "28-11-2026 r.": "2026-11-28", "31.11.2026": None, "28.11.2201": None, "November 2026": None}
         for value, expected in cases.items():
             with self.subTest(value=value):
-                self.assertEqual(self.parse(f"Payslip\nNet pay 1\nData wypłaty: {value}\n").fields["payment_date"],
-                                 expected)
+                parsed = self.parse(f"Payslip\nNet pay 1\nOkres: 11/2026\nData wypłaty: {value}\n")
+                self.assertEqual(parsed.fields["payment_date"], expected)
+
+    def test_payment_date_must_sit_near_the_pay_period(self):
+        window = {"2026-10-01": "2026-10-01", "2026-09-30": None, "2027-01-31": "2027-01-31", "2027-02-01": None,
+                  "2026-11-28": "2026-11-28", "1900-01-01": None, "2008-11-15": None, "1990-11-28": None}
+        for value, expected in window.items():
+            with self.subTest(value=value):
+                parsed = self.parse(f"Payslip\nNet pay 1\nOkres: 11/2026\nPayment date: {value}\n")
+                self.assertEqual(parsed.fields["payment_date"], expected)
+                # Years before 2000 are already refused by the store's validator, without a flag.
+                flagged = expected is None and value >= "2000"
+                self.assertEqual(parsed.flags, (parser.FLAG_PAYMENT_DATE_UNVERIFIED,) if flagged else ())
+        december = self.parse("Payslip\nNet pay 1\nOkres: 12/2026\nPayment date: 2027-03-02\n")
+        self.assertEqual(december.fields["payment_date"], "2027-03-02")
+        no_period = self.parse("Payslip\nNet pay 1\nPayment date: 2026-11-28\n")
+        self.assertEqual((no_period.fields["payment_date"], no_period.flags),
+                         (None, (parser.FLAG_PAYMENT_DATE_UNVERIFIED,)))
+
+    def test_birth_dates_never_become_payment_dates(self):
+        dob = f"{_PESEL[4:6]}.{_PESEL[2:4]}.19{_PESEL[:2]}"
+        layouts = (f"Payment date\t\tDate of birth\n\t{dob}\t", f"Payment date\t\t\n{dob}",
+                   f"Payment date   \n{dob}", f"Payment date   {dob}   DOB", f"Payment date: {dob}",
+                   f"Data wypłaty   {dob}   Data ur.", f"Data wypłaty   {dob}   D.O.B.",
+                   f"Data wypłaty   {dob}   urodzony", "Data wypłaty: 28.11.2008")
+        for layout in layouts:
+            with self.subTest(layout=layout):
+                parsed = self.parse(f"Payslip\nOkres: 11/2026\nNet pay 1,00\n{layout}\n")
+                self.assertIsNone(parsed.fields["payment_date"])
+                self.assert_private(parsed)
 
     def test_document_markers(self):
         self.assertEqual(self.code("Net pay 1\n"), parser.NOT_A_PAYSLIP)

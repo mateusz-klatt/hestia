@@ -35,13 +35,17 @@ Known limits (heuristics that fail closed but may drop real values):
   word or an identity cue (PESEL, birth date, name, address, ID, 11 digits)
   pairs nothing, and a discarded carried label leaves its field empty
   (``<field>_invalid``). Header rows over value rows are never paired.
+- ``payment_date`` is kept only when a pay period was parsed and the date
+  falls from 31 days before that month to 62 days after it; otherwise it is
+  ``None`` with ``payment_date_unverified``. A row is multi-column when its raw
+  text has a tab or three spaces anywhere, even around empty cells.
 - Integers without a decimal fraction are amounts on the label's own line
   only; a carried-over value needs two decimals.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from types import MappingProxyType
 import unicodedata
@@ -69,6 +73,7 @@ AMOUNT_INVALID = "budget_payslip_amount_invalid"
 
 FLAG_SOCIAL_PARTS_MISMATCH = "social_parts_mismatch"
 FLAG_NET_MISMATCH = "net_mismatch"
+FLAG_PAYMENT_DATE_UNVERIFIED = "payment_date_unverified"
 
 
 class PayslipParseError(ValueError):
@@ -248,13 +253,15 @@ def _raw_lines(text):
 
 
 def _rows(raw):
-    """``(columns, readable)`` per line; a blank line has no columns and ends an employer-only section.
+    """``(columns, readable, multi_column)`` per line; a blank line has no columns and ends an employer-only section.
 
     An over-long row or one with a split number is unreadable: its values are
     never used, but its role words still apply and its labels spoil their fields.
+    A row is multi-column when the RAW line has a tab or three spaces anywhere,
+    so empty cells still count.
     """
-    rows = ((_columns(line), len(line) <= MAX_LINE_CHARS and not _broken_number(line)) for line in raw)
-    return list(rows)
+    return [(_columns(line), len(line) <= MAX_LINE_CHARS and not _broken_number(line),
+             "\t" in line or _COLUMN_GAP in line) for line in raw]
 
 
 def _check_document(raw):
@@ -498,7 +505,7 @@ class _Collector:
     def values(self, kind):
         return [value for (slot_kind, _key, _slot), (_priority, value) in self.slots.items() if slot_kind == kind]
 
-    def feed_row(self, columns, readable=True):
+    def feed_row(self, columns, readable=True, multi_column=False):
         """Role words are checked on the whole raw row before any value on it is read.
 
         A row with an employer word anywhere gives nothing and opens an
@@ -513,7 +520,7 @@ class _Collector:
             self.employer_section = False
         # A label carries to the next row only between two single-column rows without identity cues.
         self.row_cue = _identity_cue(words, columns)
-        unsafe = len(columns) > 1 or self.row_cue
+        unsafe = multi_column or self.row_cue
         if unsafe:
             self._drop_pending()
         for column in columns:
@@ -617,6 +624,16 @@ class _Collector:
             if fields.get(name) is None and name not in components:
                 self.flags.add(f"{name}_invalid")
 
+    def _plausible_payment_date(self, fields):
+        """A payment date near its pay period, so a birth date or another stray date never passes."""
+        paid, period = fields[store.PAYMENT_DATE], fields[store.PAY_PERIOD]
+        if paid is None:
+            return None
+        if period is None or not _in_pay_window(date.fromisoformat(paid), period):
+            self.flags.add(FLAG_PAYMENT_DATE_UNVERIFIED)
+            return None
+        return paid
+
     def result(self):
         money = {name: self.value((_MONEY, name, "")) for name in store.MONEY_FIELDS}
         money["social_employee"] = self._social()
@@ -632,6 +649,7 @@ class _Collector:
             **{name: _money_text(value) for name, value in money.items()},
         }
         fields = {name: _validated(name, value) for name, value in fields.items()}
+        fields[store.PAYMENT_DATE] = self._plausible_payment_date(fields)
         self._invalid_flags(fields, components)
         missing = tuple(name for name in store._CONFIRMED_REQUIRED if fields[name] is None)
         return ParsedPayslip(MappingProxyType(fields), MappingProxyType(components), missing,
@@ -651,15 +669,29 @@ _FIELD_FOR_KIND = {_PERIOD: store.PAY_PERIOD, _PAY_DATE: store.PAYMENT_DATE, _SO
 _EMPLOYEE_DETAIL_KINDS = frozenset((_SOCIAL_TOTAL, _SOCIAL_PART, _COMPONENT))
 
 
-_IDENTITY_CUE_WORDS = frozenset(("pesel", "urodzenia", "birth", "imie", "nazwisko", "name", "adres", "address",
+_IDENTITY_CUE_WORDS = frozenset(("pesel", "birth", "dob", "ur", "imie", "nazwisko", "name", "adres", "address",
                                  "ewidencyjny", "identyfikator"))
+_IDENTITY_CUE_PREFIXES = ("urodz",)
+_IDENTITY_CUE_PHRASES = (("d", "o", "b"), ("data", "ur"), ("date", "of", "birth"))
 _NATIONAL_ID_DIGITS = 11
 
 
 def _identity_cue(words, columns):
     """A role word, an identity word (PESEL, birth date, name, address, ID) or 11 digits in a row."""
     return (_has_role(words, _EMPLOYEE_ROLE) or bool(_IDENTITY_CUE_WORDS.intersection(words))
+            or _has_role(words, _IDENTITY_CUE_PREFIXES) or _contains(words, _IDENTITY_CUE_PHRASES)
             or any(store._longest_digit_run(column) >= _NATIONAL_ID_DIGITS for column in columns))
+
+
+_PAY_WINDOW_BEFORE = timedelta(days=31)
+_PAY_WINDOW_AFTER = timedelta(days=62)
+
+
+def _in_pay_window(paid, period):
+    """From 31 days before the period month starts to 62 days after it ends."""
+    first = date.fromisoformat(period + "-01")
+    last = (first + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+    return first - _PAY_WINDOW_BEFORE <= paid <= last + _PAY_WINDOW_AFTER
 
 
 def _has_role(words, prefixes):
@@ -694,12 +726,13 @@ def parse_payslip_text(text):
 
     A partial parse is returned when the gross or the net total is present;
     ``missing`` names the fields a confirmed payslip still needs. ``flags``
-    lists fixed review hints: ``social_parts_mismatch``, ``net_mismatch`` and
-    ``<field>_invalid`` for a field whose label sat on an unreadable line.
+    lists fixed review hints: ``social_parts_mismatch``, ``net_mismatch``,
+    ``payment_date_unverified`` and ``<field>_invalid`` for a field whose label
+    sat on an unreadable line.
     """
     raw = _raw_lines(text)
     _check_document(raw)
     collector = _Collector()
-    for columns, readable in _rows(raw):
-        collector.feed_row(columns, readable)
+    for columns, readable, multi_column in _rows(raw):
+        collector.feed_row(columns, readable, multi_column)
     return collector.result()
