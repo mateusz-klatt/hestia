@@ -1098,9 +1098,7 @@ def _trailing_hostless_evidence_matches(session, owner, source, target, amount, 
         session, source, target, source_order, target_order,
     ):
         return False
-    # Order numbers carry no seller namespace, so only a shared BLIK reference may bridge different names.
-    if source.blik_ref_hmac and source.blik_ref_hmac == target.blik_ref_hmac:
-        return True
+    # Payment and order references carry no seller namespace, so the seller itself must match.
     seller = _evidence_seller_name(source)
     if (not merchant_tokens(source.raw_shop_name, source.raw_nip) - _EVIDENCE_PROVIDER_WORDS
             or seller != _evidence_seller_name(target)
