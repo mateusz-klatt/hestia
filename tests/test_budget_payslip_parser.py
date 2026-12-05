@@ -408,7 +408,8 @@ class ParserTests(unittest.TestCase):
     def test_rejected_rows_never_end_an_employer_section(self):
         after = "Składki ZUS 1 024,50\nPension contribution 488,00\nPPK 75,00\n"
         for row in ("Gross pay   ID", "Gross pay 4217,00 ID", f"Pracownik: {_EMPLOYEE}", "Ubezpieczony:",
-                    "Ubezpieczony nr 7", "Gross pay 4  217,00", f"Employee ID: {_PESEL}"):
+                    "Ubezpieczony nr 7", "Gross pay 4  217,00", f"Employee ID: {_PESEL}",
+                    " " * (parser.MAX_LINE_CHARS + 1)):
             with self.subTest(row=row):
                 parsed = self.parse(f"Payslip\nNet pay 1,00\nEmployer contributions:\n{row}\n{after}")
                 self.assertEqual((parsed.fields["social_employee"], parsed.fields["gross_amount"]), (None, None))

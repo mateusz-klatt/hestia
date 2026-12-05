@@ -527,7 +527,7 @@ class _Collector:
         # labels yields nothing. Its labels still spoil their fields, as on an unreadable row.
         cue = any(_column_cue(column) for column in columns)
         # Only a readable, non-rejected row may end an employer section: a blank row or an employee heading.
-        if not columns or (readable and not cue and _has_role(words, _EMPLOYEE_ROLE)):
+        if readable and not cue and (not columns or _has_role(words, _EMPLOYEE_ROLE)):
             self.employer_section = False
         # A label carries to the next row only between two single-column rows without identity cues.
         unsafe = multi_column or cue
