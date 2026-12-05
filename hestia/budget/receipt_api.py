@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from .. import api_contract, authz, store_sql
 from ..db import init_db
 from . import api, consent_context, device_token, gmail_config
+from .account_label import label_candidates
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
 from .receipt_bulk import ReceiptBulkPreview
@@ -61,6 +62,7 @@ _SIMILAR_AMOUNT_VERSION = (0, 75, 0)
 _GMAIL_REVIEW_REASON_VERSION = (0, 79, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _BULK_PREVIEW_VERSION = (0, 73, 0)
+_ACCOUNT_LABEL_VERSION = api_contract.RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}
@@ -119,6 +121,13 @@ def _prefetch_rates():
         prefetch_nbp_quotes(sessions, time.time())
 
 
+def _with_account_labels(store, result, candidates):
+    if candidates:
+        with store.sessions() as session:
+            label_candidates(session, candidates)
+    return result
+
+
 def _receipt_id(request, *, field="receipt_id"):
     if set(request.query) != {field} or len(request.query.getall(field)) != 1:
         raise ReceiptError()
@@ -127,21 +136,26 @@ def _receipt_id(request, *, field="receipt_id"):
 
 def _run(owner, operation, values, secret, device_id, actor=None, *,
          include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False,
-         similar_amount_matching=False, include_picker_details=False, include_picker_fx=False):
+         similar_amount_matching=False, include_picker_details=False, include_picker_fx=False,
+         include_account_label=False):
     if operation == _TX_SEARCH:
         store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
         return store.search_transactions(owner, values, include_picker_details=include_picker_details,
                                          include_picker_fx=include_picker_fx)
     if operation == _BULK_PREVIEW:
         store = _store(secret, device_id, actor, extended_matching=True, store_type=ReceiptBulkPreview)
-        return store.bulk_preview(owner)
+        result = store.bulk_preview(owner)
+        if include_account_label:
+            _with_account_labels(store, result, [row["candidate"] for row in result["rows"]])
+        return result
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
         store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
         return store.confirm_manual(owner, values, include_picker_fx=include_picker_fx)
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
                    similar_amount_matching=similar_amount_matching)
     if operation == "parse-text":
-        return store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx)
+        result = store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx)
+        return _with_account_labels(store, result, result["candidates"]) if include_account_label else result
     if operation == "confirm":
         return store.confirm(owner, values, include_fx=include_fx)
     if operation == _ATTACH_EVIDENCE:
@@ -305,6 +319,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         include_evidence_target=include_evidence,
                         include_fx=version >= _FX_VERSION,
                         similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
+                        include_account_label=version >= _ACCOUNT_LABEL_VERSION,
                     ),
                 )
                 return _response(operation, result, version)
@@ -360,6 +375,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                     owner, operation, values, secret, device_id, actor,
                     extended_matching=True, include_fx=version >= _FX_VERSION,
                     similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
+                    include_account_label=version >= _ACCOUNT_LABEL_VERSION,
                 ))
             elif operation == "confirm" and version >= _FX_VERSION:
                 result = await api._settled_thread(
@@ -368,7 +384,10 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                                  include_picker_fx=version >= PICKER_FX_VERSION),
                 )
             else:
-                result = await api._settled_thread(lambda: _run(owner, operation, values, secret, device_id, actor))
+                result = await api._settled_thread(lambda: _run(
+                    owner, operation, values, secret, device_id, actor,
+                    include_account_label=version >= _ACCOUNT_LABEL_VERSION,
+                ))
             return _response(operation, result, version)
         except (ReceiptError, device_token.DeviceTokenError) as exc:
             return api._error(exc.status, exc.code)
@@ -567,12 +586,13 @@ def _require_device_match(request):
 
 def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, *,
               include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False,
-              similar_amount_matching=False):
+              similar_amount_matching=False, include_account_label=False):
     store = _store(secret, device_id, actor, extended_matching=extended_matching,
                    similar_amount_matching=similar_amount_matching)
     if operation == "detail":
-        return store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
-                            include_evidence_target=include_evidence_target, include_fx=include_fx)
+        result = store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
+                              include_evidence_target=include_evidence_target, include_fx=include_fx)
+        return _with_account_labels(store, result, result.get("candidates")) if include_account_label else result
     if operation == "group/detail":
         return store.group_detail(owner, identifier)
     if operation == _DEVICE_GROUP_DETAIL:

@@ -6451,6 +6451,11 @@ export interface components {
         BudgetReceiptCandidate: {
             /** Account Id */
             account_id: string;
+            /**
+             * Account Label
+             * @description Masked last four characters of the account identifier, from 0.82.0. Never a full identifier or an account holder name.
+             */
+            account_label?: string | null;
             /** Amount */
             amount: string;
             /**

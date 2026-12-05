@@ -148,7 +148,9 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.79.0: optional review reason in Gmail-forward receipt details (migration 0039).
 # 0.80.0: reporting dates and linked-payment evidence for Month Budget pace.
 # 0.81.0: opt-in, read-only receipt group detail for scoped device tokens.
-CONTRACT_VERSION = "0.81.0"
+# 0.82.0: opt-in masked account_label on receipt bank-transaction candidates.
+CONTRACT_VERSION = "0.82.0"
+RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 RECEIPT_DEVICE_GROUP_DETAIL_VERSION = (0, 81, 0)
@@ -3668,6 +3670,11 @@ class BudgetReceiptCandidate(BaseModel):
     fx: Annotated[BudgetReceiptFx | None, Field(
         default=None, json_schema_extra=_OMIT,
         description="FX candidate evidence from 0.70.0. Market estimates require explicit review.",
+    )] = None
+    account_label: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Masked last four characters of the account identifier, from 0.82.0. "
+                    "Never a full identifier or an account holder name.",
     )] = None
 
 

@@ -60,7 +60,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.81.0")
+        self.assertEqual(document["info"]["version"], "0.82.0")
+        candidate = schemas["BudgetReceiptCandidate"]
+        self.assertNotIn("account_label", candidate["required"])
+        account_label = candidate["properties"].pop("account_label")
+        self.assertNotIn("default", account_label)
+        self.assertIn("0.82.0", account_label["description"])
+        document["info"]["version"] = "0.81.0"
+        canonical_0_81 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_81).hexdigest(),
+                         "107932551b977496b937388319b63162c8e77a962cbfe7b74994135cd4935047")
+
         features = schemas["AuthFeatures"]
         capability = "receipt_device_group_detail"
         self.assertNotIn(capability, features["required"])
