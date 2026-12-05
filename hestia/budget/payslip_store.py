@@ -11,19 +11,22 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
+import json
 import unicodedata
 import uuid
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, func, or_, select
 
-from ..db import (PAYSLIP_COMPONENT_CODES, PAYSLIP_MAX_YEAR, PAYSLIP_MIN_YEAR, BudgetPayslip as Payslip,
-                  BudgetPayslipComponent as Component)
+from ..db import (PAYSLIP_COMPONENT_CODES, PAYSLIP_MAX_YEAR, PAYSLIP_MIN_YEAR, BudgetAnalyticsAudit as Audit,
+                  BudgetPayslip as Payslip, BudgetPayslipComponent as Component)
 from .gmail_invoice import _safe_field
 from .receipt_parser import DRAFT_TTL_SECONDS, ReceiptError, valid_nip
 
 INVALID_REQUEST = "budget_payslip_invalid_request"
 SENSITIVE_FIELD = "budget_payslip_sensitive_field"
 NOT_FOUND = "budget_payslip_not_found"
+CONFLICT = "budget_payslip_conflict"
+QUOTA_EXCEEDED = "budget_payslip_quota_exceeded"
 
 STATUS_DRAFT = "draft"
 STATUS_CONFIRMED = "confirmed"
@@ -43,16 +46,20 @@ MAX_AMOUNT = Decimal("9999999.99")
 _FRACTION_DIGITS = 2
 _LINE_BREAK_CATEGORIES = frozenset(("Zl", "Zp"))
 MAX_PAGE = 100
+# The same active-draft quota as receipts: a draft past it is refused, not evicted.
+MAX_DRAFTS = 20
+AUDIT_SUBJECT = "payslip"
+_STATUS_CODES = (400, 404, 409, 413)
 
 
 class PayslipError(ValueError):
     """A fixed diagnostic code. The message never carries input text."""
 
-    CODES = frozenset({INVALID_REQUEST, SENSITIVE_FIELD, NOT_FOUND})
+    CODES = frozenset({INVALID_REQUEST, SENSITIVE_FIELD, NOT_FOUND, CONFLICT, QUOTA_EXCEEDED})
 
     def __init__(self, code=INVALID_REQUEST, status=400):
         self.code = code if code in self.CODES else INVALID_REQUEST
-        self.status = status if type(status) is int and status in (400, 404) else 400
+        self.status = status if type(status) is int and status in _STATUS_CODES else 400
         super().__init__(self.code)
 
 
@@ -180,8 +187,34 @@ def _clean_components(components):
 def _summary(row):
     result = {name: getattr(row, name) for name in ("id", "status", "source_kind", "currency", *_FIELDS)}
     result.update(linked=row.linked_account_id is not None, version=row.version,
-                  created_at=row.created_at, updated_at=row.updated_at)
+                  draft_expires_at=row.draft_expires_at, created_at=row.created_at, updated_at=row.updated_at)
     return result
+
+
+def _audit_payload(row, action):
+    """Identifiers and state only: never amounts, names, periods or dates."""
+    return {"payslip_id": row.id, "action": action, "status": row.status, "version": row.version,
+            "source_kind": row.source_kind}
+
+
+def _write_audit(session, owner, row, action, before, now):
+    def encode(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+
+    session.add(Audit(owner=owner, subject_type=AUDIT_SUBJECT, subject_id=row.id, action=action,
+                      before_json=encode(before), after_json=encode(_audit_payload(row, action)),
+                      changed_at=now))
+
+
+def _add_components(session, owner, payslip_id, parts):
+    session.add_all(Component(payslip_id=payslip_id, owner=owner, code=code, amount=amount)
+                    for code, amount in parts.items())
+    session.flush()
+
+
+def _require_confirmable(values):
+    if any(values.get(name) is None for name in _CONFIRMED_REQUIRED):
+        raise PayslipError()
 
 
 def create_payslip(session, owner, *, source_kind, now, fields=None, components=None, status=STATUS_DRAFT):
@@ -191,8 +224,8 @@ def create_payslip(session, owner, *, source_kind, now, fields=None, components=
     values = _clean_fields({} if fields is None else fields)
     _reject_owner_name(values.get(EMPLOYER_NAME), owner)
     parts = _clean_components({} if components is None else components)
-    if status == STATUS_CONFIRMED and any(values.get(name) is None for name in _CONFIRMED_REQUIRED):
-        raise PayslipError()
+    if status == STATUS_CONFIRMED:
+        _require_confirmable(values)
     row = Payslip(
         id=str(uuid.uuid4()), owner=owner, status=status, source_kind=source_kind, currency=CURRENCY,
         draft_expires_at=now + DRAFT_TTL_SECONDS if status == STATUS_DRAFT else None,
@@ -200,9 +233,8 @@ def create_payslip(session, owner, *, source_kind, now, fields=None, components=
     )
     session.add(row)
     session.flush()
-    session.add_all(Component(payslip_id=row.id, owner=owner, code=code, amount=amount)
-                    for code, amount in parts.items())
-    session.flush()
+    _add_components(session, owner, row.id, parts)
+    _write_audit(session, owner, row, "create", None, now)
     return get_payslip(session, owner, row.id)
 
 
@@ -219,19 +251,123 @@ def get_payslip(session, owner, payslip_id):
     return result
 
 
-def list_payslips(session, owner, *, limit=MAX_PAGE):
-    """The owner's payslips, newest pay period first, without components."""
+def _check_limit(limit):
     if type(limit) is not int or not 1 <= limit <= MAX_PAGE:
         raise PayslipError()
-    rows = session.scalars(
-        select(Payslip).where(Payslip.owner == owner)
-        .order_by(Payslip.pay_period.desc().nulls_last(), Payslip.id).limit(limit)
-    ).all()
-    return [_summary(row) for row in rows]
 
 
-def delete_payslip(session, owner, payslip_id):
-    """Delete the owner's payslip; its components cascade. Another owner's id is not found."""
+def _ordered(owner):
+    return (select(Payslip).where(Payslip.owner == owner)
+            .order_by(Payslip.pay_period.desc().nulls_last(), Payslip.id))
+
+
+def list_payslips(session, owner, *, limit=MAX_PAGE):
+    """The owner's payslips, newest pay period first, without components."""
+    _check_limit(limit)
+    return [_summary(row) for row in session.scalars(_ordered(owner).limit(limit)).all()]
+
+
+def _after(last):
+    """Rows strictly after ``last`` under ``ORDER BY pay_period DESC NULLS LAST, id``."""
+    if last.pay_period is None:
+        return and_(Payslip.pay_period.is_(None), Payslip.id > last.id)
+    return or_(Payslip.pay_period.is_(None), Payslip.pay_period < last.pay_period,
+               and_(Payslip.pay_period == last.pay_period, Payslip.id > last.id))
+
+
+def _owned(session, owner, payslip_id):
+    row = session.scalar(select(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
+    if row is None:
+        raise PayslipError(NOT_FOUND, 404)
+    return row
+
+
+def page_payslips(session, owner, *, limit=50, cursor=None):
+    """One keyset page of summaries. ``cursor`` is the last id of the previous page.
+
+    The cursor is an id the owner already holds, so it carries nothing new; a
+    cursor that is not one of the owner's payslips (deleted meanwhile, or
+    foreign) is an invalid request.
+    """
+    _check_limit(limit)
+    query = _ordered(owner)
+    if cursor is not None:
+        try:
+            last = _owned(session, owner, cursor)
+        except PayslipError:
+            raise PayslipError() from None
+        query = query.where(_after(last))
+    rows = session.scalars(query.limit(limit + 1)).all()
+    page = [_summary(row) for row in rows[:limit]]
+    return {"payslips": page, "next_cursor": page[-1]["id"] if len(rows) > limit else None}
+
+
+def _check_version(row, expected_version):
+    if row.version != expected_version:
+        raise PayslipError(CONFLICT, 409)
+
+
+def delete_payslip(session, owner, payslip_id, expected_version=None, *, now=None):
+    """Delete the owner's payslip; its components cascade. Another owner's id is not found.
+
+    With ``expected_version`` a stale version is a conflict and the delete is audited at ``now``.
+    """
+    if expected_version is not None:
+        row = _owned(session, owner, payslip_id)
+        _check_version(row, expected_version)
+        _write_audit(session, owner, row, "delete", _audit_payload(row, "delete"), now)
     deleted = session.execute(delete(Payslip).where(Payslip.id == payslip_id, Payslip.owner == owner))
     if deleted.rowcount != 1:
         raise PayslipError(NOT_FOUND, 404)
+
+
+def count_drafts(session, owner):
+    return session.scalar(select(func.count()).select_from(Payslip).where(
+        Payslip.owner == owner, Payslip.status == STATUS_DRAFT))
+
+
+def purge_expired_drafts(session, owner, now):
+    """Delete expired drafts (all owners when ``owner`` is None) and their audit trail. Returns the count."""
+    query = select(Payslip.id, Payslip.owner).where(Payslip.status == STATUS_DRAFT, Payslip.draft_expires_at <= now)
+    if owner is not None:
+        query = query.where(Payslip.owner == owner)
+    expired = session.execute(query).all()
+    for payslip_id, row_owner in expired:
+        session.execute(delete(Audit).where(Audit.owner == row_owner, Audit.subject_type == AUDIT_SUBJECT,
+                                            Audit.subject_id == payslip_id))
+        session.execute(delete(Payslip).where(Payslip.id == payslip_id, Payslip.owner == row_owner))
+    return len(expired)
+
+
+def create_draft(session, owner, *, source_kind, now, fields, components):
+    """Purge the owner's expired drafts, enforce the draft quota and insert one draft."""
+    purge_expired_drafts(session, owner, now)
+    if count_drafts(session, owner) >= MAX_DRAFTS:
+        raise PayslipError(QUOTA_EXCEEDED, 413)
+    return create_payslip(session, owner, source_kind=source_kind, now=now, fields=fields, components=components)
+
+
+def confirm_payslip(session, owner, payslip_id, *, expected_version, fields, components, now):
+    """Store exactly the owner's submitted values and mark the payslip confirmed.
+
+    ``fields`` must name every headline field (a value or ``None``); nothing is
+    taken from the stored draft. Components replace the stored set.
+    """
+    if not isinstance(fields, Mapping) or set(fields) != _FIELDS:
+        raise PayslipError()
+    values = _clean_fields(fields)
+    _reject_owner_name(values[EMPLOYER_NAME], owner)
+    parts = _clean_components(components)
+    _require_confirmable(values)
+    row = _owned(session, owner, payslip_id)
+    _check_version(row, expected_version)
+    before = _audit_payload(row, "confirm")
+    for name, value in values.items():
+        setattr(row, name, value)
+    row.status, row.draft_expires_at = STATUS_CONFIRMED, None
+    row.version, row.updated_at = row.version + 1, now
+    session.execute(delete(Component).where(Component.payslip_id == row.id, Component.owner == owner))
+    session.flush()
+    _add_components(session, owner, row.id, parts)
+    _write_audit(session, owner, row, "confirm", before, now)
+    return get_payslip(session, owner, row.id)

@@ -296,6 +296,11 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/budget/receipts/gmail-revoke"): _ADMIN,
     ("POST", "/api/budget/receipts/gmail-sync"): _ADMIN,
     ("GET", "/api/budget/receipts/gmail-status"): _ADMIN,
+    ("POST", "/api/budget/payslips/parse-text"): _ADMIN,
+    ("POST", "/api/budget/payslips/confirm"): _ADMIN,
+    ("POST", "/api/budget/payslips/list"): _ADMIN,
+    ("GET", "/api/budget/payslips/detail"): _ADMIN,
+    ("POST", "/api/budget/payslips/delete"): _ADMIN,
     ("GET", "/api/budget/connections"): _ADMIN,
     ("GET", "/api/budget/accounts"): _ADMIN,
     ("GET", "/api/budget/status"): _ADMIN,
@@ -418,6 +423,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return _AUTHENTICATED
     if path.startswith("/api/budget/household/"):
         return "household.view"
+    if path.startswith("/api/budget/payslips/"):
+        return authz.PAYSLIPS_MANAGE
     if route in _RECEIPT_DATA_ROUTES or route == ("POST", device_token.PAIR_PATH):
         return _LEGACY_RECEIPTS
     if route in {
@@ -614,6 +621,8 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         return True
     if requirement == _OWNER_ONLY or requirement == _DEVICE_ADMIN:
         return authz.is_active_budget_owner(session, actor)
+    if requirement == authz.PAYSLIPS_MANAGE:
+        return authz.can_manage_payslips(session, actor)
     if requirement == _LEGACY_RECEIPTS:
         if authz.has_legacy_receipt_profile(session, actor):
             return True

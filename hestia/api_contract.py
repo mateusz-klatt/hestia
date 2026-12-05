@@ -29,6 +29,7 @@ from pydantic.json_schema import models_json_schema
 from .budget.gmail_store import PARSE_FAILED_REASONS
 from .budget.i18n import LANGUAGES, validate_languages
 from .budget.loan_references import MAX_MATCH_REFERENCES
+from .db import PAYSLIP_COMPONENT_CODES
 
 # The contract's own version, independent of the app release — bumped when the wire shape changes.
 # 0.2.0: + GET/POST /api/whole-home — a dedicated admin surface for the per-device opt-out of the
@@ -149,7 +150,8 @@ from .budget.loan_references import MAX_MATCH_REFERENCES
 # 0.80.0: reporting dates and linked-payment evidence for Month Budget pace.
 # 0.81.0: opt-in, read-only receipt group detail for scoped device tokens.
 # 0.82.0: opt-in masked account_label on receipt bank-transaction candidates.
-CONTRACT_VERSION = "0.82.0"
+# 0.83.0: default-off, owner-only payslip text intake, confirm, list, detail and delete (new paths only).
+CONTRACT_VERSION = "0.83.0"
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
@@ -4043,6 +4045,135 @@ _RECEIPT_MODELS = (
 )
 
 
+# Payslips (0.83.0). Values use the exact store formats; the store validators stay authoritative.
+PAYSLIP_HEADLINE_FIELDS = ("employer_name", "employer_nip", "pay_period", "payment_date", "gross_amount",
+                           "net_amount", "pit_advance", "social_employee", "health")
+BudgetPayslipId = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
+BudgetPayslipMoney = Annotated[str, Field(pattern=r"^(?:0|[1-9][0-9]{0,6})\.[0-9]{2}$",
+                                          description="Exact PLN amount with two decimals.")]
+BudgetPayslipPeriod = Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$", description="Pay period month.")]
+BudgetPayslipDate = Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
+BudgetPayslipEmployerName = Annotated[str, Field(
+    min_length=1, max_length=128,
+    description="One line with a letter. National-ID, IBAN, card or e-mail shapes, runs of five or more digits, "
+                "and the owner's own username are refused with 422 budget_payslip_sensitive_field.")]
+BudgetPayslipNip = Annotated[str, Field(pattern=r"^[0-9]{10}$", description="Checksum-valid employer NIP.")]
+BudgetPayslipComponentCode = Literal[*PAYSLIP_COMPONENT_CODES]
+
+
+class BudgetPayslipParseTextRequest(BaseModel):
+    model_config = _STRICT
+    text: Annotated[str, Field(min_length=1, max_length=65536,
+                               description="UTF-8 text is additionally capped at 64 KiB and 2000 lines. "
+                                           "It is parsed in memory and never stored or echoed.")]
+
+
+class BudgetPayslipComponentInput(BaseModel):
+    model_config = _STRICT
+    code: BudgetPayslipComponentCode
+    amount: BudgetPayslipMoney
+
+
+class BudgetPayslipConfirmRequest(BaseModel):
+    """Every headline field is required: a value or an explicit null. Nothing is copied from the draft."""
+
+    model_config = _STRICT
+    payslip_id: BudgetPayslipId
+    expected_version: BudgetVersion
+    employer_name: BudgetPayslipEmployerName | None
+    employer_nip: BudgetPayslipNip | None
+    pay_period: BudgetPayslipPeriod | None
+    payment_date: BudgetPayslipDate | None
+    gross_amount: BudgetPayslipMoney | None
+    net_amount: BudgetPayslipMoney | None
+    pit_advance: BudgetPayslipMoney | None
+    social_employee: BudgetPayslipMoney | None
+    health: BudgetPayslipMoney | None
+    components: Annotated[list[BudgetPayslipComponentInput], Field(
+        max_length=len(PAYSLIP_COMPONENT_CODES), description="Unique codes; replaces the stored set.")]
+
+
+class BudgetPayslipListRequest(BaseModel):
+    model_config = _STRICT
+    limit: Annotated[int, Field(ge=1, le=100)] = 50
+    cursor: Annotated[BudgetPayslipId | None, Field(
+        description="next_cursor from the previous page.")] = None
+
+
+class BudgetPayslipDeleteRequest(BaseModel):
+    model_config = _STRICT
+    payslip_id: BudgetPayslipId
+    expected_version: BudgetVersion
+
+
+class BudgetPayslipComponent(BaseModel):
+    model_config = _READ
+    code: BudgetPayslipComponentCode
+    amount: str
+
+
+class BudgetPayslipSummary(BaseModel):
+    model_config = _READ
+    id: BudgetPayslipId
+    status: Literal["draft", "confirmed"]
+    source_kind: Literal["paste", "pdf"]
+    currency: Literal["PLN"]
+    employer_name: str | None
+    employer_nip: str | None
+    pay_period: str | None
+    payment_date: str | None
+    gross_amount: str | None
+    net_amount: str | None
+    pit_advance: str | None
+    social_employee: str | None
+    health: str | None
+    linked: bool
+    version: int
+    draft_expires_at: float | None
+    created_at: float
+    updated_at: float
+
+
+class BudgetPayslipDetail(BudgetPayslipSummary):
+    components: list[BudgetPayslipComponent]
+
+
+class BudgetPayslipDraft(BudgetPayslipDetail):
+    missing: list[str] = Field(description="Fields a confirmed payslip still needs.")
+    flags: list[str] = Field(description="Fixed review hints, such as net_mismatch or <field>_invalid.")
+
+
+class BudgetPayslipParseResult(BaseModel):
+    model_config = _READ
+    payslip_id: BudgetPayslipId
+    version: int
+    draft: BudgetPayslipDraft
+
+
+class BudgetPayslipResult(BaseModel):
+    model_config = _READ
+    payslip: BudgetPayslipDetail
+
+
+class BudgetPayslipListResult(BaseModel):
+    model_config = _READ
+    payslips: list[BudgetPayslipSummary]
+    next_cursor: BudgetPayslipId | None
+
+
+class BudgetPayslipDeleteResult(BaseModel):
+    model_config = _READ
+    deleted: Literal[True]
+
+
+_PAYSLIP_MODELS = (
+    BudgetPayslipParseTextRequest, BudgetPayslipComponentInput, BudgetPayslipConfirmRequest,
+    BudgetPayslipListRequest, BudgetPayslipDeleteRequest, BudgetPayslipComponent, BudgetPayslipSummary,
+    BudgetPayslipDetail, BudgetPayslipDraft, BudgetPayslipParseResult, BudgetPayslipResult,
+    BudgetPayslipListResult, BudgetPayslipDeleteResult,
+)
+
+
 class BudgetAnalyticsMonthlyBudgetDailyPoint(BaseModel):
     model_config = _READ
     date: str
@@ -4438,6 +4569,11 @@ def _ref(name: str) -> dict:
 # "public" = no auth). A test pins each value to web._required_role / web._is_public_route — so a
 # mislabelled role fails CI rather than misleading a client.
 _PATH_ROLES = {
+    ("POST", "/api/budget/payslips/parse-text"): "admin",
+    ("POST", "/api/budget/payslips/confirm"): "admin",
+    ("POST", "/api/budget/payslips/list"): "admin",
+    ("GET", "/api/budget/payslips/detail"): "admin",
+    ("POST", "/api/budget/payslips/delete"): "admin",
     ("GET", "/api/budget/analytics/overview"): "admin",
     ("GET", "/api/budget/analytics/transactions"): "admin",
     ("GET", "/api/budget/analytics/uncategorised"): "admin",
@@ -4585,7 +4721,7 @@ def _component_schemas() -> dict:
          for model in (*_CONTROL_MODELS, ControlSuccess, ControlError, *_COMMAND_MODELS,
                        *_READ_MODELS, *_AUTH_MODELS, *_AUTOMATION_MODELS, *_EVENT_MODELS,
                        *_USER_MODELS, *_CALENDAR_MODELS, *_BUDGET_MODELS, *_ANALYTICS_MODELS,
-                       *_RECEIPT_MODELS, *_HOUSEHOLD_MODELS)],
+                       *_RECEIPT_MODELS, *_PAYSLIP_MODELS, *_HOUSEHOLD_MODELS)],
         ref_template="#/components/schemas/{model}",
     )
     schemas = combined.get("$defs", {})
@@ -5335,6 +5471,7 @@ def _budget_paths():
     paths.update(_analytics_paths())
     paths.update(_receipt_paths())
     paths.update(_gmail_receipt_paths())
+    paths.update(_payslip_paths())
     paths.update(_household_paths())
     return paths
 
@@ -5733,6 +5870,52 @@ def _device_token_paths():
             "responses": revoke,
         }},
     }
+
+def _payslip_paths():
+    prefix = "/api/budget/payslips/"
+    access = ("Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite "
+              "users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser "
+              "session; device tokens and household members get 403. Errors never echo input. ")
+    writes = (
+        ("parse-text", "parseBudgetPayslipText", "BudgetPayslipParseTextRequest", "BudgetPayslipParseResult",
+         "Parse pasted payslip text into a 48-hour draft; JSON body cap 96 KiB.",
+         "Parser refusals are 422 with a fixed budget_payslip_* code. 413 also means the owner already has "
+         "20 active drafts (budget_payslip_quota_exceeded).", 98304),
+        ("confirm", "confirmBudgetPayslip", "BudgetPayslipConfirmRequest", "BudgetPayslipResult",
+         "Confirm a payslip with every headline field submitted explicitly.",
+         "Only submitted values are stored. 409 budget_payslip_conflict on a stale expected_version; 422 "
+         "budget_payslip_sensitive_field when employer_name looks like personal data.", 16384),
+        ("list", "listBudgetPayslips", "BudgetPayslipListRequest", "BudgetPayslipListResult",
+         "Keyset-page payslip summaries, newest pay period first.", "", 16384),
+        ("delete", "deleteBudgetPayslip", "BudgetPayslipDeleteRequest", "BudgetPayslipDeleteResult",
+         "Delete a payslip and its components.", "409 budget_payslip_conflict on a stale expected_version.", 16384),
+    )
+    paths = {}
+    for name, operation, request, response, summary, notes, cap in writes:
+        responses = _budget_responses(response)
+        responses["409"] = _receipt_error("Stale expected_version (budget_payslip_conflict) or SQLite users "
+                                          "backend required (budget_requires_sqlite_users).")
+        responses["411"] = _receipt_error("Content-Length is required.")
+        responses["413"] = _receipt_error(f"JSON body exceeds {cap} bytes, or the draft quota is reached.")
+        responses["415"] = _receipt_error("Content-Type must be application/json.")
+        responses["422"] = _receipt_error("Parser refusal or sensitive field, with a fixed code.")
+        paths[prefix + name] = {"post": {
+            "operationId": operation, "summary": summary, "description": access + notes,
+            "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},
+            "responses": responses,
+        }}
+    detail = _budget_responses("BudgetPayslipResult")
+    detail["409"] = _receipt_error("SQLite users backend is required (budget_requires_sqlite_users).")
+    paths[prefix + "detail"] = {"get": {
+        "operationId": "getBudgetPayslip", "summary": "Read one owned payslip with its components.",
+        "description": access + "Unknown and foreign ids both return 404.",
+        "parameters": [_budget_query("id", required=True, schema={
+            "type": "string", "pattern": r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"},
+            description="Owned payslip UUID.")],
+        "responses": detail,
+    }}
+    return paths
+
 
 def _gmail_receipt_paths():
     prefix = "/api/budget/receipts/gmail-"
