@@ -154,12 +154,14 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(parsed.flags, ())
         self.assert_private(parsed)
 
-    def test_mismatched_bilingual_labels_are_dropped(self):
-        parsed = self.parse("Payslip\nDo wypłaty / Gross pay 9 999,00\nBrutto / 5000\nNet pay 1000\n"
+    def test_mismatched_bilingual_labels_spoil_their_fields(self):
+        parsed = self.parse("Payslip\nRazem brutto 5000,00\nBrutto / 5000\nNet pay 1000\n"
                             "Netto / Nowhere 2000\nNetto /Net 1 000\n")
-        self.assertIsNone(parsed.fields["gross_amount"])
-        self.assertEqual(parsed.fields["net_amount"], "1000.00")
-        self.assertEqual(parsed.missing, ("pay_period", "gross_amount"))
+        self.assertEqual((parsed.fields["gross_amount"], parsed.fields["net_amount"]), ("5000.00", "1000.00"))
+        self.assertEqual(parsed.flags, ())
+        crossed = self.parse("Payslip\nRazem brutto 5000,00\nNet pay 1000,00\nDo wypłaty / Gross pay 9 999,00\n")
+        self.assertEqual((crossed.fields["gross_amount"], crossed.fields["net_amount"]), ("5000.00", None))
+        self.assertEqual(crossed.flags, ("net_amount_invalid",))
 
     def test_number_formats(self):
         cases = {"1 234,56": "1234.56", "1234,56 zł": "1234.56", "1.234,56": "1234.56", "1,234.56": "1234.56",
@@ -221,6 +223,56 @@ class ParserTests(unittest.TestCase):
         for gap in (" ", "\u00a0", "\u2009", "\u202f"):
             with self.subTest(gap=repr(gap)):
                 self.assertEqual(self.parse(f"Payslip\nNet pay {head}{gap}{tail}\n").fields["net_amount"], "3624.12")
+
+    def test_unreadable_employee_row_still_opens_the_employee_block(self):
+        spaced_id = f"{_PESEL[:3]}   {_PESEL[3:6]}"
+        parsed = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}\nEmployee: {_EMPLOYEE} ID {spaced_id}\n"
+                            f"NIP: {_EMPLOYEE_NIP}\nNet pay 1,00\n")
+        self.assertEqual(parsed.fields["employer_name"], _EMPLOYER)
+        self.assertIsNone(parsed.fields["employer_nip"])
+        self.assert_private(parsed)
+
+    def test_unreadable_row_with_a_foreign_currency_is_refused(self):
+        gross = f"{len(_NIP) - 6}  000,00"
+        self.assertEqual(self.code(f"Payslip\nGross {gross} USD\nNet pay 3 624,12\n"), parser.UNSUPPORTED_CURRENCY)
+
+    def test_unreadable_net_label_blocks_a_lower_priority_subtotal(self):
+        net = f"{len(_NIP) - 7}  624,12"
+        parsed = self.parse(f"Payslip\nGross pay 5 000,00\nDo wypłaty: {net}\nNetto 3 674,12\n")
+        self.assertIsNone(parsed.fields["net_amount"])
+        self.assertIn("net_amount", parsed.missing)
+        self.assertEqual(parsed.flags, ("net_amount_invalid",))
+
+    def test_unreadable_rows_never_fall_back(self):
+        carried = self.parse(f"Payslip\nGross pay 5 000,00\nDo wypłaty:\n3  624,12\nNetto 3 674,12\n")
+        self.assertEqual(carried.flags, ("net_amount_invalid",))
+        for value in ("Do wypłaty 3 624,1", f"Do wypłaty:\n00{len(_PESEL)}", "Składki ZUS 685,5"):
+            with self.subTest(value=value):
+                parsed = self.parse(f"Payslip\nGross pay 5 000,00\n{value}\nNetto 3 674,12\n"
+                                    "Składka rentowa 75,00\n")
+                self.assertIsNone(parsed.fields["net_amount" if "wyp" in value else "social_employee"])
+                self.assertEqual(len(parsed.flags), 1)
+        social = self.parse("Payslip\nNet pay 1,00\nSkładka emerytalna 4  88,00\nSkładka rentowa 75,00\n")
+        self.assertIsNone(social.fields["social_employee"])
+        self.assertEqual(social.flags, ("social_employee_invalid",))
+        total = self.parse("Payslip\nNet pay 1,00\nSkładki ZUS 6  85,50\nSkładka rentowa 75,00\n")
+        self.assertIsNone(total.fields["social_employee"])
+        valid_total = self.parse("Payslip\nNet pay 1,00\nSkładka emerytalna 4  88,00\nSkładki ZUS 685,50\n")
+        self.assertEqual((valid_total.fields["social_employee"], valid_total.flags), ("685.50", ()))
+        component = self.parse("Payslip\nNet pay 1,00\nKarta sportowa 1  0,00\nPakiet medyczny 5,00\nPPK 2,00\n")
+        self.assertEqual(dict(component.components), {"ppk_employee": "2.00"})
+        self.assertEqual(component.flags, ("benefit_package_invalid",))
+        employer = self.parse(f"Payslip\nNet pay 1,00\nPracodawca: Example 1  2\nEmployer: {_EMPLOYER}\n"
+                              f"Waluta: PLN 1  2\nPodstawa opodatkowania 1  2\nNIP {_NIP}   x 1  2\n")
+        self.assertEqual((employer.fields["employer_name"], employer.fields["employer_nip"]), (None, None))
+        self.assertEqual(employer.flags, ("employer_name_invalid",))
+        block = self.parse(f"Payslip\nPracownik: {_EMPLOYEE}\n1  2\nPracodawca:\nx 1  2\nNet pay 1,00\n")
+        self.assertEqual(block.flags, ("employer_name_invalid",))
+        employee_nip = self.parse(f"Payslip\nNet pay 1,00\nNIP {_EMPLOYEE_NIP}   1  2\n")
+        self.assertEqual(employee_nip.flags, ())
+        crossed = self.parse(f"Payslip\nPracodawca: {_EMPLOYER}\nNIP / Employee 1  2\nNIP {_EMPLOYEE_NIP}\n"
+                             "Net pay 1,00\n")
+        self.assertIsNone(crossed.fields["employer_nip"])
 
     def test_negative_amounts_are_refused(self):
         for value in ("-3 624,12", "- 3 624,12", "−3624,12", "-0,00"):
@@ -369,7 +421,10 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(self.code(multibyte), parser.TEXT_TOO_LARGE)
         self.assertEqual(self.code("Payslip\nNet pay 1\n" + "\n" * parser.MAX_TEXT_LINES), parser.TEXT_TOO_LARGE)
         long_line = "Net pay " + "1" * parser.MAX_LINE_CHARS
-        self.assertEqual(self.parse(f"Payslip\n{long_line}\nNet pay 2\n").fields["net_amount"], "2.00")
+        too_long = self.parse(f"Payslip\nGross pay 5,00\n{long_line}\nNet pay 2\n")
+        self.assertIsNone(too_long.fields["net_amount"])
+        self.assertEqual(too_long.flags, ("net_amount_invalid",))
+        self.assertEqual(self.code(f"Payslip\nNet pay 2\n{long_line} EUR\n"), parser.UNSUPPORTED_CURRENCY)
 
     def test_error_codes_are_fixed(self):
         self.assertEqual(parser.PayslipParseError("free text").code, parser.TEXT_INVALID)

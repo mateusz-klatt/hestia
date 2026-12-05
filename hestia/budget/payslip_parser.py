@@ -223,7 +223,7 @@ def _broken_number(line):
     return False
 
 
-def _lines(text):
+def _raw_lines(text):
     if not isinstance(text, str) or not text.strip():
         raise PayslipParseError(TEXT_INVALID)
     if len(text) > MAX_TEXT_BYTES or len(text.encode("utf-8", "surrogatepass")) > MAX_TEXT_BYTES:
@@ -231,14 +231,23 @@ def _lines(text):
     raw = text.splitlines()
     if len(raw) > MAX_TEXT_LINES:
         raise PayslipParseError(TEXT_TOO_LARGE)
-    # A row with a split number is dropped whole: guessing which digits belong together could mis-assign them.
-    rows = (_columns(line) for line in raw if len(line) <= MAX_LINE_CHARS and not _broken_number(line))
-    return [row for row in rows if row]
+    return raw
 
 
-def _check_document(rows):
+def _rows(raw):
+    """``(columns, readable)`` per non-empty line.
+
+    An over-long row or one with a split number is unreadable: its values are
+    never used, but its labels still move role blocks and spoil their fields.
+    """
+    rows = ((_columns(line), len(line) <= MAX_LINE_CHARS and not _broken_number(line)) for line in raw)
+    return [(columns, readable) for columns, readable in rows if columns]
+
+
+def _check_document(raw):
+    """Whole-document gates on every raw line, readable or not."""
     found = False
-    for line in (column for row in rows for column in row):
+    for line in raw:
         words = _fold(line)
         if _contains(words, _REJECT_MARKERS):
             raise PayslipParseError(UNSUPPORTED_DOCUMENT)
@@ -268,16 +277,28 @@ def _prefix_match(tokens):
     return None
 
 
+def _tokens(line):
+    return line.replace("/", " / ").split()  # "Karta sportowa/Sports card" has two labels.
+
+
 def _match(tokens):
-    """Match a label; a bilingual ``PL / EN`` label must name the same field twice."""
+    """``(specs, value tokens)`` for a labelled line, or ``None``.
+
+    A bilingual ``PL / EN`` label must name the same field twice; otherwise the
+    value tokens are ``None`` and every named field is unreadable.
+    """
     match = _prefix_match(tokens)
-    if match is None or not match[1] or match[1][0] != "/":
-        return match
-    spec, rest = match
-    second = _prefix_match(rest[1:])
-    if second is None or second[0] != spec:
+    if match is None:
         return None
-    return spec, second[1]
+    spec, rest = match
+    if not rest or rest[0] != "/":
+        return (spec,), rest
+    second = _prefix_match(rest[1:])
+    if second is None:
+        return (spec,), None
+    if second[0] != spec:
+        return (spec, second[0]), None
+    return (spec,), second[1]
 
 
 def _split_currency(text):
@@ -449,6 +470,7 @@ class _Collector:
         self.section = None
         self.employer_lines = 0
         self.pending = None
+        self.invalid = {}
         self.carried = False
         self.multi_column = False
         self.mixed_row = False
@@ -465,32 +487,52 @@ class _Collector:
             raise PayslipParseError(code)
 
     def value(self, key):
+        """A value, unless an unreadable line of the same or higher priority spoiled its field."""
         slot = self.slots.get(key)
-        return None if slot is None else slot[1]
+        if slot is None or self.invalid.get(key, -1) >= slot[0]:
+            return None
+        return slot[1]
+
+    def invalidate(self, spec):
+        if spec.kind not in (_IGNORE, _CURRENCY):
+            key = _slot_key(spec)
+            self.invalid[key] = max(self.invalid.get(key, -1), spec.priority)
 
     def values(self, kind):
         return [value for (slot_kind, _key, _slot), (_priority, value) in self.slots.items() if slot_kind == kind]
 
-    def feed_row(self, columns):
+    def feed_row(self, columns, readable=True):
         """A row that has employee-side text in any column never fills employer fields."""
         self.multi_column = len(columns) > 1
         self.mixed_row = self.multi_column and any(_employee_side(column) for column in columns)
         for column in columns:
-            self.feed(column)
+            self.feed(column, readable)
 
-    def feed(self, line):
-        tokens = line.replace("/", " / ").split()  # "Karta sportowa/Sports card" has two labels.
+    def feed(self, line, readable=True):
+        tokens = _tokens(line)
         match = _match(tokens)
         pending, self.pending = self.pending, None
         if match is None:
-            self._unlabelled(pending, tokens)
+            self._unlabelled(pending, tokens, readable)
+        elif match[1] is None or not readable:
+            self._discard(match[0])
         else:
-            self._labelled(*match)
+            self._labelled(match[0][0], match[1])
 
-    def _unlabelled(self, pending, tokens):
+    def _discard(self, specs):
+        """Unreadable labels still open and close role blocks, and spoil the fields they name."""
+        for spec in specs:
+            if self._enter(spec):
+                self.invalidate(spec)
+        if any(spec.kind == _EMPLOYEE for spec in specs):
+            self.section = _EMPLOYEE
+
+    def _unlabelled(self, pending, tokens, readable):
         if self.section == _EMPLOYEE:
             return  # The employee block is never read.
-        if pending is not None:
+        if pending is not None and not readable:
+            self.invalidate(pending)
+        elif pending is not None:
             self.carried = True
             self._take(pending, tokens)
             self.carried = False
@@ -499,17 +541,22 @@ class _Collector:
             if not self.employer_lines:
                 self.section = None
 
-    def _labelled(self, spec, rest):
+    def _enter(self, spec):
+        """Apply a label's role change; ``False`` when its value must not be read."""
         if spec.kind == _EMPLOYEE:
             self.section = _EMPLOYEE
-            return
+            return False
         if spec.kind == _NIP:
-            if self.section != _EMPLOYER:
-                return  # Only the employer's NIP is read; an employee NIP is never stored.
-        elif spec.kind == _EMPLOYER:
+            return self.section == _EMPLOYER  # Only the employer's NIP is read; an employee NIP never is.
+        if spec.kind == _EMPLOYER:
             self.section, self.employer_lines = _EMPLOYER, _EMPLOYER_BLOCK_LINES
         else:
             self.section = None
+        return True
+
+    def _labelled(self, spec, rest):
+        if not self._enter(spec):
+            return
         if rest:
             self._take(spec, rest)
         else:
@@ -552,10 +599,12 @@ class _Collector:
             self.offer((_NIP, "", ""), _nip(tokens, strict=self.carried))
 
     def _money(self, spec, tokens):
-        if self.carried and not _explicit_fraction(tokens):
-            return  # A label's next line must be an amount, not an employee number.
-        amount = _amount(tokens, signed=spec.kind == _COMPONENT)
-        self.offer((spec.kind, spec.key, spec.slot), amount, spec.priority)
+        # A label's next line must be an amount, not an employee number.
+        readable = not self.carried or _explicit_fraction(tokens)
+        amount = _amount(tokens, signed=spec.kind == _COMPONENT) if readable else None
+        if amount is None and spec.kind in _RANKED_KINDS:
+            self.invalidate(spec)  # An unreadable total never lets a lower-ranked label fill its field.
+        self.offer(_slot_key(spec), amount, spec.priority)
 
     def _period(self, spec, tokens):
         self.offer((spec.kind, "", ""), _period(tokens), code=MULTI_PERIOD)
@@ -571,9 +620,11 @@ class _Collector:
         """A known non-deduction line: it only ends the previous block."""
 
     def _social(self):
-        total = self.value((_SOCIAL_TOTAL, "", ""))
+        total = self.value(_SOCIAL_TOTAL_KEY)
         parts = self.values(_SOCIAL_PART)
         if total is None:
+            if _SOCIAL_TOTAL_KEY in self.invalid or any(key[0] == _SOCIAL_PART for key in self.invalid):
+                return None  # A spoiled total or part never falls back to a partial sum.
             return _sum(parts) if parts else None
         if parts and _sum(parts) != total:
             self.flags.add(FLAG_SOCIAL_PARTS_MISMATCH)
@@ -581,8 +632,9 @@ class _Collector:
 
     def _components(self):
         totals = {}
+        spoiled = {code for kind, code, _slot in self.invalid if kind == _COMPONENT}
         for (kind, code, _slot), (_priority, amount) in self.slots.items():
-            if kind == _COMPONENT:
+            if kind == _COMPONENT and code not in spoiled:
                 totals[code] = _sum((totals.get(code, Decimal("0.00")), amount))
         return {code: _money_text(totals[code]) for code in store.PAYSLIP_COMPONENT_CODES if code in totals}
 
@@ -593,6 +645,13 @@ class _Collector:
                            *(Decimal(amount) for amount in components.values())))
         if money["gross_amount"] - deductions != money["net_amount"]:
             self.flags.add(FLAG_NET_MISMATCH)
+
+    def _invalid_flags(self, fields, components):
+        """``<field>_invalid`` for every field an unreadable line left empty."""
+        for kind, key, _slot in self.invalid:
+            name = _FIELD_FOR_KIND.get(kind, key)
+            if fields.get(name) is None and name not in components:
+                self.flags.add(f"{name}_invalid")
 
     def result(self):
         money = {name: self.value((_MONEY, name, "")) for name in store.MONEY_FIELDS}
@@ -609,14 +668,28 @@ class _Collector:
             **{name: _money_text(value) for name, value in money.items()},
         }
         fields = {name: _validated(name, value) for name, value in fields.items()}
+        self._invalid_flags(fields, components)
         missing = tuple(name for name in store._CONFIRMED_REQUIRED if fields[name] is None)
         return ParsedPayslip(MappingProxyType(fields), MappingProxyType(components), missing,
                              tuple(sorted(self.flags)))
 
 
+def _slot_key(spec):
+    return spec.kind, spec.key, spec.slot
+
+
+_SOCIAL_TOTAL_KEY = (_SOCIAL_TOTAL, "", "")
+# Headline totals outrank other labels (a total beats ``Netto`` or the ZUS parts); parts and components
+# do not, so an unreadable "Składka emerytalna pracodawcy" line spoils nothing.
+_RANKED_KINDS = frozenset((_MONEY, _SOCIAL_TOTAL))
+_FIELD_FOR_KIND = {_EMPLOYER: store.EMPLOYER_NAME, _NIP: store.EMPLOYER_NIP, _PERIOD: store.PAY_PERIOD,
+                   _PAY_DATE: store.PAYMENT_DATE, _SOCIAL_TOTAL: "social_employee", _SOCIAL_PART: "social_employee"}
+
+
 def _employee_side(column):
-    match = _match(column.replace("/", " / ").split())
-    return (match is not None and match[0].kind == _EMPLOYEE) or bool(_EMPLOYEE_WORDS.intersection(_fold(column)))
+    match = _match(_tokens(column))
+    return ((match is not None and any(spec.kind == _EMPLOYEE for spec in match[0]))
+            or bool(_EMPLOYEE_WORDS.intersection(_fold(column))))
 
 
 def _validated(name, value):
@@ -649,11 +722,12 @@ def parse_payslip_text(text):
     A partial parse is returned when the gross or the net total is present;
     ``missing`` names the fields a confirmed payslip still needs. ``flags``
     lists review hints: ``employer_ambiguous``, ``employer_name_rejected``,
-    ``social_parts_mismatch`` and ``net_mismatch``.
+    ``social_parts_mismatch``, ``net_mismatch`` and ``<field>_invalid`` for a
+    field whose only label sat on an unreadable line.
     """
-    rows = _lines(text)
-    _check_document(rows)
+    raw = _raw_lines(text)
+    _check_document(raw)
     collector = _Collector()
-    for row in rows:
-        collector.feed_row(row)
+    for columns, readable in _rows(raw):
+        collector.feed_row(columns, readable)
     return collector.result()
