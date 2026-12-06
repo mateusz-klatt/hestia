@@ -108,7 +108,7 @@ Rotating the persistent key also invalidates every previously issued receipt dev
 
 ### Mortgage match references (migration `0043`, #373)
 
-Mortgage schedules link to bank debits through masked loan or account references. Since #373 each stored reference is an owner-keyed HMAC under the same `HESTIA_BUDGET_RULE_KEY_FILE` key, not a plain SHA-256 digest. Migration `0043` only adds the nullable `budget_mortgage_schedules.match_references_key_id` column (16 lowercase hex characters, enforced by a check constraint). It is a batch rebuild of a table that `budget_mortgage_payments` references, so it follows the shadow-verify procedure above. `NULL` marks references stored before #373.
+Mortgage schedules link to bank debits through masked loan or account references. Since #373 each stored reference is an owner-keyed HMAC under the same `HESTIA_BUDGET_RULE_KEY_FILE` key, not a plain SHA-256 digest. Migration `0043` only adds the nullable `budget_mortgage_schedules.match_references_key_id` column (16 lowercase hex characters, enforced by a check constraint). The upgrade is an in-place `ALTER TABLE … ADD COLUMN` with a named column `CHECK`. The downgrade is `ALTER TABLE … DROP COLUMN`, which needs SQLite ≥ 3.35. Neither rebuilds the table or touches the referencing `budget_mortgage_payments`. The standard shadow-verify procedure above still applies, as for any migration. `NULL` marks references stored before #373.
 
 Alembic has no key, so it rewrites no data. Conversion happens in the app:
 
