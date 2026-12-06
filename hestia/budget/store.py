@@ -5,6 +5,7 @@ from datetime import date
 import json
 import re
 import time
+from types import MappingProxyType
 import uuid
 from collections import Counter
 from contextlib import contextmanager
@@ -204,6 +205,10 @@ def _effective_date(tx):
 
 def _covered(stamp, window):
     return window is None or stamp is None or window[0] <= stamp <= window[1]
+
+
+# Shared request-limit state as a delegate sees it (#413): no timing, deadline, or suspension.
+NEUTRAL_SHARED = MappingProxyType({"next_attempt": None, "retry_at": None, "suspended": False})
 
 
 class BudgetStore:
@@ -873,11 +878,16 @@ class BudgetStore:
         success = getattr(component, "last_success", None)
         age = None if success is None else max(0, now - success)
         error = getattr(component, "last_error", None)
-        deadlines = [stamp for stamp in (getattr(component, "retry_at", None), shared["retry_at"]) if stamp is not None]
-        retry_at = max(deadlines, default=None)
-        suspended = getattr(component, "suspended", False) or shared["suspended"]
-        next_attempt = max(shared["next_attempt"], getattr(component, "next_attempt", 0),
-                           getattr(component, "backoff_until", 0), retry_at or 0)
+        if shared is NEUTRAL_SHARED:
+            # A delegated read (#413): no retry deadline, suspension, or backoff timing at all.
+            retry_at, suspended, next_attempt = None, False, 0
+        else:
+            deadlines = [stamp for stamp in (getattr(component, "retry_at", None), shared["retry_at"])
+                         if stamp is not None]
+            retry_at = max(deadlines, default=None)
+            suspended = getattr(component, "suspended", False) or shared["suspended"]
+            next_attempt = max(shared["next_attempt"], getattr(component, "next_attempt", 0),
+                               getattr(component, "backoff_until", 0), retry_at or 0)
         state, error = BudgetStore._component_state(component, account, connection, now,
                                                     success, age, error, next_attempt, operation, suspended)
         return {"last_attempt": getattr(component, "last_attempt", None),
@@ -965,10 +975,12 @@ class BudgetStore:
                            "offline_imports": import_count, "offline_transactions": imported,
                            "offline_unresolved": import_unresolved,
                            "last_attempt": row.last_attempt, "last_success": row.last_success,
-                           "next_attempt": row.next_attempt, "last_error": row.last_error,
+                           # A 429 backoff lands in next_attempt; a delegated read gets 0 (#413).
+                           "next_attempt": 0 if shared is NEUTRAL_SHARED else row.next_attempt,
+                           "last_error": row.last_error,
                            "failures": row.failures, "valid_until": row.valid_until,
                            # A delegated read omits the owner's request-limit state (#413).
-                           **({"request_limits": shared} if self._viewer in (None, row.owner) else {}),
+                           **({} if shared is NEUTRAL_SHARED else {"request_limits": shared}),
                            "renewal_due": row.valid_until is not None and row.valid_until - now <= 604800,
                            "accounts": [self._account_status(session, account, row, now, shared)
                                         for account in session.scalars(select(Account).where(

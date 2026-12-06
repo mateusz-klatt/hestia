@@ -714,7 +714,15 @@ class DeviceTokenStore:
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
-    def exchange(self, actor, name, prior_token=None, *, generation, jti=None):
+    def exchange(self, actor, name, prior_token=None, *, generation, jti=None, delegated=False):
+        """Issue or rotate a device token for a native session.
+
+        ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
+        delegate gets the pre-0.87.0 projection (receipts scope; ``budget.view`` and
+        ``budget.receipts.match`` stay self-only), because older clients require every issued
+        permission to appear in their unversioned capabilities. Rotation never widens either way.
+        """
+        self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
         name = _device_name(name)
         if name is None or not self.session_secret:
             raise DeviceTokenError(400, "budget_invalid_request")
@@ -730,10 +738,10 @@ class DeviceTokenStore:
                 raise DeviceTokenError(401, "native_session_required")
             if actor_row is None or actor_row.disabled:
                 raise DeviceTokenError(403, "budget_forbidden")
-            owner = authz.resolve_budget_target(session, actor)
+            owner = authz.resolve_budget_target(session, actor, self_only=self_only)
             if owner is None:
                 raise DeviceTokenError(403, "budget_forbidden")
-            live = authz.effective_permissions(session, actor, owner=owner)
+            live = authz.effective_permissions(session, actor, owner=owner, self_only=self_only)
             issued = live & authz.DEVICE_ELIGIBLE_PERMISSIONS
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")

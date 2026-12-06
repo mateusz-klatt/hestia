@@ -21,6 +21,7 @@ from hestia import api_contract, auth, authz, db, store_sql, web
 from hestia.budget import (analytics_api, api, delegated_audit, device_token, ingress_credential, payslip_api,
                            receipt_api, receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search,
                            views)
+from hestia.budget.scheduler import BudgetScheduler
 from hestia.budget.store import BudgetStore
 from tests import test_budget_receipts as receipt_tests
 from tests.test_budget_receipts import receipt_text
@@ -68,6 +69,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         config = configuration(accounts=(OWNER_HASH,), owner="owner")
         other = replace(config.connections[0], id="other-bank", owner="other", accounts=(OTHER_HASH,))
         config = replace(config, connections=(*config.connections, other))
+        self.config = config
         store = BudgetStore(self.sessions)
         prepare_selected(store, config)
         far = web._now() + 31536000
@@ -122,9 +124,10 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             headers["X-Hestia-Contract-Version"] = version
         return headers
 
-    async def exchange(self, user="member", prior=None, status=200):
+    async def exchange(self, user="member", prior=None, status=200, version=NEW):
         body = {"device_name": "Vesta " + user} | ({} if prior is None else {"prior_token": prior})
-        response = await self.client.post(device_token.EXCHANGE_PATH, json=body, headers=self.native(user))
+        headers = self.native(user) | ({} if version is None else {"X-Hestia-Contract-Version": version})
+        response = await self.client.post(device_token.EXCHANGE_PATH, json=body, headers=headers)
         self.assertEqual(response.status, status, await response.text())
         return await response.json()
 
@@ -647,7 +650,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
 
         def rotate(token):
             rotated.append(device_token.open_store(session_secret=SECRET).exchange(
-                "member", "Vesta member", token, generation=0))
+                "member", "Vesta member", token, generation=0, delegated=True))
 
         def bind_then_rotate(store, actor, **kwargs):
             owner = real_bind(store, actor, **kwargs)
@@ -726,9 +729,14 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         }
         for throttled in (False, True):
             for name, (change, status, restore) in changes.items():
-                if throttled:  # a row from the last minute exists: the throttle-hit path
-                    self.assertEqual((await self.get(api.PREFIX + "/status", self.cookie("member"))).status, 200)
+                if throttled:  # warm the SAME operation: a row from the last minute exists, the throttle hit
+                    warm = await self.get(api.PREFIX + "/transactions", self.cookie("member"),
+                                          {"account_id": self.owner_account})
+                    self.assertEqual(warm.status, 200)
                 before = self.audit_rows()
+                self.assertEqual(bool(before), throttled)
+                if throttled:
+                    self.assertEqual([action for _o, _a, action, _after in before], ["transactions"])
 
                 def change_then_record(*args, change=change, **kwargs):
                     change()
@@ -932,6 +940,135 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(views.BudgetAccessDenied) as moved:
                 ingress_credential.verify_request_binding(session, "owner", "budget.view")
             self.assertEqual(moved.exception.status, 403)
+
+    # -- Codex r2 (#413) ----------------------------------------------------------------------
+
+    async def test_exchange_issues_delegated_permissions_only_when_negotiated(self):
+        self.grant(*FULL)
+        legacy = ["budget.receipts.add", "budget.receipts.edit", "budget.receipts.view"]
+        unversioned = (await self.capabilities(version=None))["delegated_receipts"]["permissions"]
+        for version in (None, PREVIOUS, "garbage"):
+            with self.subTest(version=version):
+                issued = await self.exchange(version=version)
+                self.assertEqual((issued["scope"], issued["issued_permissions"]), ("receipts", legacy))
+                # An older client requires every issued permission in its unversioned capabilities.
+                self.assertLessEqual(set(issued["issued_permissions"]), set(unversioned))
+        negotiated = await self.exchange()
+        self.assertEqual((negotiated["scope"], negotiated["issued_permissions"]), ("device", sorted(FULL)))
+        narrowed = await self.exchange(prior=negotiated["token"], version=None)  # rotation without negotiation
+        self.assertEqual((narrowed["token_id"], narrowed["issued_permissions"]), (negotiated["token_id"], legacy))
+        kept = await self.exchange(prior=narrowed["token"])  # negotiated rotation never widens
+        self.assertEqual(kept["issued_permissions"], legacy)
+        owner = await self.exchange("owner", version=None)  # the owner's own token is unchanged
+        self.assertEqual(owner["scope"], "device")
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(db.PermissionGrant.username == "member"))
+        self.grant("budget.view", "budget.receipts.match")  # both self-only before 0.87.0: no old target
+        await self.exchange(version=None, status=403)
+        self.assertEqual((await self.exchange())["issued_permissions"],
+                         ["budget.receipts.match", "budget.receipts.view", "budget.view"])
+
+    async def test_withdrawn_match_refuses_projections_that_depended_on_it(self):
+        self.grant(*FULL)
+        BudgetStore(self.sessions).commit_snapshot("bank", snapshot(
+            transaction("owner-shop", amount="100", booking_date="2026-11-30",
+                        remittance_information=[receipt_tests.PRIVATE_SHOP]),
+            transaction("owner-older", amount="40", booking_date="2026-11-10"),
+            account_hash=OWNER_HASH, valid_until=web._now() + 31536000))
+        browser = self.cookie("member", version=NEW, origin=True)
+        draft = await (await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, browser)).json()
+        detail_path = receipt_api.PREFIX + "/detail"
+        detail = await self.get(detail_path, browser, {"receipt_id": draft["receipt_id"]})
+        self.assertEqual(detail.status, 200, await detail.text())
+        self.assertTrue((await detail.json())["candidates"])
+        preview = await (await self.post(receipt_api.PREFIX + "/bulk-preview", {}, browser)).json()
+        self.assertTrue(any(row["candidate"] for row in preview["rows"]))
+        linked = await self.get(analytics_api.PREFIX + "/transactions", browser, {"period": PERIOD})
+        self.assertTrue(all("receipt" in item for item in (await linked.json())["transactions"]))
+        real_labels, real_final = receipt_api.verify_request_binding, analytics_api.require_request_binding
+
+        def withdraw_then_labels(*args, **kwargs):  # after the store read, before the label snapshot
+            self.revoke("budget.receipts.match")
+            return real_labels(*args, **kwargs)
+
+        def withdraw_then_final(*args, **kwargs):  # after the projection, before release
+            self.revoke("budget.receipts.match")
+            return real_final(*args, **kwargs)
+
+        issued = await self.exchange()
+        cases = (
+            ("detail", receipt_api, "verify_request_binding", withdraw_then_labels,
+             lambda: self.get(detail_path, browser, {"receipt_id": draft["receipt_id"]})),
+            ("bulk-preview", receipt_api, "verify_request_binding", withdraw_then_labels,
+             lambda: self.post(receipt_api.PREFIX + "/bulk-preview", {}, browser)),
+            ("analytics browser", analytics_api, "require_request_binding", withdraw_then_final,
+             lambda: self.get(analytics_api.PREFIX + "/transactions", browser, {"period": PERIOD})),
+            ("analytics device", analytics_api, "require_request_binding", withdraw_then_final,
+             lambda: self.get(analytics_api.PREFIX + "/transactions", self.bearer(issued, NEW), {"period": PERIOD})),
+        )
+        for name, module, attribute, patched, request in cases:
+            with self.subTest(path=name), mock.patch.object(module, attribute, side_effect=patched):
+                response = await request()
+                self.assertEqual(response.status, 403, await response.text())
+                self.assertNotIn("candidate", await response.text())
+                self.assertNotIn("receipt", (await response.json()).get("error", ""))
+            self.grant("budget.receipts.match")
+            self.set_token(issued, issued_permissions=json.dumps(sorted(FULL)))
+        # A view-only projection never depended on match, so its withdrawal leaves it readable.
+        self.revoke("budget.receipts.match")
+        plain = await self.get(analytics_api.PREFIX + "/transactions", browser, {"period": PERIOD})
+        self.assertEqual(plain.status, 200)
+        self.assertTrue(all("receipt" not in item for item in (await plain.json())["transactions"]))
+
+    async def test_delegated_status_hides_a_recorded_429_deadline(self):
+        self.grant(*FULL)
+        scheduler = BudgetScheduler(BudgetStore(self.sessions))
+        retry_at = web._now() + 7200
+        scheduler.record_rate_limit(self.config.connections[0], primary=None, operation="transactions",
+                                    error=SimpleNamespace(status=429, retry_at=retry_at))
+        with self.sessions.begin() as session:
+            component = session.get(db.BudgetComponent, (self.owner_account, "balances"))
+            component.backoff_until, component.retry_at = retry_at, retry_at
+        owner = (await (await self.get(api.PREFIX + "/status", self.cookie("owner"))).json())["status"][0]
+        self.assertGreaterEqual(owner["next_attempt"], retry_at)
+        self.assertGreaterEqual(owner["accounts"][0]["components"]["balances"]["next_attempt"], retry_at)
+        issued = await self.exchange()
+        for headers in (self.cookie("member"), self.bearer(issued)):
+            body = await (await self.get(api.PREFIX + "/status", headers)).json()
+            api_contract.BudgetStatus.model_validate(body)
+            connection = body["status"][0]
+            self.assertNotIn("request_limits", connection)
+            self.assertEqual(connection["next_attempt"], 0)
+            self.assertNotIn(str(int(retry_at)), json.dumps(body))
+            for component in connection["accounts"][0]["components"].values():
+                self.assertEqual((component["next_attempt"], component["retry_at"], component["suspended"]),
+                                 (0, None, False))
+                self.assertNotIn(component["state"], ("deferred", "blocked"))
+
+    async def test_device_token_expiring_between_read_and_audit_is_refused(self):
+        self.grant(*FULL)
+        issued = await self.exchange()
+        real = api.record_delegated_read
+
+        def expire_then_record(*args, **kwargs):
+            self.set_token(issued, expires_at=web._now() - 1)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(api, "record_delegated_read", side_effect=expire_then_record):
+            response = await self.get(api.PREFIX + "/status", self.bearer(issued))
+        self.assertEqual((response.status, (await response.json())["error"]), (401, "device_token_expired"))
+        self.assertEqual(self.audit_rows(), [])
+
+    async def test_owner_with_a_foreign_grant_loses_its_own_ledger_fail_closed(self):
+        self.grant("budget.view", actor="owner", owner="other")  # documented ADR behaviour, not a bug
+        for path in ("/status", "/connections"):
+            response = await self.get(api.PREFIX + path, self.cookie("owner"))
+            self.assertEqual(response.status, 403, path)
+        await self.exchange("owner", status=403)
+        with self.sessions() as session:
+            self.assertIsNone(authz.resolve_budget_target(session, "owner"))
+        self.revoke("budget.view", actor="owner")
+        self.assertEqual((await self.get(api.PREFIX + "/status", self.cookie("owner"))).status, 200)
 
 
 class DelegatedReadAuditTests(unittest.TestCase):

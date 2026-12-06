@@ -31,6 +31,7 @@ the permission on that owner. Every mismatch raises before any private data is r
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -123,7 +124,7 @@ def verify_ingress_credential(session, credential: IngressCredential) -> None:
 def _verify_device(session, credential: IngressCredential) -> None:
     """The bound device row is unrevoked and still holds the exact HMAC verified at ingress."""
     from ..db import BudgetReceiptDeviceToken as DeviceToken
-    from .device_token import DeviceTokenError, _accepted
+    from .device_token import DeviceTokenError, _accepted, now
 
     row = session.get(DeviceToken, credential.device_id)
     stored = None if row is None else row.token_hmac
@@ -135,6 +136,8 @@ def _verify_device(session, credential: IngressCredential) -> None:
         raise DeviceTokenError(401, "device_token_invalid")  # unknown, or rotated to a new HMAC
     if row.revoked_at is not None:
         raise DeviceTokenError(401, "device_token_revoked")
+    if now() >= min(row.expires_at, row.hard_expires_at):
+        raise DeviceTokenError(401, "device_token_expired")
 
 
 def verify_bound_credential(session) -> None:
@@ -144,12 +147,15 @@ def verify_bound_credential(session) -> None:
         verify_ingress_credential(session, credential)
 
 
-def verify_request_binding(session, owner: str, permission: str | None = None) -> None:
-    """The #413 choke point: credential, exact bound owner, and ``permission`` on that owner.
+def verify_request_binding(session, owner: str, permission: str | Iterable[str] | None = None) -> None:
+    """The #413 choke point: credential, exact bound owner, and permissions on that owner.
 
-    Call it inside the transaction whose data the response carries. With nothing bound it does
-    nothing (internal callers). A changed target or a missing permission is the fixed
-    ``BudgetAccessDenied(403)`` (``budget_forbidden``); the credential failures stay 401.
+    Call it inside the transaction whose data the response carries. ``permission`` is one id or
+    the whole set the response depends on (for example ``budget.view`` plus
+    ``budget.receipts.match`` for a projection with linked receipts). If any of them is gone the
+    response is refused, never trimmed: a changed target or a missing permission is the fixed
+    ``BudgetAccessDenied(403)`` (``budget_forbidden``); the credential failures stay 401. With
+    nothing bound it does nothing (internal callers).
     """
     credential = _BOUND.get()
     if credential is None:
@@ -159,7 +165,8 @@ def verify_request_binding(session, owner: str, permission: str | None = None) -
 
     if credential.owner is not None and credential.owner != owner:
         raise BudgetAccessDenied(403)
-    if permission is not None and permission not in _live_permissions(session, credential, owner):
+    required = {permission} if isinstance(permission, str) else set(permission or ())
+    if required and not required <= _live_permissions(session, credential, owner):
         raise BudgetAccessDenied(403)
 
 
@@ -176,6 +183,13 @@ def _live_permissions(session, credential: IngressCredential, owner: str) -> fro
     if authz.resolve_budget_target(session, actor) != owner:
         return frozenset()
     return authz.effective_permissions(session, actor, owner=owner)
+
+
+def require_request_binding(sessions, owner: str, permission: str | Iterable[str] | None = None) -> None:
+    """:func:`verify_request_binding` in a fresh read snapshot, before a private response is released."""
+    with sessions() as session:
+        session.execute(text("BEGIN"))
+        verify_request_binding(session, owner, permission)
 
 
 def require_bound_credential(sessions) -> None:

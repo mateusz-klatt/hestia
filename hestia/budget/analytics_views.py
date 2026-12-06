@@ -1227,6 +1227,14 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         connection.info["budget_projection"] = revision, key
         return value
 
+    def _receipt_links(self, session, owner, device_id=None):
+        """Whether to project linked receipts; a yes adds ``budget.receipts.match`` to the
+        permissions the response depends on, so the final binding check re-verifies it (#413)."""
+        allowed = _can_view_receipt_links(session, owner, device_id, self._viewer)
+        if allowed:
+            self.response_permissions = self.response_permissions | {"budget.receipts.match"}
+        return allowed
+
     def _freshness(self, session, snapshot, now):
         owner = snapshot["owner"]
         connections = {row.id: row for row in session.scalars(select(db.BudgetConnection).where(db.BudgetConnection.owner == owner))}
@@ -1327,8 +1335,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                       reverse=True)
             page, next_cursor = self._page(rows, cursor, filters, snapshot["digest"])
             wired = deepcopy([_wire_transaction(row) for row in page])
-            if include_receipts and _can_view_receipt_links(
-                    session, owner, self._viewer_device, self._viewer):
+            if include_receipts and self._receipt_links(session, owner, self._viewer_device):
                 receipts_by_key = (
                     _linked_receipts_for_transactions(
                         session, owner, [(row["account_id"], row["entry_reference"]) for row in page],
@@ -1370,7 +1377,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             snapshot = self._projection(session, owner)
             return {"groups": uncategorised_mod.groups(
                 session, snapshot, _period_rows(snapshot, start, end, None),
-                include_receipts=_can_view_receipt_links(session, owner, actor=self._viewer),
+                include_receipts=self._receipt_links(session, owner),
             )}
 
     def transactions_by_keys(self, owner, *, row_keys, currency=None, category_id=None, kind=None, query=None,

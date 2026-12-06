@@ -14,6 +14,7 @@ from ..db import init_db
 from . import api
 from .analytics_core import AnalyticsError
 from .delegated_audit import record_delegated_read
+from .ingress_credential import require_request_binding
 from .analytics_views import (BudgetAnalyticsViews, _forecast_query, _monthly_budget_charts_query,
                               _monthly_budget_query)
 from .i18n import DisplayResolver
@@ -187,9 +188,12 @@ def _read(principal, operation, query, secret, *, actor=None, device_id=None):
         with store._read(owner, permission=None if operation == "inbox" else "budget.view") as session:
             result = DisplayResolver(session, owner, actor).decorate(
                 result, include_category_translations=operation == "categories")
+    if operation != "inbox":
+        # Last snapshot before release: the full set this response depends on, linked receipts included (#413).
+        require_request_binding(store.sessions, owner, store.response_permissions)
     if actor != owner:
         record_delegated_read(store.sessions, owner=owner, actor=actor, operation="analytics/" + operation,
-                              now=store.clock(), device_id=device_id)
+                              now=store.clock(), device_id=device_id, permission=store.response_permissions)
     if operation in _BOUNDED_READ_CAPS:
         return _encode_bounded(result, _BOUNDED_READ_CAPS[operation]())
     return {operation: result} if operation in ("categories", "rules") else result

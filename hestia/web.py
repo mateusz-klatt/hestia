@@ -1268,9 +1268,14 @@ async def _device_exchange(request):
     if prior is not None and (not isinstance(prior, str) or not prior):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
+        delegated = _contract_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
+    except ValueError:
+        delegated = False  # an invalid version gets the unversioned issuance, never a 400
+    try:
         result = await asyncio.to_thread(
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
                 ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
+                delegated=delegated,
             ),
         )
     except device_token.DeviceTokenError as exc:

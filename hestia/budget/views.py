@@ -23,6 +23,7 @@ from ..db import BudgetAccountDisplay as AccountDisplay
 from . import device_token
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
+from .store import NEUTRAL_SHARED
 from .ingress_credential import bound_credential, verify_bound_credential, verify_request_binding
 from .job_store import BudgetJobStore
 from .store import (BudgetControlConflict, BudgetNotFound, BudgetStore, BudgetStoreError, OPERATIONS,
@@ -67,6 +68,8 @@ def _date_filter(value):
 class BudgetHTTPStore(BudgetJobStore):
     # The authenticated caller (#413). ``None`` keeps the self-owner checks for internal callers.
     _viewer_device = None
+    # Every permission the response built so far depends on; the final binding check re-verifies all.
+    response_permissions = frozenset({"budget.view"})
 
     def __init__(self, sessions, *, clock=time.time, cursor_secret: bytes):
         super().__init__(sessions, clock=clock)
@@ -137,11 +140,12 @@ class BudgetHTTPStore(BudgetJobStore):
     def _shared_state(self, session, connection):
         """Request-limit state (retry timing, suspension) is the owner's alone (#413).
 
-        A delegate gets neutral shared state, so it can neither read it nor infer it from freshness.
+        A delegate gets neutral shared state: no retry deadline, suspension, or 429 backoff (which
+        also lands in ``next_attempt``), so it can neither read it nor infer it from freshness.
         """
         if self._viewer in (None, connection.owner):
             return shared_state(session, connection)
-        return {"next_attempt": connection.next_attempt, "retry_at": None, "suspended": False}
+        return NEUTRAL_SHARED
 
     @contextmanager
     def _read(self, owner, permission="budget.view"):

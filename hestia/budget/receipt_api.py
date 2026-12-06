@@ -17,7 +17,7 @@ from . import api, consent_context, device_token, gmail_config, payslip_store
 from .account_label import label_candidates
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
-from .ingress_credential import verify_bound_credential
+from .ingress_credential import verify_request_binding
 from .receipt_bulk import ReceiptBulkPreview
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
@@ -126,11 +126,16 @@ def _prefetch_rates():
         prefetch_nbp_quotes(sessions, time.time())
 
 
+# Bank candidates and their labels exist only because the caller may match receipts (#413).
+_LABEL_PERMISSIONS = frozenset({"budget.receipts.view", "budget.receipts.match"})
+
+
 def _with_account_labels(store, result, candidates):
     if candidates:
         with store.sessions() as session:
             session.execute(text("BEGIN"))
-            verify_bound_credential(session)
+            # A second snapshot: the credential, ledger, and match permission must all still hold.
+            verify_request_binding(session, store.bound_owner, _LABEL_PERMISSIONS)
             label_candidates(session, candidates)
     return result
 

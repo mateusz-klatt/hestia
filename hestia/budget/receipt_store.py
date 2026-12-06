@@ -1179,6 +1179,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._device_id = device_id
         self._session_actor = actor
         self._authenticated = device_id is not None or actor is not None  # an HTTP caller, not an internal job
+        self.bound_owner = None  # the ledger ``_owner`` resolved, for later snapshots of the same request
         self._actor = None  # set by ``_owner``: the human caller for audit, or None for the owner's own browser
         self._match_allowed = False
         self._tx_summary_allowed = False
@@ -1246,6 +1247,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         verify_request_binding(session, target, permission)
         # Audit names the authenticated human caller on every write, plus the token id on device calls (#413).
         self._actor = actor if self._authenticated else None
+        self.bound_owner = target
         return target
 
     def _now(self):
