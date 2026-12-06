@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+import uuid
 from unittest import mock
 
 from sqlalchemy import select, text, update
@@ -208,6 +209,55 @@ class PayslipLinkTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_error(await self.link(payslip, candidate), 409, store.STALE_LINK)
         await self.assert_error(await self.link(payslip, candidate, user="bob"), 404, store.NOT_FOUND)
         self.assertEqual([action for action, _, _ in self.audits(payslip["id"])], ["create"])
+
+    async def assert_excluded(self, payslip, candidate):
+        self.assertEqual((await self.candidates(payslip["id"]))["candidates"], [])
+        await self.assert_error(await self.link(payslip, candidate), 409, store.STALE_LINK)
+        self.assertEqual([action for action, _, _ in self.audits(payslip["id"])], ["create"])
+
+    async def test_credits_linked_to_a_receipt_or_receipt_group_are_excluded(self):
+        payslip = self.payslip()
+        self.credit("receipt-refund")
+        self.credit("group-refund")
+        candidates = {item["entry_reference"]: item for item in (await self.candidates(payslip["id"]))["candidates"]}
+        self.assertEqual(set(candidates), {"receipt-refund", "group-refund"})
+        receipt, group = candidates["receipt-refund"], candidates["group-refund"]
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceipt(
+                id=str(uuid.uuid4()), owner="alice", raw_shop_name="Example Shop", receipt_kind="refund",
+                receipt_date="2026-11-28", total_amount=_NET, currency="PLN", payment_method="card",
+                status="confirmed", source_kind="paste", linked_account_id=self.alice_id,
+                linked_entry_ref="receipt-refund", linked_fingerprint=receipt["fingerprint"], linked_evidence="{}",
+                version=1, created_at=_NOW, updated_at=_NOW,
+            ))
+        self.assertEqual([item["entry_reference"] for item in (await self.candidates(payslip["id"]))["candidates"]],
+                         ["group-refund"])
+        await self.assert_error(await self.link(payslip, receipt), 409, store.STALE_LINK)
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceiptLinkGroup(
+                id=str(uuid.uuid4()), owner="alice", account_id=self.alice_id, entry_reference="group-refund",
+                currency="PLN", tx_amount=_NET, credit_debit_indicator="CRDT", status="confirmed", version=1,
+                linked_fingerprint=group["fingerprint"], linked_evidence="{}", created_at=_NOW, updated_at=_NOW,
+            ))
+        await self.assert_excluded(payslip, group)
+
+    async def test_credits_on_disabled_accounts_or_connections_are_excluded(self):
+        payslip = self.payslip()
+        self.credit("salary")
+        candidate, = (await self.candidates(payslip["id"]))["candidates"]
+        with self.sessions.begin() as session:
+            session.execute(update(db.BudgetAccount).where(db.BudgetAccount.id == self.alice_id)
+                            .values(enabled=False))
+        await self.assert_excluded(payslip, candidate)
+        with self.sessions.begin() as session:
+            session.execute(update(db.BudgetAccount).where(db.BudgetAccount.id == self.alice_id)
+                            .values(enabled=True))
+            connection_id = session.get(db.BudgetAccount, self.alice_id).connection_id
+        self.assertEqual(len((await self.candidates(payslip["id"]))["candidates"]), 1)
+        with self.sessions.begin() as session:
+            session.execute(update(db.BudgetConnection).where(db.BudgetConnection.id == connection_id)
+                            .values(enabled=False))
+        await self.assert_excluded(payslip, candidate)
 
     async def test_a_credit_linked_to_another_payslip_is_a_stale_link(self):
         first, second = self.payslip(), self.payslip()
