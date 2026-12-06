@@ -1,6 +1,7 @@
 """Synthetic loan and insurance pairing in the owner forecast."""
 
 from dataclasses import replace
+from hashlib import sha256
 import json
 import unittest
 from unittest.mock import patch
@@ -344,6 +345,24 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
                     else:
                         self.assertNotIn("match_references", item)
                     self.assertTrue(all(token not in json.dumps(result) for token in tokens))
+
+    def test_reference_links_need_the_owner_key_used_for_the_schedule(self):
+        reference = "91000003"
+        hint = _hint(f"RATA KREDYTU NR {reference}", amount="80")
+        linked = _schedule("linked", label="Rata kredytu", match_references=[_match_reference(reference)])
+        (audit,) = _forecast(schedules=[linked], hints=[hint], months=1, include_schedule_links=True)["deduplications"]
+        self.assertEqual((audit["match_type"], audit["match_references"]), ("linked", [_match_reference(reference)]))
+        self.assertNotEqual(audit["match_references"][0]["hash"], sha256(reference.encode()).hexdigest())
+
+        foreign = replace(linked, match_references=[_match_reference(reference, owner="owner-b")])
+        for overrides in ({"schedules": [foreign]}, {"schedules": [linked], "reference_secret": b"other-synthetic-key"},
+                          {"schedules": [linked], "reference_secret": None}):
+            with self.subTest(overrides=sorted(overrides)):
+                result = _forecast(hints=[hint], months=1, include_schedule_links=True, **overrides)
+                self.assertNotIn("linked", [row.get("match_type") for row in result["deduplications"]])
+        (item,) = _forecast(hints=[hint], months=1, include_schedule_links=True,
+                            reference_secret=None)["months"][0]["items"]
+        self.assertNotIn("match_references", item)
 
     def test_generic_recurring_references_are_not_offered_for_schedule_links(self):
         hint = _hint("Synthetic monthly debit REF 91000001", amount="100")

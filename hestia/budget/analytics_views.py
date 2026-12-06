@@ -1422,8 +1422,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "hints": [_wire_recurring(item, report_rows) for item in page]}
 
     def mortgage_reference_candidates(self, owner):
-        """List distinct masked references from the owner's recurring hints."""
+        """List distinct masked references from the owner's recurring hints, keyed with the rule key."""
         with _read_lock, self._read(owner) as session:
+            secret, _key_id = self._rule_key_context()
             snapshot = self._projection(session, owner)
             _sync_receipt_merchants(session, owner, snapshot)
             hints = _snapshot_recurring(snapshot)
@@ -1431,7 +1432,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             for hint in hints:
                 if hint.receipt_label:
                     continue
-                for candidate in loan_reference_candidates(hint.label):
+                for candidate in loan_reference_candidates(hint.label, owner=owner, secret=secret):
                     candidate["label"] = candidate["label"][:256]
                     candidates.setdefault(candidate["hash"], candidate)
                     if len(candidates) == MAX_RECURRING_HINTS:
@@ -1476,7 +1477,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         observed = datetime.fromtimestamp(max(stamps), timezone.utc).date().isoformat()
         return min(observed, evaluation_date)
 
-    def _mortgage_reminders_in_session(self, session, owner, evaluation_date):
+    def _mortgage_reminders_in_session(self, session, owner, evaluation_date, *, key_context=None):
         from .mortgage_reminders import (MortgageInputError, MortgageLimitError,
                                          evaluate_mortgage_reminders)
 
@@ -1488,7 +1489,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             select(db.BudgetMortgagePayment).where(db.BudgetMortgagePayment.owner == owner)
             .order_by(db.BudgetMortgagePayment.schedule_id, db.BudgetMortgagePayment.month)):
             payments_by_schedule[payment.schedule_id].append(payment.month)
-        schedules = [self._mortgage_schedule_dict(row, payments_by_schedule[row.id]) for row in rows]
+        schedules = [self._mortgage_schedule_dict(row, payments_by_schedule[row.id], key_context) for row in rows]
         ledger_as_of = self._ledger_as_of(session, owner, evaluation_date)
         try:
             reminders = evaluate_mortgage_reminders(owner, evaluation_date, _mortgage_models(owner, schedules),
@@ -1504,8 +1505,10 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         from .mortgage_reminders import RULE_VERSION
 
         evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
+        key_context = self._rule_key_context(required=False) if include_match_references else None
         with _read_lock, self._read(owner) as session:
-            schedules, ledger_as_of, reminders = self._mortgage_reminders_in_session(session, owner, evaluation_date)
+            schedules, ledger_as_of, reminders = self._mortgage_reminders_in_session(
+                session, owner, evaluation_date, key_context=key_context)
             result = {
                 "evaluation_date": evaluation_date,
                 "evaluation_timezone": "UTC",
@@ -1535,7 +1538,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             account.owner == owner, db.BudgetConnection.owner == owner, account.enabled))
         return {account_id: (component_stamp, tx_stamp) for account_id, component_stamp, tx_stamp in rows}
 
-    def _forecast_schedules(self, session, owner):
+    def _forecast_schedules(self, session, owner, key_context):
         schedule = db.BudgetMortgageSchedule
         payment = db.BudgetMortgagePayment
         rows = list(session.scalars(select(schedule).where(schedule.owner == owner)
@@ -1552,18 +1555,20 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             if len(marks) >= MAX_PAID_MONTHS:
                 raise forecast_mod.ForecastLimitError()
             marks.append(month)
-        return [self._mortgage_schedule_dict(row, paid[row.id]) for row in rows]
+        return [self._mortgage_schedule_dict(row, paid[row.id], key_context) for row in rows]
 
     def forecast(self, owner, *, months=None, currency=None, include_match_references=True, include_schedule_links=False,
                  include_late_paid_links: bool = False):
         """Project private commitments from one read-only SQLite snapshot."""
         months, currency = _forecast_query(months, currency)
+        # Schedules and hints key references with one rule key read. Without it nothing links by reference.
+        key_context = self._rule_key_context(required=False)
         try:
             with _read_lock, self._read(owner) as session:
                 evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
                 snapshot = self._projection(session, owner)
                 _sync_receipt_merchants(session, owner, snapshot)
-                schedules = self._forecast_schedules(session, owner)
+                schedules = self._forecast_schedules(session, owner, key_context)
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)
                 schedule_models = _mortgage_models(owner, schedules)
@@ -1579,6 +1584,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
                 include_schedule_links=include_schedule_links,
                 include_late_paid_links=include_late_paid_links,
+                reference_secret=None if key_context is None else key_context[0],
             )
             if not include_match_references:
                 for match in result["deduplications"]:

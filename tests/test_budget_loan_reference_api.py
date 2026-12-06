@@ -1,13 +1,18 @@
 """Mortgage reference picker, save, and forecast over real HTTP and SQLite."""
+import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 import unittest
 from unittest import mock
 
+from aiohttp import web as aio_web
+
 from hestia import api_contract, db
-from hestia.budget import analytics_views
-from hestia.budget.analytics_core import AnalyticsError
+from hestia.budget import analytics_api, analytics_views
+from hestia.budget.analytics_core import AnalyticsError, counterparty_key_id
+from hestia.budget.loan_references import keyed_reference_hash
 from tests import test_budget_analytics_api as fixture
 
 _CONTRACT_HEADER = "X-Hestia-Contract-Version"
@@ -18,8 +23,17 @@ _FOREIGN = "TESTFOREIGN4103"
 _NOW = datetime(2026, 11, 1, tzinfo=timezone.utc).timestamp()
 
 
-def _reference(token):
+_RULE_KEY = b"synthetic-only-32-byte-rule-key-value"
+_KEY_ID = counterparty_key_id(_RULE_KEY)
+
+
+def _legacy(token):
     return {"hash": sha256(token.encode()).hexdigest(), "last4": token[-4:]}
+
+
+def _reference(token, owner="alice"):
+    legacy = _legacy(token)["hash"]
+    return {"hash": keyed_reference_hash(legacy, owner=owner, secret=_RULE_KEY), "last4": token[-4:]}
 
 
 def _schedule(**changes):
@@ -94,8 +108,10 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
                 candidates = body["candidates"]
                 self.assertCountEqual(
                     [{key: item[key] for key in ("hash", "last4")} for item in candidates],
-                    [_reference(token) for token in tokens],
+                    [_reference(token, owner=user) for token in tokens],
                 )
+                for token in tokens:
+                    self.assertNotIn(_legacy(token)["hash"], json.dumps(body))
                 for item in candidates:
                     self.assertIn(item["last4"], item["label"])
                 for token in (_LOAN, _POLICY, _FOREIGN):
@@ -222,3 +238,174 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
                         else:
                             self.assertEqual((audit["match_type"], audit["amount_delta"]), ("inferred", "1.25"))
                         self.assertEqual("reason" in audit, version == "0.78.0")
+
+
+class MortgageReferenceKeyTests(unittest.IsolatedAsyncioTestCase):
+    """Owner-keyed reference HMACs (#373): key gating, legacy conversion and rotated keys."""
+    _api = MortgageReferencesAPITests
+    rows, get, post, assert_private_headers = _api.rows, _api.get, _api.post, _api.assert_private_headers
+    token, headers = _api.token, _api.headers
+    asyncSetUp, _headers, _recurring, _success, _save = (
+        _api.asyncSetUp, _api._headers, _api._recurring, _api._success, _api._save)
+
+    def _insert(self, schedule_id, references, key_id, *, owner="alice"):
+        with self.sessions.begin() as session:
+            session.add(db.BudgetMortgageSchedule(
+                id=schedule_id, owner=owner, label="Synthetic home loan and insurance", amount="100", currency="PLN",
+                due_day=5, start_date="2026-01-01", remind_days_before=5, destination_kind="owner_inbox",
+                enabled=True, version=1, created_at=1.0, updated_at=1.0, match_references=references,
+                match_references_key_id=key_id))
+
+    def _stored(self, schedule_id):
+        with self.sessions() as session:
+            row = session.get(db.BudgetMortgageSchedule, schedule_id)
+            return row.match_references, row.match_references_key_id, row.version
+
+    def _without_rule_key(self):
+        patch = mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": ""})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    async def _linked_forecast(self):
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=_NOW):
+            result = await self._success(await self.get(
+                "forecast", params={"months": "1"}, headers=self._headers("0.78.0")))
+        api_contract.BudgetAnalyticsForecast.model_validate(result)
+        return result
+
+    async def _schedule_references(self):
+        body = await self._success(await self.get("mortgages", headers=self._headers()))
+        return {row["id"]: row["match_references"] for row in body["schedules"]}
+
+    async def test_saved_references_store_the_current_key_id_and_clearing_resets_it(self):
+        created = await self._save(_schedule(match_references=[_reference(_LOAN)]))
+        self.assertEqual(self._stored(created["id"]), ([_reference(_LOAN)], _KEY_ID, 1))
+        cleared = await self._save(_schedule(schedule_id=created["id"], expected_version=1, match_references=[]))
+        self.assertEqual(cleared["match_references"], [])
+        self.assertEqual(self._stored(created["id"]), (None, None, 2))
+
+    async def test_legacy_rows_read_keyed_link_end_to_end_and_convert_once(self):
+        self._recurring(self.alice_id, "loan", f"RATA KREDYTU NR {_LOAN}", ("100", "100.5", "99.5"))
+        legacy = sorted([_legacy(_LOAN), _legacy(_POLICY)], key=lambda item: item["hash"])
+        self._insert("legacy", legacy, None)
+        self._insert("empty", None, None)
+        keyed = sorted([_reference(_LOAN), _reference(_POLICY)], key=lambda item: item["hash"])
+
+        self.assertEqual(await self._schedule_references(), {"legacy": keyed, "empty": []})
+        before = await self._linked_forecast()
+        self.assertEqual([(row["schedule_id"], row["match_type"]) for row in before["deduplications"]],
+                         [("legacy", "linked")])
+
+        self.assertEqual(analytics_api.convert_mortgage_references(self.path), 1)
+        self.assertEqual(self._stored("legacy"), (keyed, _KEY_ID, 1))
+        self.assertEqual(self._stored("empty"), (None, None, 1))
+        self.assertEqual(analytics_api.convert_mortgage_references(self.path), 0)
+        self.assertEqual(self._stored("legacy"), (keyed, _KEY_ID, 1))
+        self.assertEqual(self.rows(db.BudgetAnalyticsAudit), [])
+        self.assertEqual(await self._schedule_references(), {"legacy": keyed, "empty": []})
+        self.assertEqual(await self._linked_forecast(), before)
+
+        no_op = await self._save(_schedule(schedule_id="legacy", expected_version=1, match_references=keyed[::-1]))
+        self.assertEqual((no_op["version"], no_op["changed"]), (1, False))
+
+    async def test_a_save_with_references_converts_a_legacy_row_it_replaces(self):
+        self._insert("legacy", [_legacy(_LOAN)], None)
+        saved = await self._save(_schedule(schedule_id="legacy", expected_version=1,
+                                           match_references=[_reference(_LOAN)]))
+        self.assertEqual((saved["version"], saved["changed"], saved["match_references"]),
+                         (2, True, [_reference(_LOAN)]))
+        self.assertEqual(self._stored("legacy"), ([_reference(_LOAN)], _KEY_ID, 2))
+
+    async def test_rotated_key_rows_stay_untouched_and_match_nothing(self):
+        self._recurring(self.alice_id, "loan", f"RATA KREDYTU NR {_LOAN}", ("100", "100.5", "99.5"))
+        rotated = [_reference(_LOAN)]
+        self._insert("rotated", rotated, "0" * 16)
+        self.assertEqual(await self._schedule_references(), {"rotated": []})
+        self.assertEqual(analytics_api.convert_mortgage_references(self.path), 0)
+        self.assertEqual(self._stored("rotated"), (rotated, "0" * 16, 1))
+        result = await self._linked_forecast()
+        self.assertNotIn("linked", [row.get("match_type") for row in result["deduplications"]])
+
+        kept = await self._save(_schedule(schedule_id="rotated", expected_version=1, label="Edited synthetic loan"))
+        self.assertEqual((kept["version"], kept["match_references"]), (2, []))
+        self.assertEqual(self._stored("rotated"), (rotated, "0" * 16, 2))
+
+    async def test_without_the_rule_key_reads_hide_references_and_writes_with_references_fail(self):
+        self._recurring(self.alice_id, "loan", f"RATA KREDYTU NR {_LOAN}", ("100", "100.5", "99.5"))
+        self._insert("legacy", [_legacy(_LOAN)], None)
+        self._without_rule_key()
+
+        response = await self.get(_CANDIDATES, headers=self._headers())
+        self.assertEqual(response.status, 400)
+        self.assertEqual((await response.json())["error"], "budget_analytics_rule_key_unavailable")
+        self.assertEqual(await self._schedule_references(), {"legacy": []})
+        result = await self._linked_forecast()
+        self.assertNotIn("linked", [row.get("match_type") for row in result["deduplications"]])
+        for row in (*result["deduplications"], *result["months"][0]["items"]):
+            self.assertNotIn("match_references", row)
+
+        response = await self.post("mortgage-save", _schedule(match_references=[_reference(_LOAN)]),
+                                   headers=self._headers(origin=True))
+        self.assertEqual(response.status, 400)
+        self.assertEqual((await response.json())["error"], "budget_analytics_rule_key_unavailable")
+        cleared = await self._save(_schedule(schedule_id="legacy", expected_version=1, match_references=[]))
+        self.assertEqual((cleared["version"], cleared["match_references"]), (2, []))
+        self.assertEqual(analytics_api.convert_mortgage_references(self.path), 0)
+        self.assertEqual(self._stored("legacy"), (None, None, 2))
+
+    async def test_conversion_skips_a_database_that_is_not_the_users_backend(self):
+        self._insert("legacy", [_legacy(_LOAN)], None)
+        with mock.patch.object(analytics_api.store_sql, "is_users_db_authoritative", return_value=False):
+            self.assertEqual(analytics_api.convert_mortgage_references(self.path), 0)
+        self.assertEqual(self._stored("legacy"), ([_legacy(_LOAN)], None, 1))
+
+
+class MortgageReferenceStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def _start(self, settled, flag):
+        app = aio_web.Application()
+        with mock.patch.dict(os.environ, {analytics_api.FLAG: flag}), \
+                mock.patch("hestia.budget.api._settled_thread", settled):
+            analytics_api.register(app, lambda *_args, **_kwargs: None, auth_enabled=True, session_secret=None)
+            context = app.cleanup_ctx[-1](app).__aiter__()
+            await context.__anext__()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            with self.assertRaises(StopAsyncIteration):
+                await context.__anext__()
+
+    async def test_startup_converts_once_when_analytics_is_enabled(self):
+        calls = []
+
+        async def settled(function):
+            calls.append(function)
+            return 0
+
+        await self._start(settled, "1")
+        self.assertEqual(calls, [analytics_api.convert_mortgage_references])
+        await self._start(settled, "0")
+        self.assertEqual(len(calls), 1)
+
+    async def test_a_failed_startup_conversion_logs_without_details(self):
+        async def settled(_function):
+            raise RuntimeError("synthetic private detail")
+
+        with self.assertLogs("hestia.budget.analytics_api", "WARNING") as logs:
+            await self._start(settled, "1")
+        self.assertEqual(logs.output, ["WARNING:hestia.budget.analytics_api:Mortgage match reference conversion failed"])
+
+    async def test_shutdown_cancels_a_running_conversion(self):
+        started = asyncio.Event()
+
+        async def settled(_function):
+            started.set()
+            await asyncio.Event().wait()
+
+        app = aio_web.Application()
+        with mock.patch.dict(os.environ, {analytics_api.FLAG: "1"}), \
+                mock.patch("hestia.budget.api._settled_thread", settled):
+            analytics_api.register(app, lambda *_args, **_kwargs: None, auth_enabled=True, session_secret=None)
+            context = app.cleanup_ctx[-1](app).__aiter__()
+            await context.__anext__()
+            await asyncio.wait_for(started.wait(), 2)
+            with self.assertRaises(StopAsyncIteration):
+                await context.__anext__()
