@@ -79,6 +79,14 @@ class OpenApiArtifactTests(unittest.TestCase):
         listed["description"] = listed["description"].removesuffix(
             " From 0.87.0, X-Hestia-Contract-Version adds each device's actor."
         )
+        list_header, = paths["/api/budget/receipts/device-token/list"]["post"].pop("parameters")
+        self.assertEqual((list_header["name"], list_header["in"], list_header["required"]),
+                         ("X-Hestia-Contract-Version", "header", False))
+        self.assertIn("0.87.0", list_header["description"])
+        status = schemas["BudgetConnectionStatus"]
+        self.assertNotIn("request_limits", status["required"])
+        self.assertIn("0.87.0", status["properties"]["request_limits"].pop("description"))
+        status["required"].insert(status["required"].index("valid_until") + 1, "request_limits")
         limits = paths["/api/budget/limits"]["get"]
         self.assertEqual(limits["x-required-permission"], "owner_only")
         limits["x-required-permission"] = "budget.view"

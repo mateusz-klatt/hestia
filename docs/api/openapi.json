@@ -8452,7 +8452,8 @@
             "type": "boolean"
           },
           "request_limits": {
-            "$ref": "#/components/schemas/BudgetSharedState"
+            "$ref": "#/components/schemas/BudgetSharedState",
+            "description": "The owner's shared request-limit state. Omitted from a delegated read (0.87.0), whose component freshness then ignores it too."
           },
           "selected_accounts": {
             "title": "Selected Accounts",
@@ -8508,7 +8509,6 @@
           "last_error",
           "failures",
           "valid_until",
-          "request_limits",
           "renewal_due",
           "accounts"
         ],
@@ -31382,6 +31382,18 @@
       "post": {
         "description": "Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin.",
         "operationId": "listBudgetReceiptDevices",
+        "parameters": [
+          {
+            "description": "Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

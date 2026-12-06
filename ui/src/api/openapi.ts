@@ -5660,7 +5660,8 @@ export interface components {
             paused: boolean;
             /** Renewal Due */
             renewal_due: boolean;
-            request_limits: components["schemas"]["BudgetSharedState"];
+            /** @description The owner's shared request-limit state. Omitted from a delegated read (0.87.0), whose component freshness then ignores it too. */
+            request_limits?: components["schemas"]["BudgetSharedState"];
             /** Selected Accounts */
             selected_accounts: number;
             /** Selection Policy Version */
@@ -18423,7 +18424,10 @@ export interface operations {
     listBudgetReceiptDevices: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };

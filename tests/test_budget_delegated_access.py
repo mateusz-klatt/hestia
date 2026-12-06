@@ -618,6 +618,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             response = await self.get(api.PREFIX + "/status", headers)
             self.assertEqual(response.status, 200, await response.text())
             body = await response.json()
+            api_contract.BudgetStatus.model_validate(body)
             connection = body["status"][0]
             self.assertNotIn("request_limits", connection)
             for component in connection["accounts"][0]["components"].values():

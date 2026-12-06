@@ -156,7 +156,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 #         linked transaction reference on payslip details (new paths and one optional field).
 # 0.86.0: default-off, owner-only payslip PDF intake through the isolated parser sidecar (new path only).
 # 0.87.0: delegated full budget reads and receipt matching (#413): negotiated delegated_budget capability,
-#         budget_delegated_read feature and device-list actor; no migration.
+#         budget_delegated_read feature and device-list actor; delegated status reads omit request_limits,
+#         and unnegotiated delegated_receipts keeps its pre-0.87.0 projection; no migration.
 CONTRACT_VERSION = "0.87.0"
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
@@ -1686,7 +1687,11 @@ class BudgetConnectionStatus(BaseModel):
     last_error: str | None
     failures: int
     valid_until: float | None
-    request_limits: BudgetSharedState
+    request_limits: Annotated[BudgetSharedState, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="The owner's shared request-limit state. Omitted from a delegated read (0.87.0), whose "
+                    "component freshness then ignores it too.",
+    )] = None
     renewal_due: bool
     accounts: list[BudgetAccountStatus]
 
@@ -5982,6 +5987,12 @@ def _device_token_paths():
             "operationId": "listBudgetReceiptDevices",
             "summary": "List the owner's unrevoked receipts device tokens.",
             "description": note + " Browser cookie and exact Origin.",
+            "parameters": [{
+                "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                "description": "Request each device's actor from 0.87.0. An omitted, invalid, or unsupported "
+                               "version omits the field.",
+                "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
+            }],
             "requestBody": {"required": True, "content": {_APP_JSON: {
                 "schema": _ref("BudgetReceiptDeviceBrowserRequest")}}},
             "responses": listed,
