@@ -154,7 +154,7 @@ def _check_owner(owner):
         _authorize(session, owner)
 
 
-def _extract_pdf(encoded):
+def _extract_pdf(owner, encoded):
     """Sidecar text for base64 PDF bytes; every failure is a fixed code without input or exception text."""
     try:
         payload = base64.b64decode(encoded, validate=True)
@@ -163,6 +163,8 @@ def _extract_pdf(encoded):
     if len(payload) > api_contract.PAYSLIP_PDF_MAX_BYTES:
         # Unpadded maximum-length base64 decodes to one byte over the cap.
         raise api._Rejected(*_TOO_LARGE)
+    # The upload may take a while: a session revoked or an owner demoted meanwhile never reaches the sidecar.
+    _check_owner(owner)
     try:
         extracted = _WORKER.parse("pdf", payload)
     except WorkerRejected as exc:
@@ -246,7 +248,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
             owner = gate(request)
             if operation == PDF:
                 encoded = values["pdf_base64"]
-                values = {"text": await api._settled_thread(lambda: _extract_pdf(encoded))}
+                values = {"text": await api._settled_thread(lambda: _extract_pdf(owner, encoded))}
             result = await api._settled_thread(lambda: _run(owner, operation, values))
             return web.json_response(result, headers=api.PRIVATE_HEADERS)
         except PayslipParseError as exc:

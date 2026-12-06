@@ -6,6 +6,7 @@ Synthetic data and temporary SQLite only.
 """
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 import json
@@ -21,7 +22,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 
-from hestia import auth, db, store_sql, web
+from hestia import api_contract, auth, db, store_sql, web
 from hestia.budget import (analytics_api, consent_api, gmail_api, household_api, ingress_credential,
                            payslip_api, receipt_api)
 from hestia.budget import api
@@ -29,6 +30,7 @@ from hestia.budget.client import BudgetAPIError
 from hestia.budget.consent_control import BudgetConsentControlStore
 from hestia.budget import consent_service
 from hestia.budget.consent_store import BudgetConsentStore
+from hestia.budget.gmail_worker import ParsedText
 from hestia.budget.ingress_credential import (IngressCredential, bound, bound_credential, from_session_context,
                                               verify_bound_credential, verify_ingress_credential)
 from hestia.budget.store import BudgetStore
@@ -260,6 +262,33 @@ class RouteFamilyRecheckTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_refused("POST", payslip_api.PREFIX + "/list", {})
         ok = await self.send("POST", payslip_api.PREFIX + "/parse-text", {"text": _payslip_text()})
         self.assertEqual(ok.status, 200, await ok.text())
+
+    async def test_payslip_pdf_session_revoked_during_the_upload_never_reaches_the_sidecar(self):
+        model = api_contract.BudgetPayslipParsePdfRequest
+        real_validate = model.model_validate
+
+        def revoke_then_validate(body):
+            # Runs after the first owner check and the body read, before the decode and the sidecar call.
+            with self.sessions.begin() as session:
+                session.get(db.User, "alice").credential_generation += 1
+            return real_validate(body)
+
+        body = {"pdf_base64": base64.b64encode(b"%PDF-1.7\n% synthetic\n%%EOF\n").decode("ascii")}
+        sidecar = mock.Mock(return_value=ParsedText(_payslip_text(), truncated=False))
+        before = _dump(self.sessions)
+        with mock.patch.object(payslip_api._WORKER, "parse", sidecar), \
+                mock.patch.object(model, "model_validate", side_effect=revoke_then_validate) as validate:
+            response = await self.send("POST", payslip_api.PREFIX + "/parse-pdf", body)
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+        validate.assert_called_once()
+        sidecar.assert_not_called()
+        self.assertEqual(_dump(self.sessions), before)
+        with mock.patch.object(payslip_api._WORKER, "parse", sidecar):
+            ok = await self.send("POST", payslip_api.PREFIX + "/parse-pdf", body)
+        self.assertEqual(ok.status, 200, await ok.text())
+        self.assertEqual((await ok.json())["draft"]["source_kind"], "pdf")
+        sidecar.assert_called_once()
 
     async def test_gmail_routes(self):
         await self.assert_refused("GET", gmail_api.PREFIX + "/gmail-status")
