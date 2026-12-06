@@ -591,6 +591,16 @@ class LinkIndicatorsStoreTests(AnalyticsCase):
                 self.assertIsNone(row["linked_transaction"])
         self.assertEqual(tx_queries, [])
 
+        # An unbound store (internal caller, no ingress credential) still refuses dead device rows itself.
+        for dev_id, clock, code in (("dev-missing", self.now, "device_token_invalid"),
+                                    ("dev-revoked", self.now, "device_token_revoked"),
+                                    ("dev-full", self.now + 121, "device_token_expired")):
+            store = BudgetReceiptStore(self.sessions, clock=lambda clock=clock: clock,
+                                       cursor_secret=b"synthetic-secret", device_id=dev_id, actor="owner")
+            with self.assertRaises(device_token.DeviceTokenError) as refused:
+                store.list("owner", {})
+            self.assertEqual((refused.exception.status, refused.exception.code), (401, code))
+
         # Owner in custom phase with budget.receipts.view but WITHOUT budget.receipts.match -> analytics omits `receipt`.
         with self.sessions.begin() as session:
             session.execute(db.PermissionGrant.__table__.delete().where(
