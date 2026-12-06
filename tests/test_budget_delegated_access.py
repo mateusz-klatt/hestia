@@ -18,8 +18,9 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, func, select
 
 from hestia import api_contract, auth, authz, db, store_sql, web
-from hestia.budget import (analytics_api, api, delegated_audit, device_token, payslip_api, receipt_api,
-                           receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search, views)
+from hestia.budget import (analytics_api, api, delegated_audit, device_token, ingress_credential, payslip_api,
+                           receipt_api, receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search,
+                           views)
 from hestia.budget.store import BudgetStore
 from tests import test_budget_receipts as receipt_tests
 from tests.test_budget_receipts import receipt_text
@@ -903,6 +904,34 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             token = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
             self.assertIsNone(token.revoked_at)  # a refused device stays the member's own, unrevoked
             self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetReceiptPairCode)), 0)
+
+
+    async def test_legacy_policy_phase_binding_keeps_the_self_owner_rules(self):
+        issued = await self.exchange("owner")
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_LEGACY
+        session_credential = ingress_credential.IngressCredential(username="owner", generation=0, owner="owner")
+        device_credential = ingress_credential.IngressCredential(
+            username="owner", generation=None, owner="owner", device_id=issued["token_id"],
+            credential_hmac=device_token._session_mac(SECRET, device_token._DEVICE_TOKEN_DOMAIN, issued["token"]))
+        with self.sessions() as session:
+            for credential in (session_credential, device_credential):
+                with self.subTest(device=credential.device_id is not None), ingress_credential.bound(credential):
+                    ingress_credential.verify_request_binding(session, "owner", "budget.receipts.add")
+            row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+            self.assertTrue(authz.LEGACY_RECEIPT_PERMISSIONS <= device_token.live_permissions(session, row))
+            with ingress_credential.bound(replace(session_credential, username="member")):
+                ingress_credential.verify_request_binding(session, "owner")  # no permission asked
+                with self.assertRaises(views.BudgetAccessDenied) as denied:  # legacy: no foreign ledger at all
+                    ingress_credential.verify_request_binding(session, "owner", "budget.view")
+                self.assertEqual(denied.exception.status, 403)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+        self.replace_target()  # bound to owner at ingress; the snapshot now resolves to other
+        with self.sessions() as session, ingress_credential.bound(replace(session_credential, username="member")):
+            with self.assertRaises(views.BudgetAccessDenied) as moved:
+                ingress_credential.verify_request_binding(session, "owner", "budget.view")
+            self.assertEqual(moved.exception.status, 403)
 
 
 class DelegatedReadAuditTests(unittest.TestCase):
