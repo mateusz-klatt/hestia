@@ -2359,7 +2359,7 @@ class AuthzTests(_WebTestBase):
             mock.patch.object(
                 store_sql,
                 "load_auth_state",
-                side_effect=lambda _user: store_sql.AuthState(
+                side_effect=lambda _user, **_kw: store_sql.AuthState(
                     backend="json",
                     session_phase="legacy",
                     policy_phase="legacy",

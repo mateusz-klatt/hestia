@@ -50,6 +50,11 @@ SESSION_PURPOSE_NATIVE_QR = "native_qr"
 SESSION_PURPOSES = frozenset({SESSION_PURPOSE_BROWSER, SESSION_PURPOSE_NATIVE, SESSION_PURPOSE_NATIVE_QR})
 _V2_MAC_PREFIX = b"hestia/session/v2\0"
 _V2_FIELDS = frozenset({"username", "expiry", "generation", "purpose"})
+# Optional per-session id (#408): 16 random bytes as canonical unpadded base64url. Decoding accepts it so a
+# token minted by a newer server keeps working after a rollback; this module does not mint it yet.
+_V2_JTI_FIELDS = _V2_FIELDS | {"jti"}
+SESSION_JTI_BYTES = 16
+SESSION_JTI_LENGTH = 22
 LOGIN_ATTEMPTS = 10
 LOGIN_WINDOW = 60
 _MAX_LOGIN_BUCKETS = 4096
@@ -150,6 +155,7 @@ class SessionEnvelope:
     generation: int
     version: int
     purpose: str | None
+    jti: str | None = None
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -164,6 +170,16 @@ def _b64u_decode(text: str) -> bytes:
     if _b64u_encode(raw) != text:
         raise ValueError("non-canonical base64url")
     return raw
+
+
+def is_session_jti(value: object) -> bool:
+    """``True`` iff ``value`` is a canonical 22-char unpadded base64url encoding of 16 bytes."""
+    if type(value) is not str or len(value) != SESSION_JTI_LENGTH:
+        return False
+    try:
+        return len(_b64u_decode(value)) == SESSION_JTI_BYTES
+    except ValueError:
+        return False
 
 
 def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -228,7 +244,10 @@ def _decode_v2_session(token: str, *, now: float, secret: bytes) -> "SessionEnve
         data = json.loads(payload_bytes.decode("utf-8"), object_pairs_hook=_strict_json_object)
     except (ValueError, UnicodeDecodeError):
         return None
-    if not isinstance(data, dict) or set(data) != _V2_FIELDS:
+    if not isinstance(data, dict) or set(data) not in (_V2_FIELDS, _V2_JTI_FIELDS):
+        return None
+    jti = data.get("jti")
+    if "jti" in data and not is_session_jti(jti):
         return None
     username = data["username"]
     expiry = data["expiry"]
@@ -248,6 +267,7 @@ def _decode_v2_session(token: str, *, now: float, secret: bytes) -> "SessionEnve
         generation=generation,
         version=2,
         purpose=purpose,
+        jti=jti,
     )
 
 

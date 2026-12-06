@@ -27,7 +27,7 @@ class PublicDocumentTests(unittest.IsolatedAsyncioTestCase):
         patches = [mock.patch.dict("os.environ", {"HESTIA_UI_DIST": str(self.dist)}),
                    mock.patch.object(web, "_AUTH_ENABLED", True),
                    mock.patch.object(web, "_SESSION_SECRET", b"public-document-test"),
-                   mock.patch.object(store_sql, "load_auth_state", side_effect=lambda _u: self._auth_state)]
+                   mock.patch.object(store_sql, "load_auth_state", side_effect=lambda _u, **_kw: self._auth_state)]
         self._auth_state = store_sql.AuthState(
             backend="json",
             session_phase="legacy",

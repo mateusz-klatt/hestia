@@ -133,6 +133,7 @@ class ValidatedSessionContext:
     session_phase: str
     policy_phase: str
     raw_token: str
+    jti: "str | None" = None
 
 
 def _require_safe_web_bind(host: str) -> None:
@@ -651,8 +652,8 @@ def _session_credential_current(ctx: ValidatedSessionContext) -> bool:
     if envelope is None or envelope.username != ctx.username:
         return False
     try:
-        state = store_sql.load_auth_state(ctx.username)
-        return state.enabled and _envelope_matches_state(ctx.carrier, envelope, state)
+        state = store_sql.load_auth_state(ctx.username, jti=envelope.jti)
+        return state.enabled and not state.revoked and _envelope_matches_state(ctx.carrier, envelope, state)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return False
 
@@ -752,9 +753,9 @@ async def _auth_middleware(request, handler):
                     ("GET", consent_api.CALLBACK),
                 )
                 and authorization.startswith(_BEARER_PREFIX)
-                and auth.decode_session(
-                    authorization[len(_BEARER_PREFIX):], now=_now(), secret=_SESSION_SECRET,
-                ) is not None):
+                and await asyncio.to_thread(
+                    device_token.live_session, authorization[len(_BEARER_PREFIX):], _now(), _SESSION_SECRET,
+                )):
             return device_token.json_error({"status": 403, "code": "budget_browser_session_required"})
     public = _is_public_route(request.method, request.path)
     # A redeem request carrying a browser session must also clear the owner
@@ -779,13 +780,14 @@ async def _auth_middleware(request, handler):
             return await handler(request)
         return _unauthenticated_session(request)
     try:
-        auth_state = await asyncio.to_thread(store_sql.load_auth_state, envelope.username)
+        auth_state = await asyncio.to_thread(store_sql.load_auth_state, envelope.username, jti=envelope.jti)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _incompatible_bridge_response(request)
     if (
         not auth_state.enabled
         or auth_state.role is None
         or not _envelope_matches_state(carrier, envelope, auth_state)
+        or auth_state.revoked
     ):
         if redeem_cookie:
             return await handler(request)
@@ -803,6 +805,7 @@ async def _auth_middleware(request, handler):
         session_phase=auth_state.session_phase,
         policy_phase=auth_state.policy_phase,
         raw_token=raw_token,
+        jti=envelope.jti,
     )
     if request.path.startswith("/api/budget/") and not budget_api.expected_actor_matches(
         request, envelope.username,

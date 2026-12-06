@@ -65,6 +65,8 @@ class IngressCredentialHelperTests(unittest.TestCase):
             session.add_all([
                 db.User(username="alice", password_hash="unused", role="admin", credential_generation=3),
                 db.User(username="off", password_hash="unused", role="admin", disabled=True, credential_generation=3),
+                db.AuthSessionRevocation(jti=_REVOKED_JTI, username="alice", expires_at=2_000_000_000,
+                                         revoked_at=1_700_000_000.0),
             ])
 
     def check(self, credential):
@@ -77,9 +79,9 @@ class IngressCredentialHelperTests(unittest.TestCase):
     def test_v2_generation_match_passes(self):
         self.check(IngressCredential("alice", 3))
 
-    def test_jti_is_carried_but_not_checked_yet(self):
-        credential = IngressCredential("alice", 3, jti="synthetic-session-id")
-        self.assertEqual(credential.jti, "synthetic-session-id")
+    def test_a_live_jti_passes_and_is_frozen(self):
+        credential = IngressCredential("alice", 3, jti=_LIVE_JTI)
+        self.assertEqual(credential.jti, _LIVE_JTI)
         self.assertIsNone(IngressCredential("alice", 3).jti)
         self.check(credential)
         with self.assertRaises(FrozenInstanceError):
@@ -92,6 +94,7 @@ class IngressCredentialHelperTests(unittest.TestCase):
             "disabled legacy": IngressCredential("off", None),
             "missing": IngressCredential("nobody", None),
             "missing v2": IngressCredential("nobody", 0),
+            "revoked jti": IngressCredential("alice", 3, jti=_REVOKED_JTI),
         }
         seen = set()
         for label, credential in cases.items():
@@ -118,12 +121,17 @@ class IngressCredentialHelperTests(unittest.TestCase):
                 verify_bound_credential(real)
         self.assertIsNone(bound_credential())
 
-    def test_from_session_context_keeps_the_generation_only_in_v2(self):
-        ctx = SimpleNamespace(username="alice", generation=7, session_phase=store_sql.SESSION_PHASE_V2)
-        self.assertEqual(from_session_context(ctx), IngressCredential("alice", 7))
+    def test_from_session_context_keeps_the_generation_and_jti_only_in_v2(self):
+        ctx = SimpleNamespace(username="alice", generation=7, jti=_LIVE_JTI,
+                              session_phase=store_sql.SESSION_PHASE_V2)
+        self.assertEqual(from_session_context(ctx), IngressCredential("alice", 7, jti=_LIVE_JTI))
         legacy = replace_ns(ctx, session_phase=store_sql.SESSION_PHASE_LEGACY)
         self.assertEqual(from_session_context(legacy), IngressCredential("alice", None))
-        self.assertIsNone(from_session_context(ctx).jti)
+        self.assertIsNone(from_session_context(replace_ns(ctx, jti=None)).jti)
+
+
+_LIVE_JTI = "LiveSessionId-AAAAAAAA"
+_REVOKED_JTI = "RevokedSessionId-AAAAA"
 
 
 def replace_ns(namespace, **changes):

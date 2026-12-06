@@ -433,6 +433,22 @@ def open_store(*, clock=None, session_secret=None):
     return DeviceTokenStore(sessions, clock=clock or now, session_secret=session_secret)
 
 
+def live_session(token, moment, secret) -> bool:
+    """``True`` iff ``token`` is a session envelope that is still live (#408).
+
+    An unexpired v2 envelope whose ``jti`` is on the revocation deny-list is treated exactly like an
+    expired one, so no budget response tells a revoked bearer apart from a dead one. An unsupported
+    phase cannot read the deny-list; the envelope then counts as live and the later gates answer 503.
+    """
+    envelope = auth.decode_session(token, now=moment, secret=secret)
+    if envelope is None:
+        return False
+    try:
+        return not store_sql.load_auth_state(envelope.username, jti=envelope.jti).revoked
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return True
+
+
 def decide(method, path, headers, cookies, secret, moment):
     """Classify a bearer without logging it.
 
@@ -455,7 +471,7 @@ def decide(method, path, headers, cookies, secret, moment):
         return {"action": "response", "status": 404, "code": "budget_disabled"}
     if token is None:
         return {"action": "pass"}
-    if auth.decode_session(token, now=moment, secret=secret) is not None:
+    if live_session(token, moment, secret):
         return {"action": "pass"}
     modern = _modern_bearer(token) is not None
     route = method, path

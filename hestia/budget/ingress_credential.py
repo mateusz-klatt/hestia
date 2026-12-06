@@ -55,7 +55,8 @@ _BOUND: ContextVar[IngressCredential | None] = ContextVar("hestia_budget_ingress
 def from_session_context(ctx) -> IngressCredential:
     """Build the credential from the middleware's ``ValidatedSessionContext``."""
     v2 = ctx.session_phase == store_sql.SESSION_PHASE_V2
-    return IngressCredential(username=ctx.username, generation=ctx.generation if v2 else None)
+    return IngressCredential(username=ctx.username, generation=ctx.generation if v2 else None,
+                             jti=ctx.jti if v2 else None)
 
 
 @contextmanager
@@ -93,10 +94,10 @@ def verify_ingress_credential(session, credential: IngressCredential) -> None:
         row is None
         or row.disabled
         or (credential.generation is not None and int(row.credential_generation) != credential.generation)
+        or store_sql.is_session_revoked(session, credential.jti)
     ):
         from .views import BudgetAccessDenied
         raise BudgetAccessDenied(401)
-    # TODO(#408): once per-session revocation lands, also refuse a revoked credential.jti here.
 
 
 def verify_bound_credential(session) -> None:
