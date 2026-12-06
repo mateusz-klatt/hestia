@@ -512,7 +512,13 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api_contract.PAYSLIP_PDF_MAX_BYTES, MAX_PDF_BYTES)
         cap = api_contract.PAYSLIP_PDF_BODY_BYTES
         with self._sidecar() as parse:
-            self.assertEqual((await self.post("parse-pdf", None, raw=b" " * (cap + 1))).status, 413)
+            framing = await self.post("parse-pdf", None, raw=b" " * (cap + 1))
+            await self.assert_error(framing, 413, f"body must be ≤ {cap} bytes")
+            one_over = base64.b64encode(b"%PDF-" + b"0" * (MAX_PDF_BYTES - 4)).decode("ascii")
+            self.assertEqual(len(one_over), api_contract.PAYSLIP_PDF_BASE64_CHARS)
+            await self.assert_error(await self.post("parse-pdf", {"pdf_base64": one_over}), 413,
+                                    payslip_api.PDF_TOO_LARGE)
+            await self.assert_error(await self.post("parse-pdf", None, raw=b"{not json"), 400, "invalid JSON")
             over = await self.post("parse-pdf", {"pdf_base64": "A" * (api_contract.PAYSLIP_PDF_BASE64_CHARS + 4)})
             await self.assert_error(over, 400, store.INVALID_REQUEST)
             for value in ("!!!!", "QUJD\u0105", "QUJ", ""):
@@ -536,6 +542,15 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
                 await self.assert_error(await self.post("parse-pdf", self._pdf_body()), 404,
                                         "budget_payslips_disabled")
         parse.assert_not_called()
+        # A non-owner admin's body is never read, validated or decoded: an oversized one is still 403.
+        model = api_contract.BudgetPayslipParsePdfRequest
+        with self._sidecar() as parse, mock.patch.object(payslip_api, "_extract_pdf") as decode, \
+                mock.patch.object(model, "model_validate") as validate:
+            for raw in (json.dumps(self._pdf_body()).encode(), b" " * (api_contract.PAYSLIP_PDF_BODY_BYTES + 1)):
+                await self.assert_error(await self.post("parse-pdf", None, raw=raw, user="nonowner"), 403,
+                                        "budget_forbidden")
+        for called in (parse, decode, validate):
+            called.assert_not_called()
         with mock.patch.object(authz, "can_manage_payslips", return_value=False), \
                 self._sidecar() as parse, self.assertRaises(api._Rejected) as caught:
             payslip_api._check_owner("alice")

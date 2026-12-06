@@ -28,10 +28,11 @@ from .views import BudgetUsersBackendRequired
 PREFIX = "/api/budget/payslips"
 FLAG = "HESTIA_BUDGET_PAYSLIPS_ENABLED"
 DETAIL = "detail"
+PDF = "parse-pdf"
 _SMALL_BODY = 16384
 WRITES = {
     "parse-text": (api_contract.BudgetPayslipParseTextRequest, 98304),
-    "parse-pdf": (api_contract.BudgetPayslipParsePdfRequest, api_contract.PAYSLIP_PDF_BODY_BYTES),
+    PDF: (api_contract.BudgetPayslipParsePdfRequest, api_contract.PAYSLIP_PDF_BODY_BYTES),
     "confirm": (api_contract.BudgetPayslipConfirmRequest, _SMALL_BODY),
     "list": (api_contract.BudgetPayslipListRequest, _SMALL_BODY),
     "delete": (api_contract.BudgetPayslipDeleteRequest, _SMALL_BODY),
@@ -42,7 +43,7 @@ WRITES = {
 _INVALID = store.INVALID_REQUEST
 _FORBIDDEN = "budget_forbidden"
 _DISABLED = "budget_payslips_disabled"
-_TEXT_SOURCES = {"parse-text": "paste", "parse-pdf": "pdf"}
+_TEXT_SOURCES = {"parse-text": "paste", PDF: "pdf"}
 PDF_INVALID = "budget_payslip_invalid_pdf"
 PDF_ENCRYPTED = "budget_payslip_encrypted_pdf"
 PDF_TOO_LARGE = "budget_payslip_pdf_too_large"
@@ -135,8 +136,9 @@ def _unlink(session, owner, values, now):
     return {"payslip": payslip}
 
 
-_OPERATIONS = {"parse-text": _parse_text, "parse-pdf": _parse_text, "confirm": _confirm, "list": _list,
-               DETAIL: _detail, "delete": _delete, "link-candidates": _link_candidates, "link": _link, "unlink": _unlink}
+_OPERATIONS = {"parse-text": _parse_text, PDF: _parse_text, "confirm": _confirm, "list": _list,
+               DETAIL: _detail, "delete": _delete, "link-candidates": _link_candidates, "link": _link,
+               "unlink": _unlink}
 
 
 def _authorize(session, owner):
@@ -158,6 +160,9 @@ def _extract_pdf(encoded):
         payload = base64.b64decode(encoded, validate=True)
     except ValueError:  # binascii.Error, or non-ASCII text
         raise api._Rejected(400, _INVALID) from None
+    if len(payload) > api_contract.PAYSLIP_PDF_MAX_BYTES:
+        # Unpadded maximum-length base64 decodes to one byte over the cap.
+        raise api._Rejected(*_TOO_LARGE)
     try:
         extracted = _WORKER.parse("pdf", payload)
     except WorkerRejected as exc:
@@ -217,22 +222,29 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
         if request.method == "GET":
             return _detail_id(request), None
         model, cap = WRITES[operation]
-        body, error = await read_json_body(request, cap, reject_duplicates=True)
+        if operation != PDF:
+            body, error = await read_json_body(request, cap, reject_duplicates=True)
+            if error:
+                return None, body
+            return model.model_validate(body).model_dump(), None
+        # A PDF body is up to ~7 MiB: decode and validate it off the event loop.
+        body, error = await read_json_body(request, cap, reject_duplicates=True, offload=api._settled_thread)
         if error:
             return None, body
-        return model.model_validate(body).model_dump(), None
+        return await api._settled_thread(lambda: model.model_validate(body).model_dump()), None
 
     async def handle(request):
         operation = request.path.removeprefix(PREFIX + "/")
         try:
-            gate(request)
+            owner = gate(request)
+            if operation == PDF:
+                # Only the owner's body is read, decoded or sent to the sidecar (outside the writer lock).
+                await api._settled_thread(lambda: _check_owner(owner))
             values, rejected = await values_for(request, operation)
             if rejected is not None:
                 return rejected
             owner = gate(request)
-            if operation == "parse-pdf":
-                # Check the owner before any bytes leave, and call the sidecar outside the writer lock.
-                await api._settled_thread(lambda: _check_owner(owner))
+            if operation == PDF:
                 encoded = values["pdf_base64"]
                 values = {"text": await api._settled_thread(lambda: _extract_pdf(encoded))}
             result = await api._settled_thread(lambda: _run(owner, operation, values))

@@ -1984,7 +1984,7 @@ def _unique_json_fields(pairs):
     return result
 
 
-async def _read_json_body(request, max_body=MAX_BODY, *, reject_duplicates=False):
+async def _read_json_body(request, max_body=MAX_BODY, *, reject_duplicates=False, offload=None):
     """Read and JSON-parse the request body, enforcing framing limits. On any
     content-type/framing/size/parse error this returns ``(response, True)``;
     on success returns ``(obj, False)``. A zero-length body parses to ``{}``
@@ -2000,7 +2000,10 @@ async def _read_json_body(request, max_body=MAX_BODY, *, reject_duplicates=False
     cross-origin browser request must clear a preflight first — which this server
     never grants — blocking a malicious page from POSTing a forged body (e.g. a
     time rule that actuates devices) to the loopback UI or the auth'd reverse proxy.
-    First-party fetches already send it; non-browser clients set it trivially."""
+    First-party fetches already send it; non-browser clients set it trivially.
+
+    ``offload`` is an optional awaitable runner (such as the budget ``_settled_thread``) that
+    decodes a large body off the event loop."""
     ctype = request.headers.get("Content-Type", "")
     if ctype.split(";")[0].strip().lower() != "application/json":
         return _json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
@@ -2029,9 +2032,13 @@ async def _read_json_body(request, max_body=MAX_BODY, *, reject_duplicates=False
     except asyncio.TimeoutError:
         return _json(HTTPStatus.REQUEST_TIMEOUT,
                      {"ok": False, "error": "body read timed out"}), True
+    def decode():
+        return json.loads(body, object_pairs_hook=_unique_json_fields if reject_duplicates else None)
+
     try:
-        return (json.loads(body, object_pairs_hook=_unique_json_fields if reject_duplicates else None)
-                if body else {}), False
+        if not body:
+            return {}, False
+        return (decode() if offload is None else await offload(decode)), False
     except (ValueError, RecursionError):
         # RecursionError: a deeply nested document overflows the decoder. That is
         # a bad request, not a 500.

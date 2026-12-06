@@ -1615,7 +1615,7 @@ export interface paths {
         put?: never;
         /**
          * Render one PDF payslip to text in the isolated parser sidecar and parse it into a 48-hour draft with source_kind pdf.
-         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Invalid base64 is 400 budget_invalid_request. 413 budget_payslip_pdf_too_large covers a document over the parser limits; 422 adds budget_payslip_invalid_pdf, budget_payslip_encrypted_pdf, budget_payslip_pdf_too_many_pages, budget_payslip_pdf_no_text and the parse-text codes; 503 is budget_payslip_parser_unavailable or budget_payslip_pdf_parse_timeout.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Invalid base64 is 400 budget_payslip_invalid_request. 413 budget_payslip_pdf_too_large covers a document over the parser limits; 422 adds budget_payslip_invalid_pdf, budget_payslip_encrypted_pdf, budget_payslip_pdf_too_many_pages, budget_payslip_pdf_no_text and the parse-text codes; 503 is budget_payslip_parser_unavailable or budget_payslip_pdf_parse_timeout.
          */
         post: operations["parseBudgetPayslipPdf"];
         delete?: never;
@@ -17430,7 +17430,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description JSON body exceeds 6991532 bytes, or the draft quota is reached. */
+            /** @description JSON body exceeds 6991532 bytes, the decoded PDF or its text exceeds the parser limits (budget_payslip_pdf_too_large), or the draft quota is reached. */
             413: {
                 headers: {
                     [name: string]: unknown;

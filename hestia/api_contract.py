@@ -5987,7 +5987,7 @@ def _payslip_paths():
         ("parse-pdf", "parseBudgetPayslipPdf", "BudgetPayslipParsePdfRequest", "BudgetPayslipParseResult",
          "Render one PDF payslip to text in the isolated parser sidecar and parse it into a 48-hour draft "
          "with source_kind pdf.",
-         "Invalid base64 is 400 budget_invalid_request. 413 budget_payslip_pdf_too_large covers a document "
+         "Invalid base64 is 400 budget_payslip_invalid_request. 413 budget_payslip_pdf_too_large covers a document "
          "over the parser limits; 422 adds budget_payslip_invalid_pdf, budget_payslip_encrypted_pdf, "
          "budget_payslip_pdf_too_many_pages, budget_payslip_pdf_no_text and the parse-text codes; 503 is "
          "budget_payslip_parser_unavailable or budget_payslip_pdf_parse_timeout.", PAYSLIP_PDF_BODY_BYTES),
@@ -6026,6 +6026,9 @@ def _payslip_paths():
         responses["415"] = _receipt_error("Content-Type must be application/json.")
         responses["422"] = _receipt_error("Parser refusal or sensitive field, with a fixed code.")
         if name == "parse-pdf":
+            responses["413"] = _receipt_error(f"JSON body exceeds {cap} bytes, the decoded PDF or its text "
+                                              "exceeds the parser limits (budget_payslip_pdf_too_large), or "
+                                              "the draft quota is reached.")
             responses["503"] = _receipt_error("Parser sidecar unavailable (budget_payslip_parser_unavailable) or "
                                               "timed out (budget_payslip_pdf_parse_timeout), or budget "
                                               "configuration unavailable.")
