@@ -37,6 +37,17 @@ import type {
   ReceiptTransactionSearchRequest,
   ReceiptTransactionSearchResult,
 } from "./receipts_model";
+import type {
+  PayslipConfirmRequest,
+  PayslipDeleteResult,
+  PayslipLinkCandidatesResult,
+  PayslipLinkRequest,
+  PayslipListRequest,
+  PayslipListResult,
+  PayslipParseResult,
+  PayslipResult,
+  PayslipVersionedRequest,
+} from "./payslips_model";
 
 const RECEIPT_CONTRACT_HEADER = "X-Hestia-Contract-Version";
 export const RECEIPT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.57.0" } as const;
@@ -488,6 +499,18 @@ export function createBudgetApi(expectedActor: string | null = null) {
   deleteReceipt: (body: ReceiptDeleteRequest) =>
     post<ReceiptDeleteResult>("receipts/delete", body,
       body.dissolve_group ? RECEIPT_GROUP_CONTRACT_HEADERS : {}, true),
+  /** Owner-only payslips (default-off: 404 budget_payslips_disabled). Pasted text and PDFs are parsed into an
+   *  advisory draft only; nothing is stored as confirmed without an explicit confirm. */
+  payslipParseText: (text: string) => post<PayslipParseResult>("payslips/parse-text", { text }),
+  payslipParsePdf: (pdfBase64: string) => post<PayslipParseResult>("payslips/parse-pdf", { pdf_base64: pdfBase64 }),
+  payslipConfirm: (body: PayslipConfirmRequest) => post<PayslipResult>("payslips/confirm", body),
+  payslipsList: (body: PayslipListRequest = {}) => post<PayslipListResult>("payslips/list", body, {}, false),
+  payslipDetail: (payslipId: string) => call<PayslipResult>(url("payslips/detail", { id: payslipId })),
+  payslipDelete: (body: PayslipVersionedRequest) => post<PayslipDeleteResult>("payslips/delete", body),
+  payslipLinkCandidates: (payslipId: string) =>
+    post<PayslipLinkCandidatesResult>("payslips/link-candidates", { payslip_id: payslipId }, {}, false),
+  payslipLink: (body: PayslipLinkRequest) => post<PayslipResult>("payslips/link", body),
+  payslipUnlink: (body: PayslipVersionedRequest) => post<PayslipResult>("payslips/unlink", body),
   setSelected: (account: BudgetAccount, selected: boolean) =>
     post<{ account: BudgetAccount }>("account-selection",
       { account_id: account.id, selected, expected_version: account.control_version }),
@@ -530,7 +553,10 @@ export interface ReceiptGroupWriteApi {
 
 export const budgetApi = createBudgetApi();
 export type BudgetGroupCapableApi = ReturnType<typeof createBudgetApi>;
+/** Payslip routes are optional on the interface so callers (and test doubles) without them hide the view. */
+export type PayslipApiKey = "payslipParseText" | "payslipParsePdf" | "payslipConfirm" | "payslipsList"
+  | "payslipDetail" | "payslipDelete" | "payslipLinkCandidates" | "payslipLink" | "payslipUnlink";
 type OptionalReceiptsApi = ReceiptGroupWriteApi
   & Pick<BudgetGroupCapableApi, "searchReceiptTransactions" | "attachReceiptEvidence" | "receiptsBulkPreview"
-    | "receiptsGmailStatus" | "receiptsGmailSync">;
+    | "receiptsGmailStatus" | "receiptsGmailSync" | PayslipApiKey>;
 export type BudgetApi = Omit<BudgetGroupCapableApi, keyof OptionalReceiptsApi> & Partial<OptionalReceiptsApi>;

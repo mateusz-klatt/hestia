@@ -400,6 +400,7 @@ export const MAIN_VIEW_KEYS: Readonly<Record<string, MessageKey>> = {
   quarantine: "budget.main.views.quarantine",
   rules: "budget.main.views.rules",
   receipts: "budget.main.views.receipts",
+  payslips: "budget.main.views.payslips",
 };
 
 export const MAIN_KIND_KEYS: Readonly<Record<string, MessageKey>> = {

@@ -3427,3 +3427,80 @@ describe("simple everyday navigation", () => {
     expect(budgetCss).not.toMatch(/\.budget-nav-more-toggle\[data-secondary-active="true"\]/);
   });
 });
+
+describe("payslips view gating", () => {
+  function withPayslips(list: BudgetApi["payslipsList"]) {
+    const api = fakeApi();
+    const missing = () => fail<never>(500, "unexpected");
+    return Object.assign(api, {
+      payslipsList: vi.fn<NonNullable<BudgetApi["payslipsList"]>>(list),
+      payslipParseText: vi.fn<NonNullable<BudgetApi["payslipParseText"]>>(missing),
+      payslipParsePdf: vi.fn<NonNullable<BudgetApi["payslipParsePdf"]>>(missing),
+      payslipConfirm: vi.fn<NonNullable<BudgetApi["payslipConfirm"]>>(missing),
+      payslipDetail: vi.fn<NonNullable<BudgetApi["payslipDetail"]>>(missing),
+      payslipDelete: vi.fn<NonNullable<BudgetApi["payslipDelete"]>>(missing),
+      payslipLinkCandidates: vi.fn<NonNullable<BudgetApi["payslipLinkCandidates"]>>(missing),
+      payslipLink: vi.fn<NonNullable<BudgetApi["payslipLink"]>>(missing),
+      payslipUnlink: vi.fn<NonNullable<BudgetApi["payslipUnlink"]>>(missing),
+    });
+  }
+  const payslipsButton = () => [...host.querySelectorAll("button")].find((item) => item.textContent === "Payslips");
+
+  it("hides the view without any error when the flag returns 404, probing once per session", async () => {
+    const api = withPayslips(() => fail(404, "budget_payslips_disabled"));
+    await render(api);
+    expect(api.payslipsList).toHaveBeenCalledTimes(1);
+    expect(api.payslipsList).toHaveBeenCalledWith({ limit: 1 });
+    expect(payslipsButton()).toBeUndefined();
+    expect(host.querySelector("[role=alert]")).toBeNull();
+    expect(host.textContent).toContain("Synthetic Current ••0001");
+    await click(button("Reload"));
+    expect(api.payslipsList).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the view for a non-owner 403 without invalidating the budget", async () => {
+    const api = withPayslips(() => fail(403, "budget_forbidden"));
+    await render(api);
+    expect(payslipsButton()).toBeUndefined();
+    expect(host.textContent).toContain("Synthetic Current ••0001");
+  });
+
+  it("offers the view when the probe succeeds and hides it again when the flag turns off", async () => {
+    const api = withPayslips(() => ok({ payslips: [], next_cursor: null }));
+    await render(api);
+    const open = payslipsButton();
+    expect(open).toBeDefined();
+    await click(open as HTMLButtonElement);
+    expect(host.textContent).toContain("No payslips yet.");
+    api.payslipsList.mockImplementation(() => fail(404, "budget_payslips_disabled"));
+    await click(button("Reload"));
+    expect(host.textContent).not.toContain("No payslips yet.");
+    expect(host.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("re-probes after a failed probe on Reload", async () => {
+    const api = withPayslips(() => fail(500, "budget_internal_error"));
+    await render(api);
+    expect(payslipsButton()).toBeUndefined();
+    api.payslipsList.mockImplementation(() => ok({ payslips: [], next_cursor: null }));
+    await click(button("Reload"));
+    expect(api.payslipsList).toHaveBeenCalledTimes(2);
+    expect(payslipsButton()).toBeDefined();
+  });
+
+  it("never re-probes after a 404, however often Budget reloads", async () => {
+    const disabled = withPayslips(() => fail(404, "budget_payslips_disabled"));
+    await render(disabled);
+    await click(button("Reload"));
+    await click(button("Reload"));
+    expect(disabled.payslipsList).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists payslips in the More menu when analytics navigation is shown", async () => {
+    const api = withPayslips(() => ok({ payslips: [], next_cursor: null }));
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));
+    await render(api);
+    await openSecondaryView("Payslips");
+    expect(host.textContent).toContain("No payslips yet.");
+  });
+});
