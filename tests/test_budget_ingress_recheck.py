@@ -1,0 +1,326 @@
+"""In-transaction re-check of the ingress browser-session credential (#410).
+
+A session valid at ingress whose credential generation is bumped (or whose user is
+disabled) before the budget transaction must get the ingress 401 and change nothing.
+Synthetic data and temporary SQLite only.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from dataclasses import FrozenInstanceError, replace
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
+
+from hestia import auth, db, store_sql, web
+from hestia.budget import (analytics_api, consent_api, gmail_api, household_api, ingress_credential,
+                           payslip_api, receipt_api)
+from hestia.budget import api
+from hestia.budget.consent_control import BudgetConsentControlStore
+from hestia.budget.ingress_credential import (IngressCredential, bound, bound_credential, from_session_context,
+                                              verify_bound_credential, verify_ingress_credential)
+from hestia.budget.store import BudgetStore
+from hestia.budget.views import BudgetAccessDenied
+from tests import test_budget_household as household_fixture
+from tests.test_budget_api import ORIGIN, PRIVATE_A, SECRET
+from tests.test_budget_payslip_api import _payslip_text
+from tests.test_budget_receipts import receipt_text
+from tests.test_budget_store import configuration, prepare_selected
+
+_NOT_SIGNED_IN = {"ok": False, "error": "budget_not_signed_in"}
+_SIGNED_OUT = "budget_not_signed_in"
+
+
+def _failure(call):
+    """Return everything a caller could observe about the refusal."""
+    try:
+        call()
+    except BudgetAccessDenied as exc:
+        return type(exc), exc.status, exc.args, str(exc)
+    raise AssertionError("expected BudgetAccessDenied")
+
+
+class IngressCredentialHelperTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        _, self.sessions = db.init_db(Path(directory.name) / "ingress.db")
+        with self.sessions.begin() as session:
+            session.add_all([
+                db.User(username="alice", password_hash="unused", role="admin", credential_generation=3),
+                db.User(username="off", password_hash="unused", role="admin", disabled=True, credential_generation=3),
+            ])
+
+    def check(self, credential):
+        with self.sessions() as session:
+            verify_ingress_credential(session, credential)
+
+    def test_legacy_phase_checks_only_an_enabled_user(self):
+        self.check(IngressCredential("alice", None))
+
+    def test_v2_generation_match_passes(self):
+        self.check(IngressCredential("alice", 3))
+
+    def test_jti_is_carried_but_not_checked_yet(self):
+        credential = IngressCredential("alice", 3, jti="synthetic-session-id")
+        self.assertEqual(credential.jti, "synthetic-session-id")
+        self.assertIsNone(IngressCredential("alice", 3).jti)
+        self.check(credential)
+        with self.assertRaises(FrozenInstanceError):
+            credential.jti = None  # type: ignore[misc]
+
+    def test_every_refusal_is_the_same_401(self):
+        cases = {
+            "v2 mismatch": IngressCredential("alice", 4),
+            "disabled": IngressCredential("off", 3),
+            "disabled legacy": IngressCredential("off", None),
+            "missing": IngressCredential("nobody", None),
+            "missing v2": IngressCredential("nobody", 0),
+        }
+        seen = set()
+        for label, credential in cases.items():
+            with self.subTest(label):
+                observed = _failure(lambda: self.check(credential))
+                self.assertEqual(observed[:2], (BudgetAccessDenied, 401))
+                seen.add(observed)
+        self.assertEqual(len(seen), 1)
+
+    def test_unbound_is_a_no_op_and_bound_is_restored(self):
+        session = mock.Mock()
+        verify_bound_credential(session)
+        session.get.assert_not_called()
+        outer = IngressCredential("alice", 3)
+        inner = IngressCredential("alice", 4)
+        with bound(outer) as value:
+            self.assertIs(value, outer)
+            with bound(inner):
+                self.assertIs(bound_credential(), inner)
+                with self.sessions() as real, self.assertRaises(BudgetAccessDenied):
+                    verify_bound_credential(real)
+            self.assertIs(bound_credential(), outer)
+            with self.sessions() as real:
+                verify_bound_credential(real)
+        self.assertIsNone(bound_credential())
+
+    def test_from_session_context_keeps_the_generation_only_in_v2(self):
+        ctx = SimpleNamespace(username="alice", generation=7, session_phase=store_sql.SESSION_PHASE_V2)
+        self.assertEqual(from_session_context(ctx), IngressCredential("alice", 7))
+        legacy = replace_ns(ctx, session_phase=store_sql.SESSION_PHASE_LEGACY)
+        self.assertEqual(from_session_context(legacy), IngressCredential("alice", None))
+        self.assertIsNone(from_session_context(ctx).jti)
+
+
+def replace_ns(namespace, **changes):
+    return SimpleNamespace(**{**vars(namespace), **changes})
+
+
+@contextmanager
+def _revoked_after_ingress(sessions, *, disable=False):
+    """Revoke the session between the middleware's ingress check and the handler's transaction."""
+    real = ingress_credential.bound
+    calls = []
+
+    @contextmanager
+    def racing(credential):
+        calls.append(credential)
+        with sessions.begin() as session:
+            row = session.get(db.User, credential.username)
+            if disable:
+                row.disabled = True
+            else:
+                row.credential_generation += 1
+        with real(credential) as value:
+            yield value
+
+    with mock.patch.object(ingress_credential, "bound", racing):
+        yield calls
+
+
+def _dump(sessions):
+    """Every table except ``users`` (the revocation itself writes there)."""
+    with sessions() as session:
+        return json.dumps([[list(map(str, row)) for row in session.execute(select(table))]
+                           for table in db.Base.metadata.sorted_tables if table.name != "users"],
+                          ensure_ascii=False)
+
+
+class RouteFamilyRecheckTests(unittest.IsolatedAsyncioTestCase):
+    """Active v2 sessions: one race per budget browser route family."""
+
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "recheck.db"
+        env = {
+            "HESTIA_DB": str(self.path), "HESTIA_PERSIST": "sqlite", "HESTIA_BUDGET_HTTP_ENABLED": "1",
+            analytics_api.FLAG: "1", receipt_api.FLAG: "1", payslip_api.FLAG: "1", gmail_api.FLAG: "1",
+            consent_api.FLAG: "1", "HESTIA_BUDGET_PUBLIC_ORIGIN": ORIGIN,
+            "HESTIA_BUDGET_JOBS_ENABLED": "0", "HESTIA_BUDGET_POLLER_ENABLED": "0",
+        }
+        self.consent = mock.Mock()
+        for patch in (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(web, "_AUTH_ENABLED", True),
+            mock.patch.object(web, "_SESSION_SECRET", SECRET),
+            mock.patch.object(web, "_COOKIE_SECURE", True),
+            mock.patch.object(consent_api, "create_service", return_value=self.consent),
+            mock.patch.object(gmail_api, "GmailClient", return_value=mock.Mock()),
+            mock.patch.object(gmail_api, "ReceiptParserWorker", return_value=mock.Mock()),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(db.reset_engine_cache)
+        engine, self.sessions = db.init_db(self.path)
+        store_sql.cutover_users(engine, {"alice": "unused"})
+        store_sql.provision_budget_owner("alice", path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+        self.store = BudgetConsentControlStore(self.sessions)
+        prepare_selected(self.store, configuration(accounts=(PRIVATE_A,), owner="alice"))
+        self.account = self.store.accounts("alice")[0]
+        self.client = TestClient(TestServer(web.make_app(SimpleNamespace(audit_engine=None))))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    def headers(self):
+        with self.sessions() as session:
+            generation = session.get(db.User, "alice").credential_generation
+        token = auth.make_session("alice", now=web._now(), secret=SECRET, generation=generation, purpose="browser")
+        return {"Cookie": "hestia_session=" + token, "Origin": ORIGIN}
+
+    async def send(self, method, path, body=None):
+        return await self.client.request(method, path, headers=self.headers(),
+                                         **({} if body is None else {"json": body}))
+
+    async def assert_refused(self, method, path, body=None, *, disable=False):
+        before = _dump(self.sessions)
+        headers = self.headers()
+        with _revoked_after_ingress(self.sessions, disable=disable) as calls:
+            response = await self.client.request(method, path, headers=headers,
+                                                  **({} if body is None else {"json": body}))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+        self.assertEqual(_dump(self.sessions), before)
+        return response
+
+    async def test_core_budget_routes(self):
+        selection = {"account_id": self.account["id"], "selected": False,
+                     "expected_version": self.account["control_version"]}
+        await self.assert_refused("POST", api.PREFIX + "/account-selection", selection)
+        await self.assert_refused("GET", api.PREFIX + "/accounts", disable=True)
+        with self.sessions.begin() as session:
+            session.get(db.User, "alice").disabled = False
+        ok = await self.send("POST", api.PREFIX + "/account-selection", selection)
+        self.assertEqual(ok.status, 200, await ok.text())
+
+    async def test_analytics_routes(self):
+        await self.assert_refused("POST", analytics_api.PREFIX + "/category-create", {"name": "Synthetic"})
+        await self.assert_refused("GET", analytics_api.PREFIX + "/categories")
+        ok = await self.send("POST", analytics_api.PREFIX + "/category-create", {"name": "Synthetic"})
+        self.assertEqual(ok.status, 200, await ok.text())
+
+    async def test_receipt_routes(self):
+        await self.assert_refused("POST", receipt_api.PREFIX + "/parse-text", {"text": receipt_text()})
+        await self.assert_refused("POST", receipt_api.PREFIX + "/list", {})
+        ok = await self.send("POST", receipt_api.PREFIX + "/parse-text", {"text": receipt_text()})
+        self.assertEqual(ok.status, 200, await ok.text())
+
+    async def test_receipt_device_browser_routes(self):
+        await self.assert_refused("POST", receipt_api.PREFIX + "/device-token/list", {})
+        ok = await self.send("POST", receipt_api.PREFIX + "/device-token/list", {})
+        self.assertEqual(ok.status, 200, await ok.text())
+
+    async def test_payslip_routes(self):
+        await self.assert_refused("POST", payslip_api.PREFIX + "/parse-text", {"text": _payslip_text()})
+        await self.assert_refused("POST", payslip_api.PREFIX + "/list", {})
+        ok = await self.send("POST", payslip_api.PREFIX + "/parse-text", {"text": _payslip_text()})
+        self.assertEqual(ok.status, 200, await ok.text())
+
+    async def test_gmail_routes(self):
+        await self.assert_refused("GET", gmail_api.PREFIX + "/gmail-status")
+
+    async def test_consent_routes(self):
+        def start(owner, *, auth_fingerprint, psu, connection_id, expected_version, intent):
+            del psu
+            return self.store.create_flow(owner, connection_id, intent=intent, expected_version=expected_version,
+                                          state_hash="a" * 64, nonce_hash="b" * 64,
+                                          auth_fingerprint=auth_fingerprint)
+
+        self.consent.start.side_effect = start
+        body = {"connection_id": "bank", "expected_version": 1, "intent": "renew"}
+        await self.assert_refused("POST", consent_api.PREFIX + "/start", body)
+        self.consent.start.assert_called_once()
+        self.consent.status.side_effect = self.store.managed
+        await self.assert_refused("GET", consent_api.PREFIX + "/status")
+
+    async def test_background_work_is_not_checked(self):
+        # Nothing is bound outside a request, so the scheduler and jobs keep running.
+        with self.sessions.begin() as session:
+            session.get(db.User, "alice").credential_generation += 5
+        with BudgetStore(self.sessions).transaction("alice"):
+            pass
+
+    async def test_device_token_requests_keep_their_own_check(self):
+        # A device token never reaches the session branch of the middleware, so nothing is bound.
+        with mock.patch.object(ingress_credential, "bound", side_effect=AssertionError("bound")):
+            response = await self.client.post(receipt_api.PREFIX + "/list", json={},
+                                              headers={"Authorization": "Bearer hrt_synthetic-unknown"})
+        self.assertEqual(response.status, 401)
+
+
+class HouseholdRecheckTests(unittest.IsolatedAsyncioTestCase):
+    """Active v2: a member session revoked after ingress, before either household transaction."""
+
+    rows = household_fixture.HouseholdAPITests.rows
+    token = household_fixture.HouseholdAPITests.token
+    headers = household_fixture.HouseholdAPITests.headers
+    assert_private_headers = household_fixture.HouseholdAPITests.assert_private_headers
+    grant_headers = household_fixture.HouseholdAPITests.grant_headers
+    fetch = household_fixture.HouseholdAPITests.fetch
+
+    async def asyncSetUp(self):
+        await household_fixture.HouseholdAPITests.asyncSetUp(self)
+        store_sql.activate_sessions_v2(path=self.path)
+
+    def audits(self):
+        return len(self.rows(db.BudgetAnalyticsAudit))
+
+    async def assert_refused(self, response, audits):
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+        self.assert_private_headers(response)
+        self.assertEqual(self.audits(), audits)
+
+    async def test_member_revoked_before_the_read_snapshot(self):
+        audits = self.audits()
+        with _revoked_after_ingress(self.sessions) as calls:
+            response = await self.fetch("report-accounts")
+        self.assertEqual([credential.username for credential in calls], ["viewer"])
+        await self.assert_refused(response, audits)
+
+    async def test_member_revoked_between_the_read_and_the_audit_commit(self):
+        audits = self.audits()
+
+        def revoke():
+            with self.sessions.begin() as session:
+                session.get(db.User, "viewer").credential_generation += 1
+
+        with mock.patch.object(household_api, "before_grant_recheck", side_effect=revoke):
+            response = await self.fetch("report-accounts")
+        await self.assert_refused(response, audits)
+
+    async def test_a_valid_member_session_still_reads(self):
+        response = await self.fetch("report-accounts")
+        self.assertEqual(response.status, 200, await response.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

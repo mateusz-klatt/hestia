@@ -21,6 +21,7 @@ from ..db import BudgetRequestLimit as RequestLimit
 from ..db import BudgetAccountDisplay as AccountDisplay
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
+from .ingress_credential import verify_bound_credential
 from .job_store import BudgetJobStore
 from .store import (BudgetControlConflict, BudgetNotFound, BudgetStore, BudgetStoreError, OPERATIONS,
                     load_account_credit_limit, observed_balance_currencies)
@@ -86,6 +87,7 @@ class BudgetHTTPStore(BudgetJobStore):
             or (phase == authz.POLICY_PHASE_CUSTOM and not user.budget_owner)
         ):
             raise BudgetAccessDenied(403)
+        verify_bound_credential(session)
 
     @contextmanager
     def _read(self, owner, permission="budget.view"):

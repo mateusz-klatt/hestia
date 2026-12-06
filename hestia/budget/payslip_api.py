@@ -16,6 +16,7 @@ from sqlalchemy import text
 from .. import api_contract, authz, store_sql
 from ..db import init_db
 from . import api, payslip_store as store
+from .ingress_credential import verify_bound_credential
 from .payslip_parser import PayslipParseError, parse_payslip_text
 from .views import BudgetUsersBackendRequired
 
@@ -100,6 +101,7 @@ def _run(owner, operation, values, clock=time.time):
         store_sql.auth_session_phase(session)
         if not authz.can_manage_payslips(session, owner):
             raise api._Rejected(403, _FORBIDDEN)
+        verify_bound_credential(session)
         if operation == "parse-text":
             # Only the owner reaches the parser, so a non-owner never sees its diagnostics.
             # The parse is bounded (64 KiB, linear); the text itself is dropped here.

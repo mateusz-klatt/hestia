@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 from datetime import date
 import hashlib
 import hmac
@@ -229,7 +230,8 @@ def _executor(request):
 
 async def _settled_thread(operation):
     """Drain the executor result across repeated cancellations before propagating one."""
-    worker = asyncio.get_running_loop().run_in_executor(None, operation)
+    # Run in a copy of this context, so the ingress credential bound for the request reaches the store.
+    worker = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, operation)
     cancelled = None
     while not worker.done():
         try:

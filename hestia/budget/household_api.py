@@ -36,7 +36,7 @@ from .analytics_core import AnalyticsError
 from .config import BudgetConfigError
 from .household import HouseholdAuthError, valid_grant_id
 from .household_views import MAX_RESPONSE_BYTES, HouseholdReader, _QUERY
-from .views import BudgetUsersBackendRequired
+from .views import BudgetAccessDenied, BudgetUsersBackendRequired
 
 PREFIX = "/api/budget/household"
 GRANT_HEADER = "X-Budget-Grant"
@@ -146,7 +146,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 return api._error(413, "budget_analytics_limit")
             try:
                 await asyncio.to_thread(_commit, member, owner, grant_id, header, operation, secret)
-            except HouseholdAuthError:
+            except (HouseholdAuthError, BudgetAccessDenied):
                 raise
             except Exception as exc:
                 body = None

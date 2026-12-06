@@ -43,7 +43,7 @@ from aiohttp import ClientConnectionError, web
 
 from . import api_contract, auth, auth_qr, authz, store_sql
 from .budget import api as budget_api
-from .budget import consent_api, consent_context, device_token, payslip_api
+from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetUsersBackendRequired
@@ -788,7 +788,7 @@ async def _auth_middleware(request, handler):
         return _unauthenticated_session(request)
     request[_USER_KEY] = envelope.username
     request[_ROLE_KEY] = auth_state.role
-    request[_SESSION_CONTEXT_KEY] = ValidatedSessionContext(
+    request[_SESSION_CONTEXT_KEY] = session_context = ValidatedSessionContext(
         username=envelope.username,
         role=auth_state.role,
         carrier=carrier,
@@ -832,6 +832,10 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
+    if request.path.startswith(ingress_credential.BUDGET_PREFIX):
+        # Budget stores re-check this credential inside their locked transaction (#410).
+        with ingress_credential.bound(ingress_credential.from_session_context(session_context)):
+            return await handler(request)
     return await handler(request)
 
 
