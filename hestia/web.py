@@ -402,6 +402,7 @@ _OWNER_ONLY_ROUTES = frozenset({
     if path.startswith("/api/budget/consent/")
     or (method, path) in {
         ("GET", "/api/budget/jobs"),
+        ("GET", "/api/budget/limits"),  # request-limit state is owner-only (#413)
         ("POST", "/api/budget/account-selection"),
         ("POST", "/api/budget/account-kind"),
         ("POST", "/api/budget/account-credit-limit"),
@@ -636,10 +637,11 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
             authz.effective_permissions(session, actor, owner=target)
             & {pid for pid in authz.CATALOG if pid.startswith("budget.receipts.")}
         )
-    return authz.authorize(
-        session, actor, requirement,
-        owner=actor if requirement.startswith("budget.") else None,
-    )
+    if requirement.startswith("budget."):
+        # A delegate reads its sole target ledger; self-only permissions still need target == actor (#413).
+        target = authz.resolve_budget_target(session, actor)
+        return target is not None and authz.authorize(session, actor, requirement, owner=target)
+    return authz.authorize(session, actor, requirement)
 
 
 def _catalog_request_allowed(actor: str, method: str, path: str, credential=None) -> bool:
@@ -1009,6 +1011,10 @@ def _legacy_role_permissions(role):
     }.get(role, frozenset())
 
 
+# Internal marker: ``_me_capabilities`` emits ``delegated_budget`` only for a negotiated contract (#413).
+_DELEGATED_BUDGET_KEY = "delegated_budget"
+
+
 def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
     if state.backend == "json":
         installation = _legacy_role_permissions(state.role)
@@ -1027,7 +1033,7 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
     household_enabled = budget_enabled and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
     with store_sql.authorization_snapshot() as session:
         authoritative = session.get(AppMeta, "users_authoritative") is not None
-        delegated = None
+        delegated = delegated_budget = None
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
             installation = _legacy_role_permissions(state.role)
             legacy_owner = authoritative and state.role == _ADMIN
@@ -1055,7 +1061,13 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
             delegated = {
                 "permissions": sorted(delegated_permissions), "can_use": receipts_enabled,
             } if delegated_permissions else None
-        return {
+            budget_permissions = authz.delegated_budget_permissions(session, actor)
+            delegated_budget = {
+                "permissions": sorted(budget_permissions),
+                "can_view": budget_enabled and "budget.view" in budget_permissions,
+                "can_use_receipts": receipts_enabled and bool(budget_permissions & authz.LEGACY_RECEIPT_PERMISSIONS),
+            } if budget_permissions else None
+        payload = {
             "user": actor,
             "actor_tag": budget_api.actor_digest(actor),
             "installation_permissions": sorted(installation),
@@ -1063,6 +1075,9 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
             "delegated_receipts": delegated,
             "household_available": household_enabled and authz.household_available(session, actor),
         }
+    if delegated_budget is not None:
+        payload[_DELEGATED_BUDGET_KEY] = delegated_budget
+    return payload
 
 
 async def _me_capabilities(request):
@@ -1084,6 +1099,13 @@ async def _me_capabilities(request):
             payload = await asyncio.to_thread(_capability_payload, actor, state)
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
+    delegated_budget = payload.pop(_DELEGATED_BUDGET_KEY, None)
+    try:
+        version = _contract_version(request)
+    except ValueError:
+        version = (0, 0, 0)  # like /api/auth/features: an invalid version gets the unversioned payload
+    if version >= api_contract.DELEGATED_BUDGET_VERSION:
+        payload[_DELEGATED_BUDGET_KEY] = delegated_budget
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -1277,6 +1299,8 @@ async def _auth_features(request):
             payload["receipt_device_evidence"] = receipt_device_matching
     if version >= api_contract.RECEIPT_DEVICE_GROUP_DETAIL_VERSION:
         payload["receipt_device_group_detail"] = native_receipts
+    if version >= api_contract.DELEGATED_BUDGET_VERSION:
+        payload["budget_delegated_read"] = native_receipts
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response

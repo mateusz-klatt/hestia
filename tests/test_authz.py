@@ -70,8 +70,10 @@ class CatalogValidationTests(unittest.TestCase):
         self.assertEqual(authz.CATALOG["household.view"].domain, "budget")
         self.assertEqual(authz.CATALOG["household.view"].storage_scope, "owner")
         self.assertEqual(authz.CATALOG["household.view"].delegation, "delegable")
-        # Self-only budget.receipts.match implies delegable budget.receipts.view on the same owner.
-        self.assertEqual(authz.CATALOG["budget.receipts.match"].delegation, "self_only")
+        # #413: full reads and matching are delegable; bookkeeping edits stay self-only.
+        self.assertEqual(authz.CATALOG["budget.receipts.match"].delegation, "delegable")
+        self.assertEqual(authz.CATALOG["budget.view"].delegation, "delegable")
+        self.assertEqual(authz.CATALOG["budget.edit"].delegation, "self_only")
         self.assertEqual(authz.CATALOG["budget.receipts.match"].requires, ("budget.receipts.view",))
 
     def test_validate_catalog_rejects_invalid_declarations(self):
@@ -208,10 +210,11 @@ class AuthzEvaluationTests(unittest.TestCase):
             # Self-only receipts.match implies delegable receipts.view for owner.
             _add_grant(session, "owner", "budget.receipts.match", "owner")
             _add_grant(session, "owner", "budget.edit", "owner")
-            # Delegable receipt grants are active in PR 3; self-only budget.view remains invalid for delegates.
+            # Delegable receipt and read grants are active (#413); self-only budget.edit stays invalid for delegates.
             _add_grant(session, "spouse", "budget.receipts.edit", "owner")
             _add_grant(session, "spouse", "household.view", "owner")
             _add_grant(session, "spouse", "budget.view", "owner")
+            _add_grant(session, "spouse", "budget.edit", "owner")
 
         with Session(self.engine) as session:
             self.assertEqual(
@@ -221,9 +224,11 @@ class AuthzEvaluationTests(unittest.TestCase):
             self.assertEqual(authz.resolve_budget_target(session, "owner"), "owner")
             self.assertEqual(
                 authz.effective_permissions(session, "spouse", owner="owner"),
-                frozenset({"household.view", "budget.receipts.edit", "budget.receipts.add", "budget.receipts.view"}),
+                frozenset({"household.view", "budget.receipts.edit", "budget.receipts.add", "budget.receipts.view",
+                           "budget.view"}),
             )
-            self.assertFalse(authz.authorize(session, "spouse", "budget.view", owner="owner"))
+            self.assertTrue(authz.authorize(session, "spouse", "budget.view", owner="owner"))
+            self.assertFalse(authz.authorize(session, "spouse", "budget.edit", owner="owner"))
             self.assertTrue(authz.authorize(session, "spouse", "budget.receipts.add", owner="owner"))
             self.assertEqual(authz.resolve_budget_target(session, "spouse"), "owner")
             self.assertEqual(

@@ -118,7 +118,7 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         permission_id="budget.view",
         domain="budget",
         storage_scope="owner",
-        delegation="self_only",
+        delegation="delegable",
         requires=(),
         device_eligible=True,
         label="View full budget ledger",
@@ -163,7 +163,7 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         permission_id="budget.receipts.match",
         domain="budget",
         storage_scope="owner",
-        delegation="self_only",
+        delegation="delegable",
         requires=("budget.receipts.view",),
         device_eligible=True,
         label="Match receipts to bank transactions",
@@ -426,6 +426,16 @@ def delegated_receipt_permissions(session, actor: str) -> frozenset[str]:
     if target is None or target == actor:
         return frozenset()
     return effective_permissions(session, actor, owner=target) & LEGACY_RECEIPT_PERMISSIONS
+
+
+def delegated_budget_permissions(session, actor: str) -> frozenset[str]:
+    """Return every effective ``budget.*`` grant on ``actor``'s sole foreign target, never the owner (#413)."""
+    target = resolve_budget_target(session, actor)
+    if target is None or target == actor:
+        return frozenset()
+    return frozenset(
+        pid for pid in effective_permissions(session, actor, owner=target) if pid.startswith("budget.")
+    )
 
 
 def resolve_budget_target(session, actor: str) -> "str | None":

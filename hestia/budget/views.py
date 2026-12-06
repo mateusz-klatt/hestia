@@ -18,7 +18,9 @@ from .. import authz, store_sql
 from ..db import AppMeta, User, BudgetAccount as Account, BudgetConnection as Connection
 from ..db import BudgetComponent as Component, BudgetTransaction as Transaction, BudgetImportBatch as ImportBatch
 from ..db import BudgetRequestLimit as RequestLimit
+from ..db import BudgetReceiptDeviceToken as DeviceToken
 from ..db import BudgetAccountDisplay as AccountDisplay
+from . import device_token
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
 from .ingress_credential import verify_bound_credential
@@ -63,6 +65,10 @@ def _date_filter(value):
 
 
 class BudgetHTTPStore(BudgetJobStore):
+    # The authenticated caller (#413). ``None`` keeps the self-owner checks for internal callers.
+    _viewer = None
+    _viewer_device = None
+
     def __init__(self, sessions, *, clock=time.time, cursor_secret: bytes):
         super().__init__(sessions, clock=clock)
         if not isinstance(cursor_secret, bytes) or not cursor_secret:
@@ -89,6 +95,41 @@ class BudgetHTTPStore(BudgetJobStore):
         ):
             raise BudgetAccessDenied(403)
 
+    def bind_viewer(self, actor, *, device_id=None, owner=None):
+        """Bind the authenticated caller and return the ledger its reads target (#413).
+
+        A native call names the verified token's owner; ``_read`` re-checks that token in its own
+        transaction. A browser call resolves the caller's sole budget target here, and ``_read``
+        resolves it again in its snapshot, so a grant change in between fails closed.
+        """
+        self._viewer, self._viewer_device = actor, device_id
+        if device_id is not None:
+            return owner
+        with self.sessions() as session:
+            session.execute(text("BEGIN"))
+            legacy = authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY
+            target = None if legacy else authz.resolve_budget_target(session, actor)
+        return actor if target is None else target
+
+    def _authorize_viewer(self, session, owner, permission, *, phase):
+        actor = self._viewer
+        if self._viewer_device is not None:
+            token = session.get(DeviceToken, self._viewer_device)
+            if (token is None or token.owner != owner or token.revoked_at is not None
+                    or self.clock() >= min(token.expires_at, token.hard_expires_at)
+                    or (token.actor or token.owner) != actor):
+                raise BudgetAccessDenied(401)
+            allowed = (device_token._issued_mask(token) & authz.DEVICE_ELIGIBLE_PERMISSIONS
+                       & authz.effective_permissions(session, actor, owner=owner))
+            if permission not in allowed:
+                raise BudgetAccessDenied(403)
+        elif phase == authz.POLICY_PHASE_LEGACY:
+            if actor != owner:
+                raise BudgetAccessDenied(403)
+        elif (authz.resolve_budget_target(session, actor) != owner
+              or not authz.authorize(session, actor, permission, owner=owner)):
+            raise BudgetAccessDenied(403)
+
     @contextmanager
     def _read(self, owner, permission="budget.view"):
         with self.sessions() as session:
@@ -96,7 +137,10 @@ class BudgetHTTPStore(BudgetJobStore):
             phase = authz.require_supported_policy_phase(session)
             self._owner(session, owner)
             if permission is not None:
-                self._authorize_operation(session, owner, permission, phase=phase)
+                if self._viewer is None:
+                    self._authorize_operation(session, owner, permission, phase=phase)
+                else:
+                    self._authorize_viewer(session, owner, permission, phase=phase)
             yield session
 
     def _account_dict(self, account, connection, *, session=None):
@@ -195,6 +239,8 @@ class BudgetHTTPStore(BudgetJobStore):
             raise BudgetQueryError("Invalid transaction page size")
         context = {"version": 1, "owner": owner, "account": account_id,
                    "date_from": date_from, "date_to": date_to, "limit": limit}
+        if self._viewer not in (None, owner):
+            context["actor"] = self._viewer  # a delegate's cursor never replays for anyone else (#413)
         now = self.clock()
         with self._read(owner) as session:
             self._owned_account(session, owner, account_id)

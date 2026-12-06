@@ -1026,7 +1026,7 @@ class ReceiptTransactionSearchHTTPTests(IsolatedAsyncioTestCase):
             self.assertEqual(receipt.linked_entry_ref, reference)
             self.assertNotIn("fx", json.loads(receipt.linked_evidence))
 
-        actor = {"actor": "device:" + device["token_id"]}
+        actor = {"actor": "alice", "device_name": None, "token_id": device["token_id"]}
         audits = self.rows(db.BudgetAnalyticsAudit)
         search_audit, = (row for row in audits if row.action == "receipt_transaction_search")
         self.assertEqual((search_audit.owner, search_audit.subject_type, search_audit.subject_id),

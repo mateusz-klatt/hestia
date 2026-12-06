@@ -865,7 +865,7 @@ class DeviceTokenStore:
             "credential_hmac": digest,
         }, (needs_slide or needs_narrow) and not write
 
-    def list_tokens(self, owner):
+    def list_tokens(self, owner, *, include_actor=False):
         with self._transaction() as session:
             self._require_owner(session, owner)
             rows = session.scalars(select(DeviceToken).where(
@@ -874,6 +874,8 @@ class DeviceTokenStore:
             return [{
                 "token_id": row.id, "device_name": row.device_name, "created_at": row.created_at,
                 "last_used_at": row.last_used_at, "expires_at": row.expires_at,
+                # Negotiated (#413): which account holds the device, so a delegate's phone is told apart.
+                **({"actor": row.actor or row.owner} if include_actor else {}),
             } for row in rows]
 
     def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None):

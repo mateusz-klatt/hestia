@@ -1175,7 +1175,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
-        self._actor = f"device:{device_id}" if device_id is not None else None
+        self._actor = None  # set by ``_owner``: the human caller for audit, or None for the owner's own browser
         self._match_allowed = False
         self._tx_summary_allowed = False
         self._extended_matching = extended_matching
@@ -1237,9 +1237,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             and self._match_allowed
             and (phase == authz.POLICY_PHASE_LEGACY or "budget.view" in permissions)
         )
-        self._actor = f"device:{self._device_id}" if self._device_id is not None else (
-            actor if actor != target else None
-        )
+        # Audit names the human caller on every device or delegated write, plus the token id on device calls (#413).
+        self._actor = actor if self._device_id is not None or actor != target else None
         return target
 
     def _now(self):
@@ -1432,7 +1431,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 }, line_no=values["line_no"]))
             session.flush()
             write_receipt_conversion(session, owner, identifier, fx_fields)
-            write_audit(session, owner, row, "create", None, audit_payload(row, "create", self._actor), now)
+            write_audit(session, owner, row, "create", None, audit_payload(row, "create", self._actor, token_id=self._device_id), now)
             detail = self._detail(session, row)
             if include_account_label:
                 # Inside the draft transaction, so a failed lookup commits no draft.
@@ -2380,7 +2379,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 session.flush()
             except IntegrityError:
                 raise ReceiptError("budget_receipt_tx_already_linked", 409) from None
-            after = audit_payload(row, "confirm", self._actor)
+            after = audit_payload(row, "confirm", self._actor, token_id=self._device_id)
             if _is_ocr_receipt(row):
                 after[_SHOP_NAME_CONFIRMED] = shop_name_confirmed
             if grouped:
@@ -2604,9 +2603,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Line.raw_name_key.like("%" + _like_escape(needle) + "%", escape="\\"),
         ).limit(1)) is not None
 
-    def _can_attach_evidence(self, owner):
-        return (self._session_actor == owner and self._match_allowed
-                and "budget.receipts.edit" in self._permissions)
+    def _can_attach_evidence(self):
+        # A delegate holding match and edit may attach evidence too (#413).
+        return self._match_allowed and "budget.receipts.edit" in self._permissions
 
     def _evidence_target(self, session, owner, source):
         if (source.status != "imported" or source.receipt_kind != "purchase"
@@ -2704,7 +2703,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
     def attach_evidence(self, owner, values):
         with self.transaction() as session:
             owner = self._owner(session, owner, "budget.receipts.edit")
-            if not self._can_attach_evidence(owner):
+            if not self._can_attach_evidence():
                 raise DeviceTokenError(403, "budget_forbidden")
             receipt_id = values["receipt_id"]
             if self._device_id is None:
@@ -2725,9 +2724,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             source.import_expires_at = None
             source.version, source.updated_at = source.version + 1, now
             write_audit(session, owner, source, _ATTACH_EVIDENCE, before,
-                        audit_payload(source, _ATTACH_EVIDENCE, self._actor), now)
+                        audit_payload(source, _ATTACH_EVIDENCE, self._actor, token_id=self._device_id), now)
             if self._device_id is not None:
-                write_device_audit(session, owner, self._device_id, "receipt_attach_evidence", now)
+                write_device_audit(session, owner, self._device_id, "receipt_attach_evidence", now,
+                                   actor=self._actor)
             session.flush()
             return {"ok": True, "receipt": self._detail(session, source)}
 
@@ -2776,7 +2776,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     or (row.document_kind == "invoice" and candidate["match_strength"] == "none"
                         and not candidate["merchant_token_hit"] and candidate["date_distance"] > _SUGGESTION_WINDOW_DAYS)
                 )
-            if (include_evidence_target and (not candidates or weak_match) and self._can_attach_evidence(owner)
+            if (include_evidence_target and (not candidates or weak_match) and self._can_attach_evidence()
                     and (target := self._evidence_target(session, owner, row)) is not None):
                 if weak_match:
                     result["candidates"] = []
@@ -2855,7 +2855,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if not complete or evidence is None:
                 reference["fee_amount"] = None
             transaction = None
-            if complete and actor == owner and {"budget.view", "budget.receipts.match"} <= permissions:
+            if complete and {"budget.view", "budget.receipts.match"} <= permissions:
                 transaction = _device_group_transaction(session, owner, group)
             visible = members if evidence is None else [*members, evidence]
             names = _page_shop_names(session, owner, visible)
@@ -3291,14 +3291,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
             for row in member_rows:
                 session.add(ReceiptLinkMember(group_id=group_id, receipt_id=row.id, owner=owner))
             for row in all_rows:
-                before = audit_payload(row, "group_link", self._actor)
+                before = audit_payload(row, "group_link", self._actor, token_id=self._device_id)
                 row.version, row.updated_at = row.version + 1, now
-                after = audit_payload(row, "group_link", self._actor)
+                after = audit_payload(row, "group_link", self._actor, token_id=self._device_id)
                 after["linked"] = True
                 write_audit(session, owner, row, "group_link", before, after, now)
             write_group_audit(
                 session, owner, group_id, "group_link", None,
-                group_audit_payload(group, "group_link", len(member_rows), self._actor), now,
+                group_audit_payload(group, "group_link", len(member_rows), self._actor, token_id=self._device_id), now,
             )
             try:
                 session.flush()
@@ -3314,10 +3314,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             ReceiptLinkMember.group_id == group.id, ReceiptLinkMember.owner == owner, Receipt.owner == owner,
         ).order_by(Receipt.receipt_date.desc(), Receipt.id)).all())
         evidence = None if group.evidence_receipt_id is None else self._owned(session, owner, group.evidence_receipt_id)
-        before_group = group_audit_payload(group, action, len(members), self._actor)
+        before_group = group_audit_payload(group, action, len(members), self._actor, token_id=self._device_id)
         after_group = {**before_group, "status": "deleted"}
         rows = [*members, *(() if evidence is None else (evidence,))]
-        before_rows = {row.id: {**audit_payload(row, action, self._actor), "linked": True} for row in rows}
+        before_rows = {row.id: {**audit_payload(row, action, self._actor, token_id=self._device_id), "linked": True} for row in rows}
         session.execute(delete(ReceiptLinkMember).where(
             ReceiptLinkMember.group_id == group.id, ReceiptLinkMember.owner == owner,
         ))
@@ -3328,7 +3328,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if row.id == exclude_receipt_id:
                 continue
             row.status, row.version, row.updated_at = "confirmed", row.version + 1, now
-            after_row = audit_payload(row, action, self._actor)
+            after_row = audit_payload(row, action, self._actor, token_id=self._device_id)
             write_audit(session, owner, row, action, before_rows[row.id], after_row, now)
         write_group_audit(session, owner, group.id, action, before_group, after_group, now)
         session.flush()
@@ -3400,7 +3400,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             erase_receipt_audit(session, owner, row.id)
             session.delete(row)
             if self._device_id is not None:
-                write_device_audit(session, owner, self._device_id, "receipt_delete", now)
+                write_device_audit(session, owner, self._device_id, "receipt_delete", now, actor=self._actor)
             session.flush()
             return {"ok": True, "deleted": True}
 

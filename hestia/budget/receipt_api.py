@@ -188,6 +188,14 @@ _DEVICE_BROWSER_REQUESTS = {
 }
 
 
+def _device_list_version(request):
+    """Negotiate the device-list ``actor`` field (#413); an invalid version keeps the old shape, never a 400."""
+    try:
+        return _receipt_contract(request, "list")
+    except api._Rejected:
+        return (0, 0, 0)
+
+
 def _receipt_contract(request, operation):
     if (operation not in _RECEIPT_RESULT_KEY
             and operation not in ("gmail-status", _TX_SEARCH, _DEVICE_GROUP_DETAIL, _ATTACH_EVIDENCE, _BULK_PREVIEW)
@@ -508,6 +516,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if not enabled():
                 raise api._Rejected(404, "budget_receipts_disabled")
             code_id = None
+            include_actor = operation == "list" and _device_list_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
             if device_id is not None:
                 token_id = body.get("token_id") if isinstance(body, dict) and set(body) == {"token_id"} else None
             else:
@@ -523,7 +532,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 if operation == "pair-code-cancel":
                     return store.cancel_code(owner, code_id)
                 if operation == "list":
-                    return store.list_tokens(owner)
+                    return store.list_tokens(owner, include_actor=include_actor)
                 return store.revoke(
                     owner, token_id, actor_token_id=device_id,
                     actor_token_proof=request.get(device_token.PROOF_REQUEST_KEY),
