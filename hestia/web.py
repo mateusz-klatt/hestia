@@ -935,41 +935,52 @@ async def _login(request):
     return resp
 
 
-def _logout_revocations(request) -> "list[tuple[str, str, int]]":
-    """``(jti, username, expiry)`` for each presented session (bearer AND cookie) that can be revoked.
+def _logout_revocations(request) -> "tuple[list[tuple[str, str, int]], web.Response | None]":
+    """``(jti, username, expiry)`` for each presented session (bearer AND cookie) that can be revoked,
+    or the origin error that must be returned instead.
 
     Only HMAC-valid, unexpired envelopes that carry a ``jti`` qualify, so garbage input never writes a
     row; a jti-less legacy or v1 token cannot be revoked individually and keeps the old logout. With
-    authentication off the secret is not a real key, so nothing is revoked. The ambient cookie counts
-    only from the core origin, so a same-site sibling cannot revoke a browser session."""
+    authentication off the secret is not a real key, so nothing is revoked. A revocable ambient cookie
+    needs the core origin: otherwise the origin error is returned and the cookie is kept, so neither a
+    same-site sibling can revoke a browser session nor a misrouted logout can report success while
+    the session stays valid."""
     if not _AUTH_ENABLED:
-        return []
+        return [], None
     header = request.headers.get("Authorization", "")
-    tokens = [header[len(_BEARER_PREFIX):]] if header.startswith(_BEARER_PREFIX) else []
-    if _SESSION_COOKIE in request.cookies and _check_core_origin(request) is None:
-        tokens.append(request.cookies[_SESSION_COOKIE])
     now = _now()
     found = {}
-    for token in tokens:
+    candidates = [(header[len(_BEARER_PREFIX):], False)] if header.startswith(_BEARER_PREFIX) else []
+    candidates.append((request.cookies.get(_SESSION_COOKIE, ""), True))
+    for token, ambient in candidates:
         envelope = auth.decode_session(token, now=now, secret=_SESSION_SECRET)
-        if envelope is not None and envelope.jti is not None:
-            found[envelope.jti] = (envelope.jti, envelope.username, envelope.expiry)
-    return list(found.values())
+        if envelope is None or envelope.jti is None:
+            continue
+        if ambient:
+            origin_error = _check_core_origin(request)
+            if origin_error is not None:
+                return [], origin_error
+        found[envelope.jti] = (envelope.jti, envelope.username, envelope.expiry)
+    return list(found.values()), None
 
 
 async def _logout(request):
     # Not audited: /api/logout is public (no session lookup in the middleware), so the actor would
     # always be "anonymous" — logout is low-value to attribute. Login (success/failure) is audited.
     # Possession of a validly signed session is the authority to revoke it (#408). The consent fence
-    # runs first, so a failure there leaves the session unrevoked and usable. Revocation is the last
+    # runs first, so a failure there leaves the session unrevoked and usable. (A revocation failure
+    # after it leaves any pending bank consent flow cancelled while the session stays valid; the user
+    # restarts that flow. Accepted: fail-closed on the session matters more.) Revocation is the last
     # fallible step and fails closed: on any storage error the cookie is kept and the client is told
     # (503), so it never believes a still-valid session is gone.
+    revocations, origin_error = _logout_revocations(request)
+    if origin_error is not None:
+        return origin_error
     resp = _json(HTTPStatus.OK, {"ok": True})
     try:
         await consent_api.auth_transition(request, resp)
     except Exception as exc:
         return consent_api._failure(exc, "logout_invalidation")
-    revocations = _logout_revocations(request)
     if revocations:
         try:
             await asyncio.to_thread(store_sql.revoke_sessions, revocations, now=_now())

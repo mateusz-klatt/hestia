@@ -315,18 +315,27 @@ class LogoutRevocationWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(self.rows(), {})
 
-    async def test_the_cookie_is_revoked_only_from_the_core_origin(self):
+    async def test_a_revocable_cookie_needs_the_core_origin_and_fails_closed(self):
         cookie = await self.login(native=False)
         for label, headers in {
             "no origin": {"Cookie": f"hestia_session={cookie}"},
             "sibling origin": {"Cookie": f"hestia_session={cookie}", "Origin": "https://sibling.hestia.example"},
         }.items():
-            with self.subTest(label):
+            with self.subTest(label), mock.patch.object(web.consent_api, "auth_transition") as consent:
                 response = await self.logout(headers)
-                self.assertEqual(response.status, 200)
+                self.assertEqual(response.status, 403)
+                self.assertEqual(await response.json(), {"ok": False, "error": "origin_required"})
+                self.assertNotIn("Set-Cookie", response.headers)
+                consent.assert_not_called()
                 self.assertEqual(self.rows(), {})
+        with mock.patch.dict(os.environ, {"HESTIA_PUBLIC_ORIGIN": "not an origin"}):
+            misconfigured = await self.logout(self.cookie(cookie))
+        self.assertEqual(misconfigured.status, 503)
+        self.assertNotIn("Set-Cookie", misconfigured.headers)
         await self.assert_browser_access(cookie, 200)
-        # A bearer needs no Origin; the same-origin cookie is revoked.
+        # A jti-less or garbage cookie needs no Origin (nothing to revoke), nor does a bearer.
+        garbage = await self.logout({"Cookie": "hestia_session=garbage"})
+        self.assertEqual(garbage.status, 200)
         bearer = await self.login(native=True)
         self.assertEqual((await self.logout(self.bearer(bearer))).status, 200)
         await self.assert_native_access(bearer, 401)
