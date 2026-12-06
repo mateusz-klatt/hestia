@@ -60,6 +60,29 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
+        self.assertEqual(document["info"]["version"], "0.87.0")
+        # 0.87.0 (#413): negotiated delegated budget capability, feature, and device-list actor.
+        delegated = schemas["MeCapabilities"]["properties"].pop("delegated_budget")
+        self.assertNotIn("delegated_budget", schemas["MeCapabilities"]["required"])
+        self.assertIn("0.87.0", delegated["description"])
+        self.assertEqual(schemas.pop("DelegatedBudgetCapabilities")["required"],
+                         ["permissions", "can_view", "can_use_receipts"])
+        self.assertIn("0.87.0", schemas["AuthFeatures"]["properties"].pop("budget_delegated_read")["description"])
+        self.assertIn("0.87.0", schemas["BudgetReceiptDeviceToken"]["properties"].pop("actor")["description"])
+        capabilities_header, = paths["/api/me/capabilities"]["get"].pop("parameters")
+        self.assertEqual(capabilities_header["name"], "X-Hestia-Contract-Version")
+        features_header, = paths["/api/auth/features"]["get"]["parameters"]
+        features_header["description"] = features_header["description"].removesuffix(
+            " Request budget_delegated_read from 0.87.0 with the same negotiation."
+        )
+        listed = paths["/api/budget/receipts/device-token/list"]["post"]["responses"]["200"]
+        listed["description"] = listed["description"].removesuffix(
+            " From 0.87.0, X-Hestia-Contract-Version adds each device's actor."
+        )
+        limits = paths["/api/budget/limits"]["get"]
+        self.assertEqual(limits["x-required-permission"], "owner_only")
+        limits["x-required-permission"] = "budget.view"
+        document["info"]["version"] = "0.86.0"
         self.assertEqual(document["info"]["version"], "0.86.0")
         operation, = paths.pop("/api/budget/payslips/parse-pdf").values()
         self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")

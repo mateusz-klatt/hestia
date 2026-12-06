@@ -155,7 +155,10 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.85.0: owner-picked payslip links to a salary credit: link-candidates, link and unlink, plus the
 #         linked transaction reference on payslip details (new paths and one optional field).
 # 0.86.0: default-off, owner-only payslip PDF intake through the isolated parser sidecar (new path only).
-CONTRACT_VERSION = "0.86.0"
+# 0.87.0: delegated full budget reads and receipt matching (#413): negotiated delegated_budget capability,
+#         budget_delegated_read feature and device-list actor; no migration.
+CONTRACT_VERSION = "0.87.0"
+DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
@@ -859,6 +862,15 @@ class DelegatedReceiptCapabilities(BaseModel):
     can_use: bool
 
 
+class DelegatedBudgetCapabilities(BaseModel):
+    """Budget access delegated to the actor on its sole target ledger; it never names the owner."""
+
+    model_config = _READ
+    permissions: list[str]
+    can_view: bool
+    can_use_receipts: bool
+
+
 class MeCapabilities(BaseModel):
     """Effective permissions for the authenticated actor; delegated responses never name an owner."""
 
@@ -869,6 +881,11 @@ class MeCapabilities(BaseModel):
     own_budget: OwnBudgetCapabilities | None
     delegated_receipts: DelegatedReceiptCapabilities | None
     household_available: bool
+    delegated_budget: Annotated[DelegatedBudgetCapabilities | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Delegated budget.* grants on the actor's sole target ledger, or null. Sent only when "
+                    "X-Hestia-Contract-Version is 0.87.0 or later; older or absent versions omit the key.",
+    )] = None
 
 
 class AuthFeatures(BaseModel):
@@ -887,6 +904,10 @@ class AuthFeatures(BaseModel):
     receipt_device_group_detail: Annotated[bool, Field(
         default=False, json_schema_extra=_OMIT,
         description="Whether the installation supports receipt device group detail. Available from 0.81.0.",
+    )] = False
+    budget_delegated_read: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether native device tokens can carry delegated budget reads. Available from 0.87.0.",
     )] = False
 
 
@@ -950,7 +971,7 @@ class OkResult(BaseModel):
 
 _AUTH_MODELS = (
     LoginRequest, LoginSuccess, WhoAmI, OwnBudgetCapabilities, DelegatedReceiptCapabilities,
-    MeCapabilities, AuthFeatures, AuthErrorDetail, AuthError, QrCodeRequest, QrCodeResult,
+    DelegatedBudgetCapabilities, MeCapabilities, AuthFeatures, AuthErrorDetail, AuthError, QrCodeRequest, QrCodeResult,
     QrRedeemRequest, QrRedeemSuccess, AuthDeviceTokenRequest, AuthDeviceTokenResult, OkResult,
 )
 
@@ -3959,6 +3980,10 @@ class BudgetReceiptDeviceToken(BaseModel):
     created_at: float
     last_used_at: float | None
     expires_at: float
+    actor: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="The account that holds the device. Sent only when X-Hestia-Contract-Version is 0.87.0 or later.",
+    )] = None
 
 
 class BudgetReceiptDeviceRevokeRequest(BaseModel):
@@ -5100,6 +5125,12 @@ def build_openapi() -> dict:
                     "operationId": "meCapabilities",
                     "summary": "Effective installation and own-Budget capabilities",
                     "description": "Authenticated. Cache-Control: no-store. Delegated responses never identify an owner.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported "
+                                       "version omits the field.",
+                        "schema": contract_version_schema,
+                    }],
                     "responses": {
                         "200": {
                             "description": "the current actor's effective capabilities",
@@ -5119,7 +5150,8 @@ def build_openapi() -> dict:
                         "description": "Request the receipt_device_transaction_search capability from 0.71.0. "
                                        "An omitted, invalid, or unsupported version omits the field. "
                                        "Request receipt_device_evidence from 0.74.0 with the same negotiation. "
-                                       "Request receipt_device_group_detail from 0.81.0 with the same negotiation.",
+                                       "Request receipt_device_group_detail from 0.81.0 with the same negotiation. "
+                                       "Request budget_delegated_read from 0.87.0 with the same negotiation.",
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -5871,7 +5903,8 @@ def _device_token_paths():
     pair["409"] = _receipt_error(
         "The owner already has 3 active pairing codes (device_pair_limit), or SQLite users are required.")
     listed = dict(browser)
-    listed["200"] = {"description": "Unrevoked device tokens for the owner, including expired ones.",
+    listed["200"] = {"description": "Unrevoked device tokens for the owner, including expired ones. From 0.87.0, "
+                                    "X-Hestia-Contract-Version adds each device's actor.",
                      "content": {_APP_JSON: {"schema": {"type": "array", "items": _ref("BudgetReceiptDeviceToken")}}}}
     revoke = dict(browser)
     revoke["401"] = _receipt_error(_DEVICE_UNAUTHENTICATED)
