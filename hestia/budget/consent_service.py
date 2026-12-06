@@ -214,7 +214,12 @@ class BudgetConsentService:
             self._retire_unstarted(owner, flow["id"])
             raise
         except Exception as exc:
-            self.store.fail_flow(owner, flow["id"], _error(exc))
+            try:
+                self.store.fail_flow(owner, flow["id"], _error(exc))
+            except BudgetAccessDenied:
+                # Revoked while the provider call failed: retire the flow the same way, then the 401.
+                self._retire_unstarted(owner, flow["id"])
+                raise
             if isinstance(exc, BudgetConsentError):
                 raise
             raise BudgetConsentError("budget_consent_unavailable", 503) from None

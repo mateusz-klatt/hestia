@@ -460,13 +460,13 @@ class BudgetConsentStore(BudgetJobStore):
             return self._internal(candidate)
 
     def retire_unstarted_flow(self, owner, flow_id):
-        """Cancel one active, unexchanged flow of ``owner`` with no owner authority or provider call.
+        """Cancel one still-``created`` (unexchanged) flow of ``owner`` with no owner authority or provider call.
 
         Only for a start whose browser session was revoked before it received the nonce (#410).
         """
         with self.transaction() as session:
             flow = session.get(Flow, flow_id)
-            if flow is not None and flow.owner == owner and flow.exchange_at is None and flow.status in _ACTIVE:
+            if flow is not None and flow.owner == owner and flow.exchange_at is None and flow.status == "created":
                 self._transition(session, flow, "canceled", "canceled", invalidate=True)
 
     def cancel(self, owner, flow_id, auth_fingerprint, nonce_hash):

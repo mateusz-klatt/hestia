@@ -513,6 +513,36 @@ class ConsentCompletionRecheckTests(ServiceCase):
         started = self.bound_start(generation=1)
         self.assertNotEqual(started["flow_id"], retired.id)
 
+    def test_revoked_during_a_failed_provider_call_also_retires_the_flow(self):
+        self.provider.hooks[("GET", "/aspsps")] = self.revoke
+        self.provider.failures[("GET", "/aspsps")] = BudgetAPIError(code="unavailable")
+        with self.assertRaises(BudgetAccessDenied):
+            self.bound_start()
+        (retired,) = self.rows(db.BudgetConsentFlow)
+        self.assertEqual((retired.status, retired.error), ("canceled", "canceled"))
+        self.provider.hooks.clear()
+        self.provider.failures.clear()
+        self.now += 61
+        started = self.bound_start(generation=1)
+        self.assertNotEqual(started["flow_id"], retired.id)
+
+    def test_revoked_just_before_adopt_is_refused_by_the_locked_adopt_guard(self):
+        result, _ = self.stage()
+        real_adopt = self.store.adopt
+
+        def revoke_then_adopt(*args, **kwargs):
+            self.revoke()
+            return real_adopt(*args, **kwargs)
+
+        with mock.patch.object(self.store, "adopt", side_effect=revoke_then_adopt) as adopt, \
+                self.assertRaises(BudgetAccessDenied) as caught:
+            self.bound_complete(result)
+        adopt.assert_called_once()
+        self.assertEqual(caught.exception.status, 401)
+        (candidate,) = self.candidates()
+        self.assertEqual(candidate.status, "UNADOPTED")
+        self.assertIsNone(self.connection().active_consent_id)
+
     def test_a_failed_retirement_still_answers_401(self):
         self.provider.hooks[("GET", "/aspsps")] = self.revoke
         with mock.patch.object(self.store, "retire_unstarted_flow", side_effect=RuntimeError("locked")), \
@@ -521,7 +551,8 @@ class ConsentCompletionRecheckTests(ServiceCase):
 
     def test_retirement_touches_only_an_active_unexchanged_flow_of_that_owner(self):
         result, _ = self.stage()
-        for owner, flow_id in (("owner", str(uuid.uuid4())), ("other", result["flow_id"])):
+        for owner, flow_id in (("owner", str(uuid.uuid4())), ("other", result["flow_id"]),
+                               ("owner", result["flow_id"])):  # a staged flow is never cancelled
             self.store.retire_unstarted_flow(owner, flow_id)
         self.assertEqual(self.flow_row(result).status, "staged")
 
