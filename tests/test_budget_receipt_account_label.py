@@ -100,7 +100,7 @@ class BulkPreviewLabelTests(unittest.TestCase):
         with mock.patch.object(receipt_api, "_store", return_value=_FakeStore(sessions, {"rows": [], "truncated": False})):
             empty = receipt_api._run("alice", "bulk-preview", {}, b"secret", None, include_account_label=True)
         self.assertEqual(empty, {"rows": [], "truncated": False})
-        self.assertEqual(session.execute.call_count, 1)
+        self.assertEqual(session.execute.call_count, 2)  # the snapshot BEGIN (#410) and one label query
 
 
 class AccountLabelContractTests(unittest.IsolatedAsyncioTestCase):

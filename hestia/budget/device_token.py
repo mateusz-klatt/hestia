@@ -34,6 +34,7 @@ from ..db import BudgetReceiptPairCode as PairCode
 from ..db import User
 from . import consent_context
 from .config import BudgetConfigError, _read_secret
+from .ingress_credential import verify_bound_credential
 
 log = logging.getLogger("hestia.budget.device_token")
 
@@ -531,6 +532,7 @@ class DeviceTokenStore:
         return float(moment)
 
     def _require_owner(self, session, owner):
+        verify_bound_credential(session)  # a revoked session is 401 before the 403 owner gate
         user = session.get(User, owner)
         if not _owner_eligible(session, user):
             raise DeviceTokenError(403, "budget_forbidden")

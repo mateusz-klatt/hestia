@@ -60,6 +60,7 @@ from sqlalchemy.orm import Session
 
 from .. import authz, store_sql
 from ..db import AppMeta, BudgetHouseholdMember, PermissionGrant, User, _alembic_config, make_engine
+from .ingress_credential import verify_bound_credential
 
 log = logging.getLogger("hestia.budget.household")
 
@@ -171,7 +172,9 @@ def require_household_data_grant(session, member, *, header, require_header):
         raise BudgetUsersBackendRequired()
     if not isinstance(member, str) or not member:
         raise HouseholdAuthError(401, "budget_not_signed_in")
-    return authorize_household(session, member, header=header, require_header=require_header)
+    granted = authorize_household(session, member, header=header, require_header=require_header)
+    verify_bound_credential(session)
+    return granted
 
 
 def _immediate_engine(path):

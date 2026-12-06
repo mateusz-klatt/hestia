@@ -35,6 +35,7 @@ from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import DeviceTokenError, _issued_mask, _legacy_bearer_allowed, write_device_audit
 from .gmail_address import canonical_domain
+from .ingress_credential import verify_bound_credential
 from .gmail_config import normalize_card_accounts
 from .gmail_payment import _payee_key, bank_payee_texts, bank_ref_tokens, canonical_gateway
 from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key,
@@ -1189,6 +1190,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._evidence_key = _subkey(material, _EVIDENCE_INFO)
 
     def _owner(self, session, owner, permission=None, *, require_same_target=False):
+        verify_bound_credential(session)  # a revoked session is 401 before the 403 target gates
         token = None
         actor = self._session_actor or owner
         if self._device_id is not None:

@@ -43,10 +43,10 @@ from aiohttp import ClientConnectionError, web
 
 from . import api_contract, auth, auth_qr, authz, store_sql
 from .budget import api as budget_api
-from .budget import consent_api, consent_context, device_token, payslip_api
+from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
-from .budget.views import BudgetUsersBackendRequired
+from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
 from .classifier import DeviceType
 from .db import AppMeta
 from .automations import rule_vocab
@@ -637,9 +637,13 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
     )
 
 
-def _catalog_request_allowed(actor: str, method: str, path: str) -> bool:
+def _catalog_request_allowed(actor: str, method: str, path: str, credential=None) -> bool:
     with store_sql.authorization_snapshot() as session:
-        return _catalog_allows(session, actor, _required_permission(method, path))
+        allowed = _catalog_allows(session, actor, _required_permission(method, path))
+        if not allowed and credential is not None:
+            # A budget session revoked since ingress gets the ingress 401, not this denial (#410).
+            ingress_credential.verify_ingress_credential(session, credential)
+        return allowed
 
 
 def _session_credential_current(ctx: ValidatedSessionContext) -> bool:
@@ -788,7 +792,7 @@ async def _auth_middleware(request, handler):
         return _unauthenticated_session(request)
     request[_USER_KEY] = envelope.username
     request[_ROLE_KEY] = auth_state.role
-    request[_SESSION_CONTEXT_KEY] = ValidatedSessionContext(
+    request[_SESSION_CONTEXT_KEY] = session_context = ValidatedSessionContext(
         username=envelope.username,
         role=auth_state.role,
         carrier=carrier,
@@ -812,9 +816,13 @@ async def _auth_middleware(request, handler):
         try:
             allowed = await asyncio.to_thread(
                 _catalog_request_allowed, envelope.username, request.method, request.path,
+                ingress_credential.from_session_context(session_context)
+                if request.path.startswith(ingress_credential.BUDGET_PREFIX) else None,
             )
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response(request)
+        except BudgetAccessDenied:
+            return budget_api._error(HTTPStatus.UNAUTHORIZED, "budget_not_signed_in")
     if not allowed:
         if auth_state.policy_phase != authz.POLICY_PHASE_LEGACY and request.path.startswith("/api/budget/"):
             return _json(HTTPStatus.FORBIDDEN, {"error": {"code": "budget_forbidden"}})
@@ -832,6 +840,10 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
+    if request.path.startswith(ingress_credential.BUDGET_PREFIX):
+        # Budget stores re-check this credential inside their locked transaction (#410).
+        with ingress_credential.bound(ingress_credential.from_session_context(session_context)):
+            return await handler(request)
     return await handler(request)
 
 

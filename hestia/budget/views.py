@@ -21,6 +21,7 @@ from ..db import BudgetRequestLimit as RequestLimit
 from ..db import BudgetAccountDisplay as AccountDisplay
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
+from .ingress_credential import verify_bound_credential
 from .job_store import BudgetJobStore
 from .store import (BudgetControlConflict, BudgetNotFound, BudgetStore, BudgetStoreError, OPERATIONS,
                     load_account_credit_limit, observed_balance_currencies)
@@ -77,6 +78,7 @@ class BudgetHTTPStore(BudgetJobStore):
         phase = authz.require_supported_policy_phase(session)
         if session.get(AppMeta, "users_authoritative") is None:
             raise BudgetUsersBackendRequired()
+        verify_bound_credential(session)  # a revoked session is 401 before the owner gate
         user = session.get(User, username)
         if user is None or user.disabled:
             raise BudgetAccessDenied(401)

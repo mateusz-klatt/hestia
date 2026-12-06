@@ -8,6 +8,7 @@ The service sleeps outside the transaction and rechecks its flow before HTTP.
 from __future__ import annotations
 
 from .consent_store import BudgetConsentStore
+from .ingress_credential import exempt
 from .scheduler import BudgetDeferredError, BudgetScheduler, _future
 from .store import BudgetNotFound, BudgetStoreError
 
@@ -60,5 +61,6 @@ class BudgetConsentControlStore(BudgetConsentStore):
         acquisition. Old-session expiry is deliberately not a bound for a new
         consent's control requests. Never pass provider text or arbitrary maps.
         """
-        BudgetScheduler(self, application_id=application_id).record_rate_limit(
-            connection, primary=None, operation=None, error=error)
+        with exempt():  # provider-result bookkeeping; see ingress_credential
+            BudgetScheduler(self, application_id=application_id).record_rate_limit(
+                connection, primary=None, operation=None, error=error)

@@ -16,6 +16,7 @@ from sqlalchemy import text
 from .. import api_contract, authz, store_sql
 from ..db import init_db
 from . import api, payslip_store as store
+from .ingress_credential import verify_bound_credential
 from .payslip_parser import PayslipParseError, parse_payslip_text
 from .views import BudgetUsersBackendRequired
 
@@ -98,6 +99,7 @@ def _run(owner, operation, values, clock=time.time):
         # an account disabled or demoted concurrently cannot slip between them.
         session.execute(text("BEGIN IMMEDIATE"))
         store_sql.auth_session_phase(session)
+        verify_bound_credential(session)  # a revoked session is 401 before the 403 owner gate
         if not authz.can_manage_payslips(session, owner):
             raise api._Rejected(403, _FORBIDDEN)
         if operation == "parse-text":

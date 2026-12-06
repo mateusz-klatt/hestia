@@ -9,6 +9,7 @@ import time
 
 from aiohttp import web
 from pydantic import ValidationError
+from sqlalchemy import text
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
@@ -16,6 +17,7 @@ from . import api, consent_context, device_token, gmail_config, payslip_store
 from .account_label import label_candidates
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
+from .ingress_credential import verify_bound_credential
 from .receipt_bulk import ReceiptBulkPreview
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
@@ -127,6 +129,8 @@ def _prefetch_rates():
 def _with_account_labels(store, result, candidates):
     if candidates:
         with store.sessions() as session:
+            session.execute(text("BEGIN"))
+            verify_bound_credential(session)
             label_candidates(session, candidates)
     return result
 

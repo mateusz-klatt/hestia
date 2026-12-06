@@ -21,6 +21,7 @@ from ..db import AppMeta, BudgetComponent as Component
 from . import analytics_core as core
 from .account_metadata import BudgetMetadataError, apply_account_metadata
 from .bank_metadata import apply_bank_metadata
+from .ingress_credential import verify_bound_credential
 from .client import _reject_constant, _unique_error_fields, safe_http_status, safe_provider_error
 from .analytics_reconcile import reconcile_transfers
 from .receipt_reconcile import reconcile_receipt_links
@@ -216,6 +217,8 @@ class BudgetStore:
             store_sql.auth_session_phase(session)
             phase = authz.require_supported_policy_phase(session)
             if owner is not None:
+                # _owner re-checks the ingress credential first (#410). A bare transaction
+                # leaves that to the caller's own owner or authz check.
                 self._owner(session, owner)
             if permission is not None:
                 self._authorize_operation(session, owner, permission, phase=phase)
@@ -234,6 +237,7 @@ class BudgetStore:
     def _owner(session, username):
         store_sql.auth_session_phase(session)
         phase = authz.require_supported_policy_phase(session)
+        verify_bound_credential(session)  # a revoked session is 401 before the owner gate
         user = session.get(User, username)
         if (
             user is None
