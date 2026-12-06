@@ -1313,6 +1313,10 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
 
     ledger_as_of, stale_accounts = _freshness(account_timestamps, evaluation)
     enabled = [schedule for schedule in schedules if schedule.enabled and (currency is None or schedule.currency == currency)]
+    if reference_secret is None:
+        # Without the rule key, stored references are unusable. Match like the keyless API path,
+        # which reads schedules without references, so exact and inferred matching stay available.
+        enabled = [replace(schedule, match_references=None) for schedule in enabled]
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
     active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts, owner=owner,
                                                          reference_secret=reference_secret)
