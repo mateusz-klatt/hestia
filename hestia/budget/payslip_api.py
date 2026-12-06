@@ -16,6 +16,7 @@ from sqlalchemy import text
 from .. import api_contract, authz, store_sql
 from ..db import init_db
 from . import api, payslip_store as store
+from .account_label import label_candidates
 from .ingress_credential import verify_bound_credential
 from .payslip_parser import PayslipParseError, parse_payslip_text
 from .views import BudgetUsersBackendRequired
@@ -29,6 +30,9 @@ WRITES = {
     "confirm": (api_contract.BudgetPayslipConfirmRequest, _SMALL_BODY),
     "list": (api_contract.BudgetPayslipListRequest, _SMALL_BODY),
     "delete": (api_contract.BudgetPayslipDeleteRequest, _SMALL_BODY),
+    "link-candidates": (api_contract.BudgetPayslipLinkCandidatesRequest, _SMALL_BODY),
+    "link": (api_contract.BudgetPayslipLinkRequest, _SMALL_BODY),
+    "unlink": (api_contract.BudgetPayslipUnlinkRequest, _SMALL_BODY),
 }
 _INVALID = store.INVALID_REQUEST
 _FORBIDDEN = "budget_forbidden"
@@ -89,7 +93,29 @@ def _delete(session, owner, values, now):
     return {"deleted": True}
 
 
-_OPERATIONS = {"parse-text": _parse_text, "confirm": _confirm, "list": _list, DETAIL: _detail, "delete": _delete}
+def _link_candidates(session, owner, values, _now):
+    result = store.link_candidates(session, owner, values["payslip_id"])
+    label_candidates(session, result["candidates"])
+    return result
+
+
+def _link(session, owner, values, now):
+    payslip = store.link_payslip(
+        session, owner, values["payslip_id"], expected_version=values["expected_version"],
+        account_id=values["account_id"], entry_reference=values["entry_reference"],
+        fingerprint=values["fingerprint"], now=now,
+    )
+    return {"payslip": payslip}
+
+
+def _unlink(session, owner, values, now):
+    payslip = store.unlink_payslip(session, owner, values["payslip_id"], expected_version=values["expected_version"],
+                                   now=now)
+    return {"payslip": payslip}
+
+
+_OPERATIONS = {"parse-text": _parse_text, "confirm": _confirm, "list": _list, DETAIL: _detail, "delete": _delete,
+               "link-candidates": _link_candidates, "link": _link, "unlink": _unlink}
 
 
 def _run(owner, operation, values, clock=time.time):

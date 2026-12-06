@@ -60,7 +60,27 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.84.0")
+        self.assertEqual(document["info"]["version"], "0.85.0")
+        for name in ("link-candidates", "link", "unlink"):
+            operation, = paths.pop(f"/api/budget/payslips/{name}").values()
+            self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")
+            self.assertIn(api_contract._PAYSLIP_LINK_CONFLICTS[name], operation["responses"]["409"]["description"])
+        link_schemas = ("BudgetPayslipLinkedTransaction", "BudgetPayslipLinkCandidatesRequest",
+                        "BudgetPayslipLinkRequest", "BudgetPayslipUnlinkRequest", "BudgetPayslipLinkCandidate",
+                        "BudgetPayslipLinkCandidatesResult")
+        for name in link_schemas:
+            schemas.pop(name)
+        for name in ("BudgetPayslipDetail", "BudgetPayslipDraft"):
+            self.assertNotIn("linked_transaction", schemas[name]["required"])
+            self.assertIn("0.85.0", schemas[name]["properties"].pop("linked_transaction")["description"])
+        confirm = paths["/api/budget/payslips/confirm"]["post"]
+        self.assertTrue(confirm["description"].endswith(api_contract._PAYSLIP_CONFIRM_LINKED))
+        confirm["description"] = confirm["description"].removesuffix(api_contract._PAYSLIP_CONFIRM_LINKED)
+        document["info"]["version"] = "0.84.0"
+        canonical_0_84 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_84).hexdigest(),
+                         "3df03827c1bcb7c5228d1a73d494805103a7fb32b1bbb07d129acf08c1960a88")
+
         logout = paths["/api/logout"]["post"]
         for code in ("403", "503"):
             self.assertEqual(logout["responses"].pop(code)["content"]["application/json"]["schema"],
@@ -79,7 +99,8 @@ class OpenApiArtifactTests(unittest.TestCase):
             operation, = paths.pop(path).values()
             self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")
         payslip_schemas = sorted(name for name in schemas if name.startswith("BudgetPayslip"))
-        self.assertEqual(payslip_schemas, sorted(model.__name__ for model in api_contract._PAYSLIP_MODELS))
+        self.assertEqual(payslip_schemas, sorted(model.__name__ for model in api_contract._PAYSLIP_MODELS
+                                                 if model.__name__ not in link_schemas))
         for name in payslip_schemas:
             schemas.pop(name)
         document["info"]["version"] = "0.82.0"
@@ -1388,7 +1409,8 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
         "BudgetReceiptGmailGrantRequest", "BudgetReceiptGmailRevokeRequest", "BudgetReceiptGmailSyncRequest",
         "BudgetPayslipParseTextRequest", "BudgetPayslipComponentInput", "BudgetPayslipConfirmRequest",
-        "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest",
+        "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest", "BudgetPayslipLinkCandidatesRequest",
+        "BudgetPayslipLinkRequest", "BudgetPayslipUnlinkRequest",
         "AddUserRequest", "ChangePasswordRequest", "QrCodeRequest", "QrRedeemRequest",
         "AuthDeviceTokenRequest", "UpdateUserGrantsRequest", "ControlCover", "ControlLevel", "ControlRequest",
         "ControlSwitch", "ControlThermostat", "ControlThermostatPower", "IrRequest", "LoginRequest",

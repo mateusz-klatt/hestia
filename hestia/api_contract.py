@@ -152,7 +152,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.82.0: opt-in masked account_label on receipt bank-transaction candidates.
 # 0.83.0: default-off, owner-only payslip text intake, confirm, list, detail and delete (new paths only).
 # 0.84.0: logout revokes the presented per-session ids (jti) and adds an additive 503 logout_unavailable.
-CONTRACT_VERSION = "0.84.0"
+# 0.85.0: owner-picked payslip links to a salary credit: link-candidates, link and unlink, plus the
+#         linked transaction reference on payslip details (new paths and one optional field).
+CONTRACT_VERSION = "0.85.0"
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
@@ -4135,8 +4137,16 @@ class BudgetPayslipSummary(BaseModel):
     updated_at: float
 
 
+class BudgetPayslipLinkedTransaction(BaseModel):
+    model_config = _READ
+    account_id: str
+    entry_reference: str
+
+
 class BudgetPayslipDetail(BudgetPayslipSummary):
     components: list[BudgetPayslipComponent]
+    linked_transaction: BudgetPayslipLinkedTransaction | None = Field(
+        default=None, description="The owner-linked salary credit, from 0.85.0; null when unlinked.")
 
 
 class BudgetPayslipDraft(BudgetPayslipDetail):
@@ -4167,11 +4177,61 @@ class BudgetPayslipDeleteResult(BaseModel):
     deleted: Literal[True]
 
 
+BudgetPayslipFingerprint = Annotated[str, Field(
+    pattern=r"^[0-9a-f]{64}$", description="Financial fingerprint of the credit as shown in link-candidates.")]
+
+
+class BudgetPayslipLinkCandidatesRequest(BaseModel):
+    model_config = _STRICT
+    payslip_id: BudgetPayslipId
+
+
+class BudgetPayslipLinkRequest(BaseModel):
+    """The owner's explicit pick from link-candidates. Nothing is ever linked automatically."""
+
+    model_config = _STRICT
+    payslip_id: BudgetPayslipId
+    expected_version: BudgetVersion
+    account_id: BudgetId
+    entry_reference: BudgetAnalyticsReference
+    fingerprint: BudgetPayslipFingerprint
+
+
+class BudgetPayslipUnlinkRequest(BaseModel):
+    model_config = _STRICT
+    payslip_id: BudgetPayslipId
+    expected_version: BudgetVersion
+
+
+class BudgetPayslipLinkCandidate(BaseModel):
+    model_config = _READ
+    account_id: str
+    entry_reference: str
+    booking_date: str = Field(description="Booking date, or the value date when the bank sent none.")
+    amount: str
+    currency: str
+    fingerprint: str
+    account_label: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Masked last four characters of the account identifier. Never a full identifier or a name.",
+    )] = None
+
+
+class BudgetPayslipLinkCandidatesResult(BaseModel):
+    model_config = _READ
+    payslip_id: BudgetPayslipId
+    version: int
+    candidates: list[BudgetPayslipLinkCandidate] = Field(
+        description="At most 10 booked credits equal to net pay, closest to the payment date first.")
+
+
 _PAYSLIP_MODELS = (
     BudgetPayslipParseTextRequest, BudgetPayslipComponentInput, BudgetPayslipConfirmRequest,
     BudgetPayslipListRequest, BudgetPayslipDeleteRequest, BudgetPayslipComponent, BudgetPayslipSummary,
     BudgetPayslipDetail, BudgetPayslipDraft, BudgetPayslipParseResult, BudgetPayslipResult,
-    BudgetPayslipListResult, BudgetPayslipDeleteResult,
+    BudgetPayslipListResult, BudgetPayslipDeleteResult, BudgetPayslipLinkedTransaction,
+    BudgetPayslipLinkCandidatesRequest, BudgetPayslipLinkRequest, BudgetPayslipUnlinkRequest,
+    BudgetPayslipLinkCandidate, BudgetPayslipLinkCandidatesResult,
 )
 
 
@@ -4575,6 +4635,9 @@ _PATH_ROLES = {
     ("POST", "/api/budget/payslips/list"): "admin",
     ("GET", "/api/budget/payslips/detail"): "admin",
     ("POST", "/api/budget/payslips/delete"): "admin",
+    ("POST", "/api/budget/payslips/link-candidates"): "admin",
+    ("POST", "/api/budget/payslips/link"): "admin",
+    ("POST", "/api/budget/payslips/unlink"): "admin",
     ("GET", "/api/budget/analytics/overview"): "admin",
     ("GET", "/api/budget/analytics/transactions"): "admin",
     ("GET", "/api/budget/analytics/uncategorised"): "admin",
@@ -5885,6 +5948,16 @@ def _device_token_paths():
         }},
     }
 
+# 0.85.0 additions to the 0.83.0 payslip paths; tests strip them to verify the 0.84.0 snapshot.
+_PAYSLIP_CONFIRM_LINKED = " From 0.85.0 a linked payslip must be unlinked first (409 budget_payslip_conflict)."
+_PAYSLIP_LINK_CONFLICTS = {
+    "link-candidates": " A draft payslip is a conflict (budget_payslip_conflict).",
+    "link": " A draft or already linked payslip is a conflict; a credit that is no longer a candidate or whose "
+            "fingerprint changed is budget_payslip_stale_link.",
+    "unlink": " An unlinked payslip is a conflict (budget_payslip_conflict).",
+}
+
+
 def _payslip_paths():
     prefix = "/api/budget/payslips/"
     access = ("Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite "
@@ -5898,17 +5971,33 @@ def _payslip_paths():
         ("confirm", "confirmBudgetPayslip", "BudgetPayslipConfirmRequest", "BudgetPayslipResult",
          "Confirm a payslip with every headline field submitted explicitly.",
          "Only submitted values are stored. 409 budget_payslip_conflict on a stale expected_version; 422 "
-         "budget_payslip_sensitive_field when employer_name looks like personal data.", 16384),
+         "budget_payslip_sensitive_field when employer_name looks like personal data." + _PAYSLIP_CONFIRM_LINKED,
+         16384),
         ("list", "listBudgetPayslips", "BudgetPayslipListRequest", "BudgetPayslipListResult",
          "Keyset-page payslip summaries, newest pay period first.", "", 16384),
         ("delete", "deleteBudgetPayslip", "BudgetPayslipDeleteRequest", "BudgetPayslipDeleteResult",
          "Delete a payslip and its components.", "409 budget_payslip_conflict on a stale expected_version.", 16384),
+        ("link-candidates", "listBudgetPayslipLinkCandidates", "BudgetPayslipLinkCandidatesRequest",
+         "BudgetPayslipLinkCandidatesResult",
+         "List booked credits on the owner's enabled accounts that could carry this confirmed payslip's net pay.",
+         "Advisory only; nothing is linked. A credit matches when its amount equals net_amount exactly in the "
+         "same currency and its booking or value date is 5 days before to 10 days after payment_date (without "
+         "a payment date: the 15th of the pay period to the 12th of the next month). Credits linked to another "
+         "payslip, a receipt or a receipt group are excluded. 409 budget_payslip_conflict for a draft.", 16384),
+        ("link", "linkBudgetPayslip", "BudgetPayslipLinkRequest", "BudgetPayslipResult",
+         "Link a confirmed, unlinked payslip to the credit the owner picked from link-candidates.",
+         "409 budget_payslip_conflict on a stale expected_version, a draft or an already linked payslip; 409 "
+         "budget_payslip_stale_link when the credit is no longer a candidate or its fingerprint changed.", 16384),
+        ("unlink", "unlinkBudgetPayslip", "BudgetPayslipUnlinkRequest", "BudgetPayslipResult",
+         "Remove a payslip's link to its credit.",
+         "409 budget_payslip_conflict on a stale expected_version or an unlinked payslip.", 16384),
     )
     paths = {}
     for name, operation, request, response, summary, notes, cap in writes:
         responses = _budget_responses(response)
         responses["409"] = _receipt_error("Stale expected_version (budget_payslip_conflict) or SQLite users "
-                                          "backend required (budget_requires_sqlite_users).")
+                                          "backend required (budget_requires_sqlite_users)."
+                                          + _PAYSLIP_LINK_CONFLICTS.get(name, ""))
         responses["411"] = _receipt_error("Content-Length is required.")
         responses["413"] = _receipt_error(f"JSON body exceeds {cap} bytes, or the draft quota is reached.")
         responses["415"] = _receipt_error("Content-Type must be application/json.")
