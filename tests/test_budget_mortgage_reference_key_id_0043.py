@@ -16,6 +16,11 @@ from tests.migration_head import HEAD
 _LEGACY = [{"hash": sha256(b"1234567890").hexdigest(), "last4": "7890"}]
 
 
+def _schema(conn):
+    return conn.exec_driver_sql(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name").all()
+
+
 def _schedule_columns(conn):
     return {row[1]: row for row in conn.exec_driver_sql("PRAGMA table_info(budget_mortgage_schedules)")}
 
@@ -31,6 +36,7 @@ class MortgageReferenceKeyId0043MigrationTests(unittest.TestCase):
             db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0042"))
             with prior.begin() as conn:
                 self.assertNotIn("match_references_key_id", _schedule_columns(conn))
+                self.before_schema = _schema(conn)
                 conn.execute(db.User.__table__.insert().values(username="owner-a", password_hash="synthetic"))
                 conn.exec_driver_sql(
                     "INSERT INTO budget_mortgage_schedules "
@@ -77,8 +83,7 @@ class MortgageReferenceKeyId0043MigrationTests(unittest.TestCase):
                 self.assertNotIn("match_references_key_id", _schedule_columns(conn))
                 self.assertEqual(conn.exec_driver_sql("PRAGMA integrity_check").fetchall(), [("ok",)])
                 self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
-                self.assertNotIn("match_references_key_id", conn.exec_driver_sql(
-                    "SELECT sql FROM sqlite_master WHERE name = 'budget_mortgage_schedules'").scalar_one())
+                self.assertEqual(_schema(conn), self.before_schema)
                 self.assertEqual(conn.exec_driver_sql(
                     "SELECT schedule_id, month FROM budget_mortgage_payments").one(), ("legacy", "2026-01"))
                 row = conn.exec_driver_sql("SELECT id, label, match_references FROM budget_mortgage_schedules").one()
