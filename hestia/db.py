@@ -645,6 +645,11 @@ class BudgetMortgageSchedule(Base):
                         name="ck_budget_mortgage_schedules_destination_kind"),
         CheckConstraint("enabled IN (0, 1)", name="ck_budget_mortgage_schedules_enabled"),
         CheckConstraint("version >= 1", name="ck_budget_mortgage_schedules_version"),
+        CheckConstraint(
+            "match_references_key_id IS NULL OR (typeof(match_references_key_id) = 'text' "
+            "AND length(match_references_key_id) = 16 AND match_references_key_id NOT GLOB '*[^0-9a-f]*')",
+            name="ck_budget_mortgage_schedules_match_references_key_id",
+        ),
     )
     id: Mapped[str] = mapped_column(primary_key=True)
     owner: Mapped[str] = mapped_column(ForeignKey("users.username"))

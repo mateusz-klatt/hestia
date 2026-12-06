@@ -106,19 +106,31 @@ def _rule_wire(row, *, key_context=_RULE_KEY_UNCHECKED):
     return result
 
 
+def _keyed_legacy_references(row, secret):
+    """Keyed copies of a legacy row's references, or ``None`` when the stored JSON is corrupt or empty."""
+    try:
+        references = api_contract.MORTGAGE_MATCH_REFERENCES_ADAPTER.validate_python(row.match_references)
+    except ValidationError:
+        return None
+    if not references:
+        return None
+    return convert_legacy_references([item.model_dump() for item in references], owner=row.owner, secret=secret)
+
+
 def _effective_match_references(row, key_context):
     """Keyed references for reads and matching (#373). ``key_context`` is ``None`` or ``(secret, key id)``.
 
     A legacy row (NULL key id) keys its stored SHA-256 digests in memory until the startup sweep
     stores them keyed. A row keyed under another rule key id cannot be converted: its stored data
     stays untouched, and it has no references for reads or matching, like any row without the key.
+    Corrupt or empty legacy JSON fails closed the same way.
     """
     stored = row.match_references
     if not stored or key_context is None:
         return []
     secret, key_id = key_context
     if row.match_references_key_id is None:
-        return convert_legacy_references(stored, owner=row.owner, secret=secret)
+        return _keyed_legacy_references(row, secret) or []
     return stored if row.match_references_key_id == key_id else []
 
 
@@ -604,8 +616,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         """Store legacy unkeyed mortgage match references keyed under the current rule key (#373).
 
         Idempotent: only rows with references and a NULL key id change, and nothing changes without
-        the rule key. Rows keyed under another key id stay untouched. Versions and audits stay too,
-        because reads already showed these rows keyed.
+        the rule key. Rows keyed under another key id, and rows whose legacy JSON is corrupt or empty,
+        stay untouched. Versions and audits stay too, because reads already showed these rows keyed.
         """
         key_context = self._rule_key_context(required=False)
         if key_context is None:
@@ -615,10 +627,14 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             rows = list(session.scalars(select(MortgageScheduleRow).where(
                 MortgageScheduleRow.match_references_key_id.is_(None),
                 MortgageScheduleRow.match_references.is_not(None)).order_by(MortgageScheduleRow.id)))
+            converted = 0
             for row in rows:
-                row.match_references = convert_legacy_references(row.match_references, owner=row.owner, secret=secret)
-                row.match_references_key_id = key_id
-            return len(rows)
+                keyed = _keyed_legacy_references(row, secret)
+                if keyed is None:
+                    continue
+                row.match_references, row.match_references_key_id = keyed, key_id
+                converted += 1
+            return converted
 
     @staticmethod
     def _mortgage_audit_payload(row):

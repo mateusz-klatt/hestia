@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from aiohttp import web as aio_web
+from sqlalchemy.exc import IntegrityError
 
 from hestia import api_contract, db
 from hestia.budget import analytics_api, analytics_views
@@ -338,7 +339,10 @@ class MortgageReferenceKeyTests(unittest.IsolatedAsyncioTestCase):
         response = await self.get(_CANDIDATES, headers=self._headers())
         self.assertEqual(response.status, 400)
         self.assertEqual((await response.json())["error"], "budget_analytics_rule_key_unavailable")
-        self.assertEqual(await self._schedule_references(), {"legacy": []})
+        mortgages = await self._success(await self.get("mortgages", headers=self._headers()))
+        api_contract.BudgetAnalyticsMortgages.model_validate(mortgages)
+        self.assertNotIn("match_references_supported", mortgages)
+        self.assertNotIn("match_references", mortgages["schedules"][0])
         result = await self._linked_forecast()
         self.assertNotIn("linked", [row.get("match_type") for row in result["deduplications"]])
         for row in (*result["deduplications"], *result["months"][0]["items"]):
@@ -353,6 +357,29 @@ class MortgageReferenceKeyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(analytics_api.convert_mortgage_references(self.path), 0)
         self.assertEqual(self._stored("legacy"), (None, None, 2))
 
+    async def test_corrupt_or_empty_legacy_references_stay_untouched_and_match_nothing(self):
+        self._recurring(self.alice_id, "loan", f"RATA KREDYTU NR {_LOAN}", ("100", "100.5", "99.5"))
+        corrupt = {"empty": [], "text": "not-a-list", "object": _legacy(_LOAN),
+                   "bad-hash": [{"hash": _LOAN, "last4": "4101"}], "missing-last4": [{"hash": _legacy(_LOAN)["hash"]}]}
+        for schedule_id, value in corrupt.items():
+            self._insert(schedule_id, value, None)
+        self._insert("valid", [_legacy(_LOAN)], None)
+
+        self.assertEqual(await self._schedule_references(),
+                         {**{schedule_id: [] for schedule_id in corrupt}, "valid": [_reference(_LOAN)]})
+        self.assertEqual(analytics_api.convert_mortgage_references(self.path), 1)
+        for schedule_id, value in corrupt.items():
+            with self.subTest(schedule_id=schedule_id):
+                self.assertEqual(self._stored(schedule_id), (value, None, 1))
+        self.assertEqual(self._stored("valid"), ([_reference(_LOAN)], _KEY_ID, 1))
+        self.assertEqual(analytics_api.convert_mortgage_references(self.path), 0)
+
+    async def test_key_id_column_rejects_values_that_are_not_a_16_hex_key_id(self):
+        for value in ("0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg", 12345678):
+            with self.subTest(value=value), self.assertRaises(IntegrityError):
+                self._insert(f"bad-{value}", [_reference(_LOAN)], value)
+        self._insert("good", [_reference(_LOAN)], _KEY_ID)
+
     async def test_conversion_skips_a_database_that_is_not_the_users_backend(self):
         self._insert("legacy", [_legacy(_LOAN)], None)
         with mock.patch.object(analytics_api.store_sql, "is_users_db_authoritative", return_value=False):
@@ -361,9 +388,9 @@ class MortgageReferenceKeyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MortgageReferenceStartupTests(unittest.IsolatedAsyncioTestCase):
-    async def _start(self, settled, flag):
+    async def _start(self, settled, flag, persist="sqlite"):
         app = aio_web.Application()
-        with mock.patch.dict(os.environ, {analytics_api.FLAG: flag}), \
+        with mock.patch.dict(os.environ, {analytics_api.FLAG: flag, "HESTIA_PERSIST": persist}), \
                 mock.patch("hestia.budget.api._settled_thread", settled):
             analytics_api.register(app, lambda *_args, **_kwargs: None, auth_enabled=True, session_secret=None)
             context = app.cleanup_ctx[-1](app).__aiter__()
@@ -385,6 +412,15 @@ class MortgageReferenceStartupTests(unittest.IsolatedAsyncioTestCase):
         await self._start(settled, "0")
         self.assertEqual(len(calls), 1)
 
+    async def test_startup_never_opens_sqlite_under_json_persistence(self):
+        async def settled(_function):
+            raise AssertionError("conversion must not run")
+
+        with mock.patch.object(analytics_api, "init_db", side_effect=AssertionError("no SQLite")):
+            for persist in ("json", "JSON", ""):
+                with self.subTest(persist=persist):
+                    await self._start(settled, "1", persist)
+
     async def test_a_failed_startup_conversion_logs_without_details(self):
         async def settled(_function):
             raise RuntimeError("synthetic private detail")
@@ -401,7 +437,7 @@ class MortgageReferenceStartupTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         app = aio_web.Application()
-        with mock.patch.dict(os.environ, {analytics_api.FLAG: "1"}), \
+        with mock.patch.dict(os.environ, {analytics_api.FLAG: "1", "HESTIA_PERSIST": "sqlite"}), \
                 mock.patch("hestia.budget.api._settled_thread", settled):
             analytics_api.register(app, lambda *_args, **_kwargs: None, auth_enabled=True, session_secret=None)
             context = app.cleanup_ctx[-1](app).__aiter__()

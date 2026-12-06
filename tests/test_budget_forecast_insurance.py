@@ -364,6 +364,24 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
                             reference_secret=None)["months"][0]["items"]
         self.assertNotIn("match_references", item)
 
+    def test_direct_call_without_a_reference_secret_matches_the_keyless_api_path(self):
+        reference = "91000004"
+        hint = _hint(f"RATA KREDYTU NR {reference}", amount="80")
+        linked = _schedule("linked", label="Rata kredytu", match_references=[_match_reference(reference)])
+        for include_schedule_links in (False, True):
+            with self.subTest(include_schedule_links=include_schedule_links):
+                result = _forecast(schedules=[linked], hints=[hint], months=2, reference_secret=None,
+                                   include_schedule_links=include_schedule_links)
+                rows = [*result["deduplications"], *(item for month in result["months"] for item in month["items"])]
+                self.assertNotIn("linked", [row.get("match_type") for row in rows])
+                self.assertTrue(all("match_references" not in row for row in rows))
+                self.assertNotIn(reference, json.dumps(result))
+        self.assertEqual(forecast.evaluate_forecast(
+            owner="test-owner", evaluation_date="2026-11-22", months=1, currency=None,
+            account_timestamps={"source": (_stamp("2026-11-22"), None)}, excluded_accounts=0, schedules=[linked],
+            hints=[hint], snapshot_digest="d" * 64, schedules_version="a" * 64),
+            _forecast(schedules=[linked], hints=[hint], months=1, reference_secret=None))
+
     def test_generic_recurring_references_are_not_offered_for_schedule_links(self):
         hint = _hint("Synthetic monthly debit REF 91000001", amount="100")
         upcoming = _forecast(hints=[hint], months=1, include_schedule_links=True)

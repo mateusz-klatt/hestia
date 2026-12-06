@@ -300,7 +300,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
 
     async def reference_keys(_app):
         # One pass per start. Reads key legacy rows in memory, so a failed pass only defers storing them keyed.
-        task = asyncio.create_task(convert_references()) if enabled() else None
+        sqlite = os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
+        task = asyncio.create_task(convert_references()) if enabled() and sqlite else None
         yield
         if task is not None:
             task.cancel()

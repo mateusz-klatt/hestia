@@ -8,6 +8,7 @@ import unittest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
+from sqlalchemy.exc import IntegrityError
 
 from hestia import db
 from tests.migration_head import HEAD
@@ -37,6 +38,8 @@ class MortgageReferenceKeyId0043MigrationTests(unittest.TestCase):
                     "destination_kind, enabled, match_references, version, created_at, updated_at) "
                     "VALUES ('legacy', 'owner-a', 'Synthetic loan', '100', 'PLN', 5, '2026-01-01', 5, "
                     "'owner_inbox', 1, ?, 1, 1, 1)", (json.dumps(_LEGACY),))
+                conn.execute(db.BudgetMortgagePayment.__table__.insert().values(
+                    schedule_id="legacy", month="2026-01", owner="owner-a", marked_at=1))
         finally:
             prior.dispose()
         self.engine, self.sessions = db.init_db(self.path)
@@ -50,12 +53,20 @@ class MortgageReferenceKeyId0043MigrationTests(unittest.TestCase):
                              ("VARCHAR(16)", 0))
             self.assertEqual(compare_metadata(MigrationContext.configure(
                 conn, opts={"compare_type": True}), db.metadata), [])
+            table_sql = conn.exec_driver_sql(
+                "SELECT sql FROM sqlite_master WHERE name = 'budget_mortgage_schedules'").scalar_one()
+            self.assertIn("ck_budget_mortgage_schedules_match_references_key_id", table_sql)
+            self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT count(*) FROM budget_mortgage_payments").scalar_one(), 1)
             stored, key_id = conn.exec_driver_sql(
                 "SELECT match_references, match_references_key_id FROM budget_mortgage_schedules").one()
             self.assertEqual((json.loads(stored), key_id), (_LEGACY, None))
 
         with self.sessions.begin() as session:
             session.get(db.BudgetMortgageSchedule, "legacy").match_references_key_id = "0123456789abcdef"
+        with self.assertRaises(IntegrityError), self.engine.begin() as conn:
+            conn.exec_driver_sql("UPDATE budget_mortgage_schedules SET match_references_key_id = 'NOT-A-KEY-ID-XYZ'")
 
         self.engine.dispose()
         db.downgrade_db(self.path, "0042")
@@ -66,6 +77,10 @@ class MortgageReferenceKeyId0043MigrationTests(unittest.TestCase):
                 self.assertNotIn("match_references_key_id", _schedule_columns(conn))
                 self.assertEqual(conn.exec_driver_sql("PRAGMA integrity_check").fetchall(), [("ok",)])
                 self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertNotIn("match_references_key_id", conn.exec_driver_sql(
+                    "SELECT sql FROM sqlite_master WHERE name = 'budget_mortgage_schedules'").scalar_one())
+                self.assertEqual(conn.exec_driver_sql(
+                    "SELECT schedule_id, month FROM budget_mortgage_payments").one(), ("legacy", "2026-01"))
                 row = conn.exec_driver_sql("SELECT id, label, match_references FROM budget_mortgage_schedules").one()
                 self.assertEqual((row[0], row[1], json.loads(row[2])), ("legacy", "Synthetic loan", _LEGACY))
         finally:

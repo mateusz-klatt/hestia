@@ -1518,7 +1518,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 "schedules": schedules,
                 "reminders": [_wire_mortgage_reminder(item) for item in reminders],
             }
-            if include_match_references:
+            # Links need the rule key. Without it the response reads like a client before 0.64.0.
+            if include_match_references and key_context is not None:
                 result["match_references_supported"] = True
             else:
                 for schedule in schedules:
