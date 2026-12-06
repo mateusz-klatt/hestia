@@ -1,6 +1,7 @@
 import "./style.css";
 import { mountCalendar } from "./calendar";
 import { budgetApi } from "./budget/api";
+import { canOpenBudget } from "./budget/access";
 import { mountBudget } from "./budget/budget";
 
 import {
@@ -186,7 +187,7 @@ const live = new LiveController(
 /** Wire up the live app (events, intervals, initial fetch). Called only once authenticated. */
 function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const calendar = mountCalendar(el("calendar-root"), canEditCalendar);
-  // Budget visibility follows live own-ledger capability, not the legacy role projection.
+  // Budget visibility follows live own or delegated ledger capability, not the legacy role projection.
   const budget = canViewBudget ? mountBudget(el("budget-root"), currentUsername, onLogout) : null;
   const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => latestDevices);
   const rf433 = renderRf433(el("rf433"), fetchRf433);
@@ -396,7 +397,8 @@ void (async () => {
     : discovered.status === 404 && canControl);
   canManageUsers = authOff || (discovered.ok
     && discovered.data.installation_permissions.includes("system.manage_users"));
-  canViewBudget = discovered.ok ? discovered.data.own_budget?.can_view === true : discovered.status === 404;
+  // Own ledger or a read-only delegated ledger (#413); a server without delegated_budget keeps today's gate.
+  canViewBudget = discovered.ok ? canOpenBudget(discovered.data) : discovered.status === 404;
   // Always render the user/settings chip; auth-off (me.user === null) shows a settings-only menu
   // (language + temperature scale, no logout — see renderUser).
   const onLogout = (): void => {

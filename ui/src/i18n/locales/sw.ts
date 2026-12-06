@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
   // Household budget.
   "budget.main.title": "Bajeti",
   "budget.main.subtitle": "Fedha binafsi za kaya yako.",
+  "budget.main.sharedReadOnly": "Unatazama bajeti iliyoshirikiwa (kusoma tu)",
   "budget.main.reload": "Pakia upya",
   "budget.main.serverChanged": "Seva imebadilika — pakia upya ukurasa",
   "budget.main.loading": "Inapakia bajeti…",

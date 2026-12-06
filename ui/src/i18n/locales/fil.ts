@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Budget UI
   "budget.main.title": "Badyet",
   "budget.main.subtitle": "Pribadong pananalapi ng inyong sambahayan.",
+  "budget.main.sharedReadOnly": "Tinitingnan ang isang ibinahaging badyet (read-only)",
   "budget.main.reload": "I-load muli",
   "budget.main.serverChanged": "Nagbago ang server — i-refresh ang page",
   "budget.main.loading": "Nilo-load ang badyet…",

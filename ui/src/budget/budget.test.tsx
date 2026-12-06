@@ -45,7 +45,9 @@ function page(rows: BudgetTransaction[], cursor: string | null = null, accountId
 
 const authorization = {
   user: "owner", actor_tag: "A".repeat(43), installation_permissions: [],
-  own_budget: { permissions: ["budget.view"], can_view: true, can_use_receipts: true, can_manage_devices: true },
+  // A real owner holds every self budget grant (store_sql._LEGACY_SELF_BUDGET_GRANTS).
+  own_budget: { permissions: ["budget.edit", "budget.receipts.add", "budget.receipts.edit", "budget.receipts.match",
+    "budget.receipts.view", "budget.view"], can_view: true, can_use_receipts: true, can_manage_devices: true },
   delegated_receipts: null, household_available: false,
 };
 

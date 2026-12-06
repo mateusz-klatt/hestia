@@ -251,6 +251,7 @@ const messages: Partial<Messages> = {
   "state.lowered": "bajada",
   "budget.main.title": "Presupuesto",
   "budget.main.subtitle": "Las finanzas privadas de tu hogar.",
+  "budget.main.sharedReadOnly": "Estás viendo un presupuesto compartido (solo lectura)",
   "budget.main.reload": "Volver a cargar",
   "budget.main.serverChanged": "El servidor ha cambiado — actualiza la página",
   "budget.main.loading": "Cargando presupuesto…",

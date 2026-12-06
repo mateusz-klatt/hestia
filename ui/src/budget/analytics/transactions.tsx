@@ -115,6 +115,8 @@ export interface TransactionsProps {
   focusOnMount?: boolean | undefined;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
   onOpenReceipt?: ((receiptId: string) => void) | undefined;
+  /** Shows entries without category, kind or pairing edits for a viewer without budget.edit (#413). */
+  readOnly?: boolean | undefined;
   /** Reports an exact month-wide count, or null when the available rows cannot establish one. */
   onUncategorisedCount?: ((period: string, revision: number, count: number | null) => void) | undefined;
 }
@@ -164,7 +166,9 @@ function orderRows(
 
 export function TransactionsPanel({ api, receiptsList, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
   onChanged, rowCap = TRANSACTION_ROW_CAP, initialCurrency, initialProvisionalKeys, initialProvisionalTotal,
-  initialProvisionalTruncated, focusOnMount = false, onCreateRule, onOpenReceipt, onUncategorisedCount }: TransactionsProps) {
+  initialProvisionalTruncated, focusOnMount = false, onCreateRule: offeredCreateRule, onOpenReceipt, onUncategorisedCount,
+  readOnly = false }: TransactionsProps) {
+  const onCreateRule = readOnly ? undefined : offeredCreateRule;
   const [filter, setFilter] = useState<TransactionFilter>(() => ({
     ...NO_FILTER,
     currency: initialCurrency ?? "",
@@ -505,6 +509,7 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   }, [focusOnMount, page.loading]);
 
   const startEditing = (key: string) => {
+    if (readOnly) return;
     closePairs();
     setFrozenOrder(shownRows.map(rowKey));
     setEditing(key);
@@ -528,6 +533,13 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
   const categoryButton = (row: AnalyticsTransaction, onClick: (button: HTMLButtonElement) => void) => {
     const category = row.effective.category_id;
     const label = categoryName(category);
+    if (readOnly) {
+      return (
+        <span className="budget-entry-category" title={label}>
+          <CategoryBadge color={categoryColors.get(category !== null && categoryNames.has(category) ? category : null)} label={label} />
+        </span>
+      );
+    }
     return (
       <button type="button" className="budget-entry-category" disabled={busy !== null}
         aria-label={`${t("budget.transactions.category")}, ${label}`} aria-haspopup="dialog" title={label}
@@ -746,7 +758,7 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
         ) : null}
         {notice === null ? null : <p className="budget-notice" role="alert">{notice}</p>}
         <div className="budget-entry-drawer-actions">
-          {canPair(selectedRow) && !selectedPairing ? (
+          {!readOnly && canPair(selectedRow) && !selectedPairing ? (
             <button type="button" disabled={busy !== null} onClick={() => { openPairs(selectedRow); }}>{t("budget.transactions.pair")}</button>
           ) : null}
           {selectedEditing || onCreateRule === undefined || selectedRule === null ? null : (

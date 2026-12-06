@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Budget UI.
   "budget.main.title": "Buxheti",
   "budget.main.subtitle": "Financat private të familjes suaj.",
+  "budget.main.sharedReadOnly": "Po shikoni një buxhet të ndarë (vetëm për lexim)",
   "budget.main.reload": "Ringarko",
   "budget.main.serverChanged": "Serveri ndryshoi — rifresko faqen",
   "budget.main.loading": "Duke ngarkuar buxhetin…",

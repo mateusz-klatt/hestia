@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
 
   "budget.main.title": "Proračun",
   "budget.main.subtitle": "Vaše privatne kućne financije.",
+  "budget.main.sharedReadOnly": "Pregledavate dijeljeni proračun (samo za čitanje)",
   "budget.main.reload": "Ponovno učitaj",
   "budget.main.serverChanged": "Poslužitelj je promijenjen — osvježi stranicu",
   "budget.main.loading": "Učitavanje proračuna…",

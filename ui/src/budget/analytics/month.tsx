@@ -38,11 +38,14 @@ export interface MonthViewProps {
   onOpenReceipt?: ((receiptId: string) => void) | undefined;
   onOrganiseUncategorised?: (() => void) | undefined;
   onOpenMonthBudget: (month: string) => void;
+  /** Read-only entries and transfers for a viewer without budget.edit (#413). */
+  readOnly?: boolean | undefined;
 }
 
 export function MonthView({ api, receiptsList, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
   initialCurrency, initialProvisionalKeys, initialProvisionalTotal, initialProvisionalTruncated,
-  today = () => new Date(), onCreateRule, onOpenReceipt, onOrganiseUncategorised, onOpenMonthBudget }: MonthViewProps) {
+  today = () => new Date(), onCreateRule, onOpenReceipt, onOrganiseUncategorised, onOpenMonthBudget,
+  readOnly = false }: MonthViewProps) {
   const latest = currentMonth(today());
   const initialPeriod = initialMonth !== undefined && isMonth(initialMonth) && initialMonth < latest ? initialMonth : latest;
   const [month, setMonth] = useState(initialPeriod);
@@ -76,12 +79,12 @@ export function MonthView({ api, receiptsList, accounts, connections = [], local
         locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onCurrencies={setCurrencies} loadCategories={loadCategories}
         onOpenMonthBudget={onOpenMonthBudget} onOrganiseUncategorised={onOrganiseUncategorised} uncategorisedCount={uncategorisedCount} />
       <TransfersPanel api={api} period={month} accounts={accounts} connections={connections} locale={locale}
-        revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed} />
+        revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed} readOnly={readOnly} />
       <TransactionsPanel api={api} receiptsList={receiptsList} period={month} currencies={currencies} accounts={accounts} connections={connections}
         locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed}
         initialCurrency={initialCurrency} initialProvisionalKeys={provisionalKeys}
         initialProvisionalTotal={provisionalTotal} initialProvisionalTruncated={provisionalTruncated}
-        focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule} onOpenReceipt={onOpenReceipt}
+        focusOnMount={initialProvisionalKeys !== undefined} onCreateRule={onCreateRule} onOpenReceipt={onOpenReceipt} readOnly={readOnly}
         onUncategorisedCount={onOrganiseUncategorised === undefined ? undefined : countUncategorised} />
     </section>
   );

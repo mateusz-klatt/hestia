@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Household budget.
   "budget.main.title": "Ngân sách",
   "budget.main.subtitle": "Tài chính gia đình riêng tư của bạn.",
+  "budget.main.sharedReadOnly": "Đang xem ngân sách được chia sẻ (chỉ đọc)",
   "budget.main.reload": "Tải lại",
   "budget.main.serverChanged": "Máy chủ đã thay đổi — hãy tải lại trang",
   "budget.main.loading": "Đang tải ngân sách…",
