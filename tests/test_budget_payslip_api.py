@@ -425,7 +425,7 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
             audits = session.scalars(select(db.BudgetAnalyticsAudit.after_json)
                                      .where(db.BudgetAnalyticsAudit.subject_type == "payslip")).all()
         self.assertEqual({tuple(sorted(json.loads(row))) for row in audits},
-                         {("action", "payslip_id", "source_kind", "status", "version")})
+                         {("action", "linked", "payslip_id", "source_kind", "status", "version")})
 
 
 class PayslipRaceTests(unittest.TestCase):

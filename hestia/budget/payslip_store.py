@@ -9,24 +9,30 @@ closed instead of redacting.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import unicodedata
 import uuid
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, exists, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
-from ..db import (PAYSLIP_COMPONENT_CODES, PAYSLIP_MAX_YEAR, PAYSLIP_MIN_YEAR, BudgetAnalyticsAudit as Audit,
-                  BudgetPayslip as Payslip, BudgetPayslipComponent as Component)
+from ..db import (PAYSLIP_COMPONENT_CODES, PAYSLIP_MAX_YEAR, PAYSLIP_MIN_YEAR, BudgetAccount as Account,
+                  BudgetAnalyticsAudit as Audit, BudgetConnection as Connection, BudgetPayslip as Payslip,
+                  BudgetPayslipComponent as Component, BudgetReceipt as Receipt,
+                  BudgetReceiptLinkGroup as ReceiptLinkGroup, BudgetTransaction as Transaction)
+from .analytics_core import canonical_money
 from .gmail_invoice import _safe_field
 from .receipt_parser import DRAFT_TTL_SECONDS, ReceiptError, valid_nip
+from .receipt_reconcile import _fingerprint
 
 INVALID_REQUEST = "budget_payslip_invalid_request"
 SENSITIVE_FIELD = "budget_payslip_sensitive_field"
 NOT_FOUND = "budget_payslip_not_found"
 CONFLICT = "budget_payslip_conflict"
 QUOTA_EXCEEDED = "budget_payslip_quota_exceeded"
+STALE_LINK = "budget_payslip_stale_link"
 
 STATUS_DRAFT = "draft"
 STATUS_CONFIRMED = "confirmed"
@@ -49,13 +55,24 @@ MAX_PAGE = 100
 # The same active-draft quota as receipts: a draft past it is refused, not evicted.
 MAX_DRAFTS = 20
 AUDIT_SUBJECT = "payslip"
+# A salary credit is offered from 5 days before to 10 days after the payslip's payment date: weekends,
+# bank holidays and clearing-session lag delay the booking, and an employer may pay a few days early.
+LINK_DAYS_BEFORE = 5
+LINK_DAYS_AFTER = 10
+# Without a payment date: the 15th of the pay-period month to the 12th of the next month (the Labour
+# Code deadline is the 10th, plus booking lag), with the 10th as the anchor for date ordering.
+_PERIOD_WINDOW_START_DAY = 15
+_PERIOD_WINDOW_END_DAY = 12
+_PERIOD_ANCHOR_DAY = 10
+MAX_LINK_CANDIDATES = 10
+_BANK_DATE_FIELDS = ("booking_date", "value_date")
 _STATUS_CODES = (400, 404, 409, 413)
 
 
 class PayslipError(ValueError):
     """A fixed diagnostic code. The message never carries input text."""
 
-    CODES = frozenset({INVALID_REQUEST, SENSITIVE_FIELD, NOT_FOUND, CONFLICT, QUOTA_EXCEEDED})
+    CODES = frozenset({INVALID_REQUEST, SENSITIVE_FIELD, NOT_FOUND, CONFLICT, QUOTA_EXCEEDED, STALE_LINK})
 
     def __init__(self, code=INVALID_REQUEST, status=400):
         self.code = code if code in self.CODES else INVALID_REQUEST
@@ -196,9 +213,9 @@ def _summary(row):
 
 
 def _audit_payload(row, action):
-    """Identifiers and state only: never amounts, names, periods or dates."""
+    """Identifiers and state only: never amounts, names, periods, dates or the linked transaction."""
     return {"payslip_id": row.id, "action": action, "status": row.status, "version": row.version,
-            "source_kind": row.source_kind}
+            "source_kind": row.source_kind, "linked": row.linked_account_id is not None}
 
 
 def _write_audit(session, owner, action, before, after, now):
@@ -252,6 +269,8 @@ def get_payslip(session, owner, payslip_id):
     result = _summary(row)
     result["components"] = [{"code": part.code, "amount": part.amount}
                             for part in sorted(parts, key=lambda part: order[part.code])]
+    result["linked_transaction"] = (None if row.linked_account_id is None else
+                                    {"account_id": row.linked_account_id, "entry_reference": row.linked_entry_ref})
     return result
 
 
@@ -337,7 +356,7 @@ def delete_payslip(session, owner, payslip_id, expected_version=None, *, now=Non
     match = ((Payslip.id == payslip_id, Payslip.owner == owner) if expected_version is None
              else _version_match(owner, payslip_id, expected_version))
     deleted = session.execute(delete(Payslip).where(*match).returning(
-        Payslip.id, Payslip.status, Payslip.version, Payslip.source_kind,
+        Payslip.id, Payslip.status, Payslip.version, Payslip.source_kind, Payslip.linked_account_id,
     ).execution_options(synchronize_session=False)).all()
     if not deleted:
         _swap_failed(session, owner, payslip_id)
@@ -389,13 +408,15 @@ def confirm_payslip(session, owner, payslip_id, *, expected_version, fields, com
     parts = _clean_components(components)
     _require_confirmable(values)
     current = _owned(session, owner, payslip_id)
-    if current.version != expected_version:
+    if current.version != expected_version or current.linked_account_id is not None:
+        # A linked payslip is unlinked first, so edited figures never outlive the credit they were matched to.
         raise PayslipError(CONFLICT, 409)
     before = _audit_payload(current, "confirm")
     # Versions only grow, so a matching swap below leaves the state read above; of two
     # confirms at the same version only one statement matches.
     swapped = session.execute(
-        update(Payslip).where(*_version_match(owner, payslip_id, expected_version))
+        update(Payslip).where(*_version_match(owner, payslip_id, expected_version),
+                              Payslip.linked_account_id.is_(None))
         .values(**values, status=STATUS_CONFIRMED, draft_expires_at=None, version=expected_version + 1,
                 updated_at=now)
         .execution_options(synchronize_session=False)
@@ -406,5 +427,144 @@ def confirm_payslip(session, owner, payslip_id, *, expected_version, fields, com
     session.flush()
     _add_components(session, owner, payslip_id, parts)
     _write_audit(session, owner, "confirm", before, _audit_payload(_owned(session, owner, payslip_id), "confirm"),
+                 now)
+    return get_payslip(session, owner, payslip_id)
+
+
+def _link_window(row):
+    """``(first, last, anchor)`` dates for a confirmed payslip's salary credit."""
+    if row.payment_date is not None:
+        anchor = date.fromisoformat(row.payment_date)
+        return anchor - timedelta(days=LINK_DAYS_BEFORE), anchor + timedelta(days=LINK_DAYS_AFTER), anchor
+    month = date.fromisoformat(row.pay_period + "-01")
+    following = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return (month.replace(day=_PERIOD_WINDOW_START_DAY), following.replace(day=_PERIOD_WINDOW_END_DAY),
+            following.replace(day=_PERIOD_ANCHOR_DAY))
+
+
+def _linkable(session, owner, payslip_id):
+    row = _owned(session, owner, payslip_id)
+    if row.status != STATUS_CONFIRMED:
+        raise PayslipError(CONFLICT, 409)
+    return row
+
+
+def _candidate_rows(owner, row, first, last):
+    """Booked, certain credits in the payslip's currency on the owner's enabled accounts, inside the window.
+
+    Credits linked to another payslip, a receipt or a receipt link group are excluded. Amounts are
+    compared exactly in Python, because bank payloads may carry non-canonical decimals.
+    """
+    bank = case((func.json_valid(Transaction.payload_json), Transaction.payload_json))
+    window = [func.json_extract(bank, "$." + field).between(first.isoformat(), last.isoformat())
+              for field in _BANK_DATE_FIELDS]
+    key = (Transaction.account_id, Transaction.entry_reference)
+    return (
+        select(Transaction).join(Account, Account.id == Transaction.account_id)
+        .join(Connection, Connection.id == Account.connection_id)
+        .where(
+            Account.owner == owner, Connection.owner == owner, Account.enabled.is_(True),
+            Connection.enabled.is_(True), Transaction.uncertain.is_(False), or_(*window),
+            func.json_extract(bank, "$.status") == "BOOK",
+            func.json_extract(bank, "$.credit_debit_indicator") == "CRDT",
+            func.json_extract(bank, "$.currency") == row.currency,
+            ~exists().where(Payslip.linked_account_id == key[0], Payslip.linked_entry_ref == key[1],
+                            Payslip.id != row.id),
+            ~exists().where(Receipt.linked_account_id == key[0], Receipt.linked_entry_ref == key[1]),
+            ~exists().where(ReceiptLinkGroup.account_id == key[0], ReceiptLinkGroup.entry_reference == key[1]),
+        )
+    )
+
+
+def _bank_day(value):
+    try:
+        day = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return day if day.isoformat() == value else None
+
+
+def _candidate(row, transaction, first, last, anchor):
+    """``(day distance, shown date, candidate)`` for a prefiltered credit that still matches, or ``None``."""
+    fingerprint = _fingerprint(transaction)  # None unless booked, certain and well formed
+    if fingerprint is None:
+        return None
+    payload = json.loads(transaction.payload_json)
+    amount = canonical_money(payload["amount"])
+    days = {field: _bank_day(payload.get(field)) for field in _BANK_DATE_FIELDS}
+    inside = [day for day in days.values() if day is not None and first <= day <= last]
+    if amount != canonical_money(row.net_amount) or not inside:
+        return None
+    shown = (days["booking_date"] or days["value_date"]).isoformat()
+    candidate = {"account_id": transaction.account_id, "entry_reference": transaction.entry_reference,
+                 "booking_date": shown, "amount": amount, "currency": payload["currency"],
+                 "fingerprint": fingerprint}
+    return min(abs((day - anchor).days) for day in inside), shown, candidate
+
+
+def link_candidates(session, owner, payslip_id):
+    """Up to ``MAX_LINK_CANDIDATES`` exact-net credits for the owner's confirmed payslip.
+
+    Advisory only: nothing is linked here. The closest date to the anchor comes first, then the
+    shown date, account and reference keep the order deterministic.
+    """
+    row = _linkable(session, owner, payslip_id)
+    first, last, anchor = _link_window(row)
+    ranked = [match for transaction in session.scalars(_candidate_rows(owner, row, first, last))
+              if (match := _candidate(row, transaction, first, last, anchor)) is not None]
+    ranked.sort(key=lambda match: (match[0], match[1], match[2]["account_id"], match[2]["entry_reference"]))
+    return {"payslip_id": row.id, "version": row.version,
+            "candidates": [candidate for _, _, candidate in ranked[:MAX_LINK_CANDIDATES]]}
+
+
+def link_payslip(session, owner, payslip_id, *, expected_version, account_id, entry_reference, fingerprint, now):
+    """Link the owner's confirmed, unlinked payslip to the credit the owner picked.
+
+    The credit must still be a candidate under the same rules and its current fingerprint must equal
+    the one the owner saw; otherwise the link is stale (409). The swap also re-checks the version.
+    """
+    row = _linkable(session, owner, payslip_id)
+    if row.version != expected_version or row.linked_account_id is not None:
+        raise PayslipError(CONFLICT, 409)
+    first, last, anchor = _link_window(row)
+    transaction = session.scalar(_candidate_rows(owner, row, first, last).where(
+        Transaction.account_id == account_id, Transaction.entry_reference == entry_reference))
+    match = None if transaction is None else _candidate(row, transaction, first, last, anchor)
+    if match is None or match[2]["fingerprint"] != fingerprint:
+        raise PayslipError(STALE_LINK, 409)
+    before = _audit_payload(row, "link")
+    try:
+        swapped = session.execute(
+            update(Payslip).where(*_version_match(owner, payslip_id, expected_version),
+                                  Payslip.status == STATUS_CONFIRMED, Payslip.linked_account_id.is_(None))
+            .values(linked_account_id=account_id, linked_entry_ref=entry_reference, linked_fingerprint=fingerprint,
+                    version=expected_version + 1, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+    except IntegrityError:
+        # The unique link index: another payslip took this credit between the check and the swap.
+        raise PayslipError(STALE_LINK, 409) from None
+    if swapped.rowcount != 1:
+        _swap_failed(session, owner, payslip_id)
+    _write_audit(session, owner, "link", before, _audit_payload(_owned(session, owner, payslip_id), "link"), now)
+    return get_payslip(session, owner, payslip_id)
+
+
+def unlink_payslip(session, owner, payslip_id, *, expected_version, now):
+    """Clear the owner's payslip link. An unlinked payslip or a stale version is a conflict."""
+    row = _owned(session, owner, payslip_id)
+    if row.version != expected_version or row.linked_account_id is None:
+        raise PayslipError(CONFLICT, 409)
+    before = _audit_payload(row, "unlink")
+    swapped = session.execute(
+        update(Payslip).where(*_version_match(owner, payslip_id, expected_version),
+                              Payslip.linked_account_id.is_not(None))
+        .values(linked_account_id=None, linked_entry_ref=None, linked_fingerprint=None,
+                version=expected_version + 1, updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if swapped.rowcount != 1:
+        _swap_failed(session, owner, payslip_id)
+    _write_audit(session, owner, "unlink", before, _audit_payload(_owned(session, owner, payslip_id), "unlink"),
                  now)
     return get_payslip(session, owner, payslip_id)

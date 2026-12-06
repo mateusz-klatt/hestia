@@ -255,7 +255,8 @@ class BudgetOpenApiTests(unittest.TestCase):
         stored = {path: methods for path, methods in budget.items()
                   if path not in consent and path not in analytics and path not in household and path not in receipts
                   and path not in payslips}
-        payslip_methods = {"parse-text": "post", "confirm": "post", "list": "post", "detail": "get", "delete": "post"}
+        payslip_methods = {"parse-text": "post", "confirm": "post", "list": "post", "detail": "get", "delete": "post",
+                           "link-candidates": "post", "link": "post", "unlink": "post"}
         self.assertEqual(set(payslips), {"/api/budget/payslips/" + name for name in payslip_methods})
         for path, methods in payslips.items():
             method = payslip_methods[path.rsplit("/", 1)[1]]
@@ -826,7 +827,9 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "BudgetReceiptDeviceRedeemRequest", "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptGmailGrantRequest",
                               "BudgetReceiptGmailRevokeRequest", "BudgetReceiptGmailSyncRequest",
                               "BudgetPayslipParseTextRequest", "BudgetPayslipComponentInput",
-                              "BudgetPayslipConfirmRequest", "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest"})
+                              "BudgetPayslipConfirmRequest", "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest",
+                              "BudgetPayslipLinkCandidatesRequest", "BudgetPayslipLinkRequest",
+                              "BudgetPayslipUnlinkRequest"})
         for name, schema in schemas.items():
             if name in request_names:
                 self.assertIs(schema["additionalProperties"], False)

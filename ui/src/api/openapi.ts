@@ -1495,7 +1495,7 @@ export interface paths {
         put?: never;
         /**
          * Confirm a payslip with every headline field submitted explicitly.
-         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Only submitted values are stored. 409 budget_payslip_conflict on a stale expected_version; 422 budget_payslip_sensitive_field when employer_name looks like personal data.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Only submitted values are stored. 409 budget_payslip_conflict on a stale expected_version; 422 budget_payslip_sensitive_field when employer_name looks like personal data. From 0.85.0 a linked payslip must be unlinked first (409 budget_payslip_conflict).
          */
         post: operations["confirmBudgetPayslip"];
         delete?: never;
@@ -1544,6 +1544,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/payslips/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link a confirmed, unlinked payslip to the credit the owner picked from link-candidates.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. 409 budget_payslip_conflict on a stale expected_version, a draft or an already linked payslip; 409 budget_payslip_stale_link when the credit is no longer a candidate or its fingerprint changed.
+         */
+        post: operations["linkBudgetPayslip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/payslips/link-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * List booked credits on the owner's enabled accounts that could carry this confirmed payslip's net pay.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Advisory only; nothing is linked. A credit matches when its amount equals net_amount exactly in the same currency and its booking or value date is 5 days before to 10 days after payment_date (without a payment date: the 15th of the pay period to the 12th of the next month). Credits linked to another payslip, a receipt or a receipt group are excluded. 409 budget_payslip_conflict for a draft.
+         */
+        post: operations["listBudgetPayslipLinkCandidates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/payslips/list": {
         parameters: {
             query?: never;
@@ -1578,6 +1618,26 @@ export interface paths {
          * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Parser refusals are 422 with a fixed budget_payslip_* code. 413 also means the owner already has 20 active drafts (budget_payslip_quota_exceeded).
          */
         post: operations["parseBudgetPayslipText"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/budget/payslips/unlink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a payslip's link to its credit.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. 409 budget_payslip_conflict on a stale expected_version or an unlinked payslip.
+         */
+        post: operations["unlinkBudgetPayslip"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6605,6 +6665,11 @@ export interface components {
             id: string;
             /** Linked */
             linked: boolean;
+            /**
+             * @description The owner-linked salary credit, from 0.85.0; null when unlinked.
+             * @default null
+             */
+            linked_transaction: components["schemas"]["BudgetPayslipLinkedTransaction"] | null;
             /** Net Amount */
             net_amount: string | null;
             /** Pay Period */
@@ -6661,6 +6726,11 @@ export interface components {
             /** Linked */
             linked: boolean;
             /**
+             * @description The owner-linked salary credit, from 0.85.0; null when unlinked.
+             * @default null
+             */
+            linked_transaction: components["schemas"]["BudgetPayslipLinkedTransaction"] | null;
+            /**
              * Missing
              * @description Fields a confirmed payslip still needs.
              */
@@ -6689,6 +6759,72 @@ export interface components {
             updated_at: number;
             /** Version */
             version: number;
+        };
+        /** BudgetPayslipLinkCandidate */
+        BudgetPayslipLinkCandidate: {
+            /** Account Id */
+            account_id: string;
+            /**
+             * Account Label
+             * @description Masked last four characters of the account identifier. Never a full identifier or a name.
+             */
+            account_label?: string | null;
+            /** Amount */
+            amount: string;
+            /**
+             * Booking Date
+             * @description Booking date, or the value date when the bank sent none.
+             */
+            booking_date: string;
+            /** Currency */
+            currency: string;
+            /** Entry Reference */
+            entry_reference: string;
+            /** Fingerprint */
+            fingerprint: string;
+        };
+        /** BudgetPayslipLinkCandidatesRequest */
+        BudgetPayslipLinkCandidatesRequest: {
+            /** Payslip Id */
+            payslip_id: string;
+        };
+        /** BudgetPayslipLinkCandidatesResult */
+        BudgetPayslipLinkCandidatesResult: {
+            /**
+             * Candidates
+             * @description At most 10 booked credits equal to net pay, closest to the payment date first.
+             */
+            candidates: components["schemas"]["BudgetPayslipLinkCandidate"][];
+            /** Payslip Id */
+            payslip_id: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * BudgetPayslipLinkRequest
+         * @description The owner's explicit pick from link-candidates. Nothing is ever linked automatically.
+         */
+        BudgetPayslipLinkRequest: {
+            /** Account Id */
+            account_id: string;
+            /** Entry Reference */
+            entry_reference: string;
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Fingerprint
+             * @description Financial fingerprint of the credit as shown in link-candidates.
+             */
+            fingerprint: string;
+            /** Payslip Id */
+            payslip_id: string;
+        };
+        /** BudgetPayslipLinkedTransaction */
+        BudgetPayslipLinkedTransaction: {
+            /** Account Id */
+            account_id: string;
+            /** Entry Reference */
+            entry_reference: string;
         };
         /** BudgetPayslipListRequest */
         BudgetPayslipListRequest: {
@@ -6778,6 +6914,13 @@ export interface components {
             updated_at: number;
             /** Version */
             version: number;
+        };
+        /** BudgetPayslipUnlinkRequest */
+        BudgetPayslipUnlinkRequest: {
+            /** Expected Version */
+            expected_version: number;
+            /** Payslip Id */
+            payslip_id: string;
         };
         /** BudgetReceiptAttachEvidenceRequest */
         BudgetReceiptAttachEvidenceRequest: {
@@ -16814,6 +16957,252 @@ export interface operations {
             };
         };
     };
+    linkBudgetPayslip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). A draft or already linked payslip is a conflict; a credit that is no longer a candidate or whose fingerprint changed is budget_payslip_stale_link. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    listBudgetPayslipLinkCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipLinkCandidatesRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipLinkCandidatesResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). A draft payslip is a conflict (budget_payslip_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
     listBudgetPayslips: {
         parameters: {
             query?: never;
@@ -17014,6 +17403,129 @@ export interface operations {
                 };
             };
             /** @description JSON body exceeds 98304 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    unlinkBudgetPayslip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipUnlinkRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). An unlinked payslip is a conflict (budget_payslip_conflict). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 16384 bytes, or the draft quota is reached. */
             413: {
                 headers: {
                     [name: string]: unknown;
