@@ -9,10 +9,12 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 
 def _load_prod_smoke():
@@ -44,6 +46,8 @@ class StubState:
     status_overrides: dict[tuple[str, str], int] = field(default_factory=dict)
     whoami_user_override: str | None = None
     redirect_location: str | None = None
+    # "normal" | "non_json_200" (200 + Set-Cookie, non-JSON body) | "cookie_500" (500 + Set-Cookie)
+    login_mode: str = "normal"
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -93,6 +97,13 @@ def _make_handler(state: StubState):
                 override = state.status_overrides.get((method, self.path))
                 redirect_target = state.redirect_location if self.path == "/api/redirect" else None
                 whoami_override = state.whoami_user_override
+            # Mirror the real gate: only the exact public allowlist is reachable without a session.
+            if self.path == "/api/auth/features" and method == "GET":
+                self._send_json(200, {"passkeys": False})
+                return
+            if not authed:
+                self._send_json(401, {"error": "unauthorized", "marker": _SYNTHETIC_SENTINEL})
+                return
             if redirect_target is not None:
                 self._send_empty(302, [("Location", redirect_target)])
                 return
@@ -122,6 +133,9 @@ def _make_handler(state: StubState):
                     self._send_json(200, {"user": state.expected_user, "marker": _SYNTHETIC_SENTINEL})
                 return
             if self.path == "/api/budget/payslips":
+                self._send_json(403, {"error": "forbidden"})
+                return
+            if self.path == "/api/budget/payslips/detail":
                 self._send_json(404, {"error": {"code": "budget_payslips_disabled"}})
                 return
             self._send_empty(404)
@@ -158,6 +172,15 @@ def _make_handler(state: StubState):
                     with state.lock:
                         state.active_sessions.add(_SYNTHETIC_COOKIE)
                     cookie_hdr = f"hestia_session={_SYNTHETIC_COOKIE}; HttpOnly; SameSite=Strict; Path=/"
+                    if state.login_mode in ("non_json_200", "cookie_500"):
+                        body = b"<html>not json</html>"
+                        self.send_response(200 if state.login_mode == "non_json_200" else 500)
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Set-Cookie", cookie_hdr)
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                     self._send_json(
                         200,
                         {"ok": True, "user": state.expected_user},
@@ -213,8 +236,9 @@ class ProdSmokeTests(unittest.TestCase):
         }
         code, stdout, stderr = self._run_main(
             [
-                "--expect-status", "GET:/api/budget/payslips:404",
-                "--expect-status", "HEAD:/api/budget/payslips:404",
+                "--expect-status", "GET:/api/budget/payslips/detail:404",
+                "--expect-status", "HEAD:/api/budget/payslips/detail:404",
+                "--expect-status", "GET:/api/budget/payslips:403",
             ],
             env,
         )
@@ -224,13 +248,17 @@ class ProdSmokeTests(unittest.TestCase):
         self.assertEqual(
             lines,
             [
-                "PASS anon_discovery 200 200",
+                "PASS anon_auth_features 200 200",
+                "PASS anon_discovery 401 401",
+                "PASS anon_whoami 401 401",
                 "PASS anon_budget_status 401 401",
                 "PASS login 200 200",
                 "PASS whoami 200 200",
+                "PASS discovery 200 200",
                 "PASS me_capabilities 200 200",
-                "PASS expect:GET:/api/budget/payslips 404 404",
-                "PASS expect:HEAD:/api/budget/payslips 404 404",
+                "PASS expect:GET:/api/budget/payslips/detail 404 404",
+                "PASS expect:HEAD:/api/budget/payslips/detail 404 404",
+                "PASS expect:GET:/api/budget/payslips 403 403",
                 "PASS logout 200 200",
                 "PASS post_logout_whoami 401 401",
             ],
@@ -238,6 +266,8 @@ class ProdSmokeTests(unittest.TestCase):
         self.assertEqual(state.login_headers.get("content-type"), "application/json")
         self.assertEqual(state.logout_headers.get("content-type"), "application/json")
         self.assertEqual(state.active_sessions, set())
+        self.assertIn(("GET", "/api/discovery", False), state.requests)
+        self.assertIn(("GET", "/api/discovery", True), state.requests)
         self.assertNotIn(_SYNTHETIC_PASS, stdout + stderr)
         self.assertNotIn(_SYNTHETIC_COOKIE, stdout + stderr)
         self.assertNotIn(_SYNTHETIC_SENTINEL, stdout + stderr)
@@ -289,7 +319,8 @@ class ProdSmokeTests(unittest.TestCase):
                 {"HESTIA_SMOKE_USER": _SYNTHETIC_USER},
             )
             self.assertEqual(link_code, 2)
-            self.assertIn("regular file", link_err)
+            self.assertIn("not a symlink", link_err)
+            self.assertNotIn(_SYNTHETIC_PASS, link_err)
 
     def test_failing_check_exits_1_and_always_logs_out(self):
         state = StubState(status_overrides={("GET", "/api/me/capabilities"): 500})
@@ -388,6 +419,183 @@ class ProdSmokeTests(unittest.TestCase):
                 code, stdout, _ = self._run_main(argv, env)
                 self.assertEqual(code, 2)
                 self.assertEqual(stdout, "")
+
+    # --- review fixes (PR #418) -------------------------------------------------------------------
+
+    def _env(self, base_url: str, **extra: str) -> dict[str, str]:
+        env = {
+            "HESTIA_SMOKE_URL": base_url,
+            "HESTIA_SMOKE_USER": _SYNTHETIC_USER,
+            "HESTIA_SMOKE_PASSWORD": _SYNTHETIC_PASS,
+        }
+        env.update(extra)
+        return env
+
+    def test_stub_gates_discovery_and_anonymous_checks_expect_401(self):
+        state, base_url = self._start_server()
+        code, stdout, _ = self._run_main([], self._env(base_url))
+        self.assertEqual(code, 0, stdout)
+        lines = stdout.strip().splitlines()
+        self.assertEqual(lines[:4], [
+            "PASS anon_auth_features 200 200",
+            "PASS anon_discovery 401 401",
+            "PASS anon_whoami 401 401",
+            "PASS anon_budget_status 401 401",
+        ])
+        self.assertIn("PASS discovery 200 200", lines)
+        self.assertEqual(state.requests[0], ("GET", "/api/auth/features", False))
+
+    def test_password_and_unknown_args_never_echo_secret(self):
+        env = self._env("https://hestia.example.test")
+        for argv in (
+            ["--password", "SECRET"],
+            ["--password=SECRET"],
+            ["--foo", "SECRET"],
+            ["--pass", "SECRET"],
+            ["--base-url=https://hestia.example.test", "--password=SECRET"],
+        ):
+            with self.subTest(argv=argv):
+                code, stdout, stderr = self._run_main(argv, env)
+                self.assertEqual(code, 2)
+                self.assertNotIn("SECRET", stdout)
+                self.assertNotIn("SECRET", stderr)
+                self.assertTrue(stderr.startswith("config error:"), stderr)
+
+    def test_unknown_arg_prints_fixed_message(self):
+        code, stdout, stderr = self._run_main(["--foo", "SECRET"], self._env("https://hestia.example.test"))
+        self.assertEqual((code, stdout, stderr), (2, "", "config error: invalid arguments\n"))
+
+    def test_abbreviated_option_is_rejected(self):
+        _, base_url = self._start_server()
+        code, _, stderr = self._run_main(["--base", base_url], self._env(base_url))
+        self.assertEqual(code, 2)
+        self.assertEqual(stderr, "config error: invalid arguments\n")
+
+    def test_login_200_non_json_body_still_logs_out(self):
+        state, base_url = self._start_server(StubState(login_mode="non_json_200"))
+        code, stdout, _ = self._run_main([], self._env(base_url))
+        self.assertEqual(code, 1)
+        lines = stdout.strip().splitlines()
+        self.assertIn("FAIL login 200 200(invalid-body)", lines)
+        self.assertIn("PASS logout 200 200", lines)
+        self.assertIn(("POST", "/api/logout", True), state.requests)
+        self.assertEqual(state.active_sessions, set())
+
+    def test_login_non_200_with_cookie_still_logs_out(self):
+        state, base_url = self._start_server(StubState(login_mode="cookie_500"))
+        code, stdout, _ = self._run_main([], self._env(base_url))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL login 200 500", stdout.splitlines())
+        self.assertIn(("POST", "/api/logout", True), state.requests)
+        self.assertEqual(state.active_sessions, set())
+
+    def test_password_file_symlink_swap_after_lstat_is_refused(self):
+        _, base_url = self._start_server()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target.pw"
+            target.write_text(_SYNTHETIC_PASS, encoding="utf-8")
+            os.chmod(target, 0o600)
+            link = Path(tmp) / "link.pw"
+            link.symlink_to(target)
+            real_lstat = os.lstat
+
+            def fake_lstat(path, *args, **kwargs):
+                # Simulate the race: the path looked like a regular 0600 file when it was checked.
+                if os.fspath(path) == str(link):
+                    return real_lstat(target)
+                return real_lstat(path, *args, **kwargs)
+
+            with mock.patch.object(prod_smoke.os, "lstat", side_effect=fake_lstat):
+                code, stdout, stderr = self._run_main(
+                    ["--base-url", base_url, "--password-file", str(link)],
+                    {"HESTIA_SMOKE_USER": _SYNTHETIC_USER},
+                )
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("not a symlink", stderr)
+        self.assertNotIn(_SYNTHETIC_PASS, stderr)
+
+    def test_password_file_missing_and_fifo_map_to_config_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.pw"
+            code, _, stderr = self._run_main(
+                ["--base-url", "https://hestia.example.test", "--password-file", str(missing)],
+                {"HESTIA_SMOKE_USER": _SYNTHETIC_USER},
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(stderr, f"config error: {prod_smoke._PASSWORD_FILE_OPEN_ERROR}\n")
+
+            fifo = Path(tmp) / "fifo.pw"
+            os.mkfifo(fifo, 0o600)
+            code, _, stderr = self._run_main(
+                ["--base-url", "https://hestia.example.test", "--password-file", str(fifo)],
+                {"HESTIA_SMOKE_USER": _SYNTHETIC_USER},
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("regular file", stderr)
+
+    def test_env_proxies_are_ignored(self):
+        _, base_url = self._start_server()
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            unused_port = probe.getsockname()[1]
+        proxy = f"http://127.0.0.1:{unused_port}"
+        proxy_env = {"HTTP_PROXY": proxy, "http_proxy": proxy}
+        with mock.patch.dict(os.environ, proxy_env):
+            for key in ("NO_PROXY", "no_proxy"):
+                os.environ.pop(key, None)
+            code, stdout, _ = self._run_main([], self._env(base_url))
+        self.assertEqual(code, 0, stdout)
+        self.assertNotIn(proxy, os.environ.get("HTTP_PROXY", ""))
+
+    def test_help_documents_payslips_detail_example(self):
+        out = io.StringIO()
+        code = prod_smoke.main(["--help"], {}, stdout=out, stderr=io.StringIO())
+        self.assertEqual(code, 0)
+        help_text = " ".join(out.getvalue().split())
+        self.assertIn("GET:/api/budget/payslips/detail:404", help_text)
+        self.assertIn("GET:/api/budget/payslips/detail:404", prod_smoke.__doc__)
+        self.assertNotIn("payslips:404", help_text + prod_smoke.__doc__)
+
+    def test_base_url_with_credentials_is_rejected(self):
+        state, base_url = self._start_server()
+        host = base_url.removeprefix("http://")
+        for url in (f"http://someone:SECRET@{host}", f"http://SECRET@{host}"):
+            with self.subTest(form=url.count(":")):
+                code, stdout, stderr = self._run_main(["--base-url", url], self._env(base_url))
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("credentials", stderr)
+                self.assertNotIn("SECRET", stderr)
+        self.assertEqual(state.requests, [])
+
+    def test_env_password_trailing_newline_is_stripped(self):
+        _, base_url = self._start_server()
+        for suffix in ("\n", "\r\n"):
+            with self.subTest(suffix=repr(suffix)):
+                code, stdout, _ = self._run_main(
+                    [], self._env(base_url, HESTIA_SMOKE_PASSWORD=_SYNTHETIC_PASS + suffix),
+                )
+                self.assertEqual(code, 0, stdout)
+        code, _, stderr = self._run_main([], self._env(base_url, HESTIA_SMOKE_PASSWORD="\r\n"))
+        self.assertEqual(code, 2)
+        self.assertIn("password is required", stderr)
+
+    def test_unexpected_exception_prints_class_only_and_logs_out(self):
+        state, base_url = self._start_server()
+        boom = RuntimeError(f"leaky detail {_SYNTHETIC_PASS}")
+        with mock.patch.object(prod_smoke, "_parse_json_object", side_effect=boom):
+            code, stdout, stderr = self._run_main([], self._env(base_url))
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr, "")
+        lines = stdout.strip().splitlines()
+        self.assertEqual(lines[-1], "FAIL internal RuntimeError")
+        self.assertIn("PASS logout 200 200", lines)
+        self.assertNotIn("leaky", stdout)
+        self.assertNotIn("Traceback", stdout)
+        self.assertNotIn(_SYNTHETIC_PASS, stdout)
+        self.assertIn(("POST", "/api/logout", True), state.requests)
+        self.assertEqual(state.active_sessions, set())
 
 
 if __name__ == "__main__":

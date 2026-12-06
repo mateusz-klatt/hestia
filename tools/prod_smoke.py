@@ -11,6 +11,12 @@ Account & credential model:
   response bodies.
 - Session revocation on ``POST /api/logout`` covers browser session cookies;
   bearer-token revocation on logout depends on #408.
+- Environment proxies (``HTTP_PROXY`` etc.) are ignored: requests always go
+  directly to the configured base URL.
+
+Example extra check (an admin-only route that a viewer may not reach):
+``--expect-status GET:/api/budget/payslips/detail:404`` on a deployment with
+the payslips flag off (the exact ``/api/budget/payslips`` prefix answers 403).
 
 Exit codes:
 - ``0``: every check passed.
@@ -116,20 +122,34 @@ def _validate_base_url(raw_url: str | None) -> str:
         or parsed.fragment
     ):
         raise ConfigError("base URL must be a valid http(s) URL without query or fragment")
+    if parsed.username is not None or parsed.password is not None:
+        raise ConfigError("base URL must not contain credentials (user info)")
     return candidate
 
 
+_PASSWORD_FILE_OPEN_ERROR = "cannot open password file (must be an existing regular file, not a symlink)"
+
+
 def _read_password_file(path: str) -> str:
+    # Open first (refusing symlinks), then validate the opened descriptor, so the file that is checked is
+    # the file that is read (no lstat/open TOCTOU). O_NONBLOCK keeps a FIFO from blocking the open.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     try:
-        st = os.lstat(path)
-    except OSError as exc:
-        raise ConfigError(f"cannot stat password file: {exc.strerror or 'os error'}") from exc
-    if not stat.S_ISREG(st.st_mode):
-        raise ConfigError("password file must be a regular file (not a symlink, directory, or special file)")
-    if stat.S_IMODE(st.st_mode) & (stat.S_IRWXG | stat.S_IRWXO):
-        raise ConfigError("password file must not be accessible by group or others (expected 0600 or 0400)")
+        fd = os.open(path, flags)
+    except OSError as exc:  # ELOOP (symlink), ENOENT, EACCES, ... all map to one config error
+        raise ConfigError(_PASSWORD_FILE_OPEN_ERROR) from exc
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ConfigError("password file must be a regular file (not a symlink, directory, or special file)")
+        if stat.S_IMODE(st.st_mode) & (stat.S_IRWXG | stat.S_IRWXO):
+            raise ConfigError("password file must not be accessible by group or others (expected 0600 or 0400)")
+        handle = os.fdopen(fd, "r", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        with handle:
             secret = handle.read().rstrip("\r\n")
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError("cannot read password file") from exc
@@ -159,9 +179,29 @@ def _parse_expect_status(spec: str) -> ExpectCheck:
     return ExpectCheck(method=method, path=path, expected_status=code)
 
 
+_USAGE_ERROR = "invalid arguments"
+_PASSWORD_ARG_ERROR = "--password is not supported; use HESTIA_SMOKE_PASSWORD or --password-file"
+
+
+class _QuietArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser whose usage errors never echo argv (which could contain a secret)."""
+
+    def error(self, message: str):  # noqa: ARG002 - the message may quote argv, so it is dropped
+        raise ConfigError(_USAGE_ERROR)
+
+
+def _reject_password_arg(argv: list[str]) -> None:
+    for token in argv:
+        if token == "--":
+            return
+        if token == "--password" or token.startswith("--password="):
+            raise ConfigError(_PASSWORD_ARG_ERROR)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _QuietArgumentParser(
         prog="prod_smoke.py",
+        allow_abbrev=False,
         description="Run authenticated read-only smoke checks against a Hestia server.",
     )
     parser.add_argument(
@@ -179,7 +219,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="METHOD:PATH:CODE",
-        help="Repeatable extra GET/HEAD status check (e.g. GET:/api/budget/payslips:404).",
+        help="Repeatable extra GET/HEAD status check (e.g. GET:/api/budget/payslips/detail:404).",
     )
     return parser
 
@@ -191,12 +231,14 @@ class _HelpExit(Exception):
 def load_config(argv: list[str] | None, env: Mapping[str, str]) -> SmokeConfig:
     """Parse CLI arguments and environment variables into a validated SmokeConfig."""
     parser = _build_parser()
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
+    _reject_password_arg(raw_argv)
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(raw_argv)
     except SystemExit as exc:
         if exc.code == 0:
             raise _HelpExit() from exc
-        raise ConfigError("") from exc
+        raise ConfigError(_USAGE_ERROR) from exc
 
     base_url = _validate_base_url(args.base_url if args.base_url is not None else env.get("HESTIA_SMOKE_URL"))
     username = env.get("HESTIA_SMOKE_USER", "").strip()
@@ -206,7 +248,7 @@ def load_config(argv: list[str] | None, env: Mapping[str, str]) -> SmokeConfig:
     if args.password_file is not None:
         password = _read_password_file(args.password_file)
     else:
-        password = env.get("HESTIA_SMOKE_PASSWORD", "")
+        password = env.get("HESTIA_SMOKE_PASSWORD", "").rstrip("\r\n")
         if not password:
             raise ConfigError("password is required via HESTIA_SMOKE_PASSWORD or --password-file")
 
@@ -296,6 +338,7 @@ def run_smoke(config: SmokeConfig, out: TextIO = sys.stdout) -> int:
     """Execute the anonymous, login, authenticated, and logout smoke checks."""
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),  # never route through env-configured proxies
         urllib.request.HTTPCookieProcessor(jar),
         _SameHostRedirectHandler(),
     )
@@ -303,32 +346,44 @@ def run_smoke(config: SmokeConfig, out: TextIO = sys.stdout) -> int:
 
     _check_status(
         opener, config, out, failures,
-        name="anon_discovery", method="GET", path="/api/discovery", expected=200,
+        name="anon_auth_features", method="GET", path="/api/auth/features", expected=200,
+    )
+    _check_status(
+        opener, config, out, failures,
+        name="anon_discovery", method="GET", path="/api/discovery", expected=401,
+    )
+    _check_status(
+        opener, config, out, failures,
+        name="anon_whoami", method="GET", path="/api/whoami", expected=401,
     )
     _check_status(
         opener, config, out, failures,
         name="anon_budget_status", method="GET", path="/api/budget/status", expected=401,
     )
 
-    login_res = _request(
-        opener,
-        config.base_url,
-        "POST",
-        "/api/login",
-        json_payload={"user": config.username, "password": config.password},
-        timeout=config.timeout,
-    )
-    login_ok = login_res.status == 200
-    login_actual = _status_text(login_res)
-    if login_ok:
-        login_body = _parse_json_object(login_res.body)
-        if login_body is None or login_body.get("ok") is not True:
-            login_ok = False
-            login_actual = "200(invalid-body)"
-    _record(out, "login", 200, login_actual, login_ok, failures)
+    session_possible = False
+    try:
+        login_res = _request(
+            opener,
+            config.base_url,
+            "POST",
+            "/api/login",
+            json_payload={"user": config.username, "password": config.password},
+            timeout=config.timeout,
+        )
+        # Any login attempt that could have created a session is followed by a logout, even when the
+        # response body is malformed (still recorded as a login FAIL below).
+        session_possible = login_res.status == 200 or len(jar) > 0
+        login_ok = login_res.status == 200
+        login_actual = _status_text(login_res)
+        if login_ok:
+            login_body = _parse_json_object(login_res.body)
+            if login_body is None or login_body.get("ok") is not True:
+                login_ok = False
+                login_actual = "200(invalid-body)"
+        _record(out, "login", 200, login_actual, login_ok, failures)
 
-    if login_ok:
-        try:
+        if login_ok:
             whoami_res = _request(
                 opener, config.base_url, "GET", "/api/whoami", timeout=config.timeout,
             )
@@ -346,6 +401,10 @@ def run_smoke(config: SmokeConfig, out: TextIO = sys.stdout) -> int:
 
             _check_status(
                 opener, config, out, failures,
+                name="discovery", method="GET", path="/api/discovery", expected=200,
+            )
+            _check_status(
+                opener, config, out, failures,
                 name="me_capabilities", method="GET", path="/api/me/capabilities", expected=200,
             )
             for check in config.extra_checks:
@@ -356,7 +415,8 @@ def run_smoke(config: SmokeConfig, out: TextIO = sys.stdout) -> int:
                     path=check.path,
                     expected=check.expected_status,
                 )
-        finally:
+    finally:
+        if session_possible:
             logout_res = _request(
                 opener,
                 config.base_url,
@@ -391,10 +451,13 @@ def main(
     except _HelpExit:
         return _EXIT_PASS
     except ConfigError as exc:
-        if str(exc):
-            err.write(f"config error: {exc}\n")
+        err.write(f"config error: {exc}\n")
         return _EXIT_CONFIG
-    return run_smoke(config, out=out)
+    try:
+        return run_smoke(config, out=out)
+    except Exception as exc:  # noqa: BLE001 - never print a traceback or message text (may hold secrets)
+        out.write(f"FAIL internal {type(exc).__name__}\n")
+        return _EXIT_FAIL
 
 
 if __name__ == "__main__":
