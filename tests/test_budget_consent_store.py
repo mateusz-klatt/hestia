@@ -159,12 +159,13 @@ class LifecycleTests(ConsentCase):
         self.assertEqual(self.store.pending("owner", hashed("another-login"), {flow["id"]: NONCE}), [])
         pending = self.store.pending("owner", AUTH, {flow["id"]: NONCE})
         self.assertEqual(pending[0]["id"], flow["id"])
-        self.assertFalse(set(pending[0]) & {"state_hash", "nonce_hash", "auth_fingerprint", "code_ref"})
+        self.assertFalse(set(pending[0]) & {"state_hash", "nonce_hash", "auth_fingerprint", "code_ref", "callback_error"})
         started = self.store.mark_started("owner", flow["id"])
         self.assertEqual(self.store.mark_started("owner", flow["id"]), started)
         code_ref = str(uuid.uuid4())
         staged = self.store.callback(flow["state_hash"], NONCE, code_ref=code_ref)
         self.assertEqual((staged["code_ref"], staged["code_expires_at"]), (code_ref, self.now + 120))
+        self.assertIsNone(staged["callback_error"])
         with self.assertRaises(BudgetConsentError):
             self.store.callback(flow["state_hash"], NONCE, code_ref=code_ref)
         claim = self.store.claim_exchange("owner", flow["id"], AUTH, NONCE)
@@ -254,18 +255,29 @@ class LifecycleTests(ConsentCase):
     def test_callback_provider_refusal_and_safe_failure_mapping(self):
         flow = self.flow()
         refused = self.store.callback(flow["state_hash"], NONCE, error="secret-provider-url")
-        self.assertEqual((refused["status"], refused["error"]), ("failed", "authorization"))
-        self.assertEqual(self.store.fail_flow("owner", flow["id"], "network")["status"], "failed")
+        self.assertEqual((refused["status"], refused["error"], refused["callback_error"]),
+                         ("failed", "authorization", None))
+        failed_safe = self.store.fail_flow("owner", flow["id"], "network")
+        self.assertEqual(failed_safe["status"], "failed")
+        self.assertNotIn("callback_error", failed_safe)
         self.now += 61
         flow = self.flow()
-        self.assertEqual(self.store.callback(flow["state_hash"], NONCE, error="authorization")["error"], "authorization")
+        stored = self.store.callback(flow["state_hash"], NONCE, error="authorization", callback_error="access_denied")
+        self.assertEqual((stored["error"], stored["callback_error"]), ("authorization", "access_denied"))
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.BudgetConsentFlow, flow["id"]).callback_error, "access_denied")
         self.now += 61
+        flow = self.flow()
+        stored_other = self.store.callback(flow["state_hash"], NONCE, error="authorization", callback_error="other")
+        self.assertEqual((stored_other["error"], stored_other["callback_error"]), ("authorization", "other"))
+        self.now += 3600
         flow = self.flow()
         self.assertEqual(self.store.fail_flow("owner", flow["id"], "secret-provider-url")["error"], "internal_error")
-        self.now += 3600
+        self.now += 61
         flow = self.exchange()
         failed = self.store.fail_flow("owner", flow["id"], "network")
         self.assertEqual((failed["status"], failed["error"]), ("exchange_uncertain", "network"))
+        self.assertNotIn("callback_error", failed)
 
 
 class GuardTests(ConsentCase):
@@ -289,9 +301,14 @@ class GuardTests(ConsentCase):
             with self.subTest(version=expected), self.assertRaises(BudgetStoreError):
                 self.flow(expected_version=expected)
         self.assertEqual(self.rows(db.BudgetConsentFlow), [])
-        for code_ref, error in ((None, None), (str(uuid.uuid4()), "authorization"), ("not-uuid", None), (1, None)):
-            with self.subTest(ref=code_ref), self.assertRaises(BudgetConsentError):
-                self.store.callback(hashed("unknown"), NONCE, code_ref=code_ref, error=error)
+        for code_ref, error, callback_error in (
+                (None, None, None), (str(uuid.uuid4()), "authorization", None), ("not-uuid", None, None),
+                (1, None, None), (str(uuid.uuid4()), None, "access_denied"),
+                (None, "authorization", 123), (None, "authorization", "bad code"),
+                (None, "authorization", "x" * 33)):
+            with self.subTest(ref=code_ref, callback_error=callback_error), self.assertRaises(BudgetConsentError):
+                self.store.callback(hashed("unknown"), NONCE, code_ref=code_ref, error=error,
+                                    callback_error=callback_error)
         for action in (lambda: self.store.callback(hashed("unknown"), NONCE, error="authorization"),
                        lambda: self.store.flow_for_state(hashed("unknown")),
                        lambda: self.store.mark_started("owner", "unknown")):

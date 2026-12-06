@@ -26,7 +26,7 @@ from threading import RLock
 from alembic import command
 from alembic.config import Config
 from alembic.util import CommandError
-from sqlalchemy import CheckConstraint, URL, Engine, ForeignKey, ForeignKeyConstraint, Index, JSON, Text, UniqueConstraint, create_engine, event, text
+from sqlalchemy import CheckConstraint, URL, Engine, ForeignKey, ForeignKeyConstraint, Index, JSON, String, Text, UniqueConstraint, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 DEFAULT_DB_PATH = "/data/hestia.db"
@@ -280,6 +280,7 @@ class BudgetConsentFlow(Base):
     code_ref: Mapped[str | None]
     code_expires_at: Mapped[float | None]
     candidate_consent_id: Mapped[str | None]
+    callback_error: Mapped[str | None] = mapped_column(String(32))
 
 
 class BudgetConsent(Base):

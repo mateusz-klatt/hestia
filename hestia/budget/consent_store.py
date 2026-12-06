@@ -18,6 +18,7 @@ from .job_store import BudgetJobStore, BudgetUsersRequired
 from .store import BudgetNotFound, BudgetStoreError, _json
 
 _HASH = re.compile(r"[a-f0-9]{64}\Z", re.ASCII)
+_CALLBACK_CODE = re.compile(r"[a-z_]{1,32}\Z", re.ASCII)
 _ACTIVE = ("created", "started", "staged", "exchanging", "candidate")
 _ERRORS = frozenset({"authorization", "network", "rate_limit", "invalid_response", "invalid_session",
                      "expired_session", "session_mismatch", "account_selection", "unavailable",
@@ -325,13 +326,18 @@ class BudgetConsentStore(BudgetJobStore):
             raise BudgetConsentError()
         return row
 
-    def callback(self, state_hash, nonce_hash, *, code_ref=None, error=None):
+    def callback(self, state_hash, nonce_hash, *, code_ref=None, error=None, callback_error=None):
         _hash(state_hash)
         _hash(nonce_hash)
         if (code_ref is None) == (error is None):
             raise BudgetConsentError("budget_consent_invalid_request", 400)
         if code_ref is not None:
             _reference(code_ref)
+            if callback_error is not None:
+                raise BudgetConsentError("budget_consent_invalid_request", 400)
+        elif callback_error is not None and (not isinstance(callback_error, str)
+                                              or not _CALLBACK_CODE.fullmatch(callback_error)):
+            raise BudgetConsentError("budget_consent_invalid_request", 400)
         with self.transaction() as session:
             flow = session.scalar(select(Flow).where(Flow.state_hash == state_hash))
             if flow is None:
@@ -344,6 +350,7 @@ class BudgetConsentStore(BudgetJobStore):
                 raise BudgetConsentError()
             flow.callback_at = self.clock()
             if error is not None:
+                flow.callback_error = callback_error
                 self._transition(session, flow, "failed", error if error in _ERRORS else "authorization",
                                  invalidate=True)
             else:
