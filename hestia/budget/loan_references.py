@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import unicodedata
 
@@ -21,6 +22,13 @@ _LOAN = r"\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\b"
 _BANK_LOAN_INSURANCE = re.compile(rf"{_INSURANCE}.{{0,24}}{_LOAN}|{_LOAN}.{{0,24}}{_INSURANCE}")
 _OTHER_INSURANCE = re.compile(rf"{_INSURANCE}|\b(?:POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b")
 _LOAN_KEYWORDS = re.compile(r"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b")
+_KEY_DOMAIN = b"hestia/budget/loan-reference/key/v1\0"
+_PAYLOAD_PREFIX = b"hestia/budget/loan-reference/v1\n"
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
+
+
+class LoanReferenceKeyError(ValueError):
+    """A reference digest cannot be keyed: the owner, secret or legacy digest is missing or malformed."""
 
 
 def normalized_loan_label(label: str) -> str:
@@ -59,12 +67,41 @@ def _reference_tokens(label):
         yield match.span(kind), normalized
 
 
-def _hash(normalized):
+def _legacy_hash(normalized):
     return hashlib.sha256(normalized.encode("ascii")).hexdigest()
 
 
-def extract_reference_hashes(label: str) -> set[str]:
-    return {_hash(normalized) for _, normalized in _reference_tokens(label)}
+def keyed_reference_hash(legacy_digest: str, *, owner: str, secret: bytes) -> str:
+    """Owner-keyed HMAC over the unsalted SHA-256 reference digest that schedules stored before #373.
+
+    Keying the legacy digest, not the raw reference, lets stored values convert without the
+    reference numbers, which were never stored. The result stays 64 lowercase hex characters.
+    """
+    if not isinstance(owner, str) or not owner:
+        raise LoanReferenceKeyError()
+    if not isinstance(secret, bytes) or not secret:
+        raise LoanReferenceKeyError()
+    if not isinstance(legacy_digest, str) or _DIGEST.fullmatch(legacy_digest) is None:
+        raise LoanReferenceKeyError()
+    key = hashlib.sha256(_KEY_DOMAIN + secret).digest()
+    encoded = owner.encode("utf-8")
+    payload = len(encoded).to_bytes(4, "big") + encoded + legacy_digest.encode("ascii")
+    return hmac.new(key, _PAYLOAD_PREFIX + payload, hashlib.sha256).hexdigest()
+
+
+def convert_legacy_references(references, *, owner: str, secret: bytes) -> list[dict[str, str]]:
+    """Key stored legacy ``{hash, last4}`` references, sorted by the new hash like a save."""
+    converted = [{"hash": keyed_reference_hash(item["hash"], owner=owner, secret=secret), "last4": item["last4"]}
+                 for item in references]
+    return sorted(converted, key=lambda item: item["hash"])
+
+
+def _hash(normalized, owner, secret):
+    return keyed_reference_hash(_legacy_hash(normalized), owner=owner, secret=secret)
+
+
+def extract_reference_hashes(label: str, *, owner: str, secret: bytes) -> set[str]:
+    return {_hash(normalized, owner, secret) for _, normalized in _reference_tokens(label)}
 
 
 def _mask(label, tokens):
@@ -81,8 +118,8 @@ def mask_loan_references(label: str) -> str:
     return _mask(label, _reference_tokens(label))
 
 
-def loan_reference_candidates(label: str) -> list[dict[str, str]]:
+def loan_reference_candidates(label: str, *, owner: str, secret: bytes) -> list[dict[str, str]]:
     tokens = list(_reference_tokens(label))
     masked = _mask(label, tokens)
-    return [{"hash": _hash(normalized), "last4": normalized[-4:], "label": masked}
+    return [{"hash": _hash(normalized, owner, secret), "last4": normalized[-4:], "label": masked}
             for _, normalized in tokens]

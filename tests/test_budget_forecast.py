@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from hestia.budget import forecast
 from hestia.budget.config import BudgetConfigError
+from hestia.budget.loan_references import keyed_reference_hash
 from hestia.budget.mortgage_reminders import MortgageSchedule
 from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
 
@@ -41,15 +42,20 @@ def _observed_hints(days, *, label=None, description="", amount="100", entry_pre
     return detect_recurring_charges("test-owner", entries, {"source"})
 
 
-def _match_reference(token):
-    return {"hash": sha256(token.encode("ascii")).hexdigest(), "last4": token[-4:]}
+_REFERENCE_SECRET = b"synthetic-forecast-reference-key"
+
+
+def _match_reference(token, owner="test-owner"):
+    legacy = sha256(token.encode("ascii")).hexdigest()
+    return {"hash": keyed_reference_hash(legacy, owner=owner, secret=_REFERENCE_SECRET), "last4": token[-4:]}
 
 
 def _forecast(**overrides):
     evaluation = overrides.get("evaluation_date", "2026-11-22")
     defaults = dict(owner="test-owner", evaluation_date=evaluation, months=3, currency=None,
                     account_timestamps={"source": (_stamp(evaluation), None)}, excluded_accounts=0,
-                    schedules=(), hints=(), snapshot_digest="d" * 64, schedules_version="a" * 64)
+                    schedules=(), hints=(), snapshot_digest="d" * 64, schedules_version="a" * 64,
+                    reference_secret=_REFERENCE_SECRET)
     return forecast.evaluate_forecast(**(defaults | overrides))
 
 
@@ -885,7 +891,8 @@ class BudgetForecastTests(unittest.TestCase):
 
     def test_validation_errors_are_fixed_before_currency_filter_and_redact_reprs(self):
         confidential = _hint("private label", amount="123456789.987654321")
-        active, _, _ = forecast._partition_hints([confidential], date(2026, 11, 22), set())
+        active, _, _ = forecast._partition_hints([confidential], date(2026, 11, 22), set(), owner="test-owner",
+                                                 reference_secret=_REFERENCE_SECRET)
         for private_value in ("private label", "123456789.987654321"):
             self.assertNotIn(private_value, repr(active[0]))
         corrupt = _schedule("corrupt", amount="private amount", enabled=False, currency="EUR")

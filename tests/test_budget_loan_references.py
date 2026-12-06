@@ -1,40 +1,85 @@
-"""Synthetic reference extraction and masking shared by the picker and forecast."""
+"""Synthetic reference extraction, owner-keyed hashing and masking shared by the picker and forecast."""
 from hashlib import sha256
+import hmac
 import unittest
 
 from hestia.budget.loan_references import (
-    extract_reference_hashes, loan_reference_candidates, mask_loan_references, normalized_loan_label,
+    LoanReferenceKeyError, convert_legacy_references, extract_reference_hashes, keyed_reference_hash,
+    loan_reference_candidates, mask_loan_references, normalized_loan_label,
 )
+
+_OWNER = "owner-a"
+_SECRET = b"synthetic-loan-reference-key"
+
+
+def _keyed(token, owner=_OWNER, secret=_SECRET):
+    return keyed_reference_hash(sha256(token).hexdigest(), owner=owner, secret=secret)
 
 
 class LoanReferenceTests(unittest.TestCase):
     def test_reference_forms_share_a_hash_and_leave_only_the_last_four_visible(self):
-        digest = sha256(b"SYNTH123456").hexdigest()
+        digest = _keyed(b"SYNTH123456")
         for label, masked in (
             ("Rata kredytu nr: Synth/1234-56", "Rata kredytu nr: ••••3456"),
             ("Ubezpieczenie synth123456", "Ubezpieczenie ••••3456"),
             ("Polisa REF. ＳＹＮＴＨ123456", "Polisa REF. ••••3456"),
         ):
             with self.subTest(label=label):
-                self.assertEqual(extract_reference_hashes(label), {digest})
+                self.assertEqual(extract_reference_hashes(label, owner=_OWNER, secret=_SECRET), {digest})
                 self.assertEqual(mask_loan_references(label), masked)
-                self.assertEqual(loan_reference_candidates(label), [
+                self.assertEqual(loan_reference_candidates(label, owner=_OWNER, secret=_SECRET), [
                     {"hash": digest, "last4": "3456", "label": masked},
                 ])
         self.assertEqual(normalized_loan_label("Pożyczka, współfinansowanie"), "POZYCZKA, WSPOLFINANSOWANIE")
 
     def test_grouped_number_and_explicit_letter_reference_are_independent_tokens(self):
-        label = "Polisa nr 77 9012 3456, reference SYNTHETIC"
-        masked = "Polisa nr ••••3456, reference ••••ETIC"
-        candidates = loan_reference_candidates(label)
+        label = "Polisa nr 12 3456 7890, reference SYNTHETIC"
+        masked = "Polisa nr ••••7890, reference ••••ETIC"
+        candidates = loan_reference_candidates(label, owner=_OWNER, secret=_SECRET)
         self.assertEqual(candidates, [
-            {"hash": sha256(b"7790123456").hexdigest(), "last4": "3456", "label": masked},
-            {"hash": sha256(b"SYNTHETIC").hexdigest(), "last4": "ETIC", "label": masked},
+            {"hash": _keyed(b"1234567890"), "last4": "7890", "label": masked},
+            {"hash": _keyed(b"SYNTHETIC"), "last4": "ETIC", "label": masked},
         ])
-        self.assertNotIn(sha256(b"90123456").hexdigest(), extract_reference_hashes(label))
+        self.assertNotIn(_keyed(b"34567890"), extract_reference_hashes(label, owner=_OWNER, secret=_SECRET))
 
     def test_short_tokens_plain_words_and_dates_are_not_references(self):
         label = "November rent on 2026-11-05, reference 2026-11, nr 1234, m0-only, 12345"
-        self.assertEqual(extract_reference_hashes(label), set())
-        self.assertEqual(loan_reference_candidates(label), [])
+        self.assertEqual(extract_reference_hashes(label, owner=_OWNER, secret=_SECRET), set())
+        self.assertEqual(loan_reference_candidates(label, owner=_OWNER, secret=_SECRET), [])
         self.assertEqual(mask_loan_references(label), label)
+
+
+class KeyedReferenceHashTests(unittest.TestCase):
+    def test_keyed_hash_is_a_deterministic_owner_and_secret_bound_hmac_of_the_legacy_digest(self):
+        legacy = sha256(b"1234567890").hexdigest()
+        keyed = keyed_reference_hash(legacy, owner=_OWNER, secret=_SECRET)
+        self.assertRegex(keyed, r"\A[0-9a-f]{64}\Z")
+        self.assertNotEqual(keyed, legacy)
+        self.assertEqual(keyed_reference_hash(legacy, owner=_OWNER, secret=_SECRET), keyed)
+        key = sha256(b"hestia/budget/loan-reference/key/v1\0" + _SECRET).digest()
+        message = b"hestia/budget/loan-reference/v1\n" + (7).to_bytes(4, "big") + b"owner-a" + legacy.encode()
+        self.assertEqual(keyed, hmac.new(key, message, "sha256").hexdigest())
+        self.assertEqual(len({keyed, keyed_reference_hash(legacy, owner="owner-b", secret=_SECRET),
+                              keyed_reference_hash(legacy, owner=_OWNER, secret=b"other-synthetic-key"),
+                              keyed_reference_hash(sha256(b"1234567891").hexdigest(), owner=_OWNER, secret=_SECRET)}),
+                         4)
+
+    def test_missing_secret_owner_or_malformed_digest_fails_closed(self):
+        legacy = sha256(b"1234567890").hexdigest()
+        for owner, secret, digest in (
+            (_OWNER, b"", legacy), (_OWNER, None, legacy), (_OWNER, "text-secret", legacy),
+            ("", _SECRET, legacy), (None, _SECRET, legacy),
+            (_OWNER, _SECRET, legacy.upper()), (_OWNER, _SECRET, legacy[:-1]), (_OWNER, _SECRET, None),
+        ):
+            with self.subTest(owner=owner, secret=secret, digest=digest), self.assertRaises(LoanReferenceKeyError):
+                keyed_reference_hash(digest, owner=owner, secret=secret)
+        with self.assertRaises(LoanReferenceKeyError):
+            extract_reference_hashes("Rata kredytu nr 12 3456 7890", owner=_OWNER, secret=b"")
+
+    def test_legacy_references_convert_without_raw_numbers_and_sort_by_the_keyed_hash(self):
+        tokens = (b"1234567890", b"SYNTHETIC")
+        legacy = [{"hash": sha256(token).hexdigest(), "last4": token[-4:].decode()} for token in tokens]
+        converted = convert_legacy_references(legacy, owner=_OWNER, secret=_SECRET)
+        self.assertCountEqual(converted, [{"hash": _keyed(token), "last4": token[-4:].decode()} for token in tokens])
+        self.assertEqual(converted, sorted(converted, key=lambda item: item["hash"]))
+        self.assertEqual(convert_legacy_references([], owner=_OWNER, secret=_SECRET), [])

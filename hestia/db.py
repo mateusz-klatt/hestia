@@ -645,6 +645,11 @@ class BudgetMortgageSchedule(Base):
                         name="ck_budget_mortgage_schedules_destination_kind"),
         CheckConstraint("enabled IN (0, 1)", name="ck_budget_mortgage_schedules_enabled"),
         CheckConstraint("version >= 1", name="ck_budget_mortgage_schedules_version"),
+        CheckConstraint(
+            "match_references_key_id IS NULL OR (typeof(match_references_key_id) = 'text' "
+            "AND length(match_references_key_id) = 16 AND match_references_key_id NOT GLOB '*[^0-9a-f]*')",
+            name="ck_budget_mortgage_schedules_match_references_key_id",
+        ),
     )
     id: Mapped[str] = mapped_column(primary_key=True)
     owner: Mapped[str] = mapped_column(ForeignKey("users.username"))
@@ -658,6 +663,8 @@ class BudgetMortgageSchedule(Base):
     destination_kind: Mapped[str]
     enabled: Mapped[bool]
     match_references: Mapped[list[dict[str, str]] | None] = mapped_column(JSON(none_as_null=True))
+    # Rule key id of the owner-keyed reference HMACs (#373). NULL marks legacy unkeyed SHA-256 digests.
+    match_references_key_id: Mapped[str | None] = mapped_column(String(16))
     version: Mapped[int]
     created_at: Mapped[float]
     updated_at: Mapped[float]

@@ -106,6 +106,18 @@ Receipt pairing and redemption require a safe file with exactly 32 bytes and ret
 
 Rotating the persistent key also invalidates every previously issued receipt device token and pending pairing code. Pair each device again after replacing the file.
 
+### Mortgage match references (migration `0043`, #373)
+
+Mortgage schedules link to bank debits through masked loan or account references. Since #373 each stored reference is an owner-keyed HMAC under the same `HESTIA_BUDGET_RULE_KEY_FILE` key, not a plain SHA-256 digest. Migration `0043` only adds the nullable `budget_mortgage_schedules.match_references_key_id` column (16 lowercase hex characters, enforced by a check constraint). The upgrade is an in-place `ALTER TABLE … ADD COLUMN` with a named column `CHECK`. The downgrade is `ALTER TABLE … DROP COLUMN`, which needs SQLite ≥ 3.35. Neither rebuilds the table or touches the referencing `budget_mortgage_payments`. The standard shadow-verify procedure above still applies, as for any migration. `NULL` marks references stored before #373.
+
+Alembic has no key, so it rewrites no data. Conversion happens in the app:
+
+- **Startup conversion:** with `HESTIA_BUDGET_ANALYTICS_ENABLED=1` and `HESTIA_PERSIST=sqlite`, each start runs one background pass. It stores every legacy row keyed under the current key id in one write transaction, without changing schedule versions or audits. The pass is idempotent. It skips everything when the key is missing, and it leaves rows with corrupt or empty legacy JSON untouched. A failure logs `Mortgage match reference conversion failed` and does not stop startup.
+- **Reads before conversion:** reads key legacy rows in memory, so linking works before the pass finishes.
+- **Missing key:** `mortgages` omits `match_references_supported` and the references, the forecast offers no reference links, and `mortgage-reference-candidates` and a `mortgage-save` with references return `400 budget_analytics_rule_key_unavailable`. Clearing references still works.
+- **After a key rotation:** rows keyed under the old key id stay stored but match nothing and read as empty. The owner relinks them through the schedule editor.
+- **Downgrade:** a downgrade below `0043` drops the key ids. A later re-upgrade then treats the keyed values as legacy and keys them twice, so those links also need relinking.
+
 ## Receipt device pairing behind Apache and Cloudflare
 
 Set `HESTIA_BUDGET_TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128` so Hestia trusts the loopback Apache proxy's forwarded client address. Pairing backoff and its per-client limit use an IPv4 address or an IPv6 /64 prefix. Only well-formed redemption attempts consume the shared limit of 300 per minute.

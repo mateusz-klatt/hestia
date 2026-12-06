@@ -22,6 +22,7 @@ from tests.test_budget_store import prepare_selected, transaction
 
 PREFIX = analytics_api.PREFIX
 PERIOD = {"period": "2026-11"}
+_RULE_KEY = b"synthetic-only-32-byte-rule-key-value"
 REQUIRED_READ_CONTRACTS = {"mortgage-reference-candidates": "0.64.0", "uncategorised": "0.72.0"}
 
 
@@ -39,7 +40,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         # Reuse fixture construction, without inheriting or re-running its tests.
         await fixture.BudgetAPITests.asyncSetUp(self)
         rule_key_file = self.path.parent / "counterparty-rule.key"
-        rule_key_file.write_bytes(b"synthetic-only-32-byte-rule-key-value")
+        rule_key_file.write_bytes(_RULE_KEY)
         rule_key_file.chmod(0o400)
         key_patch = mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": str(rule_key_file)})
         key_patch.start()
@@ -362,7 +363,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             (AccountSnapshot(fixture.PRIVATE_A, (), loan),
              AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
         header = "X-Hestia-Contract-Version"
-        reference = {"hash": next(iter(extract_reference_hashes(label))), "last4": label[-4:]}
+        reference = {"hash": next(iter(extract_reference_hashes(label, owner="alice", secret=_RULE_KEY))),
+                     "last4": label[-4:]}
         saved = await self.post("mortgage-save", self.bodies()["mortgage-save"] | {
             "due_day": 5, "match_references": [reference],
         }, headers=self.headers(origin=True) | {header: "0.64.0"})
@@ -398,7 +400,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         hints = tuple(RecurringHint(label, label.lower(), "description", amount, "PLN", "monthly", 3, 3,
                                     "2026-08-15", "2026-10-15", 30, 31, (self.alice_id,), ())
                       for label, amount in ((first, "100"), (second, "200")))
-        references = [{"hash": next(iter(extract_reference_hashes(label))), "last4": label[-4:]}
+        references = [{"hash": next(iter(extract_reference_hashes(label, owner="alice", secret=_RULE_KEY))),
+                       "last4": label[-4:]}
                       for label in (first, second)]
         header = "X-Hestia-Contract-Version"
         now = datetime(2026, 11, 22, tzinfo=timezone.utc).timestamp()

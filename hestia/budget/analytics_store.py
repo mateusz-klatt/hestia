@@ -32,6 +32,7 @@ from .analytics_core import (AnalyticsError, KINDS, COUNTERPARTY_RULE_PREFIX, cl
 from .client import _reject_constant, _unique_error_fields
 from .config import BudgetConfigError, _read_secret
 from .i18n import LANGUAGES
+from .loan_references import convert_legacy_references
 from .receipt_reconcile import reconcile_receipt_links
 from .mortgage_reminders import (MAX_PAID_MONTHS as MAX_MORTGAGE_PAID_MONTHS, MAX_SCHEDULES as MAX_MORTGAGE_SCHEDULES,
                                  PRIVATE_DESTINATIONS as MORTGAGE_DESTINATIONS, MortgageInputError,
@@ -103,6 +104,34 @@ def _rule_wire(row, *, key_context=_RULE_KEY_UNCHECKED):
             if reason is not None:
                 result["inactive_reason"] = reason
     return result
+
+
+def _keyed_legacy_references(row, secret):
+    """Keyed copies of a legacy row's references, or ``None`` when the stored JSON is corrupt or empty."""
+    try:
+        references = api_contract.MORTGAGE_MATCH_REFERENCES_ADAPTER.validate_python(row.match_references)
+    except ValidationError:
+        return None
+    if not references:
+        return None
+    return convert_legacy_references([item.model_dump() for item in references], owner=row.owner, secret=secret)
+
+
+def _effective_match_references(row, key_context):
+    """Keyed references for reads and matching (#373). ``key_context`` is ``None`` or ``(secret, key id)``.
+
+    A legacy row (NULL key id) keys its stored SHA-256 digests in memory until the startup sweep
+    stores them keyed. A row keyed under another rule key id cannot be converted: its stored data
+    stays untouched, and it has no references for reads or matching, like any row without the key.
+    Corrupt or empty legacy JSON fails closed the same way.
+    """
+    stored = row.match_references
+    if not stored or key_context is None:
+        return []
+    secret, key_id = key_context
+    if row.match_references_key_id is None:
+        return _keyed_legacy_references(row, secret) or []
+    return stored if row.match_references_key_id == key_id else []
 
 
 def _annotation_wire(row):
@@ -579,9 +608,33 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             return {**result, "changed": True}
 
     @staticmethod
-    def _mortgage_schedule_dict(row, paid_months):
+    def _mortgage_schedule_dict(row, paid_months, key_context=None):
         return {**_dict(row, _MORTGAGE_SCHEDULE_FIELDS), "paid_months": list(paid_months),
-                "match_references": row.match_references or []}
+                "match_references": _effective_match_references(row, key_context)}
+
+    def convert_legacy_match_references(self):
+        """Store legacy unkeyed mortgage match references keyed under the current rule key (#373).
+
+        Idempotent: only rows with references and a NULL key id change, and nothing changes without
+        the rule key. Rows keyed under another key id, and rows whose legacy JSON is corrupt or empty,
+        stay untouched. Versions and audits stay too, because reads already showed these rows keyed.
+        """
+        key_context = self._rule_key_context(required=False)
+        if key_context is None:
+            return 0
+        secret, key_id = key_context
+        with self.transaction() as session:
+            rows = list(session.scalars(select(MortgageScheduleRow).where(
+                MortgageScheduleRow.match_references_key_id.is_(None),
+                MortgageScheduleRow.match_references.is_not(None)).order_by(MortgageScheduleRow.id)))
+            converted = 0
+            for row in rows:
+                keyed = _keyed_legacy_references(row, secret)
+                if keyed is None:
+                    continue
+                row.match_references, row.match_references_key_id = keyed, key_id
+                converted += 1
+            return converted
 
     @staticmethod
     def _mortgage_audit_payload(row):
@@ -645,6 +698,9 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             match_references = [item.model_dump() for item in sorted(references, key=lambda item: item.hash)] or None
         with self.transaction(owner, "budget.edit") as session:
             self._owner(session, owner)
+            # Saved references are keyed under the current rule key, so a save with references needs the key.
+            key_context = self._rule_key_context(required=match_references not in (_UNSET, None))
+            key_id = None if match_references is _UNSET or match_references is None else key_context[1]
             if schedule_id is None:
                 _version(0, expected_version)
                 count = session.scalar(select(func.count()).select_from(MortgageScheduleRow).where(
@@ -658,32 +714,35 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                     remind_days_before=remind_days_before, destination_kind=destination_kind,
                     enabled=enabled, version=1, created_at=now, updated_at=now,
                     match_references=None if match_references is _UNSET else match_references,
+                    match_references_key_id=key_id,
                 )
                 session.add(row)
                 session.flush()
                 self._analytics_audit(session, owner, "mortgage_schedule", row.id, "create",
                                       None, self._mortgage_audit_payload(row))
-                return {**self._mortgage_schedule_dict(row, ()), "changed": True}
+                return {**self._mortgage_schedule_dict(row, (), key_context), "changed": True}
             row = self._owned(session, MortgageScheduleRow, owner, schedule_id)
             _version(row.version, expected_version)
             paid_months = self._mortgage_paid_months(session, owner, row.id)
             if match_references is _UNSET:
-                match_references = row.match_references
+                match_references, key_id = row.match_references, row.match_references_key_id
             desired = (clean_label, canonical_amount, currency, due_day, start_iso, end_iso,
-                       remind_days_before, destination_kind, enabled, match_references)
+                       remind_days_before, destination_kind, enabled, match_references, key_id)
             current = (row.label, row.amount, row.currency, row.due_day, row.start_date, row.end_date,
-                       row.remind_days_before, row.destination_kind, row.enabled, row.match_references)
+                       row.remind_days_before, row.destination_kind, row.enabled, row.match_references,
+                       row.match_references_key_id)
             if current == desired:
-                return {**self._mortgage_schedule_dict(row, paid_months), "changed": False}
+                return {**self._mortgage_schedule_dict(row, paid_months, key_context), "changed": False}
             before_audit = self._mortgage_audit_payload(row)
             (row.label, row.amount, row.currency, row.due_day, row.start_date, row.end_date,
-             row.remind_days_before, row.destination_kind, row.enabled, row.match_references) = desired
+             row.remind_days_before, row.destination_kind, row.enabled, row.match_references,
+             row.match_references_key_id) = desired
             row.version += 1
             row.updated_at = self._now()
             session.flush()
             self._analytics_audit(session, owner, "mortgage_schedule", row.id, "update",
                                   before_audit, self._mortgage_audit_payload(row))
-            return {**self._mortgage_schedule_dict(row, paid_months), "changed": True}
+            return {**self._mortgage_schedule_dict(row, paid_months, key_context), "changed": True}
 
     def set_mortgage_payment(self, owner, *, schedule_id, month, paid, expected_version):
         """Atomically mark or unmark one YYYY-MM installment paid, bumping schedule.version once."""

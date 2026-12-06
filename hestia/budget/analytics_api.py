@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 
@@ -17,6 +18,9 @@ from .analytics_views import (BudgetAnalyticsViews, _forecast_query, _monthly_bu
 from .i18n import DisplayResolver
 from .views import BudgetUsersBackendRequired
 
+_log = logging.getLogger("hestia.budget.analytics_api")
+# A constant non-session key satisfies the store constructor. The conversion never reads or writes a cursor.
+_MAINTENANCE_SECRET = b"hestia/budget/analytics/maintenance/v1"
 PREFIX = "/api/budget/analytics"
 FLAG = "HESTIA_BUDGET_ANALYTICS_ENABLED"
 MAX_FORECAST_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -144,6 +148,17 @@ def _store(secret):
     if not store_sql.is_users_db_authoritative(engine):
         raise BudgetUsersBackendRequired()
     return BudgetAnalyticsViews(sessions, cursor_secret=secret)
+
+
+def convert_mortgage_references(path=None):
+    """Store legacy mortgage match references keyed under the rule key (#373) without a browser secret."""
+    engine, sessions = init_db(path)
+    with sessions() as session:
+        store_sql.auth_session_phase(session)
+        authz.require_supported_policy_phase(session)
+    if not store_sql.is_users_db_authoritative(engine):
+        return 0
+    return BudgetAnalyticsViews(sessions, cursor_secret=_MAINTENANCE_SECRET).convert_legacy_match_references()
 
 
 def _encode_bounded(payload, limit):
@@ -277,6 +292,22 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
         except Exception as exc:
             return api._failure(exc, operation)
 
+    async def convert_references():
+        try:
+            await api._settled_thread(convert_mortgage_references)
+        except Exception:
+            _log.warning("Mortgage match reference conversion failed")
+
+    async def reference_keys(_app):
+        # One pass per start. Reads key legacy rows in memory, so a failed pass only defers storing them keyed.
+        sqlite = os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
+        task = asyncio.create_task(convert_references()) if enabled() and sqlite else None
+        yield
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app.cleanup_ctx.append(reference_keys)
     for operation in READS:
         app.router.add_get(PREFIX + "/" + operation, handle, allow_head=False)
     for operation in (*WRITES, _TRANSACTIONS_BY_KEYS_OP):

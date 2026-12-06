@@ -21,7 +21,7 @@ from . import analytics_core as core
 from .analytics_core import AnalyticsError, MAX_ROWS, canonical_money, compare_money, negate_money, sum_money
 from .config import BudgetConfigError
 from .loan_references import (
-    MAX_MATCH_REFERENCES, extract_reference_hashes, loan_debit_kind, loan_reference_candidates,
+    MAX_MATCH_REFERENCES, loan_debit_kind, loan_reference_candidates,
     mask_loan_references, normalized_loan_label,
 )
 from .mortgage_reminders import (DEFAULT_STALE_AFTER_DAYS, MortgageInputError, MortgageLimitError,
@@ -736,6 +736,7 @@ class _ActiveHint:
     account_stale: bool
     loan_kind: str | None
     references: set[str]
+    link_candidates: tuple[dict[str, str], ...] = ()
 
 
 def recurring_evidence_key(hint: RecurringHint) -> str | None:
@@ -819,7 +820,7 @@ def _freshness(account_timestamps, evaluation):
     return latest.isoformat() if latest is not None else None, stale
 
 
-def _partition_hints(hints, evaluation, stale_accounts):
+def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secret):
     active = []
     lapsed_count = stale_count = 0
     for hint in hints:
@@ -837,11 +838,14 @@ def _partition_hints(hints, evaluation, stale_accounts):
         amount = canonical_money(hint.amount)
         key = (hint.currency, hint.normalized_label, hint.label_source, amount,
                hint.first_date, hint.last_date, hint.account_ids)
-        loan_kind, references = None, set()
+        loan_kind, candidates = None, ()
         if not hint.receipt_label:
             loan_kind = loan_debit_kind(normalized_loan_label(hint.normalized_label))
-            references = extract_reference_hashes(hint.label)
-        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references))
+            # Without the reference key a hint carries no references, so nothing links by reference.
+            if reference_secret is not None:
+                candidates = tuple(loan_reference_candidates(hint.label, owner=owner, secret=reference_secret))
+        references = {row["hash"] for row in candidates}
+        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references, candidates))
     return active, lapsed_count, stale_count
 
 
@@ -850,7 +854,7 @@ def _schedule_link_fields(active):
         return {}
     references = {
         row["hash"]: {"hash": row["hash"], "last4": row["last4"]}
-        for row in loan_reference_candidates(active.hint.label)
+        for row in active.link_candidates
     }
     return {"match_references": list(references.values())} if 0 < len(references) <= MAX_MATCH_REFERENCES else {}
 
@@ -1288,8 +1292,12 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
                       baseline_expenses: Sequence[tuple] = (),
                       baseline_evidence: Mapping = MappingProxyType({}),
                       baseline_conflicts: Sequence[Mapping] = (), include_schedule_links: bool = False,
-                      include_late_paid_links: bool = False) -> dict:
-    """Evaluate validated horizon and currency values against gathered owner data."""
+                      include_late_paid_links: bool = False, reference_secret: bytes | None = None) -> dict:
+    """Evaluate validated horizon and currency values against gathered owner data.
+
+    ``reference_secret`` keys bank-label references for schedule links (#373). Schedules must carry
+    references keyed with the same secret. ``None`` disables reference links and offers none.
+    """
     try:
         reminders = evaluate_mortgage_reminders(owner, evaluation_date, schedules)
     except MortgageInputError:
@@ -1306,7 +1314,8 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     ledger_as_of, stale_accounts = _freshness(account_timestamps, evaluation)
     enabled = [schedule for schedule in schedules if schedule.enabled and (currency is None or schedule.currency == currency)]
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
-    active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts)
+    active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts, owner=owner,
+                                                         reference_secret=reference_secret)
     match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links,
                                           include_late_paid_links=include_late_paid_links)
     # One action per hint, even when the same series projects in several months.
