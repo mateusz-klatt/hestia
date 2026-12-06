@@ -45,6 +45,7 @@ class StubState:
     logout_headers: dict[str, str] = field(default_factory=dict)
     status_overrides: dict[tuple[str, str], int] = field(default_factory=dict)
     whoami_user_override: str | None = None
+    whoami_role: str = "viewer"
     redirect_location: str | None = None
     # "normal" | "non_json_200" (200 + Set-Cookie, non-JSON body) | "cookie_500" (500 + Set-Cookie)
     login_mode: str = "normal"
@@ -124,7 +125,7 @@ def _make_handler(state: StubState):
                     self._send_empty(401)
                 else:
                     user = whoami_override if whoami_override is not None else state.expected_user
-                    self._send_json(200, {"user": user, "role": "viewer", "marker": _SYNTHETIC_SENTINEL})
+                    self._send_json(200, {"user": user, "role": state.whoami_role, "marker": _SYNTHETIC_SENTINEL})
                 return
             if self.path == "/api/me/capabilities":
                 if not authed:
@@ -489,7 +490,9 @@ class ProdSmokeTests(unittest.TestCase):
         self.assertIn(("POST", "/api/logout", True), state.requests)
         self.assertEqual(state.active_sessions, set())
 
-    def test_password_file_symlink_swap_after_lstat_is_refused(self):
+    def test_password_file_symlink_is_refused_by_nofollow_open(self):
+        # The file is opened with O_NOFOLLOW and checked with fstat on that fd, so a symlink
+        # swapped in at the path can never be followed (no separate lstat check to race).
         _, base_url = self._start_server()
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "target.pw"
@@ -497,15 +500,7 @@ class ProdSmokeTests(unittest.TestCase):
             os.chmod(target, 0o600)
             link = Path(tmp) / "link.pw"
             link.symlink_to(target)
-            real_lstat = os.lstat
-
-            def fake_lstat(path, *args, **kwargs):
-                # Simulate the race: the path looked like a regular 0600 file when it was checked.
-                if os.fspath(path) == str(link):
-                    return real_lstat(target)
-                return real_lstat(path, *args, **kwargs)
-
-            with mock.patch.object(prod_smoke.os, "lstat", side_effect=fake_lstat):
+            with mock.patch.object(prod_smoke.os, "lstat", side_effect=AssertionError("lstat must not be used")):
                 code, stdout, stderr = self._run_main(
                     ["--base-url", base_url, "--password-file", str(link)],
                     {"HESTIA_SMOKE_USER": _SYNTHETIC_USER},
@@ -514,6 +509,16 @@ class ProdSmokeTests(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertIn("not a symlink", stderr)
         self.assertNotIn(_SYNTHETIC_PASS, stderr)
+
+    def test_whoami_non_viewer_role_fails_and_logs_out(self):
+        state = StubState(whoami_role="admin")
+        state, base_url = self._start_server(state)
+        code, stdout, _ = self._run_main([], self._env(base_url))
+        lines = stdout.splitlines()
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL whoami 200 200(role-not-viewer)", lines)
+        self.assertIn(("POST", "/api/logout", True), state.requests)
+        self.assertEqual(state.active_sessions, set())
 
     def test_password_file_missing_and_fifo_map_to_config_error(self):
         with tempfile.TemporaryDirectory() as tmp:

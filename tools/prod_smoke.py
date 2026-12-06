@@ -41,6 +41,7 @@ import urllib.request
 
 DEFAULT_TIMEOUT_SECONDS = 10.0
 ALLOWED_EXPECT_METHODS = frozenset({"GET", "HEAD"})
+SMOKE_ROLE = "viewer"
 _EXIT_PASS = 0
 _EXIT_FAIL = 1
 _EXIT_CONFIG = 2
@@ -397,6 +398,10 @@ def run_smoke(config: SmokeConfig, out: TextIO = sys.stdout) -> int:
                 elif whoami_body.get("user") != config.username:
                     whoami_ok = False
                     whoami_actual = "200(user-mismatch)"
+                elif whoami_body.get("role") != SMOKE_ROLE:
+                    # The dedicated smoke account must be a low-privilege viewer (#411).
+                    whoami_ok = False
+                    whoami_actual = "200(role-not-viewer)"
             _record(out, "whoami", 200, whoami_actual, whoami_ok, failures)
 
             _check_status(
