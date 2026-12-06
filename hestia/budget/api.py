@@ -96,7 +96,9 @@ def _principal(request, auth_enabled):
     user = request.get("hestia_user")
     if not auth_enabled() or not isinstance(user, str) or not user:
         raise _Rejected(401, "budget_not_signed_in")
-    if not expected_actor_matches(request, user):
+    # The expected-actor guard is a browser concern: a native call's principal is the ledger owner,
+    # not the human the device's actor tag names (#413).
+    if request.get(device_token.REQUEST_KEY) is None and not expected_actor_matches(request, user):
         raise _Rejected(409, "budget_actor_changed")
     if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
         raise BudgetUsersBackendRequired()
@@ -280,7 +282,7 @@ async def _settled_thread(operation):
 def _failure(exc, operation):
     if isinstance(exc, (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported)):
         return _error(503, "authorization_bridge_incompatible")
-    if isinstance(exc, _Rejected):
+    if isinstance(exc, (_Rejected, device_token.DeviceTokenError)):
         return _error(exc.status, exc.code)
     if isinstance(exc, BudgetAccessDenied):
         return _error(exc.status, "budget_not_signed_in" if exc.status == 401 else "budget_forbidden")

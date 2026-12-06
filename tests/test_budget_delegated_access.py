@@ -19,8 +19,9 @@ from sqlalchemy import delete, func, select
 
 from hestia import api_contract, auth, authz, db, store_sql, web
 from hestia.budget import (analytics_api, api, delegated_audit, device_token, payslip_api, receipt_api,
-                           receipt_bulk, receipt_reconcile, views)
+                           receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search, views)
 from hestia.budget.store import BudgetStore
+from tests import test_budget_receipts as receipt_tests
 from tests.test_budget_receipts import receipt_text
 from tests.test_budget_store import configuration, prepare_selected, snapshot, transaction
 
@@ -580,6 +581,327 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({item["token_id"]: item["actor"] for item in listed}, expected)
         member_list = await self.post(device_token.LIST_PATH, {}, self.cookie("member", version=NEW, origin=True))
         self.assertEqual(member_list.status, 403)
+
+    # -- Codex r1: one request-binding choke point (#413) --------------------------------------
+
+    async def test_exchange_refuses_a_session_logged_out_under_the_issuance_lock(self):
+        self.grant(*FULL)
+        headers = self.native("member")
+        envelope = auth.decode_session(headers["Authorization"][len("Bearer "):], now=web._now(), secret=SECRET)
+        real = web._session_credential_current
+
+        def current_then_logged_out(ctx):
+            result = real(ctx)  # the ingress check passes; the logout lands before the issuance lock
+            store_sql.revoke_sessions([(envelope.jti, "member", web._now() + 3600)], now=web._now(), path=self.path)
+            return result
+
+        with mock.patch.object(web, "_session_credential_current", side_effect=current_then_logged_out):
+            response = await self.client.post(device_token.EXCHANGE_PATH, json={"device_name": "Vesta"},
+                                               headers=headers)
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), {"error": {"code": "native_session_required"}})
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetReceiptDeviceToken)), 0)
+
+    async def test_status_omits_request_limits_and_their_freshness_effect_for_delegates(self):
+        self.grant(*FULL)
+        with self.sessions.begin() as session:
+            connection = session.get(db.BudgetConnection, "bank")
+            session.add(db.BudgetRequestLimit(scope="connection", key=connection.id, next_attempt=web._now() + 7200,
+                                              retry_at=web._now() + 7200, suspended=True))
+        owner = await (await self.get(api.PREFIX + "/status", self.cookie("owner"))).json()
+        self.assertIs(owner["status"][0]["request_limits"]["suspended"], True)
+        owner_component = owner["status"][0]["accounts"][0]["components"]["transactions"]
+        self.assertEqual((owner_component["state"], owner_component["suspended"]), ("blocked", True))
+        issued = await self.exchange()
+        for headers in (self.cookie("member"), self.bearer(issued)):
+            response = await self.get(api.PREFIX + "/status", headers)
+            self.assertEqual(response.status, 200, await response.text())
+            body = await response.json()
+            connection = body["status"][0]
+            self.assertNotIn("request_limits", connection)
+            for component in connection["accounts"][0]["components"].values():
+                self.assertEqual((component["suspended"], component["retry_at"]), (False, None))
+                self.assertNotEqual(component["state"], "blocked")
+                self.assertLess(component["next_attempt"], web._now() + 3600)
+            overview = await (await self.get(analytics_api.PREFIX + "/overview", headers, {"period": PERIOD})).json()
+            self.assertNotIn('"suspended": true', json.dumps(overview))
+        member = self.cookie("member")  # native tokens never read accounts or balances
+        accounts = await (await self.get(api.PREFIX + "/accounts", member)).json()
+        self.assertIs(accounts["accounts"][0]["components"]["balances"]["suspended"], False)
+        balances = await (await self.get(api.PREFIX + "/balances", member, {"account_id": self.owner_account})).json()
+        self.assertIsNone(balances["freshness"]["retry_at"])
+        owner_balances = await (await self.get(api.PREFIX + "/balances", self.cookie("owner"),
+                                               {"account_id": self.owner_account})).json()
+        self.assertIsNotNone(owner_balances["freshness"]["retry_at"])
+        limits = await self.get(api.PREFIX + "/limits", self.cookie("member"))
+        self.assertEqual(limits.status, 403)
+
+    async def test_rotated_device_token_is_refused_in_flight(self):
+        self.grant(*FULL)
+        issued = await self.exchange()
+        real_bind, real_run = views.BudgetHTTPStore.bind_viewer, receipt_api._run
+        rotated = []
+
+        def rotate(token):
+            rotated.append(device_token.open_store(session_secret=SECRET).exchange(
+                "member", "Vesta member", token, generation=0))
+
+        def bind_then_rotate(store, actor, **kwargs):
+            owner = real_bind(store, actor, **kwargs)
+            rotate(issued["token"])
+            return owner
+
+        with mock.patch.object(views.BudgetHTTPStore, "bind_viewer", bind_then_rotate):
+            response = await self.get(api.PREFIX + "/status", self.bearer(issued))
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual((await response.json())["error"], "device_token_invalid")
+        self.assertEqual(rotated[0]["token_id"], issued["token_id"])  # same row, new HMAC
+
+        current = rotated[0]
+
+        def rotate_then_run(*args, **kwargs):  # after ingress, before the store transaction
+            rotate(current["token"])
+            return real_run(*args, **kwargs)
+
+        with mock.patch.object(receipt_api, "_run", side_effect=rotate_then_run):
+            response = await self.post(device_token.LIST_RECEIPTS_PATH, {}, self.bearer(current))
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual((await self.get(api.PREFIX + "/status", self.bearer(rotated[1]))).status, 200)
+
+    def replace_target(self):
+        """Move the member's sole grant from ``owner`` to ``other`` (a sole-target replacement)."""
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(db.PermissionGrant.username == "member"))
+            for permission in FULL:
+                session.add(db.PermissionGrant(username="member", permission_id=permission, target_owner="other"))
+
+    async def test_browser_target_replaced_after_ingress_never_switches_ledgers(self):
+        self.grant(*FULL)
+        member = self.cookie("member", origin=True)
+        parsed = await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, member)
+        self.assertEqual(parsed.status, 200, await parsed.text())
+        real_bind, real_run = views.BudgetHTTPStore.bind_viewer, receipt_api._run
+
+        def replace_then_bind(store, actor, **kwargs):
+            self.replace_target()
+            return real_bind(store, actor, **kwargs)
+
+        def replace_then_run(*args, **kwargs):
+            self.replace_target()
+            return real_run(*args, **kwargs)
+
+        cases = (
+            (views.BudgetHTTPStore, "bind_viewer", replace_then_bind,
+             lambda: self.get(api.PREFIX + "/transactions", member, {"account_id": self.other_account})),
+            (views.BudgetHTTPStore, "bind_viewer", replace_then_bind,
+             lambda: self.get(analytics_api.PREFIX + "/transactions", member, {"period": PERIOD})),
+            (receipt_api, "_run", replace_then_run,
+             lambda: self.post(device_token.LIST_RECEIPTS_PATH, {}, member)),
+        )
+        for owner_class, name, patched, request in cases:
+            with self.subTest(route=name), mock.patch.object(owner_class, name, patched):
+                response = await request()
+                self.assertEqual(response.status, 403, await response.text())
+                self.assertEqual(await response.json(), {"ok": False, "error": "budget_forbidden"})
+            with self.sessions.begin() as session:
+                session.execute(delete(db.PermissionGrant).where(db.PermissionGrant.username == "member"))
+            self.grant(*FULL)
+        # Without the race, the replaced grant reads the new ledger and only that one.
+        self.replace_target()
+        listing = await self.get(api.PREFIX + "/transactions", member, {"account_id": self.other_account})
+        self.assertEqual(listing.status, 200, await listing.text())
+        self.assertNotIn("Synthetic owner shop", await listing.text())
+
+    async def test_delegated_audit_rechecks_the_binding_before_release(self):
+        self.grant(*FULL)
+        member = self.cookie("member")
+        real = api.record_delegated_read
+        changes = {
+            "grant revoked": (lambda: self.revoke("budget.view"), 403, lambda: self.grant("budget.view")),
+            "session revoked": (lambda: store_sql.set_user_db("member", auth.hash_password("rotated password"),
+                                                              path=self.path), 401, None),
+        }
+        for throttled in (False, True):
+            for name, (change, status, restore) in changes.items():
+                if throttled:  # a row from the last minute exists: the throttle-hit path
+                    self.assertEqual((await self.get(api.PREFIX + "/status", self.cookie("member"))).status, 200)
+                before = self.audit_rows()
+
+                def change_then_record(*args, change=change, **kwargs):
+                    change()
+                    return real(*args, **kwargs)
+
+                with self.subTest(throttled=throttled, change=name), \
+                        mock.patch.object(api, "record_delegated_read", side_effect=change_then_record):
+                    response = await self.get(api.PREFIX + "/transactions", self.cookie("member"),
+                                              {"account_id": self.owner_account})
+                    self.assertEqual(response.status, status, await response.text())
+                    self.assertNotIn("Synthetic owner shop", await response.text())
+                    self.assertEqual(self.audit_rows(), before)
+                if restore is not None:
+                    restore()
+                else:
+                    with self.sessions.begin() as session:
+                        session.get(db.User, "member").credential_generation = 0
+                with self.sessions.begin() as session:
+                    session.execute(delete(db.BudgetAnalyticsAudit))
+        del member
+        issued = await self.exchange()
+        device = self.bearer(issued, api_contract.CONTRACT_VERSION)
+        draft = await (await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, device)).json()
+
+        real_transaction = receipt_api.ReceiptTransactionSearch.transaction
+
+        def revoke_then_audit(store, *args, **kwargs):  # the search read is done; the audit opens next
+            self.revoke("budget.receipts.match")
+            return real_transaction(store, *args, **kwargs)
+
+        with mock.patch.object(receipt_api.ReceiptTransactionSearch, "transaction", revoke_then_audit):
+            response = await self.post(device_token.TRANSACTION_SEARCH_PATH, {"receipt_id": draft["receipt_id"]},
+                                       device)
+        self.assertIn(response.status, (401, 403), await response.text())
+        self.assertNotIn("items", await response.json())
+
+    async def test_receipt_search_cursors_never_replay_across_actors(self):
+        self.grant(*FULL)
+        with self.sessions.begin() as session:
+            session.get(db.User, "member").budget_owner = False
+        owner_issued, member_issued = await self.exchange("owner"), await self.exchange()
+        owner_browser = self.cookie("owner", version=api_contract.CONTRACT_VERSION, origin=True)
+        member_browser = self.cookie("member", version=api_contract.CONTRACT_VERSION, origin=True)
+        parsed = await self.post(device_token.PARSE_PATH, {"text": receipt_text(total="70")}, owner_browser)
+        search = {"receipt_id": (await parsed.json())["receipt_id"], "amount_min": "1", "amount_max": "1000",
+                  "wide": True}
+        routes = (
+            (receipt_api.PREFIX + "/transaction-search", owner_browser, member_browser),
+            (device_token.TRANSACTION_SEARCH_PATH, self.bearer(owner_issued, api_contract.CONTRACT_VERSION),
+             self.bearer(member_issued, api_contract.CONTRACT_VERSION)),
+        )
+        for path, minted_by, replayed_by in routes:
+            for first, second in ((minted_by, replayed_by), (replayed_by, minted_by)):
+                with self.subTest(path=path, minted_by_owner=first is minted_by):
+                    page = await self.post(path, {**search, "limit": 1}, first)
+                    self.assertEqual(page.status, 200, await page.text())
+                    cursor = (await page.json())["next_cursor"]
+                    self.assertIsNotNone(cursor)
+                    same = await self.post(path, {**search, "limit": 1, "cursor": cursor}, first)
+                    self.assertEqual(same.status, 200, await same.text())
+                    replay = await self.post(path, {**search, "limit": 1, "cursor": cursor}, second)
+                    self.assertEqual(replay.status, 400, await replay.text())
+
+    async def test_expected_actor_header_applies_to_browser_sessions_only(self):
+        self.grant(*FULL)
+        issued = await self.exchange()
+        member_tag = {"X-Hestia-Expected-Actor": api.actor_digest("member")}
+        native = await self.get(api.PREFIX + "/status", {**self.bearer(issued), **member_tag})
+        self.assertEqual(native.status, 200, await native.text())
+        receipts = await self.post(device_token.LIST_RECEIPTS_PATH, {}, {**self.bearer(issued), **member_tag})
+        self.assertEqual(receipts.status, 200, await receipts.text())
+        browser = await self.get(api.PREFIX + "/status", {**self.cookie("member"), **member_tag})
+        self.assertEqual(browser.status, 200)
+        stale = await self.get(api.PREFIX + "/status",
+                               {**self.cookie("member"), "X-Hestia-Expected-Actor": api.actor_digest("owner")})
+        self.assertEqual(stale.status, 409)
+        with mock.patch.object(api, "expected_actor_matches", side_effect=[True, False]):  # ingress, then handler
+            changed = await self.get(api.PREFIX + "/status", self.cookie("member"))
+        self.assertEqual((changed.status, (await changed.json())["error"]), (409, "budget_actor_changed"))
+
+    async def test_browser_receipt_writes_name_the_human_and_delegate_deletes_leave_an_event(self):
+        self.grant(*FULL)
+        owner = self.cookie("owner", origin=True)
+        parsed = await (await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, owner)).json()
+        confirmed = await self.post(device_token.CONFIRM_PATH, receipt_tests.confirm_values(parsed), owner)
+        self.assertEqual(confirmed.status, 200, await confirmed.text())
+        with self.sessions() as session:
+            actions = {row.action: json.loads(row.after_json) for row in session.scalars(
+                select(db.BudgetAnalyticsAudit).where(db.BudgetAnalyticsAudit.subject_id == parsed["receipt_id"]))}
+        self.assertEqual((actions["create"]["actor"], actions["confirm"]["actor"]), ("owner", "owner"))
+        self.assertNotIn("token_id", actions["confirm"])
+
+        member = self.cookie("member", origin=True)
+        draft = await (await self.post(device_token.PARSE_PATH, {"text": receipt_text(total="12")}, member)).json()
+        deleted = await self.post(device_token.DELETE_PATH, {
+            "receipt_id": draft["receipt_id"], "expected_version": draft["version"]}, member)
+        self.assertEqual(deleted.status, 200, await deleted.text())
+        events = self.audit_rows(receipt_store.DELEGATED_DELETE)
+        self.assertEqual(events, [("owner", "member", "receipt_delete", {"actor": "member", "via": "browser"})])
+        self.assertNotIn(draft["receipt_id"], json.dumps(events))
+        own = await (await self.post(device_token.PARSE_PATH, {"text": receipt_text(total="13")}, owner)).json()
+        await self.post(device_token.DELETE_PATH, {"receipt_id": own["receipt_id"],
+                                                   "expected_version": own["version"]}, owner)
+        self.assertEqual(len(self.audit_rows(receipt_store.DELEGATED_DELETE)), 1)  # the owner's own delete adds none
+
+    async def test_unnegotiated_capabilities_are_byte_identical_with_the_new_grants(self):
+        async def raw(version):
+            response = await self.get("/api/me/capabilities", self.cookie("member", version=version))
+            return await response.read()
+
+        self.grant("budget.receipts.add", "budget.receipts.view")
+        before = {version: await raw(version) for version in (None, PREVIOUS)}
+        self.grant("budget.view", "budget.receipts.match")
+        for version, body in before.items():
+            with self.subTest(version=version):
+                self.assertEqual(await raw(version), body)
+        self.assertEqual(json.loads(before[None])["delegated_receipts"]["permissions"],
+                         ["budget.receipts.add", "budget.receipts.view"])
+        self.assertEqual((await self.capabilities())["delegated_receipts"]["permissions"],
+                         ["budget.receipts.add", "budget.receipts.match", "budget.receipts.view"])
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(db.PermissionGrant.username == "member"))
+        self.grant("budget.receipts.match")  # match alone was self-only, so no legacy target at all
+        self.assertIsNone(json.loads(await raw(PREVIOUS))["delegated_receipts"])
+        self.assertEqual((await self.capabilities())["delegated_receipts"]["permissions"],
+                         ["budget.receipts.match", "budget.receipts.view"])
+
+    # -- ADR section 6, independent of production route classification ----------------------
+
+    ADR_OWNER_ONLY = (
+        ("GET", "/api/budget/consent/status"), ("GET", "/api/budget/consent/pending"),
+        ("GET", "/api/budget/consent/reconcile"), ("GET", "/api/budget/consent/renewal-reminders"),
+        ("POST", "/api/budget/consent/start"), ("POST", "/api/budget/consent/complete"),
+        ("POST", "/api/budget/consent/cancel"),
+        ("POST", "/api/budget/connection-state"), ("POST", "/api/budget/account-selection"),
+        ("POST", "/api/budget/background-selection"), ("POST", "/api/budget/account-kind"),
+        ("POST", "/api/budget/account-credit-limit"), ("POST", "/api/budget/refresh"),
+        ("GET", "/api/budget/jobs"), ("GET", "/api/budget/limits"),
+        ("GET", "/api/budget/receipts/gmail-status"), ("POST", "/api/budget/receipts/gmail-grant"),
+        ("POST", "/api/budget/receipts/gmail-revoke"), ("POST", "/api/budget/receipts/gmail-sync"),
+        ("POST", "/api/budget/payslips/list"), ("GET", "/api/budget/payslips/detail"),
+        ("POST", "/api/budget/payslips/parse-text"), ("POST", "/api/budget/payslips/parse-pdf"),
+        ("POST", "/api/budget/payslips/confirm"), ("POST", "/api/budget/payslips/delete"),
+        ("POST", "/api/budget/payslips/link"), ("POST", "/api/budget/payslips/unlink"),
+        ("POST", "/api/budget/payslips/link-candidates"),
+        ("POST", "/api/budget/receipts/device-token/pair-code"),
+        ("POST", "/api/budget/receipts/device-token/pair-code-cancel"),
+        ("POST", "/api/budget/receipts/device-token/list"),
+        ("POST", "/api/budget/receipts/device-token/revoke"),
+        ("GET", "/api/budget/analytics/inbox"), ("POST", "/api/budget/analytics/inbox-mark"),
+        ("GET", "/api/users"), ("POST", "/api/users"), ("POST", "/api/users/role"),
+        ("POST", "/api/users/disabled"), ("POST", "/api/users/reset-password"),
+        ("GET", "/api/users/grants"), ("POST", "/api/users/grants"),
+    )
+
+    async def test_adr_owner_only_list_is_closed_to_cookies_and_real_member_device_tokens(self):
+        self.grant(*FULL, "household.view")
+        issued = await self.exchange()
+        self.assertIn("budget.view", issued["issued_permissions"])
+        registered = {(route.method, route.resource.canonical) for route in self.client.app.router.routes()
+                      if route.resource is not None}
+        for route in self.ADR_OWNER_ONLY:
+            self.assertIn(route, registered)
+        with mock.patch.object(payslip_api, "parse_payslip_text", side_effect=AssertionError("parsed")):
+            for method, path in self.ADR_OWNER_ONLY:
+                for carrier, headers in (("cookie", self.cookie("member", origin=True)),
+                                         ("device", self.bearer(issued))):
+                    with self.subTest(method=method, path=path, carrier=carrier):
+                        response = await self.client.request(method, path, json={}, headers=headers)
+                        self.assertIn(response.status, (401, 403), await response.text())
+                        self.assertNotIn("Synthetic", await response.text())
+        with self.sessions() as session:
+            token = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+            self.assertIsNone(token.revoked_at)  # a refused device stays the member's own, unrevoked
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetReceiptPairCode)), 0)
 
 
 class DelegatedReadAuditTests(unittest.TestCase):

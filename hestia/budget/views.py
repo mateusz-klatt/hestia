@@ -23,7 +23,7 @@ from ..db import BudgetAccountDisplay as AccountDisplay
 from . import device_token
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
-from .ingress_credential import verify_bound_credential
+from .ingress_credential import bound_credential, verify_bound_credential, verify_request_binding
 from .job_store import BudgetJobStore
 from .store import (BudgetControlConflict, BudgetNotFound, BudgetStore, BudgetStoreError, OPERATIONS,
                     load_account_credit_limit, observed_balance_currencies)
@@ -66,7 +66,6 @@ def _date_filter(value):
 
 class BudgetHTTPStore(BudgetJobStore):
     # The authenticated caller (#413). ``None`` keeps the self-owner checks for internal callers.
-    _viewer = None
     _viewer_device = None
 
     def __init__(self, sessions, *, clock=time.time, cursor_secret: bytes):
@@ -99,12 +98,16 @@ class BudgetHTTPStore(BudgetJobStore):
         """Bind the authenticated caller and return the ledger its reads target (#413).
 
         A native call names the verified token's owner; ``_read`` re-checks that token in its own
-        transaction. A browser call resolves the caller's sole budget target here, and ``_read``
-        resolves it again in its snapshot, so a grant change in between fails closed.
+        transaction. A browser call takes the exact owner the middleware bound at ingress; ``_read``
+        requires its snapshot to resolve to that same owner, so a grant change in between fails
+        closed with 403 and never switches ledgers. Unbound (internal) callers resolve here.
         """
         self._viewer, self._viewer_device = actor, device_id
         if device_id is not None:
             return owner
+        credential = bound_credential()
+        if credential is not None and credential.owner is not None:
+            return credential.owner
         with self.sessions() as session:
             session.execute(text("BEGIN"))
             legacy = authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY
@@ -129,6 +132,16 @@ class BudgetHTTPStore(BudgetJobStore):
         elif (authz.resolve_budget_target(session, actor) != owner
               or not authz.authorize(session, actor, permission, owner=owner)):
             raise BudgetAccessDenied(403)
+        verify_request_binding(session, owner, permission)
+
+    def _shared_state(self, session, connection):
+        """Request-limit state (retry timing, suspension) is the owner's alone (#413).
+
+        A delegate gets neutral shared state, so it can neither read it nor infer it from freshness.
+        """
+        if self._viewer in (None, connection.owner):
+            return shared_state(session, connection)
+        return {"next_attempt": connection.next_attempt, "retry_at": None, "suspended": False}
 
     @contextmanager
     def _read(self, owner, permission="budget.view"):
@@ -145,7 +158,7 @@ class BudgetHTTPStore(BudgetJobStore):
 
     def _account_dict(self, account, connection, *, session=None):
         metadata = super()._account_dict(account, connection, session=session)
-        state = shared_state(session, connection)
+        state = self._shared_state(session, connection)
         display = session.get(AccountDisplay, account.id)
         currencies = observed_balance_currencies(account)
         return {**metadata, "components": self._account_status(session, account, connection, self.clock(), state)["components"],
@@ -283,7 +296,7 @@ class BudgetHTTPStore(BudgetJobStore):
                 ImportBatch.account_id == account.id, ImportBatch.balances_json.is_not(None)).order_by(
                     ImportBatch.fetched_at.desc(), ImportBatch.id.desc()).limit(MAX_ARCHIVED_IMPORTS + 1)
             archived = list(session.execute(query))
-            state = shared_state(session, connection)
+            state = self._shared_state(session, connection)
             freshness = self._component_status(session.get(Component, (account.id, "balances")), "balances",
                                                 account, connection, self.clock(), state)
             return {"account_id": account_id, "balances": live, "balances_total": len(raw),

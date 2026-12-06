@@ -12,6 +12,7 @@ import json
 from sqlalchemy import delete, select, text
 
 from ..db import BudgetAnalyticsAudit as Audit
+from .ingress_credential import verify_request_binding
 
 DELEGATED_READ = "budget_delegated_read"
 MATCH_READ = "receipt_match_read"
@@ -34,22 +35,26 @@ def _recent(session, subject_type, owner, actor, operation, via, now):
 
 
 def record_delegated_read(sessions, *, owner, actor, operation, now, device_id=None,
-                          subject_type=DELEGATED_READ):
+                          subject_type=DELEGATED_READ, permission="budget.view"):
     """Write one throttled audit row; return whether a row was written.
 
     A read-only snapshot answers the common case (a row from the last minute exists) without
     taking the writer lock. Only a miss opens ``BEGIN IMMEDIATE``, checks again, prunes rows of
-    this type older than 180 days, and inserts.
+    this type older than 180 days, and inserts. Both paths re-check the request binding (the
+    credential and ``permission`` on exactly ``owner``) first, so a grant or credential revoked
+    during the read releases nothing, even on a throttle hit.
     """
     details = _details(actor, device_id)
     via = details["via"]
     with sessions() as session:
         session.execute(text("BEGIN"))
+        verify_request_binding(session, owner, permission)
         recent = _recent(session, subject_type, owner, actor, operation, via, now)
     if recent:
         return False
     with sessions.begin() as session:
         session.execute(text("BEGIN IMMEDIATE"))
+        verify_request_binding(session, owner, permission)
         recent = _recent(session, subject_type, owner, actor, operation, via, now)
         if not recent:
             session.execute(delete(Audit).where(

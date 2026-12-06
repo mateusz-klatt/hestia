@@ -313,8 +313,17 @@ def _closure(direct_ids: set[str]) -> frozenset[str]:
     return frozenset(effective)
 
 
-def effective_permissions(session, actor: str, *, owner: "str | None" = None) -> frozenset[str]:
-    """Return the transitive closure of valid direct grants for ``actor`` in that exact scope."""
+# Delegable since contract 0.87.0 (#413). Unnegotiated capabilities still project them as self-only.
+DELEGABLE_FROM_0_87 = frozenset({"budget.view", "budget.receipts.match"})
+
+
+def effective_permissions(
+    session, actor: str, *, owner: "str | None" = None, self_only: frozenset[str] = frozenset(),
+) -> frozenset[str]:
+    """Return the transitive closure of valid direct grants for ``actor`` in that exact scope.
+
+    ``self_only`` treats those delegable permissions as self-only (the pre-0.87.0 projection).
+    """
     phase = require_supported_policy_phase(session)
     if not actor:
         return frozenset()
@@ -349,7 +358,7 @@ def effective_permissions(session, actor: str, *, owner: "str | None" = None) ->
         if (spec := CATALOG.get(pid)) is not None
         and spec.storage_scope == "owner"
         and (
-            actor == owner or spec.delegation == "delegable"
+            actor == owner or (spec.delegation == "delegable" and pid not in self_only)
         )
     }
     return _closure(direct)
@@ -420,12 +429,17 @@ def project_legacy_role(session, actor: str, *, include_disabled: bool = False) 
     return "operator" if "ioc.control" in installation else "viewer"
 
 
-def delegated_receipt_permissions(session, actor: str) -> frozenset[str]:
-    """Return sole-target delegated receipt permissions without exposing the owner."""
-    target = resolve_budget_target(session, actor)
+def delegated_receipt_permissions(session, actor: str, *, legacy: bool = False) -> frozenset[str]:
+    """Return sole-target delegated receipt permissions without exposing the owner.
+
+    ``legacy`` keeps the pre-0.87.0 projection, where ``budget.view`` and ``budget.receipts.match``
+    were self-only, so an unnegotiated client sees exactly what it saw before #413.
+    """
+    self_only = DELEGABLE_FROM_0_87 if legacy else frozenset()
+    target = resolve_budget_target(session, actor, self_only=self_only)
     if target is None or target == actor:
         return frozenset()
-    return effective_permissions(session, actor, owner=target) & LEGACY_RECEIPT_PERMISSIONS
+    return effective_permissions(session, actor, owner=target, self_only=self_only) & LEGACY_RECEIPT_PERMISSIONS
 
 
 def delegated_budget_permissions(session, actor: str) -> frozenset[str]:
@@ -438,7 +452,7 @@ def delegated_budget_permissions(session, actor: str) -> frozenset[str]:
     )
 
 
-def resolve_budget_target(session, actor: str) -> "str | None":
+def resolve_budget_target(session, actor: str, *, self_only: frozenset[str] = frozenset()) -> "str | None":
     """Return ``actor``'s sole active budget target owner, or ``None`` if none or ambiguous."""
     phase = require_supported_policy_phase(session)
     if not actor:
@@ -460,7 +474,9 @@ def resolve_budget_target(session, actor: str) -> "str | None":
         .distinct()
     ).scalars()
     for candidate_owner in candidate_owners:
-        if candidate_owner not in targets and effective_permissions(session, actor, owner=candidate_owner):
+        if candidate_owner not in targets and effective_permissions(
+            session, actor, owner=candidate_owner, self_only=self_only,
+        ):
             targets.add(candidate_owner)
 
     return next(iter(targets)) if len(targets) == 1 else None

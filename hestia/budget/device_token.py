@@ -198,6 +198,19 @@ def _legacy_bearer_allowed(session, row):
     )
 
 
+def live_permissions(session, row):
+    """What a device row may do right now: its issued mask cut to the live grants (#413)."""
+    if row.issued_permissions is None:
+        legacy = (authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
+                  or _legacy_bearer_allowed(session, row))
+        return authz.LEGACY_RECEIPT_PERMISSIONS if legacy else frozenset()
+    live = (_issued_mask(row) & authz.DEVICE_ELIGIBLE_PERMISSIONS
+            & authz.effective_permissions(session, row.actor or row.owner, owner=row.owner))
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return live | authz.LEGACY_RECEIPT_PERMISSIONS
+    return live
+
+
 def _owner_login_state(session, username):
     store_sql.auth_session_phase(session)
     phase = authz.require_supported_policy_phase(session)
@@ -701,7 +714,7 @@ class DeviceTokenStore:
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
-    def exchange(self, actor, name, prior_token=None, *, generation):
+    def exchange(self, actor, name, prior_token=None, *, generation, jti=None):
         name = _device_name(name)
         if name is None or not self.session_secret:
             raise DeviceTokenError(400, "budget_invalid_request")
@@ -711,7 +724,9 @@ class DeviceTokenStore:
             authz.require_supported_policy_phase(session)
             moment = self._moment()
             actor_row = session.get(User, actor)
-            if actor_row is not None and actor_row.credential_generation != generation:
+            # Under the issuance lock: a session logged out (#408) or bumped since ingress issues nothing.
+            stale = actor_row is not None and actor_row.credential_generation != generation
+            if stale or store_sql.is_session_revoked(session, jti):
                 raise DeviceTokenError(401, "native_session_required")
             if actor_row is None or actor_row.disabled:
                 raise DeviceTokenError(403, "budget_forbidden")

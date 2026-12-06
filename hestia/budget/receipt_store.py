@@ -35,7 +35,7 @@ from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import DeviceTokenError, _issued_mask, _legacy_bearer_allowed, write_device_audit
 from .gmail_address import canonical_domain
-from .ingress_credential import verify_bound_credential
+from .ingress_credential import verify_bound_credential, verify_request_binding
 from .gmail_config import normalize_card_accounts
 from .gmail_payment import _payee_key, bank_payee_texts, bank_ref_tokens, canonical_gateway
 from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key,
@@ -1169,12 +1169,16 @@ def _exact_debit_payload(raw_payload, currency, total):
     return payload
 
 
+DELEGATED_DELETE = "receipt_delegated_delete"
+
+
 class BudgetReceiptStore(BudgetHTTPStore):
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
                  ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
+        self._authenticated = device_id is not None or actor is not None  # an HTTP caller, not an internal job
         self._actor = None  # set by ``_owner``: the human caller for audit, or None for the owner's own browser
         self._match_allowed = False
         self._tx_summary_allowed = False
@@ -1237,8 +1241,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             and self._match_allowed
             and (phase == authz.POLICY_PHASE_LEGACY or "budget.view" in permissions)
         )
-        # Audit names the human caller on every device or delegated write, plus the token id on device calls (#413).
-        self._actor = actor if self._device_id is not None or actor != target else None
+        # The #413 choke point: bound credential (device HMAC), exact ingress owner (a ledger changed
+        # since ingress is a fixed 403, never the other ledger), and permission.
+        verify_request_binding(session, target, permission)
+        # Audit names the authenticated human caller on every write, plus the token id on device calls (#413).
+        self._actor = actor if self._authenticated else None
         return target
 
     def _now(self):
@@ -3401,6 +3408,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
             session.delete(row)
             if self._device_id is not None:
                 write_device_audit(session, owner, self._device_id, "receipt_delete", now, actor=self._actor)
+            elif self._actor not in (None, owner):
+                # The receipt's own audit is erased with it; the owner still learns who deleted one (#413).
+                session.add(Audit(
+                    owner=owner, subject_type=DELEGATED_DELETE, subject_id=self._actor, action="receipt_delete",
+                    before_json="null", after_json=json.dumps({"actor": self._actor, "via": "browser"}),
+                    changed_at=now,
+                ))
             session.flush()
             return {"ok": True, "deleted": True}
 

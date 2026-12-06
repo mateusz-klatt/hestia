@@ -21,6 +21,13 @@ writes run inside :func:`exempt`. The browser still gets the ingress 401: the
 caller re-checks with :func:`require_bound_credential` before answering, even when
 the bookkeeping write itself fails. The fourth exemption cancels the one flow a
 revoked ``start`` just created (no provider call), so a fresh session can start again.
+
+Request binding (#413): the credential also carries the exact ledger owner resolved at
+ingress and, for a native ``hdt1.`` call, the device token id and the verified credential
+HMAC. :func:`verify_request_binding` is the one in-transaction choke point for delegated
+reads, writes, and audits: the credential is still current (a rotated device token fails
+on its HMAC), the transaction targets exactly the bound owner, and the caller still holds
+the permission on that owner. Every mismatch raises before any private data is returned.
 """
 from __future__ import annotations
 
@@ -41,22 +48,33 @@ class IngressCredential:
     """The session credential the middleware accepted for this request.
 
     ``generation`` is ``None`` in the legacy session phase; then only the user's
-    existence and enabled state are re-checked. ``jti`` is reserved for #408.
+    existence and enabled state are re-checked. ``jti`` is the #408 deny-list key.
+    ``username`` is always the human actor. ``owner`` is the ledger bound at ingress
+    (``None``: not bound). A device credential sets ``device_id`` and ``credential_hmac``.
     """
 
     username: str
     generation: int | None
     jti: str | None = None
+    owner: str | None = None
+    device_id: str | None = None
+    credential_hmac: str | None = None
 
 
 _BOUND: ContextVar[IngressCredential | None] = ContextVar("hestia_budget_ingress_credential", default=None)
 
 
-def from_session_context(ctx) -> IngressCredential:
+def from_session_context(ctx, owner: str | None = None) -> IngressCredential:
     """Build the credential from the middleware's ``ValidatedSessionContext``."""
     v2 = ctx.session_phase == store_sql.SESSION_PHASE_V2
     return IngressCredential(username=ctx.username, generation=ctx.generation if v2 else None,
-                             jti=ctx.jti if v2 else None)
+                             jti=ctx.jti if v2 else None, owner=owner)
+
+
+def from_device_decision(decision) -> IngressCredential:
+    """Build the credential from an accepted ``device_token.decide`` result (#413)."""
+    return IngressCredential(username=decision["actor"], generation=None, owner=decision["owner"],
+                             device_id=decision["token_id"], credential_hmac=decision["credential_hmac"])
 
 
 @contextmanager
@@ -89,6 +107,8 @@ def verify_ingress_credential(session, credential: IngressCredential) -> None:
     Call it inside the already-locked transaction. Every failure raises the same
     ``BudgetAccessDenied(401)``, so the response never says which check failed.
     """
+    if credential.device_id is not None:
+        _verify_device(session, credential)
     row = session.get(User, credential.username)
     if (
         row is None
@@ -100,11 +120,62 @@ def verify_ingress_credential(session, credential: IngressCredential) -> None:
         raise BudgetAccessDenied(401)
 
 
+def _verify_device(session, credential: IngressCredential) -> None:
+    """The bound device row is unrevoked and still holds the exact HMAC verified at ingress."""
+    from ..db import BudgetReceiptDeviceToken as DeviceToken
+    from .device_token import DeviceTokenError, _accepted
+
+    row = session.get(DeviceToken, credential.device_id)
+    stored = None if row is None else row.token_hmac
+    if (
+        not _accepted(stored, credential.credential_hmac or "")
+        or row.owner != credential.owner
+        or (row.actor or row.owner) != credential.username
+    ):
+        raise DeviceTokenError(401, "device_token_invalid")  # unknown, or rotated to a new HMAC
+    if row.revoked_at is not None:
+        raise DeviceTokenError(401, "device_token_revoked")
+
+
 def verify_bound_credential(session) -> None:
     """Re-check the credential bound for this request, if any."""
     credential = _BOUND.get()
     if credential is not None:
         verify_ingress_credential(session, credential)
+
+
+def verify_request_binding(session, owner: str, permission: str | None = None) -> None:
+    """The #413 choke point: credential, exact bound owner, and ``permission`` on that owner.
+
+    Call it inside the transaction whose data the response carries. With nothing bound it does
+    nothing (internal callers). A changed target or a missing permission is the fixed
+    ``BudgetAccessDenied(403)`` (``budget_forbidden``); the credential failures stay 401.
+    """
+    credential = _BOUND.get()
+    if credential is None:
+        return
+    verify_ingress_credential(session, credential)
+    from .views import BudgetAccessDenied
+
+    if credential.owner is not None and credential.owner != owner:
+        raise BudgetAccessDenied(403)
+    if permission is not None and permission not in _live_permissions(session, credential, owner):
+        raise BudgetAccessDenied(403)
+
+
+def _live_permissions(session, credential: IngressCredential, owner: str) -> frozenset[str]:
+    from .. import authz
+    from ..db import BudgetReceiptDeviceToken as DeviceToken
+    from .device_token import live_permissions
+
+    if credential.device_id is not None:
+        return live_permissions(session, session.get(DeviceToken, credential.device_id))
+    actor = credential.username
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return frozenset(authz.CATALOG) if actor == owner else frozenset()
+    if authz.resolve_budget_target(session, actor) != owner:
+        return frozenset()
+    return authz.effective_permissions(session, actor, owner=owner)
 
 
 def require_bound_credential(sessions) -> None:

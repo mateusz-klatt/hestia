@@ -45,7 +45,6 @@ from .client import _reject_constant, _unique_error_fields
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
-from .scheduler import shared_state
 from .store import BudgetStoreError, load_credit_limits
 from .views import BudgetHTTPStore
 
@@ -1235,7 +1234,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             db.BudgetAccount.owner == owner, db.BudgetAccount.enabled))}
         accounts = session.scalars(select(db.BudgetAccount).join(db.BudgetConnection).where(
             db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(db.BudgetAccount.id))
-        shared = {key: shared_state(session, row) for key, row in connections.items()}
+        shared = {key: self._shared_state(session, row) for key, row in connections.items()}
         return [{"account_id": account.id, **{operation: self._component_status(
             components.get((account.id, operation)), operation, account, connections[account.connection_id], now,
             shared[account.connection_id]) for operation in ("transactions", "balances")}}

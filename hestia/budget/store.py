@@ -207,6 +207,8 @@ def _covered(stamp, window):
 
 
 class BudgetStore:
+    _viewer = None  # the authenticated reader, set by ``BudgetHTTPStore.bind_viewer`` (#413)
+
     def __init__(self, sessions, *, clock=time.time):
         self.sessions, self.clock = sessions, clock
 
@@ -924,15 +926,18 @@ class BudgetStore:
             authz.require_supported_policy_phase(session)
             return self._status_rows(session, owner, now)
 
-    def _status_rows(self, session, owner, now):
+    def _shared_state(self, session, connection):
         from .scheduler import shared_state
 
+        return shared_state(session, connection)
+
+    def _status_rows(self, session, owner, now):
         query = select(Connection).order_by(Connection.id)
         if owner is not None:
             query = query.where(Connection.owner == owner)
         result = []
         for row in session.scalars(query):
-            shared = shared_state(session, row)
+            shared = self._shared_state(session, row)
             accounts = select(Account.id).where(Account.connection_id == row.id, Account.owner == row.owner)
             selected = session.scalar(select(func.count()).select_from(Account).where(
                 Account.connection_id == row.id, Account.owner == row.owner, Account.enabled, Account.configured))
@@ -962,7 +967,8 @@ class BudgetStore:
                            "last_attempt": row.last_attempt, "last_success": row.last_success,
                            "next_attempt": row.next_attempt, "last_error": row.last_error,
                            "failures": row.failures, "valid_until": row.valid_until,
-                           "request_limits": shared,
+                           # A delegated read omits the owner's request-limit state (#413).
+                           **({"request_limits": shared} if self._viewer in (None, row.owner) else {}),
                            "renewal_due": row.valid_until is not None and row.valid_until - now <= 604800,
                            "accounts": [self._account_status(session, account, row, now, shared)
                                         for account in session.scalars(select(Account).where(

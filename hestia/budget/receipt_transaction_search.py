@@ -19,6 +19,7 @@ from ..db import (
 )
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .delegated_audit import MATCH_READ, record_delegated_read
+from .ingress_credential import verify_request_binding
 from .device_token import write_device_audit
 from .receipt_fx_rates import NBP_QUOTE_UNITS, cached_quote, quote_currency, reference_day
 from .receipt_parser import (ReceiptError, fold_text, merchant_tokens, merchant_word_tokens, normalize_shop_name,
@@ -314,8 +315,9 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             filters = _filters(values, receipt, datetime.fromtimestamp(now, UTC).date())
             use_fx = include_picker_fx and values.get("fx", True) and filters.currency != "PLN"
             fx = _fx_filters(session, receipt, values, filters) if use_fx else None
-            context = {"operation": "receipt-transaction-search", "owner": owner, "receipt": receipt.id,
-                       "filters": json.dumps(filters, separators=(",", ":"))}
+            # The verified human is in the context: a cursor never replays for another actor (#413).
+            context = {"operation": "receipt-transaction-search", "owner": owner, "actor": self._session_actor,
+                       "receipt": receipt.id, "filters": json.dumps(filters, separators=(",", ":"))}
             sort = values.get("sort", "date") if include_picker_details else "amount"
             include_linked = include_picker_details and values.get("include_linked", False)
             if include_picker_details:
@@ -354,11 +356,13 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
                 result["fx_unavailable"] = True
         if self._device_id is not None:
             with self.transaction() as session:
+                verify_request_binding(session, owner, "budget.receipts.match")  # nothing leaves after a revoke
                 write_device_audit(session, owner, self._device_id, "receipt_transaction_search", now,
                                    actor=self._session_actor)
         elif self._session_actor != owner:
             record_delegated_read(self.sessions, owner=owner, actor=self._session_actor,
-                                  operation="transaction_search", now=now, subject_type=MATCH_READ)
+                                  operation="transaction_search", now=now, subject_type=MATCH_READ,
+                                  permission="budget.receipts.match")
         return result
 
     def _add_picker_details(self, session, owner, receipt, filters, page, items, *, include_linked):

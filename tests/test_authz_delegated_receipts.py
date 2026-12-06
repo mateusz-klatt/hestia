@@ -382,8 +382,8 @@ class DelegatedReceiptStoreTests(AnalyticsCase):
         # Even if a delegate holds match permission, candidates preserve match_strength and stale tokens still 409.
         real_effective = authz.effective_permissions
 
-        def with_match(session, actor, *, owner=None):
-            perms = real_effective(session, actor, owner=owner)
+        def with_match(session, actor, *, owner=None, **kwargs):
+            perms = real_effective(session, actor, owner=owner, **kwargs)
             if actor == "delegate" and owner == "owner":
                 return perms | {"budget.receipts.match"}
             return perms
