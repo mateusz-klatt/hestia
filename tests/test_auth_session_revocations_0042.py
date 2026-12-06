@@ -112,6 +112,8 @@ class AuthSessionRevocations0042MigrationTests(unittest.TestCase):
             "jti_slash": dict(jti=_JTI[:-1] + "/"),
             "jti_blob": dict(jti=_JTI.encode()),
             "jti_null": dict(jti=None),
+            "jti_nul_trailing": dict(jti=_JTI + "\x00suffix"),
+            "jti_nul_inside": dict(jti=_JTI[:10] + "\x00" + _JTI[11:]),
             "username_null": dict(username=None),
             "username_empty": dict(username=""),
             "username_blob": dict(username=b"alice"),
@@ -123,6 +125,7 @@ class AuthSessionRevocations0042MigrationTests(unittest.TestCase):
             "revoked_null": dict(revoked_at=None),
             "revoked_text": dict(revoked_at="now"),
             "revoked_negative": dict(revoked_at=-1.0),
+            "revoked_infinite": dict(revoked_at=float("inf")),
         }
         for label, changes in bad.items():
             with self.subTest(label=label):

@@ -136,13 +136,13 @@ class AuthSessionRevocation(Base):
     __tablename__ = "auth_session_revocations"
     __table_args__ = (
         Index("ix_auth_session_revocations_expires_at", "expires_at"),
-        CheckConstraint("typeof(jti) = 'text' AND length(jti) = 22 AND jti NOT GLOB '*[^A-Za-z0-9_-]*'",
+        CheckConstraint("typeof(jti) = 'text' AND length(jti) = 22 AND instr(jti, char(0)) = 0 AND jti NOT GLOB '*[^A-Za-z0-9_-]*'",
                         name="ck_auth_session_revocations_jti"),
         CheckConstraint("typeof(username) = 'text' AND length(username) > 0 AND instr(username, char(0)) = 0",
                         name="ck_auth_session_revocations_username"),
         CheckConstraint("typeof(expires_at) = 'integer' AND expires_at > 0",
                         name="ck_auth_session_revocations_expires_at"),
-        CheckConstraint("typeof(revoked_at) = 'real' AND revoked_at >= 0",
+        CheckConstraint("typeof(revoked_at) = 'real' AND revoked_at >= 0 AND revoked_at < 9e999",
                         name="ck_auth_session_revocations_revoked_at"),
     )
     jti: Mapped[str] = mapped_column(primary_key=True)

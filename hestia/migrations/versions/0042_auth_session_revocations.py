@@ -24,13 +24,13 @@ def upgrade() -> None:
         sa.Column("username", sa.String(), nullable=False),
         sa.Column("expires_at", sa.Integer(), nullable=False),
         sa.Column("revoked_at", sa.Float(), nullable=False),
-        sa.CheckConstraint("typeof(jti) = 'text' AND length(jti) = 22 AND jti NOT GLOB '*[^A-Za-z0-9_-]*'",
+        sa.CheckConstraint("typeof(jti) = 'text' AND length(jti) = 22 AND instr(jti, char(0)) = 0 AND jti NOT GLOB '*[^A-Za-z0-9_-]*'",
                            name="ck_auth_session_revocations_jti"),
         sa.CheckConstraint("typeof(username) = 'text' AND length(username) > 0 AND instr(username, char(0)) = 0",
                            name="ck_auth_session_revocations_username"),
         sa.CheckConstraint("typeof(expires_at) = 'integer' AND expires_at > 0",
                            name="ck_auth_session_revocations_expires_at"),
-        sa.CheckConstraint("typeof(revoked_at) = 'real' AND revoked_at >= 0",
+        sa.CheckConstraint("typeof(revoked_at) = 'real' AND revoked_at >= 0 AND revoked_at < 9e999",
                            name="ck_auth_session_revocations_revoked_at"),
     )
     op.create_index(_EXPIRY_INDEX, _TABLE, ["expires_at"])
