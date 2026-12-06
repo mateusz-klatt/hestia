@@ -29,6 +29,9 @@ import { MAIN_BALANCE_TYPE_KEYS, MAIN_FRESHNESS_KEYS, MAIN_JOB_STATUS_KEYS, MAIN
   MAIN_VIEW_KEYS, hasAnalytics, labelOf } from "./analytics/model";
 import type { RuleCandidate } from "./analytics/model";
 import { LoginQr, ReceiptDevices } from "./devices";
+import { PayslipsView } from "./payslips";
+import { payslipsApiOf, probePayslips } from "./payslips_api";
+import type { PayslipProbe } from "./payslips_api";
 import { ReceiptsView } from "./receipts";
 import type { ReceiptsApi } from "./receipts_api";
 import { createPendingReceiptStore } from "./receipts_model";
@@ -42,13 +45,14 @@ const PRESET_KEYS = {
   all: "budget.main.presets.all",
 } as const;
 
-type View = "monthly_budget" | "accounts" | "inbox" | "month" | "year" | "limits" | "recurring" | "mortgages" | "forecast" | "quarantine" | "rules" | "receipts";
+type View = "monthly_budget" | "accounts" | "inbox" | "month" | "year" | "limits" | "recurring" | "mortgages" | "forecast" | "quarantine" | "rules" | "receipts" | "payslips";
 
 const PRIMARY_VIEWS = ["monthly_budget", "month", "inbox"] as const;
 const SECONDARY_VIEWS = [
   "accounts", "year", "limits", "recurring", "mortgages", "forecast", "quarantine", "rules",
 ] as const;
-const SECONDARY_VIEW_SET: ReadonlySet<View> = new Set(SECONDARY_VIEWS);
+// Payslips join the secondary views only after the per-session probe shows the routes are enabled.
+const SECONDARY_VIEW_SET: ReadonlySet<View> = new Set<View>([...SECONDARY_VIEWS, "payslips"]);
 
 function serverMonthToToday(month: string): (() => Date) | undefined {
   const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
@@ -125,6 +129,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const receiptAccessRef = useRef(true);
   const receiptUnavailableRef = useRef(false);
   const receiptEpochRef = useRef(0);
+  const [payslipProbe, setPayslipProbe] = useState<{ key: string; result: PayslipProbe } | null>(null);
+  const payslipProbeStarted = useRef<string | null>(null);
   const [accounts, setAccounts] = useState<BudgetAccount[]>([]);
   const [jobs, setJobs] = useState<BudgetJob[]>([]);
   const [showLimits, setShowLimits] = useState(false);
@@ -492,6 +498,30 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       isAuthorizationLocked: () => authorizationLockedRef.current || api.isAuthorizationLocked() || (effectiveReceiptsApi.isAuthorizationLocked?.() ?? false),
     };
   }, [effectiveReceiptsApi, principal, receiptBarrier, api, authorization?.own_budget?.can_use_receipts]);
+
+  // Payslips are owner-only and default-off: one cheap list probe per session decides whether the view exists.
+  // The probe never passes the access barrier, so a disabled flag (404) or a non-owner (403) only hides it.
+  const payslipsApi = useMemo(() => payslipsApiOf(api), [api]);
+  const payslipProbeKey = `${principal ?? ""}:${String(sessionEpoch)}`;
+  const payslipProbeKeyRef = useRef(payslipProbeKey);
+  useLayoutEffect(() => { payslipProbeKeyRef.current = payslipProbeKey; }, [payslipProbeKey]);
+  const ownBudgetViewer = authorization?.own_budget?.can_view === true;
+  useEffect(() => {
+    if (!active || load !== "ready" || !ownBudgetViewer || payslipsApi === null) return;
+    if (payslipProbeStarted.current === payslipProbeKey) return;
+    payslipProbeStarted.current = payslipProbeKey;
+    void probePayslips(payslipsApi).then((result) => {
+      if (alive.current && payslipProbeKeyRef.current === payslipProbeKey) setPayslipProbe({ key: payslipProbeKey, result });
+    });
+  }, [active, load, ownBudgetViewer, payslipsApi, payslipProbeKey]);
+  const payslipBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean => {
+    if (!result.ok && ((result.status === 404 && result.error === "budget_payslips_disabled")
+      || (result.status === 403 && result.error === "budget_forbidden"))) {
+      setPayslipProbe({ key: payslipProbeKeyRef.current, result: "unavailable" });
+      return true;
+    }
+    return barrier(result);
+  }, [barrier]);
   const canManageDevices = deviceAccess && !deviceUnavailable && authorization?.own_budget?.can_manage_devices === true;
 
   // Poll only while a job is queued/running and the view is visible; reload stored data once it settles.
@@ -705,6 +735,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     && receiptAccess
     && !receiptUnavailable
     && authorization?.own_budget?.can_use_receipts === true;
+  const payslipsAllowed = shownLoad === "ready" && ownBudgetViewer && payslipsApi !== null
+    && payslipProbe?.key === payslipProbeKey && payslipProbe.result === "available";
   const receiptPermissions = authorization?.own_budget?.permissions;
   const transactionReceiptsList = receiptsAllowed
     && receiptPermissions?.includes("budget.receipts.view") === true
@@ -719,14 +751,13 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     return <section className="budget-app"><p className="budget-notice" role="alert">{t("budget.main.serverChanged")}</p></section>;
   }
   // Analytics views are available only while the server offers analytics; receipts are gated independently.
-  const shownView: View = view === "receipts"
-    ? (receiptsAllowed ? "receipts" : "accounts")
-    : (!analysis ? "accounts" : view);
-  const pendingNavView: View | null = pendingView === null
-    ? null
-    : (pendingView === "receipts"
-      ? (receiptsAllowed ? "receipts" : "accounts")
-      : (!analysis ? "accounts" : pendingView));
+  const gatedView = (candidate: View): View => {
+    if (candidate === "receipts") return receiptsAllowed ? "receipts" : "accounts";
+    if (candidate === "payslips") return payslipsAllowed ? "payslips" : "accounts";
+    return analysis ? candidate : "accounts";
+  };
+  const shownView: View = gatedView(view);
+  const pendingNavView: View | null = pendingView === null ? null : gatedView(pendingView);
   const pendingTarget: View | null = pendingNavView !== null && pendingNavView !== shownView ? pendingNavView : null;
   const header = (
     <header className="budget-header">
@@ -748,6 +779,13 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
             aria-busy={pendingTarget === "receipts" ? "true" : undefined}
             onClick={() => { openAuthorizedView(shownView === "receipts" ? "accounts" : "receipts"); }}>
             {t("budget.main.views.receipts")}
+          </button>
+        ) : null}
+        {shownLoad === "ready" && !analysis && payslipsAllowed ? (
+          <button type="button" aria-pressed={shownView === "payslips"}
+            aria-busy={pendingTarget === "payslips" ? "true" : undefined}
+            onClick={() => { openAuthorizedView(shownView === "payslips" ? "accounts" : "payslips"); }}>
+            {t("budget.main.views.payslips")}
           </button>
         ) : null}
         {shownLoad === "ready" ? (
@@ -807,7 +845,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       )}
       {analysis ? (
         <BudgetNavigation shownView={shownView} pendingView={pendingTarget} receiptsAllowed={receiptsAllowed}
-          moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
+          payslipsAllowed={payslipsAllowed} moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
       {shownView === "monthly_budget" ? (
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
@@ -875,6 +913,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onAccessLoss={barrier} initialRule={rulesFocus === "uncategorised" ? null : rulesFocus}
           initialUncategorisedOpen={rulesFocus === "uncategorised"}
           canCreateRules={authorization?.own_budget?.permissions.includes("budget.edit") === true} />
+      ) : shownView === "payslips" && payslipsApi !== null ? (
+        <PayslipsView key={payslipProbeKey} api={payslipsApi} accounts={accounts} locale={locale}
+          revision={revision} onAccessLoss={payslipBarrier} />
       ) : shownView === "receipts" ? (
         <ReceiptsView key={`${principal ?? ""}:${String(sessionEpoch)}:${String(receiptEpoch)}`} receiptsApi={guardedReceiptsApi}
           pendingStore={pendingReceiptActions} actorKey={principal ?? ""} accounts={accounts}
@@ -967,6 +1008,7 @@ interface BudgetNavigationProps {
   shownView: View;
   pendingView: View | null;
   receiptsAllowed: boolean;
+  payslipsAllowed: boolean;
   moreOpen: boolean;
   onOpenChange: (next: boolean) => void;
   onSelectView: (view: View) => void;
@@ -974,7 +1016,7 @@ interface BudgetNavigationProps {
 
 /** Everyday navigation keeping four primary views visible and placing secondary tools behind More. */
 function BudgetNavigation({
-  shownView, pendingView, receiptsAllowed, moreOpen, onOpenChange, onSelectView,
+  shownView, pendingView, receiptsAllowed, payslipsAllowed, moreOpen, onOpenChange, onSelectView,
 }: BudgetNavigationProps) {
   const navRef = useRef<HTMLElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
@@ -984,6 +1026,7 @@ function BudgetNavigation({
   const secondaryActive = SECONDARY_VIEW_SET.has(shownView);
   const pendingSecondary = pendingView !== null && SECONDARY_VIEW_SET.has(pendingView) ? pendingView : null;
   const primaryViews: readonly View[] = receiptsAllowed ? [...PRIMARY_VIEWS, "receipts"] : PRIMARY_VIEWS;
+  const secondaryViews: readonly View[] = payslipsAllowed ? [...SECONDARY_VIEWS, "payslips"] : SECONDARY_VIEWS;
 
   const closeMore = useCallback((restoreFocus: boolean) => {
     focusFirstMoreRef.current = false;
@@ -1099,7 +1142,7 @@ function BudgetNavigation({
       {moreOpen ? (
         <div ref={morePanelRef} id={morePanelId} className="budget-nav-more" role="group"
           aria-label={t("budget.main.moreOptions")} onKeyDown={handleMorePanelKeyDown}>
-          {SECONDARY_VIEWS.map((item) => (
+          {secondaryViews.map((item) => (
             <button type="button" key={item} aria-pressed={shownView === item}
               aria-busy={pendingView === item ? "true" : undefined}
               onClick={(event) => {
