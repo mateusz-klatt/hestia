@@ -12304,6 +12304,23 @@
         "title": "BudgetPayslipListResult",
         "type": "object"
       },
+      "BudgetPayslipParsePdfRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "pdf_base64": {
+            "description": "Standard padded base64 of one PDF, at most 5 MiB decoded and 10 pages. Only the isolated parser sidecar reads it; neither the bytes nor the extracted text are stored or echoed.",
+            "maxLength": 6990508,
+            "minLength": 4,
+            "title": "Pdf Base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pdf_base64"
+        ],
+        "title": "BudgetPayslipParsePdfRequest",
+        "type": "object"
+      },
       "BudgetPayslipParseResult": {
         "properties": {
           "draft": {
@@ -20709,7 +20726,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.85.0"
+    "version": "0.86.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -30039,6 +30056,147 @@
           }
         },
         "summary": "Keyset-page payslip summaries, newest pay period first.",
+        "x-required-permission": "budget.payslips.manage",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/budget/payslips/parse-pdf": {
+      "post": {
+        "description": "Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Invalid base64 is 400 budget_payslip_invalid_request. 413 budget_payslip_pdf_too_large covers a document over the parser limits; 422 adds budget_payslip_invalid_pdf, budget_payslip_encrypted_pdf, budget_payslip_pdf_too_many_pages, budget_payslip_pdf_no_text and the parse-text codes; 503 is budget_payslip_parser_unavailable or budget_payslip_pdf_parse_timeout.",
+        "operationId": "parseBudgetPayslipPdf",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetPayslipParsePdfRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetPayslipParseResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "unknown, disabled or foreign resource"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users)."
+          },
+          "411": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Length is required."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "JSON body exceeds 6991532 bytes, the decoded PDF or its text exceeds the parser limits (budget_payslip_pdf_too_large), or the draft quota is reached."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Content-Type must be application/json."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Parser refusal or sensitive field, with a fixed code."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Parser sidecar unavailable (budget_payslip_parser_unavailable) or timed out (budget_payslip_pdf_parse_timeout), or budget configuration unavailable."
+          }
+        },
+        "summary": "Render one PDF payslip to text in the isolated parser sidecar and parse it into a 48-hour draft with source_kind pdf.",
         "x-required-permission": "budget.payslips.manage",
         "x-required-role": "admin"
       }

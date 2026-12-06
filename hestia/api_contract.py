@@ -154,7 +154,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.84.0: logout revokes the presented per-session ids (jti) and adds an additive 503 logout_unavailable.
 # 0.85.0: owner-picked payslip links to a salary credit: link-candidates, link and unlink, plus the
 #         linked transaction reference on payslip details (new paths and one optional field).
-CONTRACT_VERSION = "0.85.0"
+# 0.86.0: default-off, owner-only payslip PDF intake through the isolated parser sidecar (new path only).
+CONTRACT_VERSION = "0.86.0"
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
@@ -4071,6 +4072,20 @@ class BudgetPayslipParseTextRequest(BaseModel):
                                            "It is parsed in memory and never stored or echoed.")]
 
 
+# Matches the sidecar's MAX_PDF_BYTES; the request carries standard padded base64.
+PAYSLIP_PDF_MAX_BYTES = 5 * 1024 * 1024
+PAYSLIP_PDF_BASE64_CHARS = 4 * -(-PAYSLIP_PDF_MAX_BYTES // 3)
+PAYSLIP_PDF_BODY_BYTES = PAYSLIP_PDF_BASE64_CHARS + 1024
+
+
+class BudgetPayslipParsePdfRequest(BaseModel):
+    model_config = _STRICT
+    pdf_base64: Annotated[str, Field(
+        min_length=4, max_length=PAYSLIP_PDF_BASE64_CHARS,
+        description="Standard padded base64 of one PDF, at most 5 MiB decoded and 10 pages. Only the isolated "
+                    "parser sidecar reads it; neither the bytes nor the extracted text are stored or echoed.")]
+
+
 class BudgetPayslipComponentInput(BaseModel):
     model_config = _STRICT
     code: BudgetPayslipComponentCode
@@ -4226,9 +4241,9 @@ class BudgetPayslipLinkCandidatesResult(BaseModel):
 
 
 _PAYSLIP_MODELS = (
-    BudgetPayslipParseTextRequest, BudgetPayslipComponentInput, BudgetPayslipConfirmRequest,
-    BudgetPayslipListRequest, BudgetPayslipDeleteRequest, BudgetPayslipComponent, BudgetPayslipSummary,
-    BudgetPayslipDetail, BudgetPayslipDraft, BudgetPayslipParseResult, BudgetPayslipResult,
+    BudgetPayslipParseTextRequest, BudgetPayslipParsePdfRequest, BudgetPayslipComponentInput,
+    BudgetPayslipConfirmRequest, BudgetPayslipListRequest, BudgetPayslipDeleteRequest, BudgetPayslipComponent,
+    BudgetPayslipSummary, BudgetPayslipDetail, BudgetPayslipDraft, BudgetPayslipParseResult, BudgetPayslipResult,
     BudgetPayslipListResult, BudgetPayslipDeleteResult, BudgetPayslipLinkedTransaction,
     BudgetPayslipLinkCandidatesRequest, BudgetPayslipLinkRequest, BudgetPayslipUnlinkRequest,
     BudgetPayslipLinkCandidate, BudgetPayslipLinkCandidatesResult,
@@ -4631,6 +4646,7 @@ def _ref(name: str) -> dict:
 # mislabelled role fails CI rather than misleading a client.
 _PATH_ROLES = {
     ("POST", "/api/budget/payslips/parse-text"): "admin",
+    ("POST", "/api/budget/payslips/parse-pdf"): "admin",
     ("POST", "/api/budget/payslips/confirm"): "admin",
     ("POST", "/api/budget/payslips/list"): "admin",
     ("GET", "/api/budget/payslips/detail"): "admin",
@@ -5968,6 +5984,13 @@ def _payslip_paths():
          "Parse pasted payslip text into a 48-hour draft; JSON body cap 96 KiB.",
          "Parser refusals are 422 with a fixed budget_payslip_* code. 413 also means the owner already has "
          "20 active drafts (budget_payslip_quota_exceeded).", 98304),
+        ("parse-pdf", "parseBudgetPayslipPdf", "BudgetPayslipParsePdfRequest", "BudgetPayslipParseResult",
+         "Render one PDF payslip to text in the isolated parser sidecar and parse it into a 48-hour draft "
+         "with source_kind pdf.",
+         "Invalid base64 is 400 budget_payslip_invalid_request. 413 budget_payslip_pdf_too_large covers a document "
+         "over the parser limits; 422 adds budget_payslip_invalid_pdf, budget_payslip_encrypted_pdf, "
+         "budget_payslip_pdf_too_many_pages, budget_payslip_pdf_no_text and the parse-text codes; 503 is "
+         "budget_payslip_parser_unavailable or budget_payslip_pdf_parse_timeout.", PAYSLIP_PDF_BODY_BYTES),
         ("confirm", "confirmBudgetPayslip", "BudgetPayslipConfirmRequest", "BudgetPayslipResult",
          "Confirm a payslip with every headline field submitted explicitly.",
          "Only submitted values are stored. 409 budget_payslip_conflict on a stale expected_version; 422 "
@@ -6002,6 +6025,13 @@ def _payslip_paths():
         responses["413"] = _receipt_error(f"JSON body exceeds {cap} bytes, or the draft quota is reached.")
         responses["415"] = _receipt_error("Content-Type must be application/json.")
         responses["422"] = _receipt_error("Parser refusal or sensitive field, with a fixed code.")
+        if name == "parse-pdf":
+            responses["413"] = _receipt_error(f"JSON body exceeds {cap} bytes, the decoded PDF or its text "
+                                              "exceeds the parser limits (budget_payslip_pdf_too_large), or "
+                                              "the draft quota is reached.")
+            responses["503"] = _receipt_error("Parser sidecar unavailable (budget_payslip_parser_unavailable) or "
+                                              "timed out (budget_payslip_pdf_parse_timeout), or budget "
+                                              "configuration unavailable.")
         paths[prefix + name] = {"post": {
             "operationId": operation, "summary": summary, "description": access + notes,
             "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},

@@ -2286,6 +2286,7 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/budget/receipts/gmail-revoke"): 403,
     ("POST", "/api/budget/receipts/gmail-sync"): 403,
     ("POST", "/api/budget/payslips/parse-text"): 403,
+    ("POST", "/api/budget/payslips/parse-pdf"): 403,
     ("POST", "/api/budget/payslips/confirm"): 403,
     ("POST", "/api/budget/payslips/list"): 403,
     ("GET", "/api/budget/payslips/detail"): 403,
