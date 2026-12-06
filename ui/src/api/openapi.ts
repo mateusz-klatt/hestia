@@ -1604,6 +1604,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/payslips/parse-pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Render one PDF payslip to text in the isolated parser sidecar and parse it into a 48-hour draft with source_kind pdf.
+         * @description Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. Invalid base64 is 400 budget_invalid_request. 413 budget_payslip_pdf_too_large covers a document over the parser limits; 422 adds budget_payslip_invalid_pdf, budget_payslip_encrypted_pdf, budget_payslip_pdf_too_many_pages, budget_payslip_pdf_no_text and the parse-text codes; 503 is budget_payslip_parser_unavailable or budget_payslip_pdf_parse_timeout.
+         */
+        post: operations["parseBudgetPayslipPdf"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/payslips/parse-text": {
         parameters: {
             query?: never;
@@ -6846,6 +6866,14 @@ export interface components {
             next_cursor: string | null;
             /** Payslips */
             payslips: components["schemas"]["BudgetPayslipSummary"][];
+        };
+        /** BudgetPayslipParsePdfRequest */
+        BudgetPayslipParsePdfRequest: {
+            /**
+             * Pdf Base64
+             * @description Standard padded base64 of one PDF, at most 5 MiB decoded and 10 pages. Only the isolated parser sidecar reads it; neither the bytes nor the extracted text are stored or echoed.
+             */
+            pdf_base64: string;
         };
         /** BudgetPayslipParseResult */
         BudgetPayslipParseResult: {
@@ -17316,6 +17344,129 @@ export interface operations {
                 };
             };
             /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    parseBudgetPayslipPdf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPayslipParsePdfRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPayslipParseResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Stale expected_version (budget_payslip_conflict) or SQLite users backend required (budget_requires_sqlite_users). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Length is required. */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description JSON body exceeds 6991532 bytes, or the draft quota is reached. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Content-Type must be application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser refusal or sensitive field, with a fixed code. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Parser sidecar unavailable (budget_payslip_parser_unavailable) or timed out (budget_payslip_pdf_parse_timeout), or budget configuration unavailable. */
             503: {
                 headers: {
                     [name: string]: unknown;

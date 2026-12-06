@@ -298,6 +298,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/budget/receipts/gmail-sync"): _ADMIN,
     ("GET", "/api/budget/receipts/gmail-status"): _ADMIN,
     ("POST", "/api/budget/payslips/parse-text"): _ADMIN,
+    ("POST", "/api/budget/payslips/parse-pdf"): _ADMIN,
     ("POST", "/api/budget/payslips/confirm"): _ADMIN,
     ("POST", "/api/budget/payslips/list"): _ADMIN,
     ("GET", "/api/budget/payslips/detail"): _ADMIN,

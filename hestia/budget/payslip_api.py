@@ -2,10 +2,13 @@
 
 Only the budget owner, in a browser session, can reach these routes: device
 tokens and household members are refused. Pasted text is parsed in memory and
-never stored, echoed, or logged; errors carry fixed codes only.
+never stored, echoed, or logged; errors carry fixed codes only. PDF bytes are
+never parsed in this process: only the isolated receipt-parser sidecar renders
+them to text, which then takes the pasted-text path. Neither is stored.
 """
 from __future__ import annotations
 
+import base64
 import os
 import time
 
@@ -17,6 +20,7 @@ from .. import api_contract, authz, store_sql
 from ..db import init_db
 from . import api, payslip_store as store
 from .account_label import label_candidates
+from .gmail_worker import ReceiptParserWorker, WorkerRejected, WorkerUnavailable
 from .ingress_credential import verify_bound_credential
 from .payslip_parser import PayslipParseError, parse_payslip_text
 from .views import BudgetUsersBackendRequired
@@ -27,6 +31,7 @@ DETAIL = "detail"
 _SMALL_BODY = 16384
 WRITES = {
     "parse-text": (api_contract.BudgetPayslipParseTextRequest, 98304),
+    "parse-pdf": (api_contract.BudgetPayslipParsePdfRequest, api_contract.PAYSLIP_PDF_BODY_BYTES),
     "confirm": (api_contract.BudgetPayslipConfirmRequest, _SMALL_BODY),
     "list": (api_contract.BudgetPayslipListRequest, _SMALL_BODY),
     "delete": (api_contract.BudgetPayslipDeleteRequest, _SMALL_BODY),
@@ -37,6 +42,22 @@ WRITES = {
 _INVALID = store.INVALID_REQUEST
 _FORBIDDEN = "budget_forbidden"
 _DISABLED = "budget_payslips_disabled"
+_TEXT_SOURCES = {"parse-text": "paste", "parse-pdf": "pdf"}
+PDF_INVALID = "budget_payslip_invalid_pdf"
+PDF_ENCRYPTED = "budget_payslip_encrypted_pdf"
+PDF_TOO_LARGE = "budget_payslip_pdf_too_large"
+PDF_TOO_MANY_PAGES = "budget_payslip_pdf_too_many_pages"
+PDF_NO_TEXT = "budget_payslip_pdf_no_text"
+PDF_TIMEOUT = "budget_payslip_pdf_parse_timeout"
+PARSER_UNAVAILABLE = "budget_payslip_parser_unavailable"
+_TOO_LARGE = (413, PDF_TOO_LARGE)
+# Sidecar rejection subcodes; anything else is an invalid PDF. Subcodes never reach the response.
+_PDF_REJECTIONS = {
+    "encrypted": (422, PDF_ENCRYPTED), "pages": (422, PDF_TOO_MANY_PAGES),
+    **dict.fromkeys(("size", "stream_size", "pdf_limit", "pdf_recursion", "memory", "text_size", "text_lines"),
+                    _TOO_LARGE),
+}
+_WORKER = ReceiptParserWorker()
 
 
 def enabled():
@@ -59,7 +80,7 @@ def _sessions():
 
 def _parse_text(session, owner, values, now):
     parsed = values["parsed"]
-    draft = store.create_draft(session, owner, source_kind="paste", now=now,
+    draft = store.create_draft(session, owner, source_kind=values["source_kind"], now=now,
                                fields=dict(parsed.fields), components=dict(parsed.components))
     draft.update(missing=list(parsed.missing), flags=list(parsed.flags))
     return {"payslip_id": draft["id"], "version": draft["version"], "draft": draft}
@@ -114,8 +135,41 @@ def _unlink(session, owner, values, now):
     return {"payslip": payslip}
 
 
-_OPERATIONS = {"parse-text": _parse_text, "confirm": _confirm, "list": _list, DETAIL: _detail, "delete": _delete,
-               "link-candidates": _link_candidates, "link": _link, "unlink": _unlink}
+_OPERATIONS = {"parse-text": _parse_text, "parse-pdf": _parse_text, "confirm": _confirm, "list": _list,
+               DETAIL: _detail, "delete": _delete, "link-candidates": _link_candidates, "link": _link, "unlink": _unlink}
+
+
+def _authorize(session, owner):
+    store_sql.auth_session_phase(session)
+    verify_bound_credential(session)  # a revoked session is 401 before the 403 owner gate
+    if not authz.can_manage_payslips(session, owner):
+        raise api._Rejected(403, _FORBIDDEN)
+
+
+def _check_owner(owner):
+    """A read-only owner check, so only the owner's document is sent to the sidecar."""
+    with _sessions()() as session:
+        _authorize(session, owner)
+
+
+def _extract_pdf(encoded):
+    """Sidecar text for base64 PDF bytes; every failure is a fixed code without input or exception text."""
+    try:
+        payload = base64.b64decode(encoded, validate=True)
+    except ValueError:  # binascii.Error, or non-ASCII text
+        raise api._Rejected(400, _INVALID) from None
+    try:
+        extracted = _WORKER.parse("pdf", payload)
+    except WorkerRejected as exc:
+        raise api._Rejected(*_PDF_REJECTIONS.get(exc.subcode, (422, PDF_INVALID))) from None
+    except WorkerUnavailable as exc:
+        raise api._Rejected(503, PDF_TIMEOUT if exc.subcode == "timeout" else PARSER_UNAVAILABLE) from None
+    if extracted.truncated:
+        # A cut-off payslip could lose its totals, so it is refused rather than drafted.
+        raise api._Rejected(*_TOO_LARGE)
+    if not extracted.strip():
+        raise api._Rejected(422, PDF_NO_TEXT)
+    return str(extracted)
 
 
 def _run(owner, operation, values, clock=time.time):
@@ -124,14 +178,11 @@ def _run(owner, operation, values, clock=time.time):
         # Take the writer lock first, so the owner check and the operation see one state:
         # an account disabled or demoted concurrently cannot slip between them.
         session.execute(text("BEGIN IMMEDIATE"))
-        store_sql.auth_session_phase(session)
-        verify_bound_credential(session)  # a revoked session is 401 before the 403 owner gate
-        if not authz.can_manage_payslips(session, owner):
-            raise api._Rejected(403, _FORBIDDEN)
-        if operation == "parse-text":
+        _authorize(session, owner)
+        if operation in _TEXT_SOURCES:
             # Only the owner reaches the parser, so a non-owner never sees its diagnostics.
             # The parse is bounded (64 KiB, linear); the text itself is dropped here.
-            values = {"parsed": parse_payslip_text(values["text"])}
+            values = {"parsed": parse_payslip_text(values["text"]), "source_kind": _TEXT_SOURCES[operation]}
         now = clock()
         store.purge_expired_drafts(session, owner, now)
         return _OPERATIONS[operation](session, owner, values, now)
@@ -179,6 +230,11 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
             if rejected is not None:
                 return rejected
             owner = gate(request)
+            if operation == "parse-pdf":
+                # Check the owner before any bytes leave, and call the sidecar outside the writer lock.
+                await api._settled_thread(lambda: _check_owner(owner))
+                encoded = values["pdf_base64"]
+                values = {"text": await api._settled_thread(lambda: _extract_pdf(encoded))}
             result = await api._settled_thread(lambda: _run(owner, operation, values))
             return web.json_response(result, headers=api.PRIVATE_HEADERS)
         except PayslipParseError as exc:

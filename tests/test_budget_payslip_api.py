@@ -15,6 +15,7 @@ from sqlalchemy import delete, select, text, update
 
 from hestia import api_contract, authz, db, store_sql
 from hestia.budget import api, device_token, payslip_api, payslip_store as store, receipt_api
+from hestia.budget.gmail_worker import MAX_PDF_BYTES, ParsedText, PDFUnsupported, WorkerRejected, WorkerUnavailable
 from hestia.budget.payslip_parser import PayslipParseError
 from tests import test_budget_api as fixture
 
@@ -426,6 +427,120 @@ class PayslipHTTPTests(unittest.IsolatedAsyncioTestCase):
                                      .where(db.BudgetAnalyticsAudit.subject_type == "payslip")).all()
         self.assertEqual({tuple(sorted(json.loads(row))) for row in audits},
                          {("action", "linked", "payslip_id", "source_kind", "status", "version")})
+
+    # --- parse-pdf: the sidecar client is mocked; PDF bytes never reach an in-process parser ---
+
+    _PDF = b"%PDF-1.7\n% synthetic payslip placeholder\n%%EOF\n"
+
+    def _pdf_body(self, payload=None):
+        return {"pdf_base64": base64.b64encode(self._PDF if payload is None else payload).decode("ascii")}
+
+    def _sidecar(self, **kwargs):
+        if not kwargs:
+            kwargs["return_value"] = ParsedText(_payslip_text(), truncated=False)
+        return mock.patch.object(payslip_api._WORKER, "parse", **kwargs)
+
+    async def test_parse_pdf_drafts_the_same_as_parse_text_and_stores_nothing_raw(self):
+        capture = _Capture()
+        root = logging.getLogger()
+        root.addHandler(capture)
+        self.addCleanup(root.removeHandler, capture)
+        body = self._pdf_body()
+        with self._sidecar() as parse:
+            from_pdf = await self.ok(await self.post("parse-pdf", body), api_contract.BudgetPayslipParseResult)
+        parse.assert_called_once_with("pdf", self._PDF)
+        from_text = await self.parse()
+        volatile = ("id", "source_kind", "draft_expires_at", "created_at", "updated_at")
+        pdf_draft, text_draft = from_pdf["draft"], from_text["draft"]
+        self.assertEqual(pdf_draft["source_kind"], "pdf")
+        self.assertEqual({key: value for key, value in pdf_draft.items() if key not in volatile},
+                         {key: value for key, value in text_draft.items() if key not in volatile})
+        self.assertEqual(from_pdf["version"], 1)
+        stored = self._dump() + "\n".join(capture.lines)
+        for value in (_PESEL, _IBAN, _EMPLOYEE, body["pdf_base64"], "synthetic payslip placeholder", "Lista p"):
+            self.assertNotIn(value, stored)
+        detail = await self.ok(await self.detail(from_pdf["payslip_id"]), api_contract.BudgetPayslipResult)
+        self.assertEqual(detail["payslip"]["source_kind"], "pdf")
+
+    async def test_parse_pdf_maps_every_sidecar_failure_to_a_fixed_code(self):
+        secret = "Sidecar-detail-marker-4242"
+        cases = (
+            (WorkerRejected(secret, subcode="encrypted"), 422, payslip_api.PDF_ENCRYPTED),
+            (WorkerRejected(secret, subcode="pages"), 422, payslip_api.PDF_TOO_MANY_PAGES),
+            (WorkerRejected(secret, subcode="size"), 413, payslip_api.PDF_TOO_LARGE),
+            (WorkerRejected(secret, subcode="text_lines"), 413, payslip_api.PDF_TOO_LARGE),
+            (WorkerRejected(secret, subcode="invalid_pdf"), 422, payslip_api.PDF_INVALID),
+            (WorkerRejected(secret, subcode="mime"), 422, payslip_api.PDF_INVALID),
+            (PDFUnsupported(secret), 422, payslip_api.PDF_INVALID),
+            (WorkerUnavailable(secret, subcode="timeout"), 503, payslip_api.PDF_TIMEOUT),
+            (WorkerUnavailable(secret, subcode="connection"), 503, payslip_api.PARSER_UNAVAILABLE),
+            (WorkerUnavailable(secret, subcode="protocol"), 503, payslip_api.PARSER_UNAVAILABLE),
+        )
+        capture = _Capture()
+        logging.getLogger().addHandler(capture)
+        self.addCleanup(logging.getLogger().removeHandler, capture)
+        for error, status, code in cases:
+            with self.subTest(code=code, error=type(error).__name__), self._sidecar(side_effect=error):
+                response = await self.post("parse-pdf", self._pdf_body())
+                await self.assert_error(response, status, code)
+                self.assertNotIn("marker", await response.text())
+        for extracted, status, code in ((ParsedText(_payslip_text(), truncated=True), 413, payslip_api.PDF_TOO_LARGE),
+                                        (ParsedText(" \n ", truncated=False), 422, payslip_api.PDF_NO_TEXT)):
+            with self._sidecar(return_value=extracted):
+                await self.assert_error(await self.post("parse-pdf", self._pdf_body()), status, code)
+        with self._sidecar(return_value=ParsedText("Sidecar-text-marker-4242 sentence", truncated=False)):
+            response = await self.post("parse-pdf", self._pdf_body())
+        self.assertEqual(response.status, 422)
+        self.assertIn((await response.json())["error"], PayslipParseError.CODES)
+        self.assertNotIn("marker-4242", "\n".join(capture.lines) + self._dump())
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(db.BudgetPayslip.id).where(db.BudgetPayslip.source_kind == "pdf")),
+                             None)
+
+    async def test_parse_pdf_real_client_checks_and_unreachable_socket(self):
+        with TemporaryDirectory() as tmp, mock.patch.object(payslip_api._WORKER, "socket_path",
+                                                            str(Path(tmp) / "missing.sock")):
+            # The client checks size and the PDF signature before any socket I/O.
+            await self.assert_error(await self.post("parse-pdf", self._pdf_body(b"<html>not a pdf</html>")),
+                                    422, payslip_api.PDF_INVALID)
+            await self.assert_error(await self.post("parse-pdf", self._pdf_body(b"%PDF-" + b"0" * (MAX_PDF_BYTES - 4))),
+                                    413, payslip_api.PDF_TOO_LARGE)
+            await self.assert_error(await self.post("parse-pdf", self._pdf_body()), 503,
+                                    payslip_api.PARSER_UNAVAILABLE)
+
+    async def test_parse_pdf_request_caps_and_validation(self):
+        self.assertEqual(api_contract.PAYSLIP_PDF_MAX_BYTES, MAX_PDF_BYTES)
+        cap = api_contract.PAYSLIP_PDF_BODY_BYTES
+        with self._sidecar() as parse:
+            self.assertEqual((await self.post("parse-pdf", None, raw=b" " * (cap + 1))).status, 413)
+            over = await self.post("parse-pdf", {"pdf_base64": "A" * (api_contract.PAYSLIP_PDF_BASE64_CHARS + 4)})
+            await self.assert_error(over, 400, store.INVALID_REQUEST)
+            for value in ("!!!!", "QUJD\u0105", "QUJ", ""):
+                await self.assert_error(await self.post("parse-pdf", {"pdf_base64": value}), 400, store.INVALID_REQUEST)
+            await self.assert_error(await self.post("parse-pdf", self._pdf_body() | {"extra": 1}), 400,
+                                    store.INVALID_REQUEST)
+            response = await self.client.post(payslip_api.PREFIX + "/parse-pdf", data=self._PDF,
+                                              headers={**self.headers(origin=True), "Content-Type": "application/pdf"})
+            self.assertEqual(response.status, 415)
+        parse.assert_not_called()
+
+    async def test_parse_pdf_is_owner_only_and_flag_gated(self):
+        with self._sidecar() as parse:
+            await self.assert_error(await self.post("parse-pdf", self._pdf_body(), user="nonowner"), 403,
+                                    "budget_forbidden")
+            for user in ("viewer", "operator"):
+                self.assertEqual((await self.post("parse-pdf", self._pdf_body(), user=user)).status, 403)
+            device = await self.post("parse-pdf", self._pdf_body(), headers=self.device_bearer())
+            self.assertEqual(device.status, 403)
+            with mock.patch.dict(os.environ, {payslip_api.FLAG: "0"}):
+                await self.assert_error(await self.post("parse-pdf", self._pdf_body()), 404,
+                                        "budget_payslips_disabled")
+        parse.assert_not_called()
+        with mock.patch.object(authz, "can_manage_payslips", return_value=False), \
+                self._sidecar() as parse, self.assertRaises(api._Rejected) as caught:
+            payslip_api._check_owner("alice")
+        self.assertEqual((caught.exception.status, caught.exception.code), (403, "budget_forbidden"))
+        parse.assert_not_called()
 
 
 class PayslipRaceTests(unittest.TestCase):

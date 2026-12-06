@@ -60,7 +60,15 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.85.0")
+        self.assertEqual(document["info"]["version"], "0.86.0")
+        operation, = paths.pop("/api/budget/payslips/parse-pdf").values()
+        self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")
+        schemas.pop("BudgetPayslipParsePdfRequest")
+        document["info"]["version"] = "0.85.0"
+        canonical_0_85 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_85).hexdigest(),
+                         "f5e6add2a5c7ce3e4d5bead12f29130021c050eebe58980ea4a9fbf5963e20be")
+
         for name in ("link-candidates", "link", "unlink"):
             operation, = paths.pop(f"/api/budget/payslips/{name}").values()
             self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")
@@ -100,7 +108,8 @@ class OpenApiArtifactTests(unittest.TestCase):
             self.assertEqual(operation["x-required-permission"], "budget.payslips.manage")
         payslip_schemas = sorted(name for name in schemas if name.startswith("BudgetPayslip"))
         self.assertEqual(payslip_schemas, sorted(model.__name__ for model in api_contract._PAYSLIP_MODELS
-                                                 if model.__name__ not in link_schemas))
+                                                 if model.__name__ not in (*link_schemas,
+                                                                           "BudgetPayslipParsePdfRequest")))
         for name in payslip_schemas:
             schemas.pop(name)
         document["info"]["version"] = "0.82.0"
@@ -1408,7 +1417,8 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetReceiptDeviceBrowserRequest", "BudgetReceiptDeviceRedeemRequest",
         "BudgetReceiptDeviceRevokeRequest", "BudgetReceiptDeviceCancelRequest", "BudgetReceiptDeviceLoginRequest",
         "BudgetReceiptGmailGrantRequest", "BudgetReceiptGmailRevokeRequest", "BudgetReceiptGmailSyncRequest",
-        "BudgetPayslipParseTextRequest", "BudgetPayslipComponentInput", "BudgetPayslipConfirmRequest",
+        "BudgetPayslipParseTextRequest", "BudgetPayslipParsePdfRequest", "BudgetPayslipComponentInput",
+        "BudgetPayslipConfirmRequest",
         "BudgetPayslipListRequest", "BudgetPayslipDeleteRequest", "BudgetPayslipLinkCandidatesRequest",
         "BudgetPayslipLinkRequest", "BudgetPayslipUnlinkRequest",
         "AddUserRequest", "ChangePasswordRequest", "QrCodeRequest", "QrRedeemRequest",
