@@ -76,6 +76,7 @@ class MaskedLabelTests(unittest.TestCase):
 class _FakeStore:
     def __init__(self, sessions, result):
         self.sessions, self._result = sessions, result
+        self.bound_owner = "alice"
 
     def bulk_preview(self, owner):
         return self._result
