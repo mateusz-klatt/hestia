@@ -31,9 +31,9 @@ from sqlalchemy.orm import Session
 from . import auth, authz
 from .automations import AutomationStore, Rule
 from .budget.i18n import preferred_languages
-from .db import (AppMeta, Audit, Automation, BudgetHouseholdMember, BudgetReceiptDeviceToken,
-                 BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User, UserSetting,
-                 db_path, init_db, make_engine, session_scope)
+from .db import (AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
+                 BudgetReceiptDeviceToken, BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User,
+                 UserSetting, db_path, init_db, make_engine, session_scope)
 from .registry import Registry
 
 log = logging.getLogger("hestia.store_sql")
@@ -86,6 +86,7 @@ class AuthState:
     enabled: bool
     role: "str | None"
     generation: int
+    revoked: bool = False
 
 
 @dataclass(frozen=True)
@@ -668,8 +669,19 @@ def set_user_disabled(username: str, disabled: bool, *, path=None) -> str:
         engine.dispose()
 
 
-def load_auth_state(username, *, users_path=None) -> AuthState:
-    """Load the active authentication and session-bridge state for ``username``."""
+def is_session_revoked(session, jti) -> bool:
+    """``True`` iff the v2 session ``jti`` is on the revocation deny-list (#408).
+
+    Runs in the caller's ``session`` so the lookup shares its snapshot or write transaction. A jti-less
+    (legacy or v1) session is never revoked here."""
+    return jti is not None and session.get(AuthSessionRevocation, jti) is not None
+
+
+def load_auth_state(username, *, users_path=None, jti=None) -> AuthState:
+    """Load the active authentication and session-bridge state for ``username``.
+
+    ``jti`` is the presented envelope's session id: in the v2 phase it is checked against the
+    revocation deny-list inside the same read snapshot as the account row (``AuthState.revoked``)."""
     persist = os.environ.get("HESTIA_PERSIST", "json").lower()
     valid_name = _valid_username(username)
     if persist != "sqlite":
@@ -701,6 +713,7 @@ def load_auth_state(username, *, users_path=None) -> AuthState:
                 enabled=enabled,
                 role=role,
                 generation=int(row.credential_generation) if enabled else 0,
+                revoked=s_phase == SESSION_PHASE_V2 and is_session_revoked(session, jti),
             )
     present = valid_name and username in auth.load_users(Path(users_path) if users_path is not None else None)
     return AuthState(
