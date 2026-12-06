@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Načítání výplatní pásky…",
   "budget.payslips.pdfTooLargeLocal": "Tento PDF je větší než {max} MB. Vyberte menší soubor.",
   "budget.payslips.pdfReadFailed": "Soubor se v prohlížeči nepodařilo přečíst.",
-  "budget.payslips.privacy": "Text i PDF se přečtou jednou a nikdy se neukládají. Uloží se jen částky, které potvrdíte.",
+  "budget.payslips.privacy": "Vložený text a soubory PDF se nikdy neukládají. Částky z nich přečtené se uchovávají jako nepotvrzený koncept, dokud jej nepotvrdíte nebo nesmažete, nebo dokud po 48 hodinách nevyprší.",
   "budget.payslips.confirmTitle": "Zkontrolujte a potvrďte výplatní pásku",
   "budget.payslips.advisory": "Tyto hodnoty byly načteny automaticky a mohou být chybné nebo neúplné. Před potvrzením zkontrolujte každé pole.",
   "budget.payslips.needsReview": "Ke kontrole",

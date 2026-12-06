@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Nuskaitomas algalapis…",
   "budget.payslips.pdfTooLargeLocal": "Šis PDF didesnis nei {max} MB. Pasirinkite mažesnį failą.",
   "budget.payslips.pdfReadFailed": "Naršyklėje nepavyko perskaityti failo.",
-  "budget.payslips.privacy": "Tekstas ir PDF nuskaitomi vieną kartą ir niekada nesaugomi. Išsaugomos tik jūsų patvirtintos sumos.",
+  "budget.payslips.privacy": "Įklijuotas tekstas ir PDF failai niekada nesaugomi. Iš jų nuskaitytos sumos laikomos kaip nepatvirtintas juodraštis, kol jį patvirtinsite ar ištrinsite arba kol jis nebegalios po 48 valandų.",
   "budget.payslips.confirmTitle": "Patikrinkite ir patvirtinkite algalapį",
   "budget.payslips.advisory": "Šios reikšmės nuskaitytos automatiškai ir gali būti klaidingos arba neišsamios. Prieš tvirtindami patikrinkite kiekvieną lauką.",
   "budget.payslips.needsReview": "Reikia patikrinti",

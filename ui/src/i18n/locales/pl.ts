@@ -1599,7 +1599,7 @@ const pl: Partial<Messages> = {
   "budget.payslips.parsing": "Odczytywanie paska…",
   "budget.payslips.pdfTooLargeLocal": "Ten plik PDF ma więcej niż {max} MB. Wybierz mniejszy plik.",
   "budget.payslips.pdfReadFailed": "Nie udało się odczytać pliku w przeglądarce.",
-  "budget.payslips.privacy": "Tekst i plik PDF są odczytywane jednorazowo i nigdy nie są zapisywane. Zapisujemy tylko kwoty, które potwierdzisz.",
+  "budget.payslips.privacy": "Wklejony tekst i pliki PDF nigdy nie są zapisywane. Odczytane z nich kwoty są przechowywane jako niepotwierdzony szkic, dopóki go nie potwierdzisz lub nie usuniesz albo dopóki nie wygaśnie po 48 godzinach.",
   "budget.payslips.confirmTitle": "Sprawdź i potwierdź pasek wypłaty",
   "budget.payslips.advisory": "Te wartości odczytano automatycznie i mogą być błędne lub niepełne. Sprawdź każde pole przed potwierdzeniem.",
   "budget.payslips.needsReview": "Do sprawdzenia",

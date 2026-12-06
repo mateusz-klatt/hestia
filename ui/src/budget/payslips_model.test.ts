@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   PAYSLIP_HEADLINE_FIELDS,
   buildConfirmRequest,
+  createDraftReviewStore,
   editFormField,
   encodeBase64,
   formFromDetail,
@@ -78,9 +79,22 @@ describe("formFromDraft", () => {
 });
 
 describe("formFromDetail and editing", () => {
-  it("marks empty fields of a stored draft but nothing on a confirmed payslip", () => {
-    expect([...formFromDetail(payslipDetail({ status: "draft", health: null })).review]).toEqual(["health"]);
+  it("marks every field of a stored draft for review but nothing on a confirmed payslip", () => {
+    const reopened = formFromDetail(payslipDetail({ status: "draft" }));
+    expect([...reopened.review].sort()).toEqual([...PAYSLIP_HEADLINE_FIELDS].sort());
+    expect(reopened.fields.gross_amount).toBe("8000.00");
+    expect(reopened.notes).toEqual([]);
     expect(formFromDetail(payslipDetail({ health: null })).review.size).toBe(0);
+  });
+
+  it("restores a draft's parse notes from the session store, never for confirmed payslips", () => {
+    const store = createDraftReviewStore();
+    store.remember(formFromDraft(draft({ flags: ["net_mismatch"] })));
+    expect(formFromDetail(payslipDetail({ status: "draft" }), store.get(ID)).notes)
+      .toEqual(["budget.payslips.flags.net_mismatch"]);
+    expect(formFromDetail(payslipDetail(), store.get(ID)).notes).toEqual([]);
+    store.forget(ID);
+    expect(store.get(ID)).toBeUndefined();
   });
 
   it("clears the review mark of an edited field", () => {

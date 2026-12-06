@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Læser lønsedlen…",
   "budget.payslips.pdfTooLargeLocal": "Denne PDF er større end {max} MB. Vælg en mindre fil.",
   "budget.payslips.pdfReadFailed": "Filen kunne ikke læses i browseren.",
-  "budget.payslips.privacy": "Teksten og PDF-filen læses én gang og gemmes aldrig. Kun de beløb, du bekræfter, gemmes.",
+  "budget.payslips.privacy": "Indsat tekst og PDF-filer gemmes aldrig. Beløbene, der læses fra dem, opbevares som en ubekræftet kladde, indtil du bekræfter eller sletter den, eller indtil den udløber efter 48 timer.",
   "budget.payslips.confirmTitle": "Kontrollér og bekræft lønsedlen",
   "budget.payslips.advisory": "Disse værdier blev læst automatisk og kan være forkerte eller ufuldstændige. Kontrollér hvert felt, før du bekræfter.",
   "budget.payslips.needsReview": "Skal gennemgås",

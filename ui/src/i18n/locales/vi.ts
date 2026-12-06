@@ -1576,7 +1576,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Đang đọc phiếu lương…",
   "budget.payslips.pdfTooLargeLocal": "Tệp PDF này lớn hơn {max} MB. Hãy chọn tệp nhỏ hơn.",
   "budget.payslips.pdfReadFailed": "Không thể đọc tệp trong trình duyệt.",
-  "budget.payslips.privacy": "Văn bản và tệp PDF chỉ được đọc một lần và không bao giờ được lưu trữ. Chỉ những con số bạn xác nhận mới được lưu.",
+  "budget.payslips.privacy": "Văn bản đã dán và tệp PDF không bao giờ được lưu trữ. Các con số đọc được từ chúng được giữ dưới dạng bản nháp chưa xác nhận cho đến khi bạn xác nhận hoặc xóa, hoặc cho đến khi hết hạn sau 48 giờ.",
   "budget.payslips.confirmTitle": "Kiểm tra và xác nhận phiếu lương",
   "budget.payslips.advisory": "Các giá trị này được đọc tự động và có thể sai hoặc thiếu. Hãy kiểm tra từng trường trước khi xác nhận.",
   "budget.payslips.needsReview": "Cần kiểm tra",

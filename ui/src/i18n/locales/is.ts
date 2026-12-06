@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Les launaseðilinn…",
   "budget.payslips.pdfTooLargeLocal": "Þetta PDF-skjal er stærra en {max} MB. Veldu minni skrá.",
   "budget.payslips.pdfReadFailed": "Ekki tókst að lesa skrána í vafranum.",
-  "budget.payslips.privacy": "Textinn og PDF-skjalið eru lesin einu sinni og aldrei geymd. Aðeins upphæðirnar sem þú staðfestir eru vistaðar.",
+  "budget.payslips.privacy": "Innlímdur texti og PDF-skjöl eru aldrei geymd. Upphæðirnar sem lesnar eru úr þeim eru geymdar sem óstaðfest drög þar til þú staðfestir eða eyðir þeim, eða þar til þau renna út eftir 48 klukkustundir.",
   "budget.payslips.confirmTitle": "Athugaðu og staðfestu launaseðilinn",
   "budget.payslips.advisory": "Þessi gildi voru lesin sjálfvirkt og geta verið röng eða ófullstæð. Athugaðu hvern reit áður en þú staðfestir.",
   "budget.payslips.needsReview": "Þarfnast yfirferðar",

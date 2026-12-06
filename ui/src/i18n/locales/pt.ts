@@ -1573,7 +1573,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Lendo o holerite…",
   "budget.payslips.pdfTooLargeLocal": "Este PDF tem mais de {max} MB. Escolha um arquivo menor.",
   "budget.payslips.pdfReadFailed": "Não foi possível ler o arquivo no navegador.",
-  "budget.payslips.privacy": "O texto e o PDF são lidos uma única vez e nunca armazenados. Somente os valores que você confirmar são salvos.",
+  "budget.payslips.privacy": "O texto colado e os PDFs nunca são armazenados. Os valores lidos deles são mantidos como um rascunho não confirmado até que você o confirme ou exclua, ou até que ele expire após 48 horas.",
   "budget.payslips.confirmTitle": "Confira e confirme o holerite",
   "budget.payslips.advisory": "Estes valores foram lidos automaticamente e podem estar errados ou incompletos. Confira cada campo antes de confirmar.",
   "budget.payslips.needsReview": "Precisa de revisão",

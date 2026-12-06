@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Maaş bordrosu okunuyor…",
   "budget.payslips.pdfTooLargeLocal": "Bu PDF {max} MB'tan büyük. Daha küçük bir dosya seçin.",
   "budget.payslips.pdfReadFailed": "Dosya tarayıcıda okunamadı.",
-  "budget.payslips.privacy": "Metin ve PDF yalnızca bir kez okunur ve hiçbir zaman saklanmaz. Yalnızca onayladığınız tutarlar kaydedilir.",
+  "budget.payslips.privacy": "Yapıştırılan metin ve PDF dosyaları hiçbir zaman saklanmaz. Bunlardan okunan tutarlar, siz onaylayana veya silene kadar ya da 48 saat sonra süresi dolana kadar onaylanmamış bir taslak olarak tutulur.",
   "budget.payslips.confirmTitle": "Maaş bordrosunu kontrol edip onaylayın",
   "budget.payslips.advisory": "Bu değerler otomatik olarak okundu ve hatalı veya eksik olabilir. Onaylamadan önce her alanı kontrol edin.",
   "budget.payslips.needsReview": "İnceleme gerekiyor",

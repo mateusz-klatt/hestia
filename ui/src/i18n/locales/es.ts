@@ -1573,7 +1573,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Leyendo la nómina…",
   "budget.payslips.pdfTooLargeLocal": "Este PDF supera los {max} MB. Elige un archivo más pequeño.",
   "budget.payslips.pdfReadFailed": "No se pudo leer el archivo en el navegador.",
-  "budget.payslips.privacy": "El texto y el PDF se leen una sola vez y nunca se guardan. Solo se guardan los importes que confirmes.",
+  "budget.payslips.privacy": "El texto pegado y los PDF nunca se guardan. Los importes leídos de ellos se conservan como un borrador sin confirmar hasta que lo confirmes o lo elimines, o hasta que caduque a las 48 horas.",
   "budget.payslips.confirmTitle": "Revisa y confirma la nómina",
   "budget.payslips.advisory": "Estos valores se leyeron automáticamente y pueden ser incorrectos o estar incompletos. Revisa cada campo antes de confirmar.",
   "budget.payslips.needsReview": "Por revisar",

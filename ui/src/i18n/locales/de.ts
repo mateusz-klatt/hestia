@@ -1573,7 +1573,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Gehaltsabrechnung wird ausgelesen…",
   "budget.payslips.pdfTooLargeLocal": "Diese PDF-Datei ist größer als {max} MB. Bitte eine kleinere Datei auswählen.",
   "budget.payslips.pdfReadFailed": "Die Datei konnte im Browser nicht gelesen werden.",
-  "budget.payslips.privacy": "Text und PDF-Datei werden einmal ausgelesen und nie gespeichert. Gespeichert werden nur die Beträge, die Sie bestätigen.",
+  "budget.payslips.privacy": "Eingefügter Text und PDF-Dateien werden nie gespeichert. Die daraus ausgelesenen Beträge werden als unbestätigter Entwurf aufbewahrt, bis Sie ihn bestätigen oder löschen oder bis er nach 48 Stunden abläuft.",
   "budget.payslips.confirmTitle": "Gehaltsabrechnung prüfen und bestätigen",
   "budget.payslips.advisory": "Diese Werte wurden automatisch ausgelesen und können falsch oder unvollständig sein. Prüfen Sie vor dem Bestätigen jedes Feld.",
   "budget.payslips.needsReview": "Prüfung nötig",

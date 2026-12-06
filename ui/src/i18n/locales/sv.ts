@@ -1573,7 +1573,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Läser lönebeskedet…",
   "budget.payslips.pdfTooLargeLocal": "Den här PDF-filen är större än {max} MB. Välj en mindre fil.",
   "budget.payslips.pdfReadFailed": "Filen kunde inte läsas i webbläsaren.",
-  "budget.payslips.privacy": "Texten och PDF-filen läses en gång och sparas aldrig. Endast de belopp du bekräftar sparas.",
+  "budget.payslips.privacy": "Inklistrad text och PDF-filer sparas aldrig. Beloppen som läses från dem behålls som ett obekräftat utkast tills du bekräftar eller tar bort det, eller tills det upphör att gälla efter 48 timmar.",
   "budget.payslips.confirmTitle": "Kontrollera och bekräfta lönebeskedet",
   "budget.payslips.advisory": "Värdena lästes automatiskt och kan vara felaktiga eller ofullständiga. Kontrollera varje fält innan du bekräftar.",
   "budget.payslips.needsReview": "Behöver granskas",

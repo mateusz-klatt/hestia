@@ -3478,6 +3478,24 @@ describe("payslips view gating", () => {
     expect(host.querySelector("[role=alert]")).toBeNull();
   });
 
+  it("re-probes after a failed probe on Reload", async () => {
+    const api = withPayslips(() => fail(500, "budget_internal_error"));
+    await render(api);
+    expect(payslipsButton()).toBeUndefined();
+    api.payslipsList.mockImplementation(() => ok({ payslips: [], next_cursor: null }));
+    await click(button("Reload"));
+    expect(api.payslipsList).toHaveBeenCalledTimes(2);
+    expect(payslipsButton()).toBeDefined();
+  });
+
+  it("never re-probes after a 404, however often Budget reloads", async () => {
+    const disabled = withPayslips(() => fail(404, "budget_payslips_disabled"));
+    await render(disabled);
+    await click(button("Reload"));
+    await click(button("Reload"));
+    expect(disabled.payslipsList).toHaveBeenCalledTimes(1);
+  });
+
   it("lists payslips in the More menu when analytics navigation is shown", async () => {
     const api = withPayslips(() => ok({ payslips: [], next_cursor: null }));
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));

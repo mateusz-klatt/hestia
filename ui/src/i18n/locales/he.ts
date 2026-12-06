@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "קורא את תלוש השכר…",
   "budget.payslips.pdfTooLargeLocal": "קובץ ה־PDF גדול מ־{max} MB. בחרו קובץ קטן יותר.",
   "budget.payslips.pdfReadFailed": "לא ניתן היה לקרוא את הקובץ בדפדפן.",
-  "budget.payslips.privacy": "הטקסט וקובץ ה־PDF נקראים פעם אחת ולעולם אינם נשמרים. רק הסכומים שתאשרו נשמרים.",
+  "budget.payslips.privacy": "טקסט שהודבק וקובצי PDF לעולם אינם נשמרים. הסכומים שנקראו מהם נשמרים כטיוטה שלא אושרה עד שתאשרו או תמחקו אותה, או עד שתפוג לאחר 48 שעות.",
   "budget.payslips.confirmTitle": "בדיקה ואישור של תלוש השכר",
   "budget.payslips.advisory": "ערכים אלה נקראו אוטומטית ועלולים להיות שגויים או חלקיים. בדקו כל שדה לפני האישור.",
   "budget.payslips.needsReview": "דרושה בדיקה",

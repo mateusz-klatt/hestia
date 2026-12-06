@@ -1573,7 +1573,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Lettura della busta paga…",
   "budget.payslips.pdfTooLargeLocal": "Questo PDF supera i {max} MB. Scegli un file più piccolo.",
   "budget.payslips.pdfReadFailed": "Impossibile leggere il file nel browser.",
-  "budget.payslips.privacy": "Il testo e il PDF vengono letti una sola volta e non vengono mai conservati. Vengono salvati solo gli importi che confermi.",
+  "budget.payslips.privacy": "Il testo incollato e i PDF non vengono mai conservati. Gli importi letti da essi vengono mantenuti come bozza non confermata finché non la confermi o la elimini, oppure finché non scade dopo 48 ore.",
   "budget.payslips.confirmTitle": "Controlla e conferma la busta paga",
   "budget.payslips.advisory": "Questi valori sono stati letti automaticamente e potrebbero essere errati o incompleti. Controlla ogni campo prima di confermare.",
   "budget.payslips.needsReview": "Da verificare",

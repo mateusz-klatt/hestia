@@ -1576,7 +1576,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "An duillín pá á léamh…",
   "budget.payslips.pdfTooLargeLocal": "Tá an PDF seo níos mó ná {max} MB. Roghnaigh comhad níos lú.",
   "budget.payslips.pdfReadFailed": "Níorbh fhéidir an comhad a léamh sa bhrabhsálaí.",
-  "budget.payslips.privacy": "Léitear an téacs agus an PDF uair amháin agus ní stóráiltear riamh iad. Ní shábháiltear ach na figiúirí a dheimhníonn tú.",
+  "budget.payslips.privacy": "Ní stóráiltear téacs greamaithe ná comhaid PDF riamh. Coinnítear na figiúirí a léitear uathu mar dhréacht neamhdheimhnithe go dtí go ndeimhníonn tú nó go scriosann tú é, nó go dtí go rachaidh sé in éag tar éis 48 uair an chloig.",
   "budget.payslips.confirmTitle": "Seiceáil agus deimhnigh an duillín pá",
   "budget.payslips.advisory": "Léadh na luachanna seo go huathoibríoch agus d’fhéadfadh siad a bheith mícheart nó neamhiomlán. Seiceáil gach réimse sula ndeimhníonn tú.",
   "budget.payslips.needsReview": "Le hathbhreithniú",

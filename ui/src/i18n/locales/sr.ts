@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Читање платног листића…",
   "budget.payslips.pdfTooLargeLocal": "Овај PDF је већи од {max} MB. Изаберите мању датотеку.",
   "budget.payslips.pdfReadFailed": "Датотека није могла да се прочита у прегледачу.",
-  "budget.payslips.privacy": "Текст и PDF се читају једном и никада се не чувају. Чувају се само износи које потврдите.",
+  "budget.payslips.privacy": "Налепљени текст и PDF датотеке се никада не чувају. Износи прочитани из њих чувају се као непотврђени нацрт док га не потврдите или обришете, или док не истекне након 48 сати.",
   "budget.payslips.confirmTitle": "Проверите и потврдите платни листић",
   "budget.payslips.advisory": "Ове вредности су прочитане аутоматски и могу бити погрешне или непотпуне. Проверите свако поље пре потврде.",
   "budget.payslips.needsReview": "Потребна провера",

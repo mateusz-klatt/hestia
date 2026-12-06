@@ -367,6 +367,47 @@ describe("payslip detail", () => {
     expect(host.textContent).toContain("Find salary credit");
   });
 
+  it("re-checks that it is mounted after each await of a stale 409", async () => {
+    const api = fakeApi();
+    let settleLink: (value: BudgetResult<{ payslip: PayslipDetail }>) => void = () => undefined;
+    api.payslipLink.mockImplementation(() => new Promise((resolve) => { settleLink = resolve; }));
+    let settleCandidates: (value: BudgetResult<{ payslip_id: string; version: number; candidates: PayslipLinkCandidate[] }>) => void
+      = () => undefined;
+    await openFirst(api);
+    await click(button("Find salary credit"));
+    api.payslipLinkCandidates.mockImplementation(() => new Promise((resolve) => { settleCandidates = resolve; }));
+    await click(button("Link this credit"));
+    await act(async () => { settleLink({ ok: false, status: 409, error: "budget_payslip_stale_link" }); await Promise.resolve(); });
+    await settle();
+    expect(api.payslipLinkCandidates).toHaveBeenCalledTimes(2);
+    await act(async () => { root.unmount(); await Promise.resolve(); });
+    await act(async () => { settleCandidates({ ok: true, data: { payslip_id: ID, version: 2, candidates: [] } }); await Promise.resolve(); });
+    await settle();
+    // Unmounted: no follow-up detail reload.
+    expect(api.payslipDetail).toHaveBeenCalledTimes(1);
+    root = createRoot(host);
+  });
+
+  it("keeps the parse warning and review marks when a draft is reopened in the same session", async () => {
+    const api = fakeApi();
+    api.payslipParseText.mockImplementation(() => ok({ payslip_id: ID, version: 1, draft: draft({ flags: ["net_mismatch"],
+      payment_date: "2026-10-28" }) }));
+    api.payslipsList.mockImplementation(() => ok({ payslips: [summary({ status: "draft", version: 1 })], next_cursor: null }));
+    api.payslipDetail.mockImplementation(() => ok({ payslip: detail({ status: "draft", version: 1 }) }));
+    await render(api);
+    await click(button("Add payslip"));
+    await type(textArea(), "Synthetic");
+    await click(button("Read pasted text"));
+    expect(host.textContent).toContain("Gross pay minus the deductions does not equal net pay.");
+    await click(button("Close without confirming"));
+    await click(button("Open payslip"));
+    await click(button("Review and confirm"));
+    expect(host.textContent).toContain("Gross pay minus the deductions does not equal net pay.");
+    for (const name of ["gross_amount", "net_amount", "pit_advance", "social_employee", "health", "pay_period"]) {
+      expect(host.querySelector(`[data-field=${name}]`)?.getAttribute("data-needs-review"), name).toBe("true");
+    }
+  });
+
   it("asks to confirm a draft before linking and reopens it in the form", async () => {
     const api = fakeApi();
     api.payslipDetail.mockImplementation(() => ok({ payslip: detail({ status: "draft", version: 1, health: null }) }));

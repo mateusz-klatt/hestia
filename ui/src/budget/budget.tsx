@@ -31,6 +31,7 @@ import type { RuleCandidate } from "./analytics/model";
 import { LoginQr, ReceiptDevices } from "./devices";
 import { PayslipsView } from "./payslips";
 import { payslipsApiOf, probePayslips } from "./payslips_api";
+import { createDraftReviewStore } from "./payslips_model";
 import type { PayslipProbe } from "./payslips_api";
 import { ReceiptsView } from "./receipts";
 import type { ReceiptsApi } from "./receipts_api";
@@ -130,7 +131,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const receiptUnavailableRef = useRef(false);
   const receiptEpochRef = useRef(0);
   const [payslipProbe, setPayslipProbe] = useState<{ key: string; result: PayslipProbe } | null>(null);
-  const payslipProbeStarted = useRef<string | null>(null);
+  const payslipProbeStarted = useRef<{ key: string; revision: number } | null>(null);
   const [accounts, setAccounts] = useState<BudgetAccount[]>([]);
   const [jobs, setJobs] = useState<BudgetJob[]>([]);
   const [showLimits, setShowLimits] = useState(false);
@@ -173,6 +174,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const principalRef = useRef(principal);
   const [committedPrincipal, setCommittedPrincipal] = useState(principal);
   const pendingReceiptActions = useMemo(() => createPendingReceiptStore(), [principal]);
+  const payslipDraftReviews = useMemo(() => createDraftReviewStore(), [principal]);
 
   const bumpReceiptEpoch = useCallback(() => {
     receiptEpochRef.current += 1;
@@ -508,16 +510,21 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const ownBudgetViewer = authorization?.own_budget?.can_view === true;
   useEffect(() => {
     if (!active || load !== "ready" || !ownBudgetViewer || payslipsApi === null) return;
-    if (payslipProbeStarted.current === payslipProbeKey) return;
-    payslipProbeStarted.current = payslipProbeKey;
+    const started = payslipProbeStarted.current;
+    if (started?.key === payslipProbeKey) {
+      // 404 and 403 hold for the session; only a failed probe (network, 5xx) is retried, once per reload.
+      const settled = payslipProbe?.key === payslipProbeKey ? payslipProbe.result : null;
+      if (settled !== "failed" || started.revision === revision) return;
+    }
+    payslipProbeStarted.current = { key: payslipProbeKey, revision };
     void probePayslips(payslipsApi).then((result) => {
       if (alive.current && payslipProbeKeyRef.current === payslipProbeKey) setPayslipProbe({ key: payslipProbeKey, result });
     });
-  }, [active, load, ownBudgetViewer, payslipsApi, payslipProbeKey]);
+  }, [active, load, ownBudgetViewer, payslipsApi, payslipProbeKey, payslipProbe, revision]);
   const payslipBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean => {
     if (!result.ok && ((result.status === 404 && result.error === "budget_payslips_disabled")
       || (result.status === 403 && result.error === "budget_forbidden"))) {
-      setPayslipProbe({ key: payslipProbeKeyRef.current, result: "unavailable" });
+      setPayslipProbe({ key: payslipProbeKeyRef.current, result: "forbidden" });
       return true;
     }
     return barrier(result);
@@ -915,7 +922,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           canCreateRules={authorization?.own_budget?.permissions.includes("budget.edit") === true} />
       ) : shownView === "payslips" && payslipsApi !== null ? (
         <PayslipsView key={payslipProbeKey} api={payslipsApi} accounts={accounts} locale={locale}
-          revision={revision} onAccessLoss={payslipBarrier} />
+          draftReviews={payslipDraftReviews} revision={revision} onAccessLoss={payslipBarrier} />
       ) : shownView === "receipts" ? (
         <ReceiptsView key={`${principal ?? ""}:${String(sessionEpoch)}:${String(receiptEpoch)}`} receiptsApi={guardedReceiptsApi}
           pendingStore={pendingReceiptActions} actorKey={principal ?? ""} accounts={accounts}

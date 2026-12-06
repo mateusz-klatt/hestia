@@ -1575,7 +1575,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Membaca slip gaji…",
   "budget.payslips.pdfTooLargeLocal": "PDF ini lebih besar dari {max} MB. Pilih file yang lebih kecil.",
   "budget.payslips.pdfReadFailed": "File tidak dapat dibaca di browser.",
-  "budget.payslips.privacy": "Teks dan PDF hanya dibaca sekali dan tidak pernah disimpan. Hanya angka yang Anda konfirmasi yang disimpan.",
+  "budget.payslips.privacy": "Teks yang ditempel dan PDF tidak pernah disimpan. Angka yang dibaca darinya disimpan sebagai draf yang belum dikonfirmasi hingga Anda mengonfirmasi atau menghapusnya, atau hingga kedaluwarsa setelah 48 jam.",
   "budget.payslips.confirmTitle": "Periksa dan konfirmasi slip gaji",
   "budget.payslips.advisory": "Nilai-nilai ini dibaca secara otomatis dan mungkin salah atau tidak lengkap. Periksa setiap kolom sebelum mengonfirmasi.",
   "budget.payslips.needsReview": "Perlu ditinjau",

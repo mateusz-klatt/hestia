@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "جارٍ قراءة كشف الراتب…",
   "budget.payslips.pdfTooLargeLocal": "حجم ملف PDF هذا أكبر من {max} MB. اختر ملفًا أصغر.",
   "budget.payslips.pdfReadFailed": "تعذّرت قراءة الملف في المتصفح.",
-  "budget.payslips.privacy": "يُقرأ النص وملف PDF مرة واحدة ولا يُخزَّنان أبدًا. تُحفظ فقط المبالغ التي تؤكدها.",
+  "budget.payslips.privacy": "لا يُخزَّن النص الملصق وملفات PDF أبدًا. تُحفظ المبالغ المقروءة منها كمسودة غير مؤكدة إلى أن تؤكدها أو تحذفها، أو إلى أن تنتهي صلاحيتها بعد 48 ساعة.",
   "budget.payslips.confirmTitle": "راجع كشف الراتب وأكّده",
   "budget.payslips.advisory": "قُرئت هذه القيم تلقائيًا وقد تكون خاطئة أو ناقصة. تحقق من كل حقل قبل التأكيد.",
   "budget.payslips.needsReview": "يحتاج إلى مراجعة",

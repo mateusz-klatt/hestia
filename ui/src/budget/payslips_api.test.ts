@@ -112,6 +112,8 @@ describe("payslipsApiOf and probePayslips", () => {
     list.mockResolvedValueOnce({ ok: false, status: 404, error: "budget_payslips_disabled" });
     expect(await probePayslips({ payslipsList: list })).toBe("disabled");
     list.mockResolvedValueOnce({ ok: false, status: 403, error: "budget_forbidden" });
-    expect(await probePayslips({ payslipsList: list })).toBe("unavailable");
+    expect(await probePayslips({ payslipsList: list })).toBe("forbidden");
+    list.mockResolvedValueOnce({ ok: false, status: 0, error: "budget_network" });
+    expect(await probePayslips({ payslipsList: list })).toBe("failed");
   });
 });

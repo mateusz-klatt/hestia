@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "A bérjegyzék beolvasása…",
   "budget.payslips.pdfTooLargeLocal": "Ez a PDF nagyobb, mint {max} MB. Válasszon kisebb fájlt.",
   "budget.payslips.pdfReadFailed": "A fájlt nem sikerült beolvasni a böngészőben.",
-  "budget.payslips.privacy": "A szöveget és a PDF-et egyszer olvassuk be, és soha nem tároljuk. Csak az Ön által jóváhagyott összegek kerülnek mentésre.",
+  "budget.payslips.privacy": "A beillesztett szöveget és a PDF-fájlokat soha nem tároljuk. A belőlük kiolvasott összegeket jóvá nem hagyott piszkozatként őrizzük meg, amíg jóvá nem hagyja vagy nem törli, illetve amíg 48 óra után le nem jár.",
   "budget.payslips.confirmTitle": "A bérjegyzék ellenőrzése és jóváhagyása",
   "budget.payslips.advisory": "Ezeket az értékeket automatikusan olvastuk be, és hibásak vagy hiányosak lehetnek. Jóváhagyás előtt ellenőrizzen minden mezőt.",
   "budget.payslips.needsReview": "Ellenőrzendő",

@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Se citește fluturașul de salariu…",
   "budget.payslips.pdfTooLargeLocal": "Acest PDF depășește {max} MB. Alegeți un fișier mai mic.",
   "budget.payslips.pdfReadFailed": "Fișierul nu a putut fi citit în browser.",
-  "budget.payslips.privacy": "Textul și PDF-ul sunt citite o singură dată și nu sunt stocate niciodată. Se salvează doar sumele pe care le confirmați.",
+  "budget.payslips.privacy": "Textul lipit și fișierele PDF nu sunt stocate niciodată. Sumele citite din acestea sunt păstrate ca ciornă neconfirmată până când o confirmați sau o ștergeți ori până când expiră după 48 de ore.",
   "budget.payslips.confirmTitle": "Verificați și confirmați fluturașul de salariu",
   "budget.payslips.advisory": "Aceste valori au fost citite automat și pot fi greșite sau incomplete. Verificați fiecare câmp înainte de confirmare.",
   "budget.payslips.needsReview": "Necesită verificare",

@@ -1575,7 +1575,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Binabasa ang payslip…",
   "budget.payslips.pdfTooLargeLocal": "Mas malaki sa {max} MB ang PDF na ito. Pumili ng mas maliit na file.",
   "budget.payslips.pdfReadFailed": "Hindi mabasa ang file sa browser.",
-  "budget.payslips.privacy": "Isang beses lang binabasa ang teksto at ang PDF at hindi kailanman iniimbak. Ang mga halagang kinumpirma mo lang ang sine-save.",
+  "budget.payslips.privacy": "Hindi kailanman iniimbak ang na-paste na teksto at mga PDF. Ang mga halagang nabasa mula sa mga ito ay itinatago bilang hindi pa nakumpirmang burador hanggang kumpirmahin o tanggalin mo ito, o hanggang mag-expire ito pagkalipas ng 48 oras.",
   "budget.payslips.confirmTitle": "Suriin at kumpirmahin ang payslip",
   "budget.payslips.advisory": "Awtomatikong binasa ang mga halagang ito at maaaring mali o kulang. Suriin ang bawat field bago kumpirmahin.",
   "budget.payslips.needsReview": "Kailangang suriin",

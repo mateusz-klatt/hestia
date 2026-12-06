@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Inasoma hati ya mshahara…",
   "budget.payslips.pdfTooLargeLocal": "PDF hii ni kubwa kuliko {max} MB. Chagua faili ndogo zaidi.",
   "budget.payslips.pdfReadFailed": "Faili haikuweza kusomwa kwenye kivinjari.",
-  "budget.payslips.privacy": "Maandishi na PDF husomwa mara moja na hayahifadhiwi kamwe. Ni viasi unavyothibitisha pekee ndivyo vinavyohifadhiwa.",
+  "budget.payslips.privacy": "Maandishi yaliyobandikwa na PDF hayahifadhiwi kamwe. Viasi vilivyosomwa kutoka kwayo huhifadhiwa kama rasimu ambayo haijathibitishwa hadi uithibitishe au uifute, au hadi muda wake uishe baada ya saa 48.",
   "budget.payslips.confirmTitle": "Kagua na uthibitishe hati ya mshahara",
   "budget.payslips.advisory": "Thamani hizi zilisomwa kiotomatiki na huenda si sahihi au hazijakamilika. Kagua kila sehemu kabla ya kuthibitisha.",
   "budget.payslips.needsReview": "Inahitaji ukaguzi",

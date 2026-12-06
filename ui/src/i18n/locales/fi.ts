@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Luetaan palkkalaskelmaa…",
   "budget.payslips.pdfTooLargeLocal": "Tämä PDF on suurempi kuin {max} MB. Valitse pienempi tiedosto.",
   "budget.payslips.pdfReadFailed": "Tiedostoa ei voitu lukea selaimessa.",
-  "budget.payslips.privacy": "Teksti ja PDF luetaan kerran eikä niitä koskaan tallenneta. Vain vahvistamasi summat tallennetaan.",
+  "budget.payslips.privacy": "Liitettyä tekstiä ja PDF-tiedostoja ei koskaan tallenneta. Niistä luetut summat säilytetään vahvistamattomana luonnoksena, kunnes vahvistat tai poistat sen tai kunnes se vanhenee 48 tunnin kuluttua.",
   "budget.payslips.confirmTitle": "Tarkista ja vahvista palkkalaskelma",
   "budget.payslips.advisory": "Nämä arvot luettiin automaattisesti, ja ne voivat olla virheellisiä tai puutteellisia. Tarkista jokainen kenttä ennen vahvistamista.",
   "budget.payslips.needsReview": "Tarkistettava",

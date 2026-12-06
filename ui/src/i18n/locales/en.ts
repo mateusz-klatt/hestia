@@ -1617,7 +1617,7 @@ const en = {
   "budget.payslips.parsing": "Reading the payslip…",
   "budget.payslips.pdfTooLargeLocal": "This PDF is larger than {max} MB. Choose a smaller file.",
   "budget.payslips.pdfReadFailed": "The file could not be read in the browser.",
-  "budget.payslips.privacy": "The text and the PDF are read once and never stored. Only the figures you confirm are saved.",
+  "budget.payslips.privacy": "Pasted text and PDFs are never stored. The figures read from them are kept as an unconfirmed draft until you confirm or delete it, or until it expires after 48 hours.",
   "budget.payslips.confirmTitle": "Check and confirm the payslip",
   "budget.payslips.advisory": "These values were read automatically and may be wrong or incomplete. Check every field before confirming.",
   "budget.payslips.needsReview": "Needs review",

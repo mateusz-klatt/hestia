@@ -156,11 +156,30 @@ export function formFromDraft(draft: PayslipDraft): PayslipForm {
   };
 }
 
-/** The form for reviewing a stored payslip again (a draft from the list, or an unlinked confirmed one). */
-export function formFromDetail(detail: PayslipDetail): PayslipForm {
+/** Review hints from a draft's original parse, kept in memory for the session: a stored draft read back from
+ *  detail has no flags, so these restore its warnings when it is reopened. */
+export interface DraftReview { notes: readonly MessageKey[] }
+export interface DraftReviewStore {
+  get: (payslipId: string) => DraftReview | undefined;
+  remember: (form: PayslipForm) => void;
+  forget: (payslipId: string) => void;
+}
+
+export function createDraftReviewStore(): DraftReviewStore {
+  const drafts = new Map<string, DraftReview>();
+  return {
+    get: (payslipId) => drafts.get(payslipId),
+    remember: (form) => { drafts.set(form.payslipId, { notes: [...form.notes] }); },
+    forget: (payslipId) => { drafts.delete(payslipId); },
+  };
+}
+
+/** The form for reviewing a stored payslip again (a draft from the list, or an unlinked confirmed one).
+ *  A draft's values are still unconfirmed parser output, so every headline field is marked for review. */
+export function formFromDetail(detail: PayslipDetail, remembered?: DraftReview): PayslipForm {
   const fields = fieldValues(detail, new Set());
-  const review = new Set<PayslipField>(detail.status === "draft"
-    ? PAYSLIP_HEADLINE_FIELDS.filter((name) => fields[name] === "") : []);
+  const draft = detail.status === "draft";
+  const review = new Set<PayslipField>(draft ? PAYSLIP_HEADLINE_FIELDS : []);
   return {
     payslipId: detail.id,
     version: detail.version,
@@ -168,7 +187,7 @@ export function formFromDetail(detail: PayslipDetail): PayslipForm {
     fields,
     components: detail.components.map((part) => ({ code: part.code, amount: part.amount })),
     review,
-    notes: [],
+    notes: draft && remembered !== undefined ? [...remembered.notes] : [],
     draftExpiresAt: detail.draft_expires_at,
   };
 }

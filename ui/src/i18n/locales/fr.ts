@@ -1573,7 +1573,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Lecture du bulletin de paie…",
   "budget.payslips.pdfTooLargeLocal": "Ce PDF dépasse {max} Mo. Choisissez un fichier plus petit.",
   "budget.payslips.pdfReadFailed": "Le fichier n’a pas pu être lu dans le navigateur.",
-  "budget.payslips.privacy": "Le texte et le PDF sont lus une seule fois et ne sont jamais conservés. Seuls les montants que vous confirmez sont enregistrés.",
+  "budget.payslips.privacy": "Le texte collé et les PDF ne sont jamais conservés. Les montants qui en sont extraits sont gardés sous forme de brouillon non confirmé jusqu’à ce que vous le confirmiez ou le supprimiez, ou jusqu’à son expiration au bout de 48 heures.",
   "budget.payslips.confirmTitle": "Vérifier et confirmer le bulletin de paie",
   "budget.payslips.advisory": "Ces valeurs ont été lues automatiquement et peuvent être erronées ou incomplètes. Vérifiez chaque champ avant de confirmer.",
   "budget.payslips.needsReview": "À vérifier",

@@ -1576,7 +1576,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Duke lexuar fletëpagesën…",
   "budget.payslips.pdfTooLargeLocal": "Ky PDF është më i madh se {max} MB. Zgjidhni një skedar më të vogël.",
   "budget.payslips.pdfReadFailed": "Skedari nuk u lexua dot në shfletues.",
-  "budget.payslips.privacy": "Teksti dhe PDF-ja lexohen një herë dhe nuk ruhen kurrë. Ruhen vetëm shifrat që konfirmoni.",
+  "budget.payslips.privacy": "Teksti i ngjitur dhe skedarët PDF nuk ruhen kurrë. Shifrat e lexuara prej tyre mbahen si skicë e pakonfirmuar derisa ta konfirmoni ose ta fshini, ose derisa të skadojë pas 48 orësh.",
   "budget.payslips.confirmTitle": "Kontrolloni dhe konfirmoni fletëpagesën",
   "budget.payslips.advisory": "Këto vlera u lexuan automatikisht dhe mund të jenë të gabuara ose të paplota. Kontrolloni çdo fushë përpara se të konfirmoni.",
   "budget.payslips.needsReview": "Kërkon shqyrtim",

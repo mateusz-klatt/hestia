@@ -18,6 +18,7 @@ import {
   PAYSLIP_STATUS_KEYS,
   PAYSLIP_TEXT_MAX_CHARS,
   buildConfirmRequest,
+  createDraftReviewStore,
   editFormField,
   formFromDetail,
   formFromDraft,
@@ -28,6 +29,7 @@ import {
   readFileBase64,
 } from "./payslips_model";
 import type {
+  DraftReviewStore,
   PayslipComponentCode,
   PayslipDetail,
   PayslipField,
@@ -53,6 +55,8 @@ export interface PayslipsViewProps {
   api: PayslipsApi;
   accounts: readonly BudgetAccount[];
   locale: string;
+  /** Parse warnings of this session's drafts, so a reopened draft shows them again. */
+  draftReviews?: DraftReviewStore;
   /** Bumped by the parent's reload; the list is read again. */
   revision?: number;
   /** The parent's access barrier: true when the result ended this view's access. */
@@ -113,8 +117,10 @@ function Dialog({ label, busy, onClose, children }: { label: string; busy: boole
   );
 }
 
-export function PayslipsView({ api, accounts, locale, revision = 0, onAccessLoss }: PayslipsViewProps) {
+export function PayslipsView({ api, accounts, locale, draftReviews, revision = 0, onAccessLoss }: PayslipsViewProps) {
   const alive = useAlive();
+  const [ownReviews] = useState(createDraftReviewStore);
+  const reviews = draftReviews ?? ownReviews;
   const [rows, setRows] = useState<PayslipSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [listState, setListState] = useState<"loading" | "ready" | "error">("loading");
@@ -186,7 +192,7 @@ export function PayslipsView({ api, accounts, locale, revision = 0, onAccessLoss
       </header>
       <NoticeLine notice={notice} />
       {adding ? (
-        <AddPayslip api={api} fail={fail} onDraft={(next) => { setAdding(false); setNotice(null); setForm(next); void loadList(); }} />
+        <AddPayslip api={api} fail={fail} onDraft={(next) => { reviews.remember(next); setAdding(false); setNotice(null); setForm(next); void loadList(); }} />
       ) : null}
       {listState === "loading" ? <p className="budget-status" role="status">{t("budget.payslips.loading")}</p> : null}
       {listState === "ready" && rows.length === 0 ? <p className="budget-status">{t("budget.payslips.empty")}</p> : null}
@@ -233,6 +239,7 @@ export function PayslipsView({ api, accounts, locale, revision = 0, onAccessLoss
         <ConfirmDialog key={`${form.payslipId}:${String(form.version)}`} initial={form} api={api} fail={fail} locale={locale}
           onClose={() => { setForm(null); }}
           onConfirmed={(payslip) => {
+            reviews.forget(payslip.id);
             setForm(null);
             setNotice({ tone: "ok", text: t("budget.payslips.confirmedNotice") });
             openDetail(payslip.id);
@@ -251,11 +258,12 @@ export function PayslipsView({ api, accounts, locale, revision = 0, onAccessLoss
           onClose={() => { setOpenId(null); }}
           onChanged={() => { void loadList(); }}
           onDeleted={() => {
+            reviews.forget(openId);
             setOpenId(null);
             setNotice({ tone: "ok", text: t("budget.payslips.deletedNotice") });
             void loadList();
           }}
-          onEdit={(detail) => { setForm(formFromDetail(detail)); }} />
+          onEdit={(detail) => { setForm(formFromDetail(detail, reviews.get(detail.id))); }} />
       ) : null}
     </section>
   );
@@ -565,12 +573,16 @@ function PayslipDetailDialog({ payslipId, api, fail, accounts, locale, onClose, 
 
   useEffect(() => { void load(); }, [load]);
 
+  // A call (not a property read), so the check is repeated after every await rather than narrowed away.
+  const gone = () => !alive.current;
+
   /** A 409 or a vanished payslip: reload the latest state and say why. */
   const refreshAfter = async (error: string) => {
     setNotice({ tone: "error", text: t(payslipErrorKey(error)) });
     setCandidates(null);
     setConfirmingDelete(false);
     await load();
+    if (gone()) return;
     onChanged();
   };
 
@@ -612,8 +624,8 @@ function PayslipDetailDialog({ payslipId, api, fail, accounts, locale, onClose, 
       // The credit changed or was taken: offer the current candidates instead.
       setNotice({ tone: "error", text: t(payslipErrorKey(STALE_LINK)) });
       const fresh = await api.payslipLinkCandidates(payslipId);
-      if (fresh.ok) setCandidates(fresh.data);
-      else setCandidates(null);
+      if (gone()) return;
+      setCandidates(fresh.ok ? fresh.data : null);
       await load();
       return;
     }

@@ -1574,7 +1574,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "Nolasa algas lapiņu…",
   "budget.payslips.pdfTooLargeLocal": "Šis PDF ir lielāks par {max} MB. Izvēlieties mazāku failu.",
   "budget.payslips.pdfReadFailed": "Pārlūkā neizdevās nolasīt failu.",
-  "budget.payslips.privacy": "Teksts un PDF tiek nolasīti vienreiz un nekad netiek glabāti. Tiek saglabātas tikai jūsu apstiprinātās summas.",
+  "budget.payslips.privacy": "Ielīmētais teksts un PDF faili nekad netiek glabāti. No tiem nolasītās summas tiek saglabātas kā neapstiprināts melnraksts, līdz jūs to apstiprināt vai dzēšat vai līdz tam pēc 48 stundām beidzas derīgums.",
   "budget.payslips.confirmTitle": "Pārbaudiet un apstipriniet algas lapiņu",
   "budget.payslips.advisory": "Šīs vērtības nolasītas automātiski un var būt kļūdainas vai nepilnīgas. Pirms apstiprināšanas pārbaudiet katru lauku.",
   "budget.payslips.needsReview": "Jāpārbauda",

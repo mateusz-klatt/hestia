@@ -19,13 +19,15 @@ export function payslipsApiOf(api: Partial<Pick<BudgetApi, PayslipApiKey>>): Pay
     payslipLinkCandidates, payslipLink, payslipUnlink };
 }
 
-export type PayslipProbe = "available" | "disabled" | "unavailable";
+/** "disabled" (flag-off 404) and "forbidden" (403) hold for the session; "failed" may be retried. */
+export type PayslipProbe = "available" | "disabled" | "forbidden" | "failed";
 
-/** One cheap list call: "disabled" for the flag-off 404, "unavailable" for any other failure. */
+/** One cheap list call classifying whether the payslip routes are usable. */
 export async function probePayslips(api: Pick<PayslipsApi, "payslipsList">): Promise<PayslipProbe> {
   const result: BudgetResult<unknown> = await api.payslipsList({ limit: 1 });
   if (result.ok) return "available";
-  return isPayslipsDisabled(result) ? "disabled" : "unavailable";
+  if (isPayslipsDisabled(result)) return "disabled";
+  return result.status === 403 ? "forbidden" : "failed";
 }
 
 export const DEFAULT_PAYSLIP_LIST = { limit: PAYSLIP_PAGE_LIMIT } as const;

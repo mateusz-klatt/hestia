@@ -1575,7 +1575,7 @@ const messages: Partial<Messages> = {
   "budget.payslips.parsing": "正在读取工资单…",
   "budget.payslips.pdfTooLargeLocal": "此 PDF 大于 {max} MB。请选择较小的文件。",
   "budget.payslips.pdfReadFailed": "无法在浏览器中读取该文件。",
-  "budget.payslips.privacy": "文本和 PDF 只读取一次，绝不存储。只会保存您确认的数字。",
+  "budget.payslips.privacy": "粘贴的文本和 PDF 绝不存储。从中读取的数字会作为未确认的草稿保留，直到您确认或删除它，或在 48 小时后过期为止。",
   "budget.payslips.confirmTitle": "核对并确认工资单",
   "budget.payslips.advisory": "这些数值为自动读取，可能有误或不完整。确认前请核对每个字段。",
   "budget.payslips.needsReview": "需要核查",
