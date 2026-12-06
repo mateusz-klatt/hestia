@@ -126,6 +126,31 @@ class NativeLoginCode(Base):
     consumed_at: Mapped[float | None]
 
 
+class AuthSessionRevocation(Base):
+    """A revoked v2 session ``jti`` (deny-list); mirrors migration 0042.
+
+    ``expires_at`` is the envelope's integer expiry (prune key); ``revoked_at`` is the wall clock.
+    ``username`` is a plain column, not an FK: the row describes a token, so account changes and
+    user-sync deletions must never fail on it."""
+
+    __tablename__ = "auth_session_revocations"
+    __table_args__ = (
+        Index("ix_auth_session_revocations_expires_at", "expires_at"),
+        CheckConstraint("typeof(jti) = 'text' AND length(jti) = 22 AND instr(jti, char(0)) = 0 AND jti NOT GLOB '*[^A-Za-z0-9_-]*'",
+                        name="ck_auth_session_revocations_jti"),
+        CheckConstraint("typeof(username) = 'text' AND length(username) > 0 AND instr(username, char(0)) = 0",
+                        name="ck_auth_session_revocations_username"),
+        CheckConstraint("typeof(expires_at) = 'integer' AND expires_at > 0",
+                        name="ck_auth_session_revocations_expires_at"),
+        CheckConstraint("typeof(revoked_at) = 'real' AND revoked_at >= 0 AND revoked_at < 9e999",
+                        name="ck_auth_session_revocations_revoked_at"),
+    )
+    jti: Mapped[str] = mapped_column(primary_key=True)
+    username: Mapped[str]
+    expires_at: Mapped[int]
+    revoked_at: Mapped[float]
+
+
 class UserSetting(Base):
     """Per-user UI settings and ordered budget display languages."""
 

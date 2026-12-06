@@ -49,6 +49,8 @@ _ROWS = (
         linked_fingerprint="fp", linked_evidence="{}", version=1, created_at=1, updated_at=1)),
     (22, "budget_receipt_lines", dict(receipt_id="receipt", line_no=1, owner="alice", line_kind="item",
         raw_name="Item", raw_name_key="item", quantity="1", gross_line_total="100", net_line_total="100")),
+    (42, "auth_session_revocations", dict(jti="synthetic-jti_00000000", username="alice",
+        expires_at=2, revoked_at=1.0)),
 )
 
 
