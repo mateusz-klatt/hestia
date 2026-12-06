@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
   // Household budget
   "budget.main.title": "תקציב",
   "budget.main.subtitle": "הכספים הפרטיים של משק הבית שלך.",
+  "budget.main.sharedReadOnly": "צפייה בתקציב משותף (לקריאה בלבד)",
   "budget.main.reload": "טעינה מחדש",
   "budget.main.serverChanged": "השרת השתנה — רעננו את הדף",
   "budget.main.loading": "התקציב נטען…",

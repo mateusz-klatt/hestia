@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Budget UI.
   "budget.main.title": "Բյուջե",
   "budget.main.subtitle": "Ձեր տնային տնտեսության անձնական ֆինանսները։",
+  "budget.main.sharedReadOnly": "Դուք դիտում եք ընդհանուր բյուջե (միայն կարդալու համար)",
   "budget.main.reload": "Վերաբեռնել",
   "budget.main.serverChanged": "Սերվերը փոխվել է — թարմացրեք էջը",
   "budget.main.loading": "Բյուջեն բեռնվում է…",

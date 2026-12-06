@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Household budget
   "budget.main.title": "预算",
   "budget.main.subtitle": "管理您的私人家庭财务。",
+  "budget.main.sharedReadOnly": "正在查看共享的预算（只读）",
   "budget.main.reload": "重新加载",
   "budget.main.serverChanged": "服务器已更改 — 请刷新页面",
   "budget.main.loading": "正在加载预算…",

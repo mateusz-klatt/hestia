@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
   // Budget UI
   "budget.main.title": "Bütçe",
   "budget.main.subtitle": "Özel hane mali durumunuz.",
+  "budget.main.sharedReadOnly": "Paylaşılan bir bütçeyi görüntülüyorsunuz (salt okunur)",
   "budget.main.reload": "Yeniden yükle",
   "budget.main.serverChanged": "Sunucu değişti — sayfayı yenileyin",
   "budget.main.loading": "Bütçe yükleniyor…",

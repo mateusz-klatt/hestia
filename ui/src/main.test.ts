@@ -52,3 +52,44 @@ it.each([
   if (editable) expect(add?.textContent).toBe("+ Add event");
   else expect(add).toBeNull();
 });
+
+it.each([
+  { name: "a read-only delegate", delegated: { permissions: ["budget.view"], can_view: true, can_use_receipts: false },
+    visible: true },
+  { name: "a member without a delegated read", delegated: null, visible: false },
+  // A server before 0.87.0 omits the key entirely: exactly today's gate (own_budget only).
+  { name: "a server that omits delegated_budget", delegated: undefined, visible: false },
+])("negotiates delegated budget access and shows the Budget tab for $name", async ({ delegated, visible }) => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  vi.spyOn(window, "setInterval").mockReturnValue(0);
+  vi.stubGlobal("EventSource", EventTarget);
+  let markStarted = (): void => undefined;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const versions: (string | null)[] = [];
+  vi.stubGlobal("fetch", (url: URL, init: RequestInit = {}) => {
+    if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "member-synthetic", role: "operator" }));
+    if (url.pathname.endsWith("/me/capabilities")) {
+      versions.push(new Headers(init.headers).get("X-Hestia-Contract-Version"));
+      return Promise.resolve(Response.json({ user: "member-synthetic", actor_tag: "m".repeat(43),
+        installation_permissions: ["calendar.view"], own_budget: null, delegated_receipts: null, household_available: false,
+        ...(delegated === undefined ? {} : { delegated_budget: delegated }) }));
+    }
+    if (url.pathname.endsWith("/discovery")) markStarted();
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+
+  await act(async () => {
+    await import("./main");
+    await started;
+  });
+  expect(versions[0]).toBe("0.87.0");
+  const tab = [...document.querySelectorAll<HTMLButtonElement>("#view-switch button")]
+    .find((item) => item.textContent === "💰 Budget");
+  expect(tab !== undefined && !tab.hidden).toBe(visible);
+});

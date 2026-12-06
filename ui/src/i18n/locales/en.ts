@@ -273,6 +273,7 @@ const en = {
   // Budget UI (phase 1: English source + Polish; phase 2 fills remaining 43 locales).
   "budget.main.title": "Budget",
   "budget.main.subtitle": "Your private household finances.",
+  "budget.main.sharedReadOnly": "Viewing a shared budget (read-only)",
   "budget.main.reload": "Reload",
   "budget.main.serverChanged": "The server has changed — refresh the page",
   "budget.main.loading": "Loading budget…",

@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Budget UI
   "budget.main.title": "বাজেট",
   "budget.main.subtitle": "আপনার পরিবারের ব্যক্তিগত অর্থব্যবস্থা।",
+  "budget.main.sharedReadOnly": "একটি শেয়ার করা বাজেট দেখছেন (শুধু পড়ার জন্য)",
   "budget.main.reload": "আবার লোড করুন",
   "budget.main.serverChanged": "সার্ভার পরিবর্তন হয়েছে — পৃষ্ঠাটি রিফ্রেশ করুন",
   "budget.main.loading": "বাজেট লোড হচ্ছে…",

@@ -36,6 +36,8 @@ export interface SpendingLimitsViewProps {
   onOpenRules?: (() => void) | undefined;
   initialMonth?: string | undefined;
   today?: () => Date;
+  /** Shows limits and their statuses without create, edit or toggle controls (no budget.edit, #413). */
+  readOnly?: boolean | undefined;
 }
 
 function saveFailure(error: string): string {
@@ -202,7 +204,7 @@ function LimitEditor({ draft, categories, currencySuggestions, existingKeys, bus
 }
 
 export function SpendingLimitsView({ api, accounts, locale, revision, onAccessLoss, onOpenRules, initialMonth,
-  today = () => new Date() }: SpendingLimitsViewProps) {
+  today = () => new Date(), readOnly = false }: SpendingLimitsViewProps) {
   const latest = currentMonth(today());
   const [month, setMonth] = useState(
     initialMonth !== undefined && isMonth(initialMonth) && initialMonth < latest ? initialMonth : latest);
@@ -351,11 +353,11 @@ export function SpendingLimitsView({ api, accounts, locale, revision, onAccessLo
           <section className="budget-entries" aria-label={configuredTitle}>
             <div className="budget-limit-main">
               <h4>{configuredTitle}</h4>
-              {editing === null && activeCategories.length > 0 ? (
+              {!readOnly && editing === null && activeCategories.length > 0 ? (
                 <button type="button" disabled={busy} onClick={openNew}>{t("budget.limits.newLimit")}</button>
               ) : null}
             </div>
-            {editing === null && activeCategories.length === 0 ? (
+            {!readOnly && editing === null && activeCategories.length === 0 ? (
               <p className="budget-muted">
                 {t("budget.limits.noCategoriesHint")}
                 {onOpenRules === undefined ? null : (
@@ -368,7 +370,7 @@ export function SpendingLimitsView({ api, accounts, locale, revision, onAccessLo
                 )}
               </p>
             ) : null}
-            {editing === null ? null : (
+            {readOnly || editing === null ? null : (
               <LimitEditor draft={editing} categories={categories} currencySuggestions={suggestions}
                 existingKeys={allLimitKeys} busy={busy}
                 onChange={(patch) => { setEditing((current) => (current === null ? null : { ...current, ...patch })); }}
@@ -402,10 +404,14 @@ export function SpendingLimitsView({ api, accounts, locale, revision, onAccessLo
                       <div className="budget-entry-facts">
                         <span>{t("budget.limits.warningAt", { percent: limit.warning_percent })}</span>
                         {limit.enabled ? null : <span className="budget-chip">{t("budget.limits.disabled")}</span>}
-                        <button type="button" disabled={busy} onClick={() => { openEdit(limit); }}>{t("budget.limits.edit")}</button>
-                        <button type="button" disabled={!canToggle} onClick={() => { toggleLimit(limit); }}>
-                          {limit.enabled ? t("budget.limits.disable") : t("budget.limits.enable")}
-                        </button>
+                        {readOnly ? null : (
+                          <>
+                            <button type="button" disabled={busy} onClick={() => { openEdit(limit); }}>{t("budget.limits.edit")}</button>
+                            <button type="button" disabled={!canToggle} onClick={() => { toggleLimit(limit); }}>
+                              {limit.enabled ? t("budget.limits.disable") : t("budget.limits.enable")}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </li>
                   );

@@ -22,12 +22,15 @@ export interface TransfersProps {
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
   /** A decision changes totals and entries; the owner of this panel re-reads the period. */
   onChanged: () => void;
+  /** Hides the accept/reject decisions for a viewer without budget.edit (#413). */
+  readOnly?: boolean | undefined;
 }
 
 const pairKey = (pair: TransferPair) =>
   `${pair.debit.account_id}/${pair.debit.entry_reference}>${pair.credit.account_id}/${pair.credit.entry_reference}`;
 
-export function TransfersPanel({ api, period, accounts, connections = [], locale, revision, onAccessLoss, onChanged }: TransfersProps) {
+export function TransfersPanel({ api, period, accounts, connections = [], locale, revision, onAccessLoss, onChanged,
+  readOnly = false }: TransfersProps) {
   const [queue, setQueue] = useState<TransferQueue>("suggested");
   const [page, setPage] = useState<Page>(LOADING);
   const [busy, setBusy] = useState<string | null>(null);
@@ -125,7 +128,7 @@ export function TransfersPanel({ api, period, accounts, connections = [], locale
                   {pair.stale ? <span className="budget-warn">{t("budget.transfers.stale")}</span> : null}
                   {pair.boundary ? <span>{t("budget.transfers.boundary")}</span> : null}
                   {!pair.boundary && !legsMatch(pair) ? <span className="budget-warn">{t("budget.transfers.mismatch")}</span> : null}
-                  {transferActions(pair).map((action) => (
+                  {readOnly ? null : transferActions(pair).map((action) => (
                     <button type="button" key={action} className={action === "accept" ? "budget-primary" : undefined}
                       disabled={busy !== null} onClick={() => { void decide(pair, action); }}>{labelOf(TRANSFER_ACTION_KEYS, action)}</button>
                   ))}

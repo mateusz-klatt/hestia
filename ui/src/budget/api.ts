@@ -68,6 +68,9 @@ const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as c
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
 const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.79.0" } as const;
+/** Asks /api/me/capabilities for `delegated_budget` (#413); older servers ignore the header and omit the key. */
+export const DELEGATED_BUDGET_CONTRACT_VERSION = "0.87.0";
+const DELEGATED_BUDGET_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: DELEGATED_BUDGET_CONTRACT_VERSION } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -138,7 +141,11 @@ export interface AuthorizationCapabilities {
   own_budget: OwnBudgetAuthorization | null;
   delegated_receipts: { permissions: string[]; can_use: boolean } | null;
   household_available: boolean;
+  /** Budget access delegated on the actor's sole target ledger; absent from servers before 0.87.0. It never
+   *  names the owner. */
+  delegated_budget?: DelegatedBudgetAuthorization | null;
 }
+export interface DelegatedBudgetAuthorization { permissions: string[]; can_view: boolean; can_use_receipts: boolean }
 
 export function createBudgetApi(expectedActor: string | null = null) {
   let authorizationLocked = false;
@@ -165,7 +172,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   function capabilities(): Promise<BudgetResult<AuthorizationCapabilities>> {
     if (capabilitiesInFlight !== null) return capabilitiesInFlight;
     const pending = (async () => {
-      const result = await request<AuthorizationCapabilities>(apiUrl("me/capabilities"));
+      const result = await request<AuthorizationCapabilities>(apiUrl("me/capabilities"),
+        { headers: DELEGATED_BUDGET_CONTRACT_HEADERS });
       if (!result.ok) {
         unverify("budget_server_changed");
         return result;

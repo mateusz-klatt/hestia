@@ -30,10 +30,14 @@ export interface CategoriesViewProps {
   initialRule?: RuleCandidate | null | undefined;
   initialUncategorisedOpen?: boolean;
   canCreateRules?: boolean;
+  /** Lists categories, rules and uncategorised groups without any edit control (no budget.edit, #413). */
+  readOnly?: boolean | undefined;
 }
 
 export function CategoriesView({ api, accounts, connections = [], locale = "en", revision, onAccessLoss,
-  initialRule = null, initialUncategorisedOpen = false, canCreateRules = true }: CategoriesViewProps) {
+  initialRule = null, initialUncategorisedOpen = false, canCreateRules: offeredCreateRules = true,
+  readOnly = false }: CategoriesViewProps) {
+  const canCreateRules = offeredCreateRules && !readOnly;
   const [categories, setCategories] = useState<Listed<AnalyticsCategory>>("loading");
   const [rules, setRules] = useState<Listed<AnalyticsRule>>("loading");
   const [changes, setChanges] = useState(0);
@@ -78,9 +82,10 @@ export function CategoriesView({ api, accounts, connections = [], locale = "en",
   const uncategorisedKey = `${String(revision)}:${String(changes)}:${String(canCreateRules)}`;
   return (
     <section className="budget-month" aria-label={t("budget.rules.sectionAria")}>
-      <CategoriesPanel categories={categories} api={api} run={run} locale={locale} onSaved={reload} epoch={epoch} />
+      <CategoriesPanel categories={categories} api={api} run={run} locale={locale} onSaved={reload} epoch={epoch}
+        readOnly={readOnly} />
       <RulesPanel rules={rules} categories={shown} accounts={accounts} connections={connections} api={api} run={run}
-        onSaved={reload} epoch={epoch} initialRule={initialRule} />
+        onSaved={reload} epoch={epoch} initialRule={readOnly ? null : initialRule} readOnly={readOnly} />
       <details className="budget-uncategorised-disclosure" open={uncategorisedOpen} onToggle={(event) => {
         if (event.target !== event.currentTarget) return;
         const open = event.currentTarget.open;
@@ -115,6 +120,7 @@ interface CategoriesProps {
   onSaved: () => void;
   /** Changes with every reload of the view. */
   epoch: number;
+  readOnly: boolean;
 }
 
 function ParentField({ label, none, value, choices, staleOption, disabled, onChange }: {
@@ -177,7 +183,7 @@ function staleParentMessage(archived: boolean): string {
     : `${t("budget.rules.parent")}: ${t("budget.rules.conflict")}`;
 }
 
-function CategoriesPanel({ categories, api, run, locale, onSaved, epoch }: CategoriesProps) {
+function CategoriesPanel({ categories, api, run, locale, onSaved, epoch, readOnly }: CategoriesProps) {
   const [draft, setDraft] = useState("");
   const [draftParent, setDraftParent] = useState<{ id: string; label: string | null }>({ id: "", label: null });
   const [renaming, setRenaming] = useState<{
@@ -370,6 +376,14 @@ function CategoriesPanel({ categories, api, run, locale, onSaved, epoch }: Categ
                       {archiveBlocked ? <p className="budget-muted">{archiveBlockedLabel}</p> : null}
                     </div>
                   </form>
+                ) : readOnly ? (
+                  <div className="budget-category-row">
+                    <CategorySwatch color={categoryColors.get(category.id)} />
+                    <span className={category.archived ? "budget-category-name budget-muted" : "budget-category-name"}>
+                      <strong>{category.name}</strong>
+                      {category.archived ? <span className="budget-muted"> ({archivedLabel})</span> : null}
+                    </span>
+                  </div>
                 ) : (
                   <button type="button" className="budget-category-row" disabled={busy}
                     ref={(node) => {
@@ -390,6 +404,7 @@ function CategoriesPanel({ categories, api, run, locale, onSaved, epoch }: Categ
           })}
         </ul>
       ) : null}
+      {readOnly ? null : (<>
       <form className="budget-entry-editor budget-category-create" onSubmit={(event) => {
         event.preventDefault();
         if (!canCreate) return;
@@ -433,6 +448,7 @@ function CategoriesPanel({ categories, api, run, locale, onSaved, epoch }: Categ
           </button>
         </div>
       </details>
+      </>)}
     </section>
   );
 }
@@ -448,9 +464,10 @@ interface RulesProps {
   /** Changes with every reload of the view. */
   epoch: number;
   initialRule: RuleCandidate | null;
+  readOnly: boolean;
 }
 
-function RulesPanel({ rules, categories, accounts, connections, api, run, onSaved, epoch, initialRule }: RulesProps) {
+function RulesPanel({ rules, categories, accounts, connections, api, run, onSaved, epoch, initialRule, readOnly }: RulesProps) {
   const [editing, setEditing] = useState<RuleCandidate | null>(initialRule);
   const [preview, setPreview] = useState<RulePreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -551,14 +568,16 @@ function RulesPanel({ rules, categories, accounts, connections, api, run, onSave
                   <span>{t("budget.rules.priorityValue", { priority: rule.priority })}</span>
                   {rule.enabled ? null : <span className="budget-warn">{t("budget.rules.disabled")}</span>}
                   {keyNote === null ? null : <span className="budget-muted">{keyNote}</span>}
-                  <button type="button" disabled={busy || editing !== null} onClick={() => { open(rule); }}>{t("budget.rules.edit")}</button>
+                  {readOnly ? null : (
+                    <button type="button" disabled={busy || editing !== null} onClick={() => { open(rule); }}>{t("budget.rules.edit")}</button>
+                  )}
                 </div>
               </li>
             );
           })}
         </ul>
       ) : null}
-      {editing === null ? (
+      {readOnly ? null : editing === null ? (
         <button type="button" disabled={busy} onClick={() => { open(null); }}>{t("budget.rules.newRule")}</button>
       ) : (
         <form className="budget-rule-editor" onSubmit={(event) => { event.preventDefault(); void ask(); }}>

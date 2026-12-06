@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
 
   "budget.main.title": "Biudžetas",
   "budget.main.subtitle": "Jūsų asmeniniai namų ūkio finansai.",
+  "budget.main.sharedReadOnly": "Peržiūrite bendrą biudžetą (tik skaityti)",
   "budget.main.reload": "Įkelti iš naujo",
   "budget.main.serverChanged": "Serveris pasikeitė — atnaujinkite puslapį",
   "budget.main.loading": "Įkeliamas biudžetas…",

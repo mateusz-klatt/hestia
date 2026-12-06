@@ -251,6 +251,7 @@ const messages: Partial<Messages> = {
   "state.lowered": "neergelaten",
   "budget.main.title": "Budget",
   "budget.main.subtitle": "Uw persoonlijke huishoudfinanciën.",
+  "budget.main.sharedReadOnly": "U bekijkt een gedeeld budget (alleen-lezen)",
   "budget.main.reload": "Opnieuw laden",
   "budget.main.serverChanged": "De server is gewijzigd — vernieuw de pagina",
   "budget.main.loading": "Budget laden…",
