@@ -217,12 +217,11 @@ class BudgetStore:
             store_sql.auth_session_phase(session)
             phase = authz.require_supported_policy_phase(session)
             if owner is not None:
+                # _owner re-checks the ingress credential first (#410). A bare transaction
+                # leaves that to the caller's own owner or authz check.
                 self._owner(session, owner)
             if permission is not None:
                 self._authorize_operation(session, owner, permission, phase=phase)
-            if owner is not None or permission is not None:
-                # Only after an authz check here; a bare transaction leaves it to the caller's own check.
-                verify_bound_credential(session)
             yield session
 
     @staticmethod
@@ -238,6 +237,7 @@ class BudgetStore:
     def _owner(session, username):
         store_sql.auth_session_phase(session)
         phase = authz.require_supported_policy_phase(session)
+        verify_bound_credential(session)  # a revoked session is 401 before the owner gate
         user = session.get(User, username)
         if (
             user is None
@@ -247,7 +247,6 @@ class BudgetStore:
             or (phase == authz.POLICY_PHASE_CUSTOM and not user.budget_owner)
         ):
             raise BudgetStoreError("Bank connection requires an existing enabled admin owner")
-        verify_bound_credential(session)
 
     def configure(self, config):
         with self.transaction() as session:

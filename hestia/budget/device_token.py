@@ -532,10 +532,10 @@ class DeviceTokenStore:
         return float(moment)
 
     def _require_owner(self, session, owner):
+        verify_bound_credential(session)  # a revoked session is 401 before the 403 owner gate
         user = session.get(User, owner)
         if not _owner_eligible(session, user):
             raise DeviceTokenError(403, "budget_forbidden")
-        verify_bound_credential(session)
         return user
 
     def _owner_ok(self, session, owner):

@@ -99,9 +99,9 @@ def _run(owner, operation, values, clock=time.time):
         # an account disabled or demoted concurrently cannot slip between them.
         session.execute(text("BEGIN IMMEDIATE"))
         store_sql.auth_session_phase(session)
+        verify_bound_credential(session)  # a revoked session is 401 before the 403 owner gate
         if not authz.can_manage_payslips(session, owner):
             raise api._Rejected(403, _FORBIDDEN)
-        verify_bound_credential(session)
         if operation == "parse-text":
             # Only the owner reaches the parser, so a non-owner never sees its diagnostics.
             # The parse is bounded (64 KiB, linear); the text itself is dropped here.

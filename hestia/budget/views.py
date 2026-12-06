@@ -78,6 +78,7 @@ class BudgetHTTPStore(BudgetJobStore):
         phase = authz.require_supported_policy_phase(session)
         if session.get(AppMeta, "users_authoritative") is None:
             raise BudgetUsersBackendRequired()
+        verify_bound_credential(session)  # a revoked session is 401 before the owner gate
         user = session.get(User, username)
         if user is None or user.disabled:
             raise BudgetAccessDenied(401)
@@ -87,7 +88,6 @@ class BudgetHTTPStore(BudgetJobStore):
             or (phase == authz.POLICY_PHASE_CUSTOM and not user.budget_owner)
         ):
             raise BudgetAccessDenied(403)
-        verify_bound_credential(session)
 
     @contextmanager
     def _read(self, owner, permission="budget.view"):

@@ -9,7 +9,7 @@ import json
 import logging
 import uuid
 
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, text, update
 from sqlalchemy.orm import aliased
 
 from ..db import AppMeta, BudgetAnalyticsAudit, BudgetGmailMessage, BudgetGmailState, BudgetReceipt, BudgetReceiptLine
@@ -389,6 +389,7 @@ def retain_imports(session, owner, now):
 class GmailStore(BudgetStore):
     def state(self, owner):
         with self.sessions() as session:
+            session.execute(text("BEGIN"))  # one read snapshot for the owner check and the state
             BudgetHTTPStore._owner(session, owner)
             return self._state(session, owner)
 
@@ -512,6 +513,7 @@ class GmailStore(BudgetStore):
 
     def status(self, owner):
         with self.sessions() as session:
+            session.execute(text("BEGIN"))  # one read snapshot for the owner check and the counts
             BudgetHTTPStore._owner(session, owner)
             row = self._state(session, owner)
             return {**{key: getattr(row, key) for key in STATUS_FIELDS},

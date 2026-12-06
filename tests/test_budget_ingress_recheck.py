@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from hestia import auth, db, store_sql, web
 from hestia.budget import (analytics_api, consent_api, gmail_api, household_api, ingress_credential,
                            payslip_api, receipt_api)
 from hestia.budget import api
+from hestia.budget.client import BudgetAPIError
 from hestia.budget.consent_control import BudgetConsentControlStore
 from hestia.budget.ingress_credential import (IngressCredential, bound, bound_credential, from_session_context,
                                               verify_bound_credential, verify_ingress_credential)
@@ -30,6 +32,8 @@ from hestia.budget.store import BudgetStore
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_household as household_fixture
 from tests.test_budget_api import ORIGIN, PRIVATE_A, SECRET
+from tests.test_budget_consent_service import SESSION_ID, ServiceCase
+from tests.test_budget_consent_store import AUTH
 from tests.test_budget_payslip_api import _payslip_text
 from tests.test_budget_receipts import receipt_text
 from tests.test_budget_store import configuration, prepare_selected
@@ -166,13 +170,14 @@ class RouteFamilyRecheckTests(unittest.IsolatedAsyncioTestCase):
             "HESTIA_BUDGET_JOBS_ENABLED": "0", "HESTIA_BUDGET_POLLER_ENABLED": "0",
         }
         self.consent = mock.Mock()
+        self.gmail_client = mock.Mock()
         for patch in (
             mock.patch.dict(os.environ, env),
             mock.patch.object(web, "_AUTH_ENABLED", True),
             mock.patch.object(web, "_SESSION_SECRET", SECRET),
             mock.patch.object(web, "_COOKIE_SECURE", True),
             mock.patch.object(consent_api, "create_service", return_value=self.consent),
-            mock.patch.object(gmail_api, "GmailClient", return_value=mock.Mock()),
+            mock.patch.object(gmail_api, "GmailClient", return_value=self.gmail_client),
             mock.patch.object(gmail_api, "ReceiptParserWorker", return_value=mock.Mock()),
         ):
             patch.start()
@@ -246,6 +251,77 @@ class RouteFamilyRecheckTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gmail_routes(self):
         await self.assert_refused("GET", gmail_api.PREFIX + "/gmail-status")
+        await self.assert_refused("POST", gmail_api.PREFIX + "/gmail-revoke", {"expected_version": 1})
+
+    async def test_gmail_revoke_races_between_its_version_check_and_the_write(self):
+        def revoke(_owner):
+            with self.sessions.begin() as session:
+                session.get(db.User, "alice").credential_generation += 1
+
+        self.gmail_client.forget.side_effect = revoke
+        before = _dump(self.sessions)
+        response = await self.send("POST", gmail_api.PREFIX + "/gmail-revoke", {"expected_version": 1})
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+        self.gmail_client.forget.assert_called_once_with("alice")
+        self.assertEqual(_dump(self.sessions), before)
+
+    async def test_disabled_after_ingress_is_401_before_the_owner_gates(self):
+        await self.assert_refused("POST", receipt_api.PREFIX + "/device-token/list", {}, disable=True)
+        self._enable()
+        await self.assert_refused("POST", receipt_api.PREFIX + "/list", {}, disable=True)
+        self._enable()
+        await self.assert_refused("POST", payslip_api.PREFIX + "/list", {}, disable=True)
+        self._enable()
+        await self.assert_refused("GET", api.PREFIX + "/jobs", disable=True)
+        self._enable()
+        self.consent.status.side_effect = self.store.managed
+        await self.assert_refused("GET", consent_api.PREFIX + "/status", disable=True)
+
+    def _enable(self):
+        with self.sessions.begin() as session:
+            session.get(db.User, "alice").disabled = False
+
+    async def test_bulk_preview_labels_are_read_under_the_check(self):
+        real = receipt_api._with_account_labels
+
+        def revoke_then_label(store, result, candidates):
+            with self.sessions.begin() as session:
+                session.get(db.User, "alice").credential_generation += 1
+            return real(store, result, candidates)
+
+        with mock.patch.object(receipt_api, "_with_account_labels", revoke_then_label), \
+                mock.patch.object(receipt_api.ReceiptBulkPreview, "bulk_preview",
+                                  return_value={"rows": [{"candidate": {"account_id": self.account["id"]}}]}):
+            response = await self.client.post(
+                receipt_api.PREFIX + "/bulk-preview", json={}, headers={**self.headers(),
+                                                                        "X-Hestia-Contract-Version": "0.83.0"})
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+
+    async def test_the_check_runs_under_the_writer_lock(self):
+        real = ingress_credential.verify_ingress_credential
+        seen = []
+
+        def locked(session, credential):
+            other = sqlite3.connect(self.path, timeout=0)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    other.execute("BEGIN IMMEDIATE")
+            finally:
+                other.close()
+            seen.append(session.in_transaction())
+            return real(session, credential)
+
+        with mock.patch.object(ingress_credential, "verify_ingress_credential", locked):
+            ok = await self.send("POST", payslip_api.PREFIX + "/parse-text", {"text": _payslip_text()})
+            self.assertEqual(ok.status, 200, await ok.text())
+            selection = {"account_id": self.account["id"], "selected": False,
+                         "expected_version": self.account["control_version"]}
+            ok = await self.send("POST", api.PREFIX + "/account-selection", selection)
+            self.assertEqual(ok.status, 200, await ok.text())
+        self.assertTrue(seen)
+        self.assertTrue(all(seen))
 
     async def test_consent_routes(self):
         def start(owner, *, auth_fingerprint, psu, connection_id, expected_version, intent):
@@ -324,3 +400,80 @@ class HouseholdRecheckTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConsentCompletionRecheckTests(ServiceCase):
+    """The real consent service and store, with the browser credential bound as the middleware does."""
+
+    def bound_complete(self, result):
+        with bound(IngressCredential("owner", 0)):
+            return self.complete(result)
+
+    def revoke(self):
+        with self.sessions.begin() as session:
+            session.get(db.User, "owner").credential_generation += 1
+
+    def flow_row(self, result):
+        return next(row for row in self.rows(db.BudgetConsentFlow) if row.id == result["flow_id"])
+
+    def candidates(self):
+        return self.rows(db.BudgetConsent)
+
+    def test_a_valid_session_still_adopts(self):
+        result, _ = self.stage()
+        self.assertEqual(self.bound_complete(result)["status"], "adopted")
+
+    def test_revoked_during_the_exchange_keeps_the_candidate_and_answers_401(self):
+        result, _ = self.stage()
+        self.provider.hooks[("POST", "/sessions")] = self.revoke
+        with self.assertRaises(BudgetAccessDenied) as caught:
+            self.bound_complete(result)
+        self.assertEqual(caught.exception.status, 401)
+        self.assertEqual([row.status for row in self.candidates()], ["UNADOPTED"])
+        self.assertEqual(self.method_calls("GET", "/sessions/" + SESSION_ID), [])
+        self.assertIsNone(self.connection().active_consent_id)
+
+    def test_revoked_before_adoption_keeps_the_candidate_and_answers_401(self):
+        result, _ = self.stage()
+        self.provider.hooks[("GET", "/sessions/" + SESSION_ID)] = self.revoke
+        with self.assertRaises(BudgetAccessDenied):
+            self.bound_complete(result)
+        (candidate,) = self.candidates()
+        # The guard after the provider read refuses before the unverified expiry is recorded.
+        self.assertEqual((candidate.status, candidate.valid_until), ("UNADOPTED", None))
+        self.assertIsNone(self.connection().active_consent_id)
+
+    def test_revoked_with_a_provider_failure_never_returns_the_candidate(self):
+        result, _ = self.stage()
+        path = ("GET", "/sessions/" + SESSION_ID)
+        self.provider.hooks[path] = self.revoke
+        self.provider.failures[path] = BudgetAPIError(code="unavailable")
+        with self.assertRaises(BudgetAccessDenied):
+            self.bound_complete(result)
+        self.assertEqual(len(self.candidates()), 1)
+
+    def test_revoked_with_a_failed_exchange_keeps_the_uncertain_fence(self):
+        result, _ = self.stage()
+        self.provider.hooks[("POST", "/sessions")] = self.revoke
+        self.provider.failures[("POST", "/sessions")] = BudgetAPIError(code="unavailable")
+        with self.assertRaises(BudgetAccessDenied):
+            self.bound_complete(result)
+        self.assertEqual(self.flow_row(result).status, "exchange_uncertain")
+        self.assertEqual(self.candidates(), [])
+
+    def test_revoked_rate_limit_is_still_recorded(self):
+        result, _ = self.stage()
+        path = ("GET", "/sessions/" + SESSION_ID)
+        self.provider.hooks[path] = self.revoke
+        self.provider.failures[path] = BudgetAPIError(429, code="rate_limit")
+        before = self.connection().next_attempt
+        with self.assertRaises(BudgetAccessDenied):
+            self.bound_complete(result)
+        self.assertGreater(self.connection().next_attempt, before)
+
+    def test_revoked_during_start_answers_401_before_the_authorization_url(self):
+        self.provider.hooks[("GET", "/aspsps")] = self.revoke
+        with bound(IngressCredential("owner", 0)), self.assertRaises(BudgetAccessDenied):
+            self.service.start("owner", "bank", intent="renew", expected_version=self.version(),
+                               auth_fingerprint=AUTH)
+        self.assertEqual(self.method_calls("POST", "/auth"), [])

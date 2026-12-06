@@ -10,7 +10,7 @@ import json
 import re
 import uuid
 
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import delete, exists, func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from .. import authz, store_sql
@@ -317,6 +317,7 @@ class BudgetJobStore(BudgetStore):
 
     def jobs(self, owner, connection_id=None):
         with self.sessions() as session:
+            session.execute(text("BEGIN"))  # one read snapshot for the owner check and the list
             self._owner(session, owner)
             query = select(Job).where(Job.owner == owner)
             if connection_id is not None:

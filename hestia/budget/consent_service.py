@@ -27,7 +27,9 @@ from .consent_control import BudgetConsentControlStore
 from .consent_store import BudgetConsentError, _EVIDENCE, _UIDS, _IDENTITY_LIMIT, _account_hashes, _identity_evidence
 from .normalize import BudgetDataError, _account_uids, _uid, _valid_until
 from .runtime import BudgetBusyError, budget_lock
+from .ingress_credential import exempt, require_bound_credential
 from .store import BudgetNotFound
+from .views import BudgetAccessDenied
 
 _SECONDS = 120
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}\Z", re.ASCII)
@@ -208,6 +210,8 @@ class BudgetConsentService:
             self.store.mark_started(owner, flow["id"])
             return {"flow_id": flow["id"], "authorization_url": authorization_url,
                     "expires_at": flow["expires_at"], "_nonce": nonce}
+        except BudgetAccessDenied:
+            raise
         except Exception as exc:
             self.store.fail_flow(owner, flow["id"], _error(exc))
             if isinstance(exc, BudgetConsentError):
@@ -361,8 +365,9 @@ class BudgetConsentService:
                                                    allowed_hashes=selected_before_post)
                 if evidence:
                     metadata[_EVIDENCE] = evidence
-                candidate = self.store.record_candidate(owner, flow_id, capsule_ref=ref, valid_until=None,
-                                                         metadata=metadata)
+                with exempt():  # provider-result bookkeeping: the exchange already happened
+                    candidate = self.store.record_candidate(owner, flow_id, capsule_ref=ref, valid_until=None,
+                                                             metadata=metadata)
             if candidate["valid_until"] is None:
                 self._guard(flow, nonce)
                 session = self.files.get(candidate["capsule_ref"], "session")
@@ -386,11 +391,17 @@ class BudgetConsentService:
                 adopted = self.store.adopt(owner, flow_id, auth_fingerprint=auth_fingerprint,
                                             nonce_hash=_token_hash(nonce), selected_hashes=selected)
             return self._result(flow, "adopted", adopted)
+        except BudgetAccessDenied:
+            # A session revoked mid-flow gets the ingress 401 from the HTTP mapper, never candidate data.
+            raise
         except Exception as exc:
+            if attempted and candidate is None:
+                with exempt():  # keep the exchange-uncertain fence even for a revoked session
+                    failed = self.store.fail_flow(owner, flow_id, "exchange_uncertain")
+                require_bound_credential(self.store.sessions)
+                return self._result(flow, failed["status"], error=failed["error"])
+            require_bound_credential(self.store.sessions)
             if candidate is not None:
                 return self._result(flow, "reconciliation_required", candidate,
                                     "busy" if isinstance(exc, BudgetBusyError) else _error(exc))
-            if attempted:
-                failed = self.store.fail_flow(owner, flow_id, "exchange_uncertain")
-                return self._result(flow, failed["status"], error=failed["error"])
             return self._result(flow, "reconciliation_required", error=_error(exc))

@@ -12,12 +12,21 @@ into the worker thread. The budget authorization points then call
 :func:`verify_bound_credential` inside their transaction. With nothing bound
 (device tokens, public routes, background jobs) that call does nothing: device
 tokens keep their own in-transaction re-check.
+
+Internal exemption: provider-result bookkeeping. Once a consent exchange has been
+claimed, the bank call has happened. Its result (the candidate capsule, the
+exchange-uncertain fence) and any trusted 429 rate-limit state must persist even if
+the session was revoked meanwhile, or the fence and quota state go wrong. Those
+writes run inside :func:`exempt`. The browser still gets the ingress 401: the
+caller re-checks with :func:`require_bound_credential` before answering.
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+
+from sqlalchemy import text
 
 from .. import store_sql
 from ..db import User
@@ -57,6 +66,16 @@ def bound(credential: IngressCredential):
         _BOUND.reset(token)
 
 
+@contextmanager
+def exempt():
+    """Run provider-result bookkeeping without the re-check; see the module docstring."""
+    token = _BOUND.set(None)
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
+
+
 def bound_credential() -> IngressCredential | None:
     return _BOUND.get()
 
@@ -83,3 +102,10 @@ def verify_bound_credential(session) -> None:
     credential = _BOUND.get()
     if credential is not None:
         verify_ingress_credential(session, credential)
+
+
+def require_bound_credential(sessions) -> None:
+    """Re-check in a fresh read snapshot, before a response that would carry private data."""
+    with sessions() as session:
+        session.execute(text("BEGIN"))
+        verify_bound_credential(session)
