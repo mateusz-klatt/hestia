@@ -255,6 +255,7 @@ const pl: Partial<Messages> = {
 
   "budget.main.title": "Budżet",
   "budget.main.subtitle": "Prywatne finanse domowe.",
+  "budget.main.sharedReadOnly": "Przeglądasz udostępniony budżet (tylko do odczytu)",
   "budget.main.reload": "Wczytaj ponownie",
   "budget.main.serverChanged": "Serwer został zmieniony — odśwież stronę",
   "budget.main.loading": "Wczytywanie budżetu…",

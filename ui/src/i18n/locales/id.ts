@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Budget UI
   "budget.main.title": "Anggaran",
   "budget.main.subtitle": "Keuangan pribadi rumah tangga Anda.",
+  "budget.main.sharedReadOnly": "Melihat anggaran bersama (hanya baca)",
   "budget.main.reload": "Muat ulang",
   "budget.main.serverChanged": "Server telah berubah — muat ulang halaman",
   "budget.main.loading": "Memuat anggaran…",

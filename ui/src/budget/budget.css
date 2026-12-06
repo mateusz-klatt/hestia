@@ -101,6 +101,7 @@
 }
 .budget-header p,
 .budget-muted { color: var(--fg-soft); margin: .15rem 0; font-size: .875rem; }
+.budget-header .budget-shared-indicator { color: var(--fg); font-weight: 600; }
 .budget-header .budget-actions { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
 .budget-header .budget-actions button {
   background: transparent;

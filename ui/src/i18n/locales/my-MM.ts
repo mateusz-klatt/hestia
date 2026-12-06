@@ -253,6 +253,7 @@ const messages: Partial<Messages> = {
   // Household budget.
   "budget.main.title": "ဘတ်ဂျက်",
   "budget.main.subtitle": "သင့်အိမ်ထောင်စု၏ ကိုယ်ပိုင်ငွေကြေးစီမံမှု။",
+  "budget.main.sharedReadOnly": "မျှဝေထားသော ဘတ်ဂျက်ကို ကြည့်နေသည် (ဖတ်ရန်သာ)",
   "budget.main.reload": "ပြန်တင်ရန်",
   "budget.main.serverChanged": "ဆာဗာပြောင်းလဲသွားပါပြီ — စာမျက်နှာကို ပြန်လည်တင်ပါ",
   "budget.main.loading": "ဘတ်ဂျက်ကို တင်နေသည်…",

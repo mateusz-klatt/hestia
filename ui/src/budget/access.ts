@@ -1,0 +1,55 @@
+// One place that turns /api/me/capabilities into what the Budget page may offer (#413). The server is the real
+// boundary; this keeps the page from showing controls, or calling routes, that it would refuse anyway.
+import type { AuthorizationCapabilities } from "./api";
+
+export interface BudgetAccess {
+  /** "owner" reads its own ledger; "delegate" reads the single ledger shared with it (never named). */
+  mode: "owner" | "delegate";
+  /** budget.edit on the shown ledger: annotations, categories, rules, transfers, limits, mortgages, quarantine. */
+  canEdit: boolean;
+  /** Owner-only panels and routes: connection controls, refresh, consent, jobs, request limits, inbox, Gmail. */
+  ownerPanels: boolean;
+  /** Receipts are offered at all (the server's own can_use flag for this actor). */
+  canUseReceipts: boolean;
+  /** The actor's effective budget.* permissions on the shown ledger. */
+  permissions: readonly string[];
+  /** Browser device admin (pair codes, device list, revocation) on the owner's own ledger. */
+  canManageDevices: boolean;
+}
+
+/** Owner access wins; a delegate gets a read-only view; null when neither capability allows the Budget page. */
+export function budgetAccess(capabilities: AuthorizationCapabilities | null): BudgetAccess | null {
+  const own = capabilities?.own_budget;
+  if (own?.can_view === true) {
+    return {
+      mode: "owner",
+      canEdit: own.permissions.includes("budget.edit"),
+      ownerPanels: true,
+      canUseReceipts: own.can_use_receipts,
+      permissions: own.permissions,
+      canManageDevices: own.can_manage_devices,
+    };
+  }
+  const delegated = capabilities?.delegated_budget;
+  if (delegated?.can_view === true) {
+    return {
+      mode: "delegate",
+      // budget.edit is self-only in v1, so a delegate never edits even if a stray grant were reported.
+      canEdit: false,
+      ownerPanels: false,
+      canUseReceipts: delegated.can_use_receipts,
+      permissions: delegated.permissions,
+      canManageDevices: false,
+    };
+  }
+  return null;
+}
+
+/** Whether the Budget tab should exist for these capabilities (own ledger or a delegated read). */
+export function canOpenBudget(capabilities: AuthorizationCapabilities): boolean {
+  return budgetAccess(capabilities) !== null;
+}
+
+export function hasPermission(access: BudgetAccess | null, permission: string): boolean {
+  return access?.permissions.includes(permission) === true;
+}

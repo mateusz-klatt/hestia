@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
 
   "budget.main.title": "Buget",
   "budget.main.subtitle": "Finanțele personale ale gospodăriei.",
+  "budget.main.sharedReadOnly": "Vizualizați un buget partajat (doar citire)",
   "budget.main.reload": "Reîncarcă",
   "budget.main.serverChanged": "Serverul s-a schimbat — reîncarcă pagina",
   "budget.main.loading": "Se încarcă bugetul…",

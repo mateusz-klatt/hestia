@@ -252,6 +252,7 @@ const messages: Partial<Messages> = {
   // Household budget
   "budget.main.title": "الميزانية",
   "budget.main.subtitle": "الشؤون المالية الخاصة بأسرتك.",
+  "budget.main.sharedReadOnly": "تعرض ميزانية مشتركة (للقراءة فقط)",
   "budget.main.reload": "إعادة التحميل",
   "budget.main.serverChanged": "تغيّر الخادم — أعد تحميل الصفحة",
   "budget.main.loading": "جارٍ تحميل الميزانية…",

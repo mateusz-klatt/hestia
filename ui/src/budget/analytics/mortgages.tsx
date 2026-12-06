@@ -37,6 +37,8 @@ export interface MortgagesViewProps {
   locale: string;
   revision: number;
   onAccessLoss: Loss;
+  /** Shows schedules and reminders without create, edit, toggle or payment marking (no budget.edit, #413). */
+  readOnly?: boolean | undefined;
 }
 
 function saveFailure(error: string): string {
@@ -85,9 +87,10 @@ interface RemindersPanelProps {
   busy: boolean;
   locale: string;
   onMarkPaid: (schedule: AnalyticsMortgageSchedule, month: string) => void;
+  readOnly: boolean;
 }
 
-function RemindersPanel({ reminders, scheduleMap, busy, locale, onMarkPaid }: RemindersPanelProps) {
+function RemindersPanel({ reminders, scheduleMap, busy, locale, onMarkPaid, readOnly }: RemindersPanelProps) {
   const remindersTitle = t("budget.mortgages.remindersTitle");
   return (
     <section className="budget-entries" aria-label={remindersTitle}>
@@ -110,7 +113,7 @@ function RemindersPanel({ reminders, scheduleMap, busy, locale, onMarkPaid }: Re
                   {item.due_date === null ? null : <span>{t("budget.mortgages.dueOn", { date: item.due_date })}</span>}
                   <span>{timingNote(item)}</span>
                   <span className="budget-chip">{labelOf(MORTGAGE_DESTINATION_KEYS, item.destination_kind)}</span>
-                  {schedule !== undefined && month !== null ? (
+                  {!readOnly && schedule !== undefined && month !== null ? (
                     <button type="button" disabled={busy} onClick={() => { onMarkPaid(schedule, month); }}>
                       {t("budget.mortgages.markMonthPaid", { month })}
                     </button>
@@ -269,9 +272,10 @@ interface ScheduleRowProps {
   onEdit: (schedule: AnalyticsMortgageSchedule) => void;
   onToggle: (schedule: AnalyticsMortgageSchedule) => void;
   onSetPayment: (schedule: AnalyticsMortgageSchedule, month: string, paid: boolean) => void;
+  readOnly: boolean;
 }
 
-function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment }: ScheduleRowProps) {
+function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment, readOnly }: ScheduleRowProps) {
   const [monthDraft, setMonthDraft] = useState("");
   const trimmedMonth = monthDraft.trim();
   const canMark = !busy && isMonth(trimmedMonth) && !schedule.paid_months.includes(trimmedMonth);
@@ -296,10 +300,14 @@ function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment }:
         <span>{remindText}</span>
         <span className="budget-chip">{labelOf(MORTGAGE_DESTINATION_KEYS, schedule.destination_kind)}</span>
         {schedule.enabled ? null : <span className="budget-chip">{t("budget.mortgages.disabled")}</span>}
-        <button type="button" disabled={busy} onClick={() => { onEdit(schedule); }}>{t("budget.mortgages.edit")}</button>
-        <button type="button" disabled={busy} onClick={() => { onToggle(schedule); }}>
-          {schedule.enabled ? t("budget.mortgages.disable") : t("budget.mortgages.enable")}
-        </button>
+        {readOnly ? null : (
+          <>
+            <button type="button" disabled={busy} onClick={() => { onEdit(schedule); }}>{t("budget.mortgages.edit")}</button>
+            <button type="button" disabled={busy} onClick={() => { onToggle(schedule); }}>
+              {schedule.enabled ? t("budget.mortgages.disable") : t("budget.mortgages.enable")}
+            </button>
+          </>
+        )}
       </div>
       <details className="budget-mortgage-paid">
         <summary>{t("budget.mortgages.paidMonths", { count: schedule.paid_months.length })}</summary>
@@ -308,13 +316,15 @@ function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment }:
             {schedule.paid_months.map((month) => (
               <li key={`${schedule.id}/${month}`}>
                 <span>{month}</span>
-                <button type="button" disabled={busy}
-                  onClick={() => { onSetPayment(schedule, month, false); }}>{t("budget.mortgages.unmark")}</button>
+                {readOnly ? null : (
+                  <button type="button" disabled={busy}
+                    onClick={() => { onSetPayment(schedule, month, false); }}>{t("budget.mortgages.unmark")}</button>
+                )}
               </li>
             ))}
           </ul>
         )}
-        <form className="budget-entry-editor" onSubmit={(event) => {
+        {readOnly ? null : <form className="budget-entry-editor" onSubmit={(event) => {
           event.preventDefault();
           if (canMark) {
             onSetPayment(schedule, trimmedMonth, true);
@@ -326,13 +336,13 @@ function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment }:
               disabled={busy} onChange={(event) => { setMonthDraft(event.currentTarget.value); }} />
           </label>
           <button type="submit" disabled={!canMark}>{t("budget.mortgages.markPaid")}</button>
-        </form>
+        </form>}
       </details>
     </li>
   );
 }
 
-export function MortgagesView({ api, accounts, locale, revision, onAccessLoss }: MortgagesViewProps) {
+export function MortgagesView({ api, accounts, locale, revision, onAccessLoss, readOnly = false }: MortgagesViewProps) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const [changes, setChanges] = useState(0);
   const [editing, setEditing] = useState<ScheduleDraft | null>(null);
@@ -451,15 +461,15 @@ export function MortgagesView({ api, accounts, locale, revision, onAccessLoss }:
       {shown.state === "ready" ? (
         <>
           <RemindersPanel reminders={shown.data.reminders} scheduleMap={scheduleMap} busy={busy}
-            locale={locale} onMarkPaid={(schedule, month) => { setPayment(schedule, month, true); }} />
+            locale={locale} readOnly={readOnly} onMarkPaid={(schedule, month) => { setPayment(schedule, month, true); }} />
           <section className="budget-entries" aria-label={schedulesTitle}>
             <div className="budget-limit-main">
               <h4>{schedulesTitle}</h4>
-              {editing === null ? (
+              {!readOnly && editing === null ? (
                 <button type="button" disabled={busy} onClick={openNew}>{t("budget.mortgages.newSchedule")}</button>
               ) : null}
             </div>
-            {editing === null ? null : (
+            {readOnly || editing === null ? null : (
               <ScheduleEditor draft={editing} currencySuggestions={suggestions} busy={busy}
                 referencePicker={shown.data.match_references_supported === true ? {
                   storedReferences: scheduleMap.get(editing.schedule_id ?? "")?.match_references ?? [],
@@ -474,7 +484,7 @@ export function MortgagesView({ api, accounts, locale, revision, onAccessLoss }:
               <ul className="budget-entry-list">
                 {schedules.map((schedule) => (
                   <ScheduleRow key={schedule.id} schedule={schedule} busy={busy} locale={locale}
-                    onEdit={openEdit} onToggle={toggleSchedule} onSetPayment={setPayment} />
+                    onEdit={openEdit} onToggle={toggleSchedule} onSetPayment={setPayment} readOnly={readOnly} />
                 ))}
               </ul>
             )}

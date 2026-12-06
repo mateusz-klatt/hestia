@@ -7,6 +7,7 @@ import { logout } from "../api/client";
 import { currentLocale, t, tPlural } from "../i18n";
 import { budgetApi, createBudgetApi } from "./api";
 import type { AuthorizationCapabilities, BudgetApi, BudgetResult } from "./api";
+import { budgetAccess } from "./access";
 import { ACTIVE_JOB, KINDS, accountLabel, defaultCreditLimitCurrency, effectiveState, formatAmount, freshness,
   hasActiveJob, idempotencyKey, isAccessLoss, isComponentLimit, isSessionUpgradeRequired, latestJob, limitState, newer,
   normalizeCreditCurrencyInput, normalizeCreditLimitInput, otherObservedCurrencies, presetRange, OPEN_FLOW, READY_FLOW,
@@ -54,6 +55,9 @@ const SECONDARY_VIEWS = [
 ] as const;
 // Payslips join the secondary views only after the per-session probe shows the routes are enabled.
 const SECONDARY_VIEW_SET: ReadonlySet<View> = new Set<View>([...SECONDARY_VIEWS, "payslips"]);
+
+// A delegate re-reads capabilities on an unexpected 403/409 at most once per window instead of losing the page.
+const DELEGATE_RECOVERY_MS = 60_000;
 
 function serverMonthToToday(month: string): (() => Date) | undefined {
   const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
@@ -162,6 +166,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   // so an older load can never overwrite a newer one; `epoch` changes only when data are cleared (signed
   // out, other principal, disabled), so no response started before that may bring the data back.
   const alive = useRef(true);
+  // null until a capability read settles which ledger this page shows (own or delegated, #413).
+  const delegateModeRef = useRef<boolean | null>(null);
   const generation = useRef(0);
   const navGeneration = useRef(0);
   const epoch = useRef(0);
@@ -191,6 +197,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     activeRef.current = active;
     if (principalRef.current !== principal) {
       principalRef.current = principal;
+      delegateModeRef.current = null;
       epoch.current += 1;
       generation.current += 1;
       navGeneration.current += 1;
@@ -234,9 +241,21 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
   }, [authorization]);
 
+  // Every capability-dependent control below reads this one helper (#413): owner vs delegate, edit, owner panels.
+  const access = useMemo(() => budgetAccess(authorization), [authorization]);
+  const canEdit = access?.canEdit === true;
+  const ownerPanels = access?.ownerPanels === true;
+  const delegateView = access?.mode === "delegate";
+  const receiptOwner = access?.mode === "owner";
+  const receiptUse = access?.canUseReceipts === true;
+  const receiptMatch = access?.permissions.includes("budget.receipts.match") === true;
+  const receiptGrant = useMemo(() => ({ owner: receiptOwner, use: receiptUse, match: receiptMatch }),
+    [receiptOwner, receiptUse, receiptMatch]);
+
   /** The single access barrier: any endpoint reporting a lost principal or a disabled feature clears every
    *  private value at once and invalidates all pending loads, polls and saves. */
   const invalidate = useCallback((disabled: boolean, next?: Load) => {
+    delegateModeRef.current = null;
     epoch.current += 1;
     generation.current += 1;
     navGeneration.current += 1;
@@ -260,15 +279,40 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     setReloggingIn(false);
     setLoad(target);
   }, [bumpReceiptEpoch, setAuthLock]);
+  // Delegate mode (#413): reads target a ledger bound server-side, so a 403 on a read may mean the grant or the bound
+  // owner changed (the server answers a moved target with 403 budget_forbidden). Clear the shown data and re-read
+  // capabilities instead of dropping access. A 409 (stale cursor, version conflict) is never a reason to recover:
+  // it stays with the panel's own retry or conflict handling.
+  const lastDelegateRecovery = useRef<number | null>(null);
+  const reloadRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const delegateRecovery = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean | null => {
+    if (delegateModeRef.current !== true || result.ok || result.status !== 403
+        || result.error === "budget_disabled") return null;
+    const now = Date.now();
+    if (lastDelegateRecovery.current !== null && now - lastDelegateRecovery.current < DELEGATE_RECOVERY_MS) {
+      return false; // already re-checked recently: let the panel show its own error
+    }
+    lastDelegateRecovery.current = now;
+    if (alive.current) {
+      invalidate(false, "loading");
+      // Still a delegate until the re-read says otherwise: sibling reads refused alongside this one must not
+      // turn into an access loss while the capabilities are re-checked.
+      delegateModeRef.current = true;
+      void reloadRef.current();
+    }
+    return true;
+  }, [invalidate]);
   const barrier = useCallback((result: { ok: boolean; status?: number; error?: string }): boolean => {
     if (isSessionUpgradeRequired(result)) {
       if (alive.current) setSessionUpgrade(true);
       return false;
     }
+    const recovered = delegateRecovery(result);
+    if (recovered !== null) return recovered;
     if (!isAccessLoss(result) && !(!result.ok && result.error === "budget_actor_changed")) return false;
     if (alive.current) invalidate(!result.ok && result.error === "budget_disabled");
     return true;
-  }, [invalidate]);
+  }, [invalidate, delegateRecovery]);
 
   const reload = useCallback(async () => {
     const token = ++generation.current;
@@ -290,14 +334,16 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       }
       return;
     }
-    if ((principal !== undefined && me.data.user !== principal) || me.data.own_budget?.can_view !== true) {
+    const granted = budgetAccess(me.data);
+    if ((principal !== undefined && me.data.user !== principal) || granted === null) {
       invalidate(false);
       return;
     }
+    delegateModeRef.current = granted.mode === "delegate";
     setAuthorization(me.data);
     setAuthLock(false);
-    setDeviceAccess(me.data.own_budget.can_manage_devices);
-    const nextReceiptAccess = me.data.own_budget.can_use_receipts;
+    setDeviceAccess(granted.canManageDevices);
+    const nextReceiptAccess = granted.canUseReceipts;
     if (nextReceiptAccess) {
       if (receiptUnavailableRef.current || !receiptAccessRef.current) bumpReceiptEpoch();
       receiptUnavailableRef.current = false;
@@ -305,8 +351,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
     receiptAccessRef.current = nextReceiptAccess;
     setReceiptAccess(nextReceiptAccess);
+    // Job history is owner-only; a delegate never asks for it.
     const [connected, listed, queued] = await Promise.all([
-      watch(api.connections()), watch(api.accounts()), watch(api.jobs()),
+      watch(api.connections()), watch(api.accounts()), granted.ownerPanels ? watch(api.jobs()) : Promise.resolve(null),
     ]);
     if (token !== generation.current) return;
     if (!connected.ok || !listed.ok) {
@@ -320,11 +367,13 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     setConnections((current) => newer(current, connected.data.connections));
     setCapabilities(connected.data.capabilities);
     setAccounts((current) => newer(current, listed.data.accounts));
-    if (queued.ok) setJobs(queued.data.jobs);
+    if (queued === null) setJobs([]);
+    else if (queued.ok) setJobs(queued.data.jobs);
     setLoad("ready");
     setRevision((current) => current + 1);
   }, [api, principal, barrier, invalidate, bumpReceiptEpoch]);
 
+  useLayoutEffect(() => { reloadRef.current = reload; }, [reload]);
   useEffect(() => {
     if (active) void reload();
   }, [active, reload]);
@@ -340,15 +389,22 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       }
       return false;
     }
-    if ((principal !== undefined && result.data.user !== principal)
-        || result.data.own_budget?.can_view !== true) {
+    const granted = budgetAccess(result.data);
+    if ((principal !== undefined && result.data.user !== principal) || granted === null) {
       invalidate(false);
       return false;
     }
+    if (delegateModeRef.current !== null && (granted.mode === "delegate") !== delegateModeRef.current) {
+      // Switching between the own and a shared ledger clears everything shown so far, then reads afresh.
+      invalidate(false, "loading");
+      void reloadRef.current();
+      return false;
+    }
+    delegateModeRef.current = granted.mode === "delegate";
     setAuthorization(result.data);
     setAuthLock(false);
-    setDeviceAccess(result.data.own_budget.can_manage_devices);
-    const nextReceiptAccess = result.data.own_budget.can_use_receipts;
+    setDeviceAccess(granted.canManageDevices);
+    const nextReceiptAccess = granted.canUseReceipts;
     if (nextReceiptAccess && !keepUnavailable) {
       if (receiptUnavailableRef.current || !receiptAccessRef.current) bumpReceiptEpoch();
       receiptUnavailableRef.current = false;
@@ -450,16 +506,18 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       }
       return result;
     };
-    const ownReceiptsAccess = authorization?.own_budget?.can_use_receipts === true;
+    // Gmail import is owner-only; matching (bank search, groups, evidence, bulk preview) needs budget.receipts.match.
+    const ownReceiptsAccess = receiptGrant.owner && receiptGrant.use;
+    const matching = receiptGrant.match;
     const fetchReceiptLinkGroupDetail = effectiveReceiptsApi.fetchReceiptLinkGroupDetail?.bind(effectiveReceiptsApi);
-    const receiptsBulkPreview = effectiveReceiptsApi.receiptsBulkPreview?.bind(effectiveReceiptsApi);
+    const receiptsBulkPreview = matching ? effectiveReceiptsApi.receiptsBulkPreview?.bind(effectiveReceiptsApi) : undefined;
     const receiptsGmailStatus = ownReceiptsAccess ? effectiveReceiptsApi.receiptsGmailStatus?.bind(effectiveReceiptsApi) : undefined;
     const receiptsGmailSync = ownReceiptsAccess ? effectiveReceiptsApi.receiptsGmailSync?.bind(effectiveReceiptsApi) : undefined;
-    const searchReceiptTransactions = effectiveReceiptsApi.searchReceiptTransactions?.bind(effectiveReceiptsApi);
-    const receiptGroupCandidates = effectiveReceiptsApi.receiptGroupCandidates?.bind(effectiveReceiptsApi);
-    const linkReceiptGroup = effectiveReceiptsApi.linkReceiptGroup?.bind(effectiveReceiptsApi);
-    const unlinkReceiptGroup = effectiveReceiptsApi.unlinkReceiptGroup?.bind(effectiveReceiptsApi);
-    const attachReceiptEvidence = effectiveReceiptsApi.attachReceiptEvidence?.bind(effectiveReceiptsApi);
+    const searchReceiptTransactions = matching ? effectiveReceiptsApi.searchReceiptTransactions?.bind(effectiveReceiptsApi) : undefined;
+    const receiptGroupCandidates = matching ? effectiveReceiptsApi.receiptGroupCandidates?.bind(effectiveReceiptsApi) : undefined;
+    const linkReceiptGroup = matching ? effectiveReceiptsApi.linkReceiptGroup?.bind(effectiveReceiptsApi) : undefined;
+    const unlinkReceiptGroup = matching ? effectiveReceiptsApi.unlinkReceiptGroup?.bind(effectiveReceiptsApi) : undefined;
+    const attachReceiptEvidence = matching ? effectiveReceiptsApi.attachReceiptEvidence?.bind(effectiveReceiptsApi) : undefined;
     return {
       receiptsList: (request) => runWithGate(() => effectiveReceiptsApi.receiptsList(request), false, true),
       receiptsSearch: (request) => runWithGate(() => effectiveReceiptsApi.receiptsSearch(request), false, true),
@@ -499,7 +557,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       deleteReceipt: (request) => runWithGate(() => effectiveReceiptsApi.deleteReceipt(request), true, false),
       isAuthorizationLocked: () => authorizationLockedRef.current || api.isAuthorizationLocked() || (effectiveReceiptsApi.isAuthorizationLocked?.() ?? false),
     };
-  }, [effectiveReceiptsApi, principal, receiptBarrier, api, authorization?.own_budget?.can_use_receipts]);
+  }, [effectiveReceiptsApi, principal, receiptBarrier, api, receiptGrant]);
 
   // Payslips are owner-only and default-off: one cheap list probe per session decides whether the view exists.
   // The probe never passes the access barrier, so a disabled flag (404) or a non-owner (403) only hides it.
@@ -507,7 +565,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const payslipProbeKey = `${principal ?? ""}:${String(sessionEpoch)}`;
   const payslipProbeKeyRef = useRef(payslipProbeKey);
   useLayoutEffect(() => { payslipProbeKeyRef.current = payslipProbeKey; }, [payslipProbeKey]);
-  const ownBudgetViewer = authorization?.own_budget?.can_view === true;
+  // Owner-only: ownerPanels holds only for own_budget.can_view, so a delegate never sends the probe (#413).
+  const ownBudgetViewer = ownerPanels;
   useEffect(() => {
     if (!active || load !== "ready" || !ownBudgetViewer || payslipsApi === null) return;
     const started = payslipProbeStarted.current;
@@ -529,7 +588,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
     return barrier(result);
   }, [barrier]);
-  const canManageDevices = deviceAccess && !deviceUnavailable && authorization?.own_budget?.can_manage_devices === true;
+  const canManageDevices = deviceAccess && !deviceUnavailable && access?.canManageDevices === true;
 
   // Poll only while a job is queued/running and the view is visible; reload stored data once it settles.
   // A failed poll re-arms the timer; an authorization failure goes through reload, which clears data.
@@ -613,7 +672,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   }, [run]);
 
   // Consent state is read after every completed reload while the consent feature is available.
-  const consentEnabled = capabilities?.consent === true;
+  const consentEnabled = ownerPanels && capabilities?.consent === true;
   useEffect(() => {
     if (!active || !consentEnabled) return undefined;
     let cancelled = false;
@@ -659,7 +718,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
 
   // Limits are read on demand, and again after every completed reload while shown.
   useEffect(() => {
-    if (!active || !showLimits) return undefined;
+    if (!active || !showLimits || !ownerPanels) return undefined;
     let cancelled = false;
     const started = epoch.current;
     void api.limits().then((result) => {
@@ -668,7 +727,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       setLimits(result.ok ? result.data.limits : "error");
     });
     return () => { cancelled = true; };
-  }, [active, showLimits, revision, api, barrier]);
+  }, [active, showLimits, ownerPanels, revision, api, barrier]);
 
   const relogin = useCallback(() => {
     setReloggingIn(true);
@@ -741,10 +800,10 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     && receiptsFlag !== false
     && receiptAccess
     && !receiptUnavailable
-    && authorization?.own_budget?.can_use_receipts === true;
+    && receiptUse;
   const payslipsAllowed = shownLoad === "ready" && ownBudgetViewer && payslipsApi !== null
     && payslipProbe?.key === payslipProbeKey && payslipProbe.result === "available";
-  const receiptPermissions = authorization?.own_budget?.permissions;
+  const receiptPermissions = access?.permissions;
   const transactionReceiptsList = receiptsAllowed
     && receiptPermissions?.includes("budget.receipts.view") === true
     && receiptPermissions.includes("budget.receipts.match")
@@ -758,17 +817,25 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     return <section className="budget-app"><p className="budget-notice" role="alert">{t("budget.main.serverChanged")}</p></section>;
   }
   // Analytics views are available only while the server offers analytics; receipts are gated independently.
+  // The owner inbox is owner-only; a delegate lands on the monthly budget instead.
   const gatedView = (candidate: View): View => {
     if (candidate === "receipts") return receiptsAllowed ? "receipts" : "accounts";
     if (candidate === "payslips") return payslipsAllowed ? "payslips" : "accounts";
-    return analysis ? candidate : "accounts";
+    if (!analysis) return "accounts";
+    return candidate === "inbox" && !ownerPanels ? "monthly_budget" : candidate;
   };
   const shownView: View = gatedView(view);
   const pendingNavView: View | null = pendingView === null ? null : gatedView(pendingView);
   const pendingTarget: View | null = pendingNavView !== null && pendingNavView !== shownView ? pendingNavView : null;
   const header = (
     <header className="budget-header">
-      <div><h2>{t("budget.main.title")}</h2><p>{t("budget.main.subtitle")}</p></div>
+      <div>
+        <h2>{t("budget.main.title")}</h2>
+        {/* "Your private finances" does not describe a shared ledger, whose owner is never named (#413). */}
+        {delegateView
+          ? <p className="budget-shared-indicator" role="note">{t("budget.main.sharedReadOnly")}</p>
+          : <p>{t("budget.main.subtitle")}</p>}
+      </div>
       <div className="budget-actions">
         {shownLoad === "ready" && consentEnabled ? (
           <button type="button" aria-pressed={showConsentHealth}
@@ -795,7 +862,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
             {t("budget.main.views.payslips")}
           </button>
         ) : null}
-        {shownLoad === "ready" ? (
+        {shownLoad === "ready" && ownerPanels ? (
           <button type="button" aria-pressed={showLimits}
             onClick={() => { authorizeView(() => { setShowLimits((current) => !current); }); }}>
             {showLimits ? t("budget.main.limitsHide") : t("budget.main.limits")}
@@ -828,7 +895,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       {header}
       {upgradeBanner}
       {notice === null ? null : <p className="budget-notice" role="alert">{notice}</p>}
-      {showLimits ? <p className="budget-muted">{t("budget.main.limitsIntro")}</p> : null}
+      {showLimits && ownerPanels ? <p className="budget-muted">{t("budget.main.limitsIntro")}</p> : null}
       {showConsentHealth && consentEnabled ? (
         <ConsentHealthPanel api={api} connections={connections} locale={locale}
           revision={revision} onAccessLoss={barrier} />
@@ -852,7 +919,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       )}
       {analysis ? (
         <BudgetNavigation shownView={shownView} pendingView={pendingTarget} receiptsAllowed={receiptsAllowed}
-          payslipsAllowed={payslipsAllowed} moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
+          payslipsAllowed={payslipsAllowed} inboxAllowed={ownerPanels}
+          moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
       {shownView === "monthly_budget" ? (
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
@@ -888,8 +956,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onOpenReceipt={transactionReceiptsList === undefined ? undefined : openReceipt}
           {...(focusToday === undefined ? {} : { today: focusToday })}
           onOpenMonthBudget={(month) => { openAuthorizedView("monthly_budget", () => { setFocusMonth(month); }); }}
-          onOrganiseUncategorised={openUncategorisedRules}
-          onCreateRule={(candidate) => { openAuthorizedView("rules", () => { setRulesFocus(candidate); }); }} />
+          onOrganiseUncategorised={openUncategorisedRules} readOnly={!canEdit}
+          onCreateRule={canEdit ? (candidate) => { openAuthorizedView("rules", () => { setRulesFocus(candidate); }); } : undefined} />
       ) : shownView === "year" ? (
         <YearView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision} onAccessLoss={barrier}
           onOrganiseUncategorised={openUncategorisedRules}
@@ -899,27 +967,27 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
             });
           }} />
       ) : shownView === "limits" ? (
-        <SpendingLimitsView api={api} accounts={accounts} locale={locale} revision={revision}
+        <SpendingLimitsView api={api} accounts={accounts} locale={locale} revision={revision} readOnly={!canEdit}
           onAccessLoss={barrier} onOpenRules={() => { selectNavView("rules"); }} />
       ) : shownView === "recurring" ? (
         <RecurringView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
           onAccessLoss={barrier} />
       ) : shownView === "mortgages" ? (
-        <MortgagesView api={api} accounts={accounts} locale={locale} revision={revision}
+        <MortgagesView api={api} accounts={accounts} locale={locale} revision={revision} readOnly={!canEdit}
           onAccessLoss={barrier} />
       ) : shownView === "forecast" ? (
         <ForecastView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
-          canLinkSchedules={authorization?.own_budget?.permissions.includes("budget.edit") === true}
+          canLinkSchedules={canEdit}
           onAccessLoss={barrier} onOpenMortgages={() => { openAuthorizedView("mortgages"); }} />
       ) : shownView === "quarantine" ? (
         <QuarantineView api={api} accounts={accounts} connections={connections} revision={revision}
-          canDismiss={authorization?.own_budget?.permissions.includes("budget.edit") === true}
+          canDismiss={canEdit}
           onAccessLoss={barrier} />
       ) : shownView === "rules" ? (
         <CategoriesView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
           onAccessLoss={barrier} initialRule={rulesFocus === "uncategorised" ? null : rulesFocus}
           initialUncategorisedOpen={rulesFocus === "uncategorised"}
-          canCreateRules={authorization?.own_budget?.permissions.includes("budget.edit") === true} />
+          canCreateRules={canEdit} readOnly={!canEdit} />
       ) : shownView === "payslips" && payslipsApi !== null ? (
         <PayslipsView key={payslipProbeKey} api={payslipsApi} accounts={accounts} locale={locale}
           draftReviews={payslipDraftReviews} revision={revision} onAccessLoss={payslipBarrier} />
@@ -947,16 +1015,18 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
             <article className="budget-connection" key={connection.id} aria-label={connection.bank_name}>
               <header>
                 <h3>{connection.bank_name} <small>{connection.country}</small></h3>
-                <div className="budget-actions">
-                  {capabilities?.refresh === true ? (
-                    <button type="button" className="budget-primary" disabled={refreshing || connection.paused}
-                      onClick={() => { void refresh(connection); }}>{refreshing ? t("budget.main.refreshing") : t("budget.main.refresh")}</button>
-                  ) : <span className="budget-muted">{t("budget.main.refreshOff")}</span>}
-                  <button type="button" disabled={busy.has(`pause:${connection.id}`)}
-                    onClick={() => { void saveConnection(`pause:${connection.id}`, () => api.setPaused(connection, !connection.paused)); }}>
-                    {connection.paused ? t("budget.main.resume") : t("budget.main.pause")}
-                  </button>
-                </div>
+                {ownerPanels ? (
+                  <div className="budget-actions">
+                    {capabilities?.refresh === true ? (
+                      <button type="button" className="budget-primary" disabled={refreshing || connection.paused}
+                        onClick={() => { void refresh(connection); }}>{refreshing ? t("budget.main.refreshing") : t("budget.main.refresh")}</button>
+                    ) : <span className="budget-muted">{t("budget.main.refreshOff")}</span>}
+                    <button type="button" disabled={busy.has(`pause:${connection.id}`)}
+                      onClick={() => { void saveConnection(`pause:${connection.id}`, () => api.setPaused(connection, !connection.paused)); }}>
+                      {connection.paused ? t("budget.main.resume") : t("budget.main.pause")}
+                    </button>
+                  </div>
+                ) : null}
               </header>
               <ul className="budget-facts">
                 {connection.paused ? <li className="budget-warn">{t("budget.main.paused")}</li> : null}
@@ -977,7 +1047,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
                   <span className="budget-muted">{t("budget.main.consentHelp")}</span>
                 </div>
               ) : null}
-              {capabilities?.background_selection === true ? (
+              {ownerPanels && capabilities?.background_selection === true ? (
                 <label className="budget-toggle">
                   <input name="background_enabled" type="checkbox" checked={connection.background_enabled} disabled={busy.has(`background:${connection.id}`)}
                     onChange={(event) => { const enabled = event.currentTarget.checked; void saveConnection(`background:${connection.id}`, () => api.setBackground(connection, enabled)); }} />
@@ -987,14 +1057,14 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
               ) : null}
               <ul className="budget-accounts">
                 {owned.map((account, index) => (
-                  <AccountRow key={account.id} account={account} index={index} busy={busy}
+                  <AccountRow key={account.id} account={account} index={index} busy={busy} readOnly={!ownerPanels}
                     onOpen={() => { authorizeView(() => { setDetail(account.id); }); }}
                     onSelect={(selected) => { void saveAccount(`select:${account.id}`, () => api.setSelected(account, selected)); }}
                     onKind={(kind) => { void saveAccount(`kind:${account.id}`, () => api.setKind(account, kind)); }}
                     onCreditLimit={(limit) => { void saveAccount(`credit-limit:${account.id}`, () => api.setCreditLimit(account, limit)); }} />
                 ))}
               </ul>
-              {showLimits ? (
+              {showLimits && ownerPanels ? (
                 <LimitsPanel connectionId={connection.id} accounts={owned} limits={limits} locale={locale} />
               ) : null}
             </article>
@@ -1016,6 +1086,7 @@ interface BudgetNavigationProps {
   pendingView: View | null;
   receiptsAllowed: boolean;
   payslipsAllowed: boolean;
+  inboxAllowed: boolean;
   moreOpen: boolean;
   onOpenChange: (next: boolean) => void;
   onSelectView: (view: View) => void;
@@ -1023,7 +1094,7 @@ interface BudgetNavigationProps {
 
 /** Everyday navigation keeping four primary views visible and placing secondary tools behind More. */
 function BudgetNavigation({
-  shownView, pendingView, receiptsAllowed, payslipsAllowed, moreOpen, onOpenChange, onSelectView,
+  shownView, pendingView, receiptsAllowed, payslipsAllowed, inboxAllowed, moreOpen, onOpenChange, onSelectView,
 }: BudgetNavigationProps) {
   const navRef = useRef<HTMLElement>(null);
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1032,7 +1103,8 @@ function BudgetNavigation({
   const morePanelId = useId();
   const secondaryActive = SECONDARY_VIEW_SET.has(shownView);
   const pendingSecondary = pendingView !== null && SECONDARY_VIEW_SET.has(pendingView) ? pendingView : null;
-  const primaryViews: readonly View[] = receiptsAllowed ? [...PRIMARY_VIEWS, "receipts"] : PRIMARY_VIEWS;
+  const everyday: readonly View[] = inboxAllowed ? PRIMARY_VIEWS : PRIMARY_VIEWS.filter((item) => item !== "inbox");
+  const primaryViews: readonly View[] = receiptsAllowed ? [...everyday, "receipts"] : everyday;
   const secondaryViews: readonly View[] = payslipsAllowed ? [...SECONDARY_VIEWS, "payslips"] : SECONDARY_VIEWS;
 
   const closeMore = useCallback((restoreFocus: boolean) => {
@@ -1257,11 +1329,13 @@ function LimitsPanel({ connectionId, accounts, limits, locale }: LimitsProps) {
 
 interface RowProps {
   account: BudgetAccount; index: number; busy: ReadonlySet<string>;
+  /** A delegate sees account facts without the owner-only selection, kind and credit-limit controls (#413). */
+  readOnly?: boolean;
   onOpen: () => void; onSelect: (selected: boolean) => void; onKind: (kind: BudgetKind) => void;
   onCreditLimit: (limit: BudgetCreditLimitValue | null) => void;
 }
 
-function AccountRow({ account, index, busy, onOpen, onSelect, onKind, onCreditLimit }: RowProps) {
+function AccountRow({ account, index, busy, readOnly = false, onOpen, onSelect, onKind, onCreditLimit }: RowProps) {
   const kind = account.kind_confirmed_at === null ? "" : account.kind;
   const serverLimit = account.credit_limit?.amount ?? "";
   const serverCurrency = defaultCreditLimitCurrency(account);
@@ -1307,6 +1381,15 @@ function AccountRow({ account, index, busy, onOpen, onSelect, onKind, onCreditLi
       {otherObservedCurrencies(account).length === 0 ? null
         : <span className="budget-muted">{t("budget.main.observed", { currencies: otherObservedCurrencies(account).join(", ") })}</span>}
       <span className="budget-muted">{t("budget.main.componentFreshness", { transactions: state("transactions"), balances: state("balances") })}</span>
+      {readOnly ? (
+        <span className="budget-muted">
+          {account.selected ? null : <>{t("budget.main.excluded")} · </>}
+          {kind === "" ? t("budget.main.kindUnknown") : labelOf(MAIN_KIND_KEYS, kind)}
+          {isConfirmedCard && account.credit_limit
+            ? <> · {t("budget.main.creditLimit")}: {formatAmount(account.credit_limit.amount, account.credit_limit.currency, currentLocale())}</>
+            : null}
+        </span>
+      ) : <>
       <label className="budget-toggle">
         <input name="selected" type="checkbox" checked={account.selected} disabled={!account.configured || busy.has(`select:${account.id}`)}
           onChange={(event) => { onSelect(event.currentTarget.checked); }} />
@@ -1341,6 +1424,7 @@ function AccountRow({ account, index, busy, onOpen, onSelect, onKind, onCreditLi
           {limitError ? <span className="budget-warn" role="alert">{t("budget.main.creditLimitInvalid")}</span> : null}
         </div>
       ) : null}
+      </>}
     </li>
   );
 }
