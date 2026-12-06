@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "naka-sign in: {user}",
   "user.logout": "Mag-log out",
+  "user.logoutFailed": "✗ Hindi maka-log out. Naka-sign in ka pa rin, subukan muli.",
   "user.language": "Wika",
   "user.temperature": "Temperatura",
   "user.changePassword": "Palitan ang password",

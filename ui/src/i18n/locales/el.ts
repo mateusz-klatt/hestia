@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "συνδεδεμένος: {user}",
   "user.logout": "Αποσύνδεση",
+  "user.logoutFailed": "✗ Η αποσύνδεση απέτυχε. Είστε ακόμα συνδεδεμένοι, δοκιμάστε ξανά.",
   "user.language": "Γλώσσα",
   "user.temperature": "Θερμοκρασία",
   "user.changePassword": "Αλλαγή κωδικού πρόσβασης",

@@ -270,11 +270,26 @@ export function renderUser(
     logoutBtn.type = "button";
     logoutBtn.className = "menu-logout";
     logoutBtn.textContent = t("user.logout");
+    // A failed logout (e.g. 503 logout_unavailable) leaves the session valid: stay signed in and say so.
+    const logoutStatus = document.createElement("span");
+    logoutStatus.id = "logout-status";
+    logoutStatus.className = "status err";
+    logoutStatus.setAttribute("role", "alert");
+    logoutStatus.hidden = true;
     logoutBtn.addEventListener("click", () => {
       logoutBtn.disabled = true;
-      void logout().then(opts.onLogout);
+      logoutStatus.hidden = true;
+      void logout().then((ok) => {
+        if (ok) {
+          opts.onLogout();
+          return;
+        }
+        logoutStatus.textContent = t("user.logoutFailed");
+        logoutStatus.hidden = false;
+        logoutBtn.disabled = false;
+      });
     });
-    menu.append(logoutBtn);
+    menu.append(logoutBtn, logoutStatus);
   }
 
   btn.addEventListener("click", () => {

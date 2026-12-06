@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "sínithe isteach: {user}",
   "user.logout": "Sínigh amach",
+  "user.logoutFailed": "✗ Níorbh fhéidir logáil amach. Tá tú sínithe isteach fós, bain triail eile as.",
   "user.language": "Teanga",
   "user.temperature": "Teocht",
   "user.changePassword": "Athraigh pasfhocal",

@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "kirjautunut: {user}",
   "user.logout": "Kirjaudu ulos",
+  "user.logoutFailed": "✗ Uloskirjautuminen epäonnistui. Olet yhä kirjautuneena, yritä uudelleen.",
   "user.language": "Kieli",
   "user.temperature": "Lämpötila",
   "user.changePassword": "Vaihda salasana",

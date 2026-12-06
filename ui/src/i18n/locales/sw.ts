@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "umeingia: {user}",
   "user.logout": "Toka",
+  "user.logoutFailed": "✗ Imeshindwa kutoka. Bado umeingia, jaribu tena.",
   "user.language": "Lugha",
   "user.temperature": "Halijoto",
   "user.changePassword": "Badilisha nenosiri",

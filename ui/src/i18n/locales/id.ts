@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "masuk sebagai: {user}",
   "user.logout": "Keluar",
+  "user.logoutFailed": "✗ Gagal keluar. Anda masih masuk, coba lagi.",
   "user.language": "Bahasa",
   "user.temperature": "Suhu",
   "user.changePassword": "Ubah kata sandi",

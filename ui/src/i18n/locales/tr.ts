@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "oturum açıldı: {user}",
   "user.logout": "Oturumu kapat",
+  "user.logoutFailed": "✗ Çıkış yapılamadı. Hâlâ oturumunuz açık, tekrar deneyin.",
   "user.language": "Dil",
   "user.temperature": "Sıcaklık",
   "user.changePassword": "Parolayı değiştir",

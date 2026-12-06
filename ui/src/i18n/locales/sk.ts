@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "prihlásený: {user}",
   "user.logout": "Odhlásiť sa",
+  "user.logoutFailed": "✗ Odhlásenie zlyhalo. Stále ste prihlásený, skúste to znova.",
   "user.language": "Jazyk",
   "user.temperature": "Teplota",
   "user.changePassword": "Zmeniť heslo",

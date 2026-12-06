@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "prisijungta: {user}",
   "user.logout": "Atsijungti",
+  "user.logoutFailed": "✗ Nepavyko atsijungti. Jūs vis dar prisijungę, bandykite dar kartą.",
   "user.language": "Kalba",
   "user.temperature": "Temperatūra",
   "user.changePassword": "Keisti slaptažodį",

@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "đã đăng nhập: {user}",
   "user.logout": "Đăng xuất",
+  "user.logoutFailed": "✗ Không thể đăng xuất. Bạn vẫn đang đăng nhập, hãy thử lại.",
   "user.language": "Ngôn ngữ",
   "user.temperature": "Nhiệt độ",
   "user.changePassword": "Đổi mật khẩu",

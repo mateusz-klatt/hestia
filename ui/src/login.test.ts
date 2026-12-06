@@ -193,13 +193,37 @@ describe("renderUser", () => {
   });
 
   it("logs out then calls onLogout when the logout item is clicked", async () => {
-    logoutMock.mockResolvedValue(undefined);
+    logoutMock.mockResolvedValue(true);
     const box = document.createElement("div");
     const onLogout = vi.fn();
     renderUser(box, "tata", { onLogout, reload: vi.fn() });
     box.querySelector<HTMLButtonElement>("#logout")?.click();
     await flush();
     expect(logoutMock).toHaveBeenCalledOnce();
+    expect(onLogout).toHaveBeenCalledOnce();
+    expect(box.querySelector<HTMLElement>("#logout-status")?.hidden).toBe(true);
+  });
+
+  it("stays signed in and shows a visible error when the logout fails (503 logout_unavailable)", async () => {
+    logoutMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const box = document.createElement("div");
+    const onLogout = vi.fn();
+    renderUser(box, "tata", { onLogout, reload: vi.fn() });
+    const button = box.querySelector<HTMLButtonElement>("#logout");
+    const status = box.querySelector<HTMLElement>("#logout-status");
+    expect(status?.hidden).toBe(true);
+    button?.click();
+    expect(button?.disabled).toBe(true);
+    await flush();
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(status?.hidden).toBe(false);
+    expect(status?.getAttribute("role")).toBe("alert");
+    expect(status?.textContent).toBe("✗ Could not log out. You are still signed in, try again.");
+    expect(button?.disabled).toBe(false);
+    // A retry that succeeds hides the error and completes the logout.
+    button?.click();
+    expect(status?.hidden).toBe(true);
+    await flush();
     expect(onLogout).toHaveBeenCalledOnce();
   });
 

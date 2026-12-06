@@ -3036,6 +3036,36 @@ describe("session upgrade prompt", () => {
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(1);
   });
+
+  it("stays signed in with a visible error when the re-login logout returns 503 logout_unavailable", async () => {
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: consentCaps }));
+    api.consentStatus.mockImplementation(() => fail(401, "budget_browser_session_upgrade_required"));
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(
+      JSON.stringify({ ok: false, error: "logout_unavailable" }), { status: 503 },
+    )));
+    vi.stubGlobal("fetch", fetchMock);
+    const onLogout = vi.fn();
+
+    await act(async () => {
+      root.render(<Budget active api={api} pollMs={5} principal="owner" onLogout={onLogout} />);
+      await Promise.resolve();
+    });
+    await settle();
+
+    const reloginBtn = button("Sign in again");
+    await act(async () => {
+      reloginBtn.click();
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(reloginBtn.disabled).toBe(false);
+    expect(host.querySelector(".budget-session-upgrade")?.textContent)
+      .toContain("Could not log out. You are still signed in, try again.");
+  });
 });
 
 describe("simple everyday navigation", () => {

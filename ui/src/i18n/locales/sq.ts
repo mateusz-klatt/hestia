@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "i identifikuar: {user}",
   "user.logout": "Dil",
+  "user.logoutFailed": "✗ Dalja dështoi. Jeni ende i identifikuar, provoni përsëri.",
   "user.language": "Gjuha",
   "user.temperature": "Temperatura",
   "user.changePassword": "Ndrysho fjalëkalimin",

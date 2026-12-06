@@ -27,6 +27,7 @@ import ipaddress
 import json
 import math
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -182,6 +183,11 @@ def is_session_jti(value: object) -> bool:
         return False
 
 
+def new_session_jti() -> str:
+    """A fresh session id: ``SESSION_JTI_BYTES`` random bytes as canonical unpadded base64url."""
+    return _b64u_encode(secrets.token_bytes(SESSION_JTI_BYTES))
+
+
 def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     obj: dict[str, object] = {}
     for key, value in pairs:
@@ -200,7 +206,10 @@ def make_session(
     generation: int | None = None,
     purpose: str | None = None,
 ) -> str:
-    """Issue a legacy v1 token or (when generation and purpose are supplied) a v2 session envelope."""
+    """Issue a legacy v1 token or (when generation and purpose are supplied) a v2 session envelope.
+
+    Every v2 envelope carries a fresh random ``jti`` (#408), so two sessions minted for the same user,
+    generation and purpose within one expiry-second are still distinct and individually revocable."""
     if (generation is None) != (purpose is None):
         raise ValueError("generation and purpose must be supplied together")
     if generation is None:
@@ -218,6 +227,7 @@ def make_session(
         "expiry": int(now + ttl),
         "generation": generation,
         "purpose": purpose,
+        "jti": new_session_jti(),
     }
     payload_bytes = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     payload_b64 = _b64u_encode(payload_bytes)

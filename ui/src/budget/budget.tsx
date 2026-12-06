@@ -110,6 +110,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const [load, setLoad] = useState<Load>("loading");
   const [sessionUpgrade, setSessionUpgrade] = useState(false);
   const [reloggingIn, setReloggingIn] = useState(false);
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const [connections, setConnections] = useState<BudgetConnection[]>([]);
   const [capabilities, setCapabilities] = useState<BudgetCapabilities | null>(null);
   const [authorization, setAuthorization] = useState<AuthorizationCapabilities | null>(null);
@@ -634,7 +635,16 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
 
   const relogin = useCallback(() => {
     setReloggingIn(true);
-    void logout().then(onLogout);
+    setLogoutFailed(false);
+    void logout().then((ok) => {
+      if (ok) {
+        onLogout();
+        return;
+      }
+      // The server kept the session (e.g. 503 logout_unavailable): stay signed in and say so.
+      setLogoutFailed(true);
+      setReloggingIn(false);
+    });
   }, [onLogout]);
 
   const openAuthorizedView = useCallback((nextView: View, beforeShow?: () => void) => {
@@ -757,6 +767,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       <button type="button" className="budget-primary" disabled={reloggingIn} onClick={relogin}>
         {t("budget.main.relogin")}
       </button>
+      {logoutFailed ? <span className="status err">{t("user.logoutFailed")}</span> : null}
     </div>
   ) : null;
   if (shownLoad === "sessionUpgrade") {
