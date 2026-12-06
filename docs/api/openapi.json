@@ -20810,6 +20810,18 @@
       "post": {
         "description": "Allowed on HTTP LAN. prior_token rotates or migrates a credential without widening its permission ceiling.",
         "operationId": "exchangeNativeSession",
+        "parameters": [
+          {
+            "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

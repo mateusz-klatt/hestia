@@ -9813,7 +9813,10 @@ export interface operations {
     exchangeNativeSession: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };

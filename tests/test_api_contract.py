@@ -79,6 +79,10 @@ class OpenApiArtifactTests(unittest.TestCase):
         listed["description"] = listed["description"].removesuffix(
             " From 0.87.0, X-Hestia-Contract-Version adds each device's actor."
         )
+        exchange_header, = paths["/api/auth/device-token"]["post"].pop("parameters")
+        self.assertEqual((exchange_header["name"], exchange_header["in"], exchange_header["required"]),
+                         ("X-Hestia-Contract-Version", "header", False))
+        self.assertIn("0.87.0", exchange_header["description"])
         list_header, = paths["/api/budget/receipts/device-token/list"]["post"].pop("parameters")
         self.assertEqual((list_header["name"], list_header["in"], list_header["required"]),
                          ("X-Hestia-Contract-Version", "header", False))

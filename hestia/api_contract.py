@@ -157,7 +157,7 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.86.0: default-off, owner-only payslip PDF intake through the isolated parser sidecar (new path only).
 # 0.87.0: delegated full budget reads and receipt matching (#413): negotiated delegated_budget capability,
 #         budget_delegated_read feature and device-list actor; delegated status reads omit request_limits,
-#         and unnegotiated delegated_receipts keeps its pre-0.87.0 projection; no migration.
+#         unnegotiated delegated_receipts and device exchange keep their pre-0.87.0 projection; no migration.
 CONTRACT_VERSION = "0.87.0"
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
@@ -5216,6 +5216,13 @@ def build_openapi() -> dict:
                     "operationId": "exchangeNativeSession",
                     "summary": "Exchange a v2 native session for a narrowed receipt/device token",
                     "description": "Allowed on HTTP LAN. prior_token rotates or migrates a credential without widening its permission ceiling.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and "
+                                       "budget.receipts.match. An omitted, invalid, or older version issues the "
+                                       "pre-0.87.0 permissions, and rotation never widens.",
+                        "schema": contract_version_schema,
+                    }],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AuthDeviceTokenRequest")}}},
                     "responses": {
