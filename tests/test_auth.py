@@ -179,8 +179,10 @@ class SessionTests(unittest.TestCase):
                         generation=3,
                         version=2,
                         purpose=purpose,
+                        jti=env.jti,
                     ),
                 )
+                self.assertTrue(auth.is_session_jti(env.jti))   # every v2 envelope carries a fresh jti (#408)
                 self.assertEqual(auth.verify_session(token, now=1050.0, secret=SECRET), "alice|żółć")
 
     def test_make_session_v2_argument_validation(self):

@@ -20509,7 +20509,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.83.0"
+    "version": "0.84.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -34120,7 +34120,7 @@
     },
     "/api/logout": {
       "post": {
-        "description": "Public. Clears the cookie; a bearer client simply discards its token.",
+        "description": "Public. Clears the cookie. From 0.84.0 the server also revokes every presented session (the `Authorization: Bearer` token and the cookie) that carries a per-session id, so a revoked token gets the usual 401 everywhere; a bearer client sends its token here, then discards it. Sessions issued before 0.84.0 carry no id and stay valid until they expire. An invalid, expired or already revoked session still gets the 200.",
         "operationId": "logout",
         "responses": {
           "200": {
@@ -34132,6 +34132,16 @@
               }
             },
             "description": "logged out"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "From 0.84.0: `logout_unavailable`. The revocation could not be recorded, the cookie is kept and the session stays valid; retry the logout."
           }
         },
         "summary": "Clear the session cookie",

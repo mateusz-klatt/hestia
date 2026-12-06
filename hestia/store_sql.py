@@ -26,6 +26,7 @@ import secrets
 import time
 
 from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from . import auth, authz
@@ -675,6 +676,33 @@ def is_session_revoked(session, jti) -> bool:
     Runs in the caller's ``session`` so the lookup shares its snapshot or write transaction. A jti-less
     (legacy or v1) session is never revoked here."""
     return jti is not None and session.get(AuthSessionRevocation, jti) is not None
+
+
+class SessionRevocationUnavailable(RuntimeError):
+    """Session revocation needs the SQLite backend; logout must fail closed rather than report success."""
+
+
+def revoke_sessions(revocations, *, now: float, path=None) -> None:
+    """Record ``(jti, username, expires_at)`` revocations and prune expired rows in ONE ``BEGIN IMMEDIATE``.
+
+    Idempotent: an already revoked ``jti`` is left untouched (``ON CONFLICT DO NOTHING`` on the PK).
+    Rows whose envelope expiry is ``<= now`` are deleted in the same transaction; an expired token is
+    refused by ``decode_session`` before any lookup, so its row is no longer needed. Any failure
+    (including JSON persistence, which must not open SQLite) propagates so the caller can fail closed."""
+    if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
+        raise SessionRevocationUnavailable("session revocation requires HESTIA_PERSIST=sqlite")
+    engine = _immediate_engine(path)
+    try:
+        with Session(engine) as session, session.begin():
+            for jti, username, expires_at in revocations:
+                session.execute(
+                    sqlite_insert(AuthSessionRevocation)
+                    .values(jti=jti, username=username, expires_at=int(expires_at), revoked_at=float(now))
+                    .on_conflict_do_nothing(index_elements=["jti"])
+                )
+            session.execute(delete(AuthSessionRevocation).where(AuthSessionRevocation.expires_at <= now))
+    finally:
+        engine.dispose()
 
 
 def load_auth_state(username, *, users_path=None, jti=None) -> AuthState:

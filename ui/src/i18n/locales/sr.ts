@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "пријављен: {user}",
   "user.logout": "Одјави се",
+  "user.logoutFailed": "✗ Одјава није успела. И даље сте пријављени, покушајте поново.",
   "user.language": "Језик",
   "user.temperature": "Температура",
   "user.changePassword": "Промени лозинку",

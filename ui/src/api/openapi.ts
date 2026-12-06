@@ -2375,7 +2375,7 @@ export interface paths {
         put?: never;
         /**
          * Clear the session cookie
-         * @description Public. Clears the cookie; a bearer client simply discards its token.
+         * @description Public. Clears the cookie. From 0.84.0 the server also revokes every presented session (the `Authorization: Bearer` token and the cookie) that carries a per-session id, so a revoked token gets the usual 401 everywhere; a bearer client sends its token here, then discards it. Sessions issued before 0.84.0 carry no id and stay valid until they expire. An invalid, expired or already revoked session still gets the 200.
          */
         post: operations["logout"];
         delete?: never;
@@ -20663,6 +20663,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkResult"];
+                };
+            };
+            /** @description From 0.84.0: `logout_unavailable`. The revocation could not be recorded, the cookie is kept and the session stays valid; retry the logout. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
                 };
             };
         };

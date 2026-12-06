@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "autentificat: {user}",
   "user.logout": "Deconectare",
+  "user.logoutFailed": "✗ Deconectarea a eșuat. Sunteți încă autentificat, încercați din nou.",
   "user.language": "Limbă",
   "user.temperature": "Temperatură",
   "user.changePassword": "Schimbă parola",

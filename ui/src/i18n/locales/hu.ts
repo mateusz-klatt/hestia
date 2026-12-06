@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "bejelentkezve: {user}",
   "user.logout": "Kijelentkezés",
+  "user.logoutFailed": "✗ A kijelentkezés nem sikerült. Továbbra is be van jelentkezve, próbálja újra.",
   "user.language": "Nyelv",
   "user.temperature": "Hőmérséklet",
   "user.changePassword": "Jelszó módosítása",

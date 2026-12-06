@@ -77,6 +77,14 @@ Enforce the single-target rule on writes. A user’s receipt and household grant
 
 For core protected browser mutations, require a validated browser session and exactly one `Origin`. When set, compare against `HESTIA_PUBLIC_ORIGIN`. Otherwise use the direct request’s scheme and validated host/port. Ignore forwarded-origin headers in that fallback. Direct HTTP LAN and loopback can continue to use password sign-in and the browser UI. A reverse proxy that terminates TLS or rewrites the authority should set the external public origin explicitly. Preserve auth-off development behavior and Budget’s existing `HESTIA_BUDGET_PUBLIC_ORIGIN` checks. Once versioned issuance is active, sensitive browser operations require a signed browser-purpose session. Legacy generation-zero credentials remain accepted on their ordinary compatibility routes.
 
+### Logout and session revocation (#408, contract 0.84.0)
+
+- Every v2 session envelope (browser cookie, native bearer, QR redeem) carries a random 16-byte `jti`, so two sessions minted in the same second differ.
+- `POST /api/logout` revokes every presented session that carries a `jti` (the bearer and the cookie) in one `BEGIN IMMEDIATE` write to `auth_session_revocations`, idempotently, and prunes rows whose expiry has passed. A revoked session then gets the ordinary 401 on REST, SSE, QR issue, device exchange and budget transactions.
+- If the revocation cannot be recorded (storage failure, or `HESTIA_PERSIST=json` with a `jti` session), logout returns 503 `logout_unavailable` and keeps the cookie: the session stays valid and the client must not treat itself as signed out.
+- Sessions minted before 0.84.0 carry no `jti` and cannot be revoked individually; logout clears the cookie as before and the token stays valid until it expires (at most 30 days). A password change still revokes all of a user's sessions.
+- Restoring an older database backup drops the revocations recorded after it, so those sessions become valid again until they expire.
+
 ### QR sign-in
 
 Add browser `POST /api/auth/qr-code` with `{origin}` from `location.origin`. Require a current browser-purpose session, exactly one matching `Origin` header, and equality of both origins to explicitly configured HTTPS `HESTIA_PUBLIC_ORIGIN`. Use a canonical ASCII origin with no userinfo, path, query, or fragment. Normalize host case and the default HTTPS port, and retain any nondefault port. Never take the QR destination from a forwarded header.

@@ -21,6 +21,7 @@ const en = {
 
   "user.loggedInAs": "signed in: {user}",
   "user.logout": "Log out",
+  "user.logoutFailed": "✗ Could not log out. You are still signed in, try again.",
   "user.language": "Language",
   "user.temperature": "Temperature",
   "user.changePassword": "Change password",

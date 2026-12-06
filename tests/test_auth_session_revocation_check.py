@@ -1,7 +1,8 @@
 """#408 PR2: v2 envelopes accept an optional ``jti`` and a revoked ``jti`` is refused everywhere.
 
-Nothing in production mints a ``jti`` yet, so these tests re-sign a normally minted envelope with an
-added ``jti`` (test-only helper below). All users, secrets and ids are synthetic.
+Production mints a random ``jti`` since PR3, so these tests re-sign a normally minted envelope with a
+chosen ``jti``, or without one for a pre-PR3 session (test-only helper below). All users, secrets and ids
+are synthetic.
 """
 import asyncio
 import hashlib
@@ -47,7 +48,7 @@ def _v2(username="owner", *, purpose=auth.SESSION_PURPOSE_NATIVE, jti=None, gene
         username, now=web._now() if now is None else now, secret=_SECRET,
         generation=generation, purpose=purpose, **kwargs,
     )
-    return token if jti is None else _resign(token, jti=jti)
+    return _resign(token, jti=_DROP if jti is None else jti)
 
 
 class EnvelopeJtiTests(unittest.TestCase):

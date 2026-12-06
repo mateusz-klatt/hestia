@@ -512,13 +512,20 @@ describe("logout", () => {
       seen.push(url.href);
       return Promise.resolve({ ok: true });
     });
-    await logout();
+    await expect(logout()).resolves.toBe(true);
     expect(seen[0]).toContain("/api/logout");
   });
 
-  it("swallows a rejected fetch (best-effort)", async () => {
+  it("reports a 503 logout_unavailable as not logged out", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(
+      JSON.stringify({ ok: false, error: "logout_unavailable" }), { status: 503 },
+    )));
+    await expect(logout()).resolves.toBe(false);
+  });
+
+  it("reports a rejected fetch as not logged out (never rejects)", async () => {
     vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
-    await expect(logout()).resolves.toBeUndefined();
+    await expect(logout()).resolves.toBe(false);
   });
 });
 

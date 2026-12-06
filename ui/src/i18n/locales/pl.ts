@@ -21,6 +21,7 @@ const pl: Partial<Messages> = {
 
   "user.loggedInAs": "zalogowany: {user}",
   "user.logout": "Wyloguj",
+  "user.logoutFailed": "✗ Nie udało się wylogować. Nadal jesteś zalogowany, spróbuj ponownie.",
   "user.language": "Język",
   "user.temperature": "Temperatura",
   "user.changePassword": "Zmień hasło",

@@ -935,9 +935,36 @@ async def _login(request):
     return resp
 
 
+def _logout_revocations(request) -> "list[tuple[str, str, int]]":
+    """``(jti, username, expiry)`` for each presented session (bearer AND cookie) that can be revoked.
+
+    Only HMAC-valid, unexpired envelopes that carry a ``jti`` qualify, so garbage input never writes a
+    row; a jti-less legacy or v1 token cannot be revoked individually and keeps the old logout."""
+    header = request.headers.get("Authorization", "")
+    tokens = [header[len(_BEARER_PREFIX):]] if header.startswith(_BEARER_PREFIX) else []
+    tokens.append(request.cookies.get(_SESSION_COOKIE, ""))
+    now = _now()
+    found = {}
+    for token in tokens:
+        envelope = auth.decode_session(token, now=now, secret=_SESSION_SECRET)
+        if envelope is not None and envelope.jti is not None:
+            found[envelope.jti] = (envelope.jti, envelope.username, envelope.expiry)
+    return list(found.values())
+
+
 async def _logout(request):
     # Not audited: /api/logout is public (no session lookup in the middleware), so the actor would
     # always be "anonymous" — logout is low-value to attribute. Login (success/failure) is audited.
+    # Possession of a validly signed session is the authority to revoke it (#408). Revocation runs
+    # first and fails closed: on any storage error the cookie is kept and the client is told (503),
+    # so it never believes a still-valid session is gone.
+    revocations = _logout_revocations(request)
+    if revocations:
+        try:
+            await asyncio.to_thread(store_sql.revoke_sessions, revocations, now=_now())
+        except Exception as exc:
+            log.warning("logout revocation unavailable: %s", type(exc).__name__)
+            return _json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "logout_unavailable"})
     resp = _json(HTTPStatus.OK, {"ok": True})
     try:
         await consent_api.auth_transition(request, resp)

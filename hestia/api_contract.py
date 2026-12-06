@@ -151,7 +151,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.81.0: opt-in, read-only receipt group detail for scoped device tokens.
 # 0.82.0: opt-in masked account_label on receipt bank-transaction candidates.
 # 0.83.0: default-off, owner-only payslip text intake, confirm, list, detail and delete (new paths only).
-CONTRACT_VERSION = "0.83.0"
+# 0.84.0: logout revokes the presented per-session ids (jti) and adds an additive 503 logout_unavailable.
+CONTRACT_VERSION = "0.84.0"
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
@@ -4980,12 +4981,20 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "logout",
                     "summary": "Clear the session cookie",
-                    "description": "Public. Clears the cookie; a bearer client simply discards its token.",
+                    "description": "Public. Clears the cookie. From 0.84.0 the server also revokes every "
+                    "presented session (the `Authorization: Bearer` token and the cookie) that carries a "
+                    "per-session id, so a revoked token gets the usual 401 everywhere; a bearer client sends "
+                    "its token here, then discards it. Sessions issued before 0.84.0 carry no id and stay "
+                    "valid until they expire. An invalid, expired or already revoked session still gets "
+                    "the 200.",
                     "responses": {
                         "200": {
                             "description": "logged out",
                             "content": {_APP_JSON: {"schema": _ref("OkResult")}},
-                        }
+                        },
+                        "503": {"description": "From 0.84.0: `logout_unavailable`. The revocation could not be "
+                                "recorded, the cookie is kept and the session stays valid; retry the logout.",
+                                **err},
                     },
                 }
             },

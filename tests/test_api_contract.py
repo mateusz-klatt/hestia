@@ -60,7 +60,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.83.0")
+        self.assertEqual(document["info"]["version"], "0.84.0")
+        logout = paths["/api/logout"]["post"]
+        self.assertEqual(logout["responses"].pop("503")["content"]["application/json"]["schema"],
+                         {"$ref": "#/components/schemas/ControlError"})
+        self.assertIn("0.84.0", logout["description"])
+        logout["description"] = "Public. Clears the cookie; a bearer client simply discards its token."
+        document["info"]["version"] = "0.83.0"
+        canonical_0_83 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_83).hexdigest(),
+                         "c0b6e5eef7299e704adefa86dde9450dd19881eaf5f64b0f726dd0d9c8610dd9")
+
         payslip_paths = sorted(path for path in paths if path.startswith("/api/budget/payslips/"))
         self.assertEqual(payslip_paths, [f"/api/budget/payslips/{name}"
                                          for name in ("confirm", "delete", "detail", "list", "parse-text")])

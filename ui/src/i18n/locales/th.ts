@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "ลงชื่อเข้าใช้แล้ว: {user}",
   "user.logout": "ออกจากระบบ",
+  "user.logoutFailed": "✗ ออกจากระบบไม่สำเร็จ คุณยังลงชื่อเข้าใช้อยู่ โปรดลองอีกครั้ง",
   "user.language": "ภาษา",
   "user.temperature": "อุณหภูมิ",
   "user.changePassword": "เปลี่ยนรหัสผ่าน",

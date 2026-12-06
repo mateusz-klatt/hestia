@@ -19,6 +19,7 @@ const messages: Partial<Messages> = {
 
   "user.loggedInAs": "skráð inn: {user}",
   "user.logout": "Skrá út",
+  "user.logoutFailed": "✗ Ekki tókst að skrá út. Þú ert enn innskráð(ur), reyndu aftur.",
   "user.language": "Tungumál",
   "user.temperature": "Hitastig",
   "user.changePassword": "Breyta lykilorði",

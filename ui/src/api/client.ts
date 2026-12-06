@@ -348,16 +348,21 @@ export async function login(user: string, password: string): Promise<boolean> {
   }
 }
 
-/** POST `/api/logout` (clears the session cookie). Best-effort — the caller reloads regardless. */
-export async function logout(): Promise<void> {
+/**
+ * POST `/api/logout` (revokes the session server-side and clears the cookie). `true` only when the
+ * server confirmed the logout; on a 503 `logout_unavailable` (or any other failure) the cookie is kept
+ * and the session is still valid, so the caller must stay signed in and show an error. Never rejects.
+ */
+export async function logout(): Promise<boolean> {
   try {
-    await fetch(apiUrl("logout"), {
+    const response = await fetch(apiUrl("logout"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     });
+    return response.ok;
   } catch {
-    return;
+    return false;
   }
 }
 
