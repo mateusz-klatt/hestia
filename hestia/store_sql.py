@@ -682,12 +682,17 @@ class SessionRevocationUnavailable(RuntimeError):
     """Session revocation needs the SQLite backend; logout must fail closed rather than report success."""
 
 
+REVOCATION_RETENTION = 86_400
+"""Seconds a revocation row outlives its envelope's expiry before pruning (#408)."""
+
+
 def revoke_sessions(revocations, *, now: float, path=None) -> None:
     """Record ``(jti, username, expires_at)`` revocations and prune expired rows in ONE ``BEGIN IMMEDIATE``.
 
     Idempotent: an already revoked ``jti`` is left untouched (``ON CONFLICT DO NOTHING`` on the PK).
-    Rows whose envelope expiry is ``<= now`` are deleted in the same transaction; an expired token is
-    refused by ``decode_session`` before any lookup, so its row is no longer needed. Any failure
+    Rows whose envelope expired more than ``REVOCATION_RETENTION`` seconds ago are deleted in the same
+    transaction. The margin keeps a row past its expiry so a wall clock stepping backwards, or a request
+    decoded just before expiry whose lookup runs after a prune, still finds it. Any failure
     (including JSON persistence, which must not open SQLite) propagates so the caller can fail closed."""
     if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
         raise SessionRevocationUnavailable("session revocation requires HESTIA_PERSIST=sqlite")
@@ -700,7 +705,9 @@ def revoke_sessions(revocations, *, now: float, path=None) -> None:
                     .values(jti=jti, username=username, expires_at=int(expires_at), revoked_at=float(now))
                     .on_conflict_do_nothing(index_elements=["jti"])
                 )
-            session.execute(delete(AuthSessionRevocation).where(AuthSessionRevocation.expires_at <= now))
+            session.execute(
+                delete(AuthSessionRevocation).where(AuthSessionRevocation.expires_at <= now - REVOCATION_RETENTION)
+            )
     finally:
         engine.dispose()
 

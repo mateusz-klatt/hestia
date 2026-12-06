@@ -90,12 +90,17 @@ class RevokeSessionsStoreTests(unittest.TestCase):
                                   path=self.path)
         self.assertEqual(self.rows(), {_jti(1): ("owner", 5000, 1000.0), _jti(2): ("member", 6000, 2000.0)})
 
-    def test_prune_removes_only_expired_rows_in_the_same_transaction(self):
+    def test_prune_keeps_rows_for_the_retention_margin_past_expiry(self):
+        keep = store_sql.REVOCATION_RETENTION
+        self.assertGreaterEqual(keep, 86_400)
         store_sql.revoke_sessions([(_jti(1), "owner", 999), (_jti(2), "owner", 1000), (_jti(3), "owner", 1001)],
                                   now=500.0, path=self.path)
         self.assertEqual(set(self.rows()), {_jti(1), _jti(2), _jti(3)})
-        store_sql.revoke_sessions([(_jti(4), "owner", 9000)], now=1000.0, path=self.path)
-        self.assertEqual(set(self.rows()), {_jti(3), _jti(4)})
+        # Just past expiry (a clock stepping back, or a lookup racing the prune) the rows still exist.
+        store_sql.revoke_sessions([(_jti(4), "owner", 900_000)], now=999.0 + keep - 1, path=self.path)
+        self.assertEqual(set(self.rows()), {_jti(1), _jti(2), _jti(3), _jti(4)})
+        store_sql.revoke_sessions([(_jti(5), "owner", 900_000)], now=1000.0 + keep, path=self.path)
+        self.assertEqual(set(self.rows()), {_jti(3), _jti(4), _jti(5)})
 
     def test_failure_rolls_back_every_insert(self):
         with self.assertRaises(Exception):
@@ -300,6 +305,43 @@ class LogoutRevocationWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.logout({**self.bearer(bearer), **self.cookie(cookie)})).status, 200)
         await self.assert_native_access(bearer, 401)
         await self.assert_browser_access(cookie, 401)
+
+    async def test_auth_off_logout_never_writes_rows(self):
+        forged = auth.make_session("owner", now=web._now(), secret=b"", generation=0,
+                                   purpose=auth.SESSION_PURPOSE_NATIVE)
+        with mock.patch.object(web, "_AUTH_ENABLED", False), \
+                mock.patch.object(web, "_SESSION_SECRET", b""):
+            response = await self.logout(self.bearer(forged))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.rows(), {})
+
+    async def test_the_cookie_is_revoked_only_from_the_core_origin(self):
+        cookie = await self.login(native=False)
+        for label, headers in {
+            "no origin": {"Cookie": f"hestia_session={cookie}"},
+            "sibling origin": {"Cookie": f"hestia_session={cookie}", "Origin": "https://sibling.hestia.example"},
+        }.items():
+            with self.subTest(label):
+                response = await self.logout(headers)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(self.rows(), {})
+        await self.assert_browser_access(cookie, 200)
+        # A bearer needs no Origin; the same-origin cookie is revoked.
+        bearer = await self.login(native=True)
+        self.assertEqual((await self.logout(self.bearer(bearer))).status, 200)
+        await self.assert_native_access(bearer, 401)
+        self.assertEqual((await self.logout(self.cookie(cookie))).status, 200)
+        await self.assert_browser_access(cookie, 401)
+
+    async def test_a_consent_fence_failure_leaves_the_session_unrevoked(self):
+        cookie = await self.login(native=False)
+        with mock.patch.object(web.consent_api, "auth_transition", side_effect=RuntimeError("synthetic")), \
+                mock.patch.object(store_sql, "revoke_sessions") as revoke:
+            response = await self.logout(self.cookie(cookie))
+        revoke.assert_not_called()
+        self.assertNotEqual(response.status, 200)
+        self.assertNotIn("Set-Cookie", response.headers)
+        await self.assert_browser_access(cookie, 200)
 
     async def test_json_persistence_with_a_jti_session_returns_503(self):
         token = await self.login(native=False)

@@ -939,10 +939,15 @@ def _logout_revocations(request) -> "list[tuple[str, str, int]]":
     """``(jti, username, expiry)`` for each presented session (bearer AND cookie) that can be revoked.
 
     Only HMAC-valid, unexpired envelopes that carry a ``jti`` qualify, so garbage input never writes a
-    row; a jti-less legacy or v1 token cannot be revoked individually and keeps the old logout."""
+    row; a jti-less legacy or v1 token cannot be revoked individually and keeps the old logout. With
+    authentication off the secret is not a real key, so nothing is revoked. The ambient cookie counts
+    only from the core origin, so a same-site sibling cannot revoke a browser session."""
+    if not _AUTH_ENABLED:
+        return []
     header = request.headers.get("Authorization", "")
     tokens = [header[len(_BEARER_PREFIX):]] if header.startswith(_BEARER_PREFIX) else []
-    tokens.append(request.cookies.get(_SESSION_COOKIE, ""))
+    if _SESSION_COOKIE in request.cookies and _check_core_origin(request) is None:
+        tokens.append(request.cookies[_SESSION_COOKIE])
     now = _now()
     found = {}
     for token in tokens:
@@ -955,9 +960,15 @@ def _logout_revocations(request) -> "list[tuple[str, str, int]]":
 async def _logout(request):
     # Not audited: /api/logout is public (no session lookup in the middleware), so the actor would
     # always be "anonymous" — logout is low-value to attribute. Login (success/failure) is audited.
-    # Possession of a validly signed session is the authority to revoke it (#408). Revocation runs
-    # first and fails closed: on any storage error the cookie is kept and the client is told (503),
-    # so it never believes a still-valid session is gone.
+    # Possession of a validly signed session is the authority to revoke it (#408). The consent fence
+    # runs first, so a failure there leaves the session unrevoked and usable. Revocation is the last
+    # fallible step and fails closed: on any storage error the cookie is kept and the client is told
+    # (503), so it never believes a still-valid session is gone.
+    resp = _json(HTTPStatus.OK, {"ok": True})
+    try:
+        await consent_api.auth_transition(request, resp)
+    except Exception as exc:
+        return consent_api._failure(exc, "logout_invalidation")
     revocations = _logout_revocations(request)
     if revocations:
         try:
@@ -965,11 +976,6 @@ async def _logout(request):
         except Exception as exc:
             log.warning("logout revocation unavailable: %s", type(exc).__name__)
             return _json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "logout_unavailable"})
-    resp = _json(HTTPStatus.OK, {"ok": True})
-    try:
-        await consent_api.auth_transition(request, resp)
-    except Exception as exc:
-        return consent_api._failure(exc, "logout_invalidation")
     resp.del_cookie(_SESSION_COOKIE, path="/")
     return resp
 
