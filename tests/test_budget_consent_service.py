@@ -213,8 +213,12 @@ class ServiceLifecycleTests(ServiceCase):
             count = len(self.provider.calls)
             callback = self.service.callback(state, result["_nonce"], code="synthetic-once-code")
             self.assertEqual(callback["status"], "staged")
+            self.assertEqual(set(callback), {"id", "connection_id", "status", "error", "expires_at"})
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.BudgetConsentFlow, result["flow_id"]).callback_error)
             pending = self.service.pending("owner", AUTH, {result["flow_id"]: result["_nonce"], "bad": "bad-cookie"})
             self.assertEqual(pending[0]["id"], result["flow_id"])
+            self.assertNotIn("callback_error", pending[0])
             self.assertEqual(self.service.status("owner"), [])
             self.assertEqual(len(self.provider.calls), count, "Callback and read endpoints must stay local")
             completed = self.complete(result)
@@ -431,6 +435,34 @@ class ValidationTests(ServiceCase):
         self.assertEqual(self.service.cancel("owner", result["flow_id"], AUTH, result["_nonce"]),
                          {"flow_id": result["flow_id"], "status": "canceled"})
         self.assertEqual(self.service.pending("owner", AUTH, {result["flow_id"]: result["_nonce"]}), [])
+
+    def test_callback_error_allowlist_and_sanitization(self):
+        allowlist = (
+            "access_denied",
+            "server_error",
+            "temporarily_unavailable",
+            "invalid_request",
+            "unauthorized_client",
+            "unsupported_response_type",
+            "invalid_scope",
+        )
+        self.assertEqual(module._CALLBACK_ERROR_CODES, frozenset(allowlist))
+        for raw, expected in (*((code, code) for code in allowlist),
+                              ("provider_custom_error", "other"),
+                              ("Access_Denied", "other"),
+                              ("unexpected.detail-123", "other")):
+            with self.subTest(raw=raw):
+                result, state = self.start()
+                outcome = self.service.callback(state, result["_nonce"], error=raw)
+                self.assertEqual(set(outcome), {"id", "connection_id", "status", "error", "expires_at"})
+                self.assertEqual((outcome["status"], outcome["error"]), ("failed", "authorization"))
+                with self.sessions() as session:
+                    row = session.get(db.BudgetConsentFlow, result["flow_id"])
+                    self.assertEqual((row.status, row.error, row.callback_error),
+                                     ("failed", "authorization", expected))
+                completed = self.complete(result)
+                self.assertEqual(completed, {"flow_id": result["flow_id"], "status": "failed", "error": "authorization"})
+                self.now += 3600
 
     def test_wrong_owner_current_auth_and_config_identity_refused_before_key_read(self):
         result, _ = self.stage()

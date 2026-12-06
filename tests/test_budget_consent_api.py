@@ -520,10 +520,105 @@ class ConsentAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PRIVATE, await response.text())
         with self.sessions() as session:
             row = session.get(db.BudgetConsentFlow, flow)
-            self.assertEqual((row.status, row.error), ("failed", "authorization"))
+            self.assertEqual((row.status, row.error, row.callback_error), ("failed", "authorization", "access_denied"))
             self.assertIsNone(session.get(db.BudgetConnection, "bank").active_consent_id)
         self.assertEqual(calls, [("GET", "/aspsps"), ("POST", "/auth")])
         self.assertFalse((self.root / "real-synthetic-capsules").exists())
+
+    async def test_real_callback_error_sanitization_and_unchanged_http_response_shapes(self):
+        from hestia import api_contract
+
+        provider, _ = self.real_service()
+        real = self.client.server.app[module.KEY].service
+        fixed_now = [time.time()]
+        real.clock = lambda: fixed_now[0]
+        real.store.clock = lambda: fixed_now[0]
+
+        async def start_flow():
+            with mock.patch.object(consent_service, "_read_secret", return_value=b"synthetic-key-no-real-secret"):
+                started = await self.post("start", {"connection_id": "bank", "expected_version": 1, "intent": "connect"})
+            self.assertEqual(started.status, 200, await started.text())
+            flow_id = (await started.json())["flow_id"]
+            nonce = started.cookies[module.cookie_name(flow_id)].value
+            return flow_id, nonce
+
+        # 1. Allow-listed code is persisted verbatim, error stays "authorization", error_description is dropped,
+        #    and complete/reconcile HTTP responses gain no callback_error key.
+        flow_allow, nonce_allow = await start_flow()
+        cb_allow = await self.client.get(
+            module.CALLBACK,
+            params={"state": provider.state, "error": "server_error", "error_description": PRIVATE},
+            headers={"Cookie": module.cookie_name(flow_allow) + "=" + nonce_allow},
+            allow_redirects=False,
+        )
+        self.assertEqual(cb_allow.status, 303)
+        self.assertNotIn(PRIVATE, await cb_allow.text())
+        with self.sessions() as session:
+            row = session.get(db.BudgetConsentFlow, flow_allow)
+            self.assertEqual((row.status, row.error, row.callback_error), ("failed", "authorization", "server_error"))
+        complete_allow = await self.post(
+            "complete", {"flow_id": flow_allow}, headers=self.headers(nonce=nonce_allow, flow=flow_allow),
+        )
+        self.assertEqual(complete_allow.status, 202, await complete_allow.text())
+        complete_allow_body = await complete_allow.json()
+        self.assertEqual(complete_allow_body, {
+            "ok": True, "flow_id": flow_allow, "status": "failed", "error": "authorization",
+        })
+        self.assertNotIn("callback_error", json.dumps(complete_allow_body))
+
+        # 2. Unknown callback error code maps to "other" while keeping HTTP shape unchanged.
+        fixed_now[0] += 3600
+        flow_other, nonce_other = await start_flow()
+        cb_other = await self.client.get(
+            module.CALLBACK,
+            params={"state": provider.state, "error": "provider_specific_outage", "error_description": PRIVATE},
+            headers={"Cookie": module.cookie_name(flow_other) + "=" + nonce_other},
+            allow_redirects=False,
+        )
+        self.assertEqual(cb_other.status, 303)
+        self.assertNotIn(PRIVATE, await cb_other.text())
+        with self.sessions() as session:
+            row = session.get(db.BudgetConsentFlow, flow_other)
+            self.assertEqual((row.status, row.error, row.callback_error), ("failed", "authorization", "other"))
+        complete_other = await self.post(
+            "complete", {"flow_id": flow_other}, headers=self.headers(nonce=nonce_other, flow=flow_other),
+        )
+        self.assertEqual(complete_other.status, 202, await complete_other.text())
+        self.assertEqual(await complete_other.json(), {
+            "ok": True, "flow_id": flow_other, "status": "failed", "error": "authorization",
+        })
+
+        # 3. Successful code path stores NULL callback_error, and pending/reconcile/cancel retain exact response shapes.
+        fixed_now[0] += 3600
+        flow_ok, nonce_ok = await start_flow()
+        cb_ok = await self.client.get(
+            module.CALLBACK,
+            params={"state": provider.state, "code": PRIVATE},
+            headers={"Cookie": module.cookie_name(flow_ok) + "=" + nonce_ok},
+            allow_redirects=False,
+        )
+        self.assertEqual(cb_ok.status, 303)
+        with self.sessions() as session:
+            row = session.get(db.BudgetConsentFlow, flow_ok)
+            self.assertEqual((row.status, row.error, row.callback_error), ("staged", None, None))
+        pending_resp = await self.get("pending", headers=self.headers(nonce=nonce_ok, flow=flow_ok, origin=False))
+        self.assertEqual(pending_resp.status, 200, await pending_resp.text())
+        pending_body = await pending_resp.json()
+        parsed_pending = api_contract.BudgetConsentPending.model_validate(pending_body)
+        self.assertEqual(parsed_pending.model_dump(mode="json"), pending_body)
+        self.assertEqual(len(pending_body["pending"]), 1)
+        self.assertEqual(set(pending_body["pending"][0]), {
+            "id", "connection_id", "intent", "status", "error", "created_at", "expires_at", "candidate_consent_id",
+        })
+        reconcile_resp = await self.get("reconcile", headers=self.headers(origin=False))
+        self.assertEqual(reconcile_resp.status, 200, await reconcile_resp.text())
+        reconcile_body = await reconcile_resp.json()
+        parsed_reconcile = api_contract.BudgetConsentReconcile.model_validate(reconcile_body)
+        self.assertEqual(parsed_reconcile.model_dump(mode="json"), reconcile_body)
+        self.assertNotIn("callback_error", json.dumps(reconcile_body))
+        cancel_resp = await self.post("cancel", {"flow_id": flow_ok}, headers=self.headers(nonce=nonce_ok, flow=flow_ok))
+        self.assertEqual(cancel_resp.status, 200, await cancel_resp.text())
+        self.assertEqual(await cancel_resp.json(), {"ok": True, "flow_id": flow_ok, "status": "canceled"})
 
     async def test_real_logout_fences_inflight_exchange_and_retains_known_session_without_adoption(self):
         entered, release = threading.Event(), threading.Event()

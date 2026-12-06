@@ -32,6 +32,15 @@ from .store import BudgetNotFound
 _SECONDS = 120
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}\Z", re.ASCII)
 _CALLBACK_ERROR = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z", re.ASCII)
+_CALLBACK_ERROR_CODES = frozenset({
+    "access_denied",
+    "server_error",
+    "temporarily_unavailable",
+    "invalid_request",
+    "unauthorized_client",
+    "unsupported_response_type",
+    "invalid_scope",
+})
 _READY = ("created", "started", "staged", "exchanging", "candidate")
 # Exact hosts of Enable Banking's hosted authorization UI. POST /auth answers with
 # https://tilisy.enablebanking.com/ais/start?sessionid=... (as in the provider's own examples).
@@ -250,9 +259,11 @@ class BudgetConsentService:
         if flow["status"] not in ("created", "started"):
             raise BudgetConsentError()
         ref = self.files.put("code", {"code": _code(code)}) if code is not None else None
+        callback_error = None if error is None else (error if error in _CALLBACK_ERROR_CODES else "other")
         try:
             result = self.store.callback(state_hash, nonce_hash, code_ref=ref,
-                                         error="authorization" if error is not None else None)
+                                         error="authorization" if error is not None else None,
+                                         callback_error=callback_error)
         except Exception:
             if ref is not None:
                 self._discard(ref)
