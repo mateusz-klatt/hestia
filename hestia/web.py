@@ -753,9 +753,9 @@ async def _auth_middleware(request, handler):
                     ("GET", consent_api.CALLBACK),
                 )
                 and authorization.startswith(_BEARER_PREFIX)
-                and auth.decode_session(
-                    authorization[len(_BEARER_PREFIX):], now=_now(), secret=_SESSION_SECRET,
-                ) is not None):
+                and await asyncio.to_thread(
+                    device_token.live_session, authorization[len(_BEARER_PREFIX):], _now(), _SESSION_SECRET,
+                )):
             return device_token.json_error({"status": 403, "code": "budget_browser_session_required"})
     public = _is_public_route(request.method, request.path)
     # A redeem request carrying a browser session must also clear the owner

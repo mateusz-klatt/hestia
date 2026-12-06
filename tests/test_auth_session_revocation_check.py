@@ -259,6 +259,43 @@ class RevocationWebTests(unittest.IsolatedAsyncioTestCase):
                 still_ok, _, _ = await self._call(path, _v2(purpose=purpose, jti=live), purpose)
                 self.assertEqual(still_ok, 200)
 
+    async def test_revoked_bearer_on_budget_routes_answers_like_an_expired_one(self):
+        expired_now = web._now() - 120
+        live = _jti(40)
+        revoked_jti = _jti(41)
+        self.revoke(revoked_jti)
+        routes = (
+            ("GET", "/api/budget/status"),
+            ("POST", device_token.LIST_RECEIPTS_PATH),
+        )
+        for method, path in routes:
+            with self.subTest(path=path):
+                async def call(token):
+                    response = await self.client.request(
+                        method, path, headers={"Authorization": f"Bearer {token}"},
+                        **({"json": {}} if method == "POST" else {}),
+                    )
+                    return response.status, await response.read(), response.headers.get("Cache-Control")
+
+                live_status, live_body, _ = await call(_v2(jti=live))
+                self.assertEqual(live_status, 403, live_body)   # a live native bearer: browser session required
+                self.assertIn(b"budget_browser_session_required", live_body)
+                revoked = await call(_v2(jti=revoked_jti))
+                expired = await call(_v2(jti=live, now=expired_now, ttl=60))
+                self.assertEqual(revoked[0], 401)
+                self.assertEqual(revoked, expired)
+
+    def test_live_session_treats_an_unreadable_phase_as_live(self):
+        token = _v2(jti=_jti(42))
+        self.revoke(_jti(42))
+        self.assertFalse(device_token.live_session(token, web._now(), _SECRET))
+        self.assertFalse(device_token.live_session("garbage", web._now(), _SECRET))
+        self.assertTrue(device_token.live_session(_v2(), web._now(), _SECRET))
+        for error in (authz.PolicyPhaseUnsupported("x"), store_sql.SessionPhaseUnsupported("x")):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(store_sql, "load_auth_state", side_effect=error):
+                self.assertTrue(device_token.live_session(token, web._now(), _SECRET))
+
     async def test_revocation_for_one_user_does_not_affect_another(self):
         self.revoke(_jti(9), username="owner")
         member = await self.client.get("/api/whoami", headers=self._carrier(_v2("member", jti=_jti(10)), "native"))
