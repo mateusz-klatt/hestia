@@ -5,6 +5,7 @@ from datetime import date
 import json
 import re
 import time
+from types import MappingProxyType
 import uuid
 from collections import Counter
 from contextlib import contextmanager
@@ -206,7 +207,13 @@ def _covered(stamp, window):
     return window is None or stamp is None or window[0] <= stamp <= window[1]
 
 
+# Shared request-limit state as a delegate sees it (#413): no timing, deadline, or suspension.
+NEUTRAL_SHARED = MappingProxyType({"next_attempt": None, "retry_at": None, "suspended": False})
+
+
 class BudgetStore:
+    _viewer = None  # the authenticated reader, set by ``BudgetHTTPStore.bind_viewer`` (#413)
+
     def __init__(self, sessions, *, clock=time.time):
         self.sessions, self.clock = sessions, clock
 
@@ -871,11 +878,16 @@ class BudgetStore:
         success = getattr(component, "last_success", None)
         age = None if success is None else max(0, now - success)
         error = getattr(component, "last_error", None)
-        deadlines = [stamp for stamp in (getattr(component, "retry_at", None), shared["retry_at"]) if stamp is not None]
-        retry_at = max(deadlines, default=None)
-        suspended = getattr(component, "suspended", False) or shared["suspended"]
-        next_attempt = max(shared["next_attempt"], getattr(component, "next_attempt", 0),
-                           getattr(component, "backoff_until", 0), retry_at or 0)
+        if shared is NEUTRAL_SHARED:
+            # A delegated read (#413): no retry deadline, suspension, or backoff timing at all.
+            retry_at, suspended, next_attempt = None, False, 0
+        else:
+            deadlines = [stamp for stamp in (getattr(component, "retry_at", None), shared["retry_at"])
+                         if stamp is not None]
+            retry_at = max(deadlines, default=None)
+            suspended = getattr(component, "suspended", False) or shared["suspended"]
+            next_attempt = max(shared["next_attempt"], getattr(component, "next_attempt", 0),
+                               getattr(component, "backoff_until", 0), retry_at or 0)
         state, error = BudgetStore._component_state(component, account, connection, now,
                                                     success, age, error, next_attempt, operation, suspended)
         return {"last_attempt": getattr(component, "last_attempt", None),
@@ -924,15 +936,18 @@ class BudgetStore:
             authz.require_supported_policy_phase(session)
             return self._status_rows(session, owner, now)
 
-    def _status_rows(self, session, owner, now):
+    def _shared_state(self, session, connection):
         from .scheduler import shared_state
 
+        return shared_state(session, connection)
+
+    def _status_rows(self, session, owner, now):
         query = select(Connection).order_by(Connection.id)
         if owner is not None:
             query = query.where(Connection.owner == owner)
         result = []
         for row in session.scalars(query):
-            shared = shared_state(session, row)
+            shared = self._shared_state(session, row)
             accounts = select(Account.id).where(Account.connection_id == row.id, Account.owner == row.owner)
             selected = session.scalar(select(func.count()).select_from(Account).where(
                 Account.connection_id == row.id, Account.owner == row.owner, Account.enabled, Account.configured))
@@ -960,9 +975,12 @@ class BudgetStore:
                            "offline_imports": import_count, "offline_transactions": imported,
                            "offline_unresolved": import_unresolved,
                            "last_attempt": row.last_attempt, "last_success": row.last_success,
-                           "next_attempt": row.next_attempt, "last_error": row.last_error,
+                           # A 429 backoff lands in next_attempt; a delegated read gets 0 (#413).
+                           "next_attempt": 0 if shared is NEUTRAL_SHARED else row.next_attempt,
+                           "last_error": row.last_error,
                            "failures": row.failures, "valid_until": row.valid_until,
-                           "request_limits": shared,
+                           # A delegated read omits the owner's request-limit state (#413).
+                           **({} if shared is NEUTRAL_SHARED else {"request_limits": shared}),
                            "renewal_due": row.valid_until is not None and row.valid_until - now <= 604800,
                            "accounts": [self._account_status(session, account, row, now, shared)
                                         for account in session.scalars(select(Account).where(

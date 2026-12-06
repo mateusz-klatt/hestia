@@ -20,7 +20,8 @@ from .. import auth, authz, store_sql
 from ..api_contract import (BudgetBackgroundSelectionRequest, BudgetConnectionStateRequest,
                             BudgetCreditLimitRequest, BudgetKindRequest, BudgetRefreshRequest, BudgetSelectionRequest)
 from ..db import init_db
-from . import jobs
+from . import device_token, jobs
+from .delegated_audit import record_delegated_read
 from .config import BudgetConfigError
 from .job_store import BudgetJobError, IDEMPOTENCY_KEY
 from .store import BudgetStoreError
@@ -43,6 +44,9 @@ MUTATIONS = {
 JOBS_KEY = web.AppKey("budget_jobs", object)
 PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 log = logging.getLogger("hestia.budget.api")
+# Delegates never read request-limit state or job history; ingress already routes these owner-only (#413).
+_OWNER_ONLY_READS = frozenset({"limits", "jobs"})
+_DELEGATE_MASKED_CAPABILITIES = ("account_controls", "background_selection", "consent", "refresh")
 _QUERY_FIELDS = {"accounts": {"connection_id"}, "jobs": {"connection_id"}, "balances": {"account_id"},
                  "transactions": {"account_id", "date_from", "date_to", "limit", "cursor"}}
 
@@ -73,13 +77,28 @@ def expected_actor_matches(request, user):
     return len(encoded) == 43 and encoded.isascii() and hmac.compare_digest(encoded, actor_digest(user))
 
 
+def request_actor(request, principal):
+    """Return ``(actor, device_id)`` for a budget request (#413).
+
+    A native ``hdt1.`` call sets the principal to the token's ledger owner, so the human caller and
+    the device come from the keys the middleware stored for the verified token. A browser call's
+    actor is the session user.
+    """
+    device_id = request.get(device_token.REQUEST_KEY)
+    if device_id is None:
+        return principal, None
+    return request.get(device_token.ACTOR_REQUEST_KEY) or principal, device_id
+
+
 def _principal(request, auth_enabled):
     if os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") != "1":
         raise _Rejected(404, "budget_disabled")
     user = request.get("hestia_user")
     if not auth_enabled() or not isinstance(user, str) or not user:
         raise _Rejected(401, "budget_not_signed_in")
-    if not expected_actor_matches(request, user):
+    # The expected-actor guard is a browser concern: a native call's principal is the ledger owner,
+    # not the human the device's actor tag names (#413).
+    if request.get(device_token.REQUEST_KEY) is None and not expected_actor_matches(request, user):
         raise _Rejected(409, "budget_actor_changed")
     if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
         raise BudgetUsersBackendRequired()
@@ -180,16 +199,30 @@ def _store(secret):
     return BudgetHTTPStore(sessions, cursor_secret=secret)
 
 
-def _read(owner, operation, query, secret, service, consent=False):
-    result = getattr(_store(secret), operation)(owner, **query)
+def _read(principal, operation, query, secret, service, consent=False, *, actor=None, device_id=None):
+    store = _store(secret)
+    actor = principal if actor is None else actor
+    owner = store.bind_viewer(actor, device_id=device_id, owner=principal)
+    delegated = actor != owner
+    if delegated and operation in _OWNER_ONLY_READS:
+        raise BudgetAccessDenied(403)
+    result = getattr(store, operation)(owner, **query)
+    if delegated:
+        if operation == "accounts":
+            result = [{**account, "kind_confirmed_by": None} for account in result]
+        record_delegated_read(store.sessions, owner=owner, actor=actor, operation=operation,
+                              now=store.clock(), device_id=device_id)
     if operation == "connections":
-        return {"connections": result, "capabilities": {
+        capabilities = {
             "analytics": os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1",
             "receipt_transaction_search": os.environ.get("HESTIA_BUDGET_RECEIPTS_ENABLED") == "1",
             "stored_reads": True, "account_controls": True, "background_selection": True, "consent": consent,
             "refresh": service is not None and service.accepting,
-            "background_polling": service is not None and service.accepting and service.poller}}
-    return {operation: result} if operation in ("connections", "accounts", "status", "limits", "jobs") else result
+            "background_polling": service is not None and service.accepting and service.poller}
+        if delegated:
+            capabilities.update(dict.fromkeys(_DELEGATE_MASKED_CAPABILITIES, False))
+        return {"connections": result, "capabilities": capabilities}
+    return {operation: result} if operation in ("accounts", "status", "limits", "jobs") else result
 
 
 def _payload(operation, body):
@@ -249,7 +282,7 @@ async def _settled_thread(operation):
 def _failure(exc, operation):
     if isinstance(exc, (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported)):
         return _error(503, "authorization_bridge_incompatible")
-    if isinstance(exc, _Rejected):
+    if isinstance(exc, (_Rejected, device_token.DeviceTokenError)):
         return _error(exc.status, exc.code)
     if isinstance(exc, BudgetAccessDenied):
         return _error(exc.status, "budget_not_signed_in" if exc.status == 401 else "budget_forbidden")
@@ -283,7 +316,11 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if request.method == "GET":
                 query = _query(request, operation)
                 service = request.app[JOBS_KEY].service
-                result = await asyncio.to_thread(_read, owner, operation, query, secret, service, consent_api.enabled(request.app))
+                actor, device_id = request_actor(request, owner)
+                result = await asyncio.to_thread(
+                    _read, owner, operation, query, secret, service, consent_api.enabled(request.app),
+                    actor=actor, device_id=device_id,
+                )
                 return web.json_response(result, headers=PRIVATE_HEADERS)
             _browser(request, owner, secret)
             refresh = operation == "refresh"

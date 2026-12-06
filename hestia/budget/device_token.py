@@ -198,6 +198,19 @@ def _legacy_bearer_allowed(session, row):
     )
 
 
+def live_permissions(session, row):
+    """What a device row may do right now: its issued mask cut to the live grants (#413)."""
+    if row.issued_permissions is None:
+        legacy = (authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
+                  or _legacy_bearer_allowed(session, row))
+        return authz.LEGACY_RECEIPT_PERMISSIONS if legacy else frozenset()
+    live = (_issued_mask(row) & authz.DEVICE_ELIGIBLE_PERMISSIONS
+            & authz.effective_permissions(session, row.actor or row.owner, owner=row.owner))
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return live | authz.LEGACY_RECEIPT_PERMISSIONS
+    return live
+
+
 def _owner_login_state(session, username):
     store_sql.auth_session_phase(session)
     phase = authz.require_supported_policy_phase(session)
@@ -701,7 +714,15 @@ class DeviceTokenStore:
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
-    def exchange(self, actor, name, prior_token=None, *, generation):
+    def exchange(self, actor, name, prior_token=None, *, generation, jti=None, delegated=False):
+        """Issue or rotate a device token for a native session.
+
+        ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
+        delegate gets the pre-0.87.0 projection (receipts scope; ``budget.view`` and
+        ``budget.receipts.match`` stay self-only), because older clients require every issued
+        permission to appear in their unversioned capabilities. Rotation never widens either way.
+        """
+        self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
         name = _device_name(name)
         if name is None or not self.session_secret:
             raise DeviceTokenError(400, "budget_invalid_request")
@@ -711,14 +732,16 @@ class DeviceTokenStore:
             authz.require_supported_policy_phase(session)
             moment = self._moment()
             actor_row = session.get(User, actor)
-            if actor_row is not None and actor_row.credential_generation != generation:
+            # Under the issuance lock: a session logged out (#408) or bumped since ingress issues nothing.
+            stale = actor_row is not None and actor_row.credential_generation != generation
+            if stale or store_sql.is_session_revoked(session, jti):
                 raise DeviceTokenError(401, "native_session_required")
             if actor_row is None or actor_row.disabled:
                 raise DeviceTokenError(403, "budget_forbidden")
-            owner = authz.resolve_budget_target(session, actor)
+            owner = authz.resolve_budget_target(session, actor, self_only=self_only)
             if owner is None:
                 raise DeviceTokenError(403, "budget_forbidden")
-            live = authz.effective_permissions(session, actor, owner=owner)
+            live = authz.effective_permissions(session, actor, owner=owner, self_only=self_only)
             issued = live & authz.DEVICE_ELIGIBLE_PERMISSIONS
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")
@@ -865,7 +888,7 @@ class DeviceTokenStore:
             "credential_hmac": digest,
         }, (needs_slide or needs_narrow) and not write
 
-    def list_tokens(self, owner):
+    def list_tokens(self, owner, *, include_actor=False):
         with self._transaction() as session:
             self._require_owner(session, owner)
             rows = session.scalars(select(DeviceToken).where(
@@ -874,6 +897,8 @@ class DeviceTokenStore:
             return [{
                 "token_id": row.id, "device_name": row.device_name, "created_at": row.created_at,
                 "last_used_at": row.last_used_at, "expires_at": row.expires_at,
+                # Negotiated (#413): which account holds the device, so a delegate's phone is told apart.
+                **({"actor": row.actor or row.owner} if include_actor else {}),
             } for row in rows]
 
     def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None):

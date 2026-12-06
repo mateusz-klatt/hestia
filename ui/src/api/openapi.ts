@@ -2872,6 +2872,11 @@ export interface components {
         AuthFeatures: {
             /** Auth Contract */
             auth_contract: number;
+            /**
+             * Budget Delegated Read
+             * @description Whether native device tokens can carry delegated budget reads. Available from 0.87.0.
+             */
+            budget_delegated_read?: boolean;
             /** Features */
             features: string[];
             /** Qr Origin */
@@ -5655,7 +5660,8 @@ export interface components {
             paused: boolean;
             /** Renewal Due */
             renewal_due: boolean;
-            request_limits: components["schemas"]["BudgetSharedState"];
+            /** @description The owner's shared request-limit state. Omitted from a delegated read (0.87.0), whose component freshness then ignores it too. */
+            request_limits?: components["schemas"]["BudgetSharedState"];
             /** Selected Accounts */
             selected_accounts: number;
             /** Selection Policy Version */
@@ -7399,6 +7405,11 @@ export interface components {
         };
         /** BudgetReceiptDeviceToken */
         BudgetReceiptDeviceToken: {
+            /**
+             * Actor
+             * @description The account that holds the device. Sent only when X-Hestia-Contract-Version is 0.87.0 or later.
+             */
+            actor?: string | null;
             /** Created At */
             created_at: number;
             /** Device Name */
@@ -8890,6 +8901,18 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /**
+         * DelegatedBudgetCapabilities
+         * @description Budget access delegated to the actor on its sole target ledger; it never names the owner.
+         */
+        DelegatedBudgetCapabilities: {
+            /** Can Use Receipts */
+            can_use_receipts: boolean;
+            /** Can View */
+            can_view: boolean;
+            /** Permissions */
+            permissions: string[];
+        };
         /** DelegatedReceiptCapabilities */
         DelegatedReceiptCapabilities: {
             /** Can Use */
@@ -9203,6 +9226,8 @@ export interface components {
         MeCapabilities: {
             /** Actor Tag */
             actor_tag: string | null;
+            /** @description Delegated budget.* grants on the actor's sole target ledger, or null. Sent only when X-Hestia-Contract-Version is 0.87.0 or later; older or absent versions omit the key. */
+            delegated_budget?: components["schemas"]["DelegatedBudgetCapabilities"] | null;
             delegated_receipts: components["schemas"]["DelegatedReceiptCapabilities"] | null;
             /** Household Available */
             household_available: boolean;
@@ -9788,7 +9813,10 @@ export interface operations {
     exchangeNativeSession: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -9903,7 +9931,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. */
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -18399,7 +18427,10 @@ export interface operations {
     listBudgetReceiptDevices: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -18409,7 +18440,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Unrevoked device tokens for the owner, including expired ones. */
+            /** @description Unrevoked device tokens for the owner, including expired ones. From 0.87.0, X-Hestia-Contract-Version adds each device's actor. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -21351,7 +21382,10 @@ export interface operations {
     meCapabilities: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };

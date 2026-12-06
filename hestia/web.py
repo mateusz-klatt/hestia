@@ -402,6 +402,7 @@ _OWNER_ONLY_ROUTES = frozenset({
     if path.startswith("/api/budget/consent/")
     or (method, path) in {
         ("GET", "/api/budget/jobs"),
+        ("GET", "/api/budget/limits"),  # request-limit state is owner-only (#413)
         ("POST", "/api/budget/account-selection"),
         ("POST", "/api/budget/account-kind"),
         ("POST", "/api/budget/account-credit-limit"),
@@ -636,18 +637,22 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
             authz.effective_permissions(session, actor, owner=target)
             & {pid for pid in authz.CATALOG if pid.startswith("budget.receipts.")}
         )
-    return authz.authorize(
-        session, actor, requirement,
-        owner=actor if requirement.startswith("budget.") else None,
-    )
+    if requirement.startswith("budget."):
+        # A delegate reads its sole target ledger; self-only permissions still need target == actor (#413).
+        target = authz.resolve_budget_target(session, actor)
+        return target is not None and authz.authorize(session, actor, requirement, owner=target)
+    return authz.authorize(session, actor, requirement)
 
 
-def _catalog_request_allowed(actor: str, method: str, path: str, credential=None) -> bool:
+def _catalog_request_allowed(actor: str, method: str, path: str, credential=None, binding=None) -> bool:
     with store_sql.authorization_snapshot() as session:
         allowed = _catalog_allows(session, actor, _required_permission(method, path))
         if not allowed and credential is not None:
             # A budget session revoked since ingress gets the ingress 401, not this denial (#410).
             ingress_credential.verify_ingress_credential(session, credential)
+        if allowed and binding is not None:
+            # The exact ledger this request may touch, from the same snapshot as the decision (#413).
+            binding["owner"] = authz.resolve_budget_target(session, actor) or actor
         return allowed
 
 
@@ -750,7 +755,11 @@ async def _auth_middleware(request, handler):
             request[device_token.PERMISSIONS_REQUEST_KEY] = decision["permissions"]
             request[_USER_KEY] = decision["owner"]
             request[_ROLE_KEY] = _ADMIN
-            return await handler(request)
+            if request.path == device_token.REVOKE_PATH:
+                return await handler(request)  # self-revoke checks its own proof, and accepts a revoked token
+            # Every budget store re-checks this token row, HMAC included, in its own transaction (#413).
+            with ingress_credential.bound(ingress_credential.from_device_decision(decision)):
+                return await handler(request)
         if (request.path.startswith("/api/budget/")
                 and (request.method, target) not in (
                     ("POST", device_token.REDEEM_PATH), ("POST", device_token.LOGIN_PATH),
@@ -817,14 +826,17 @@ async def _auth_middleware(request, handler):
         if auth_state.policy_phase == authz.POLICY_PHASE_LEGACY:
             return budget_api._error(HTTPStatus.CONFLICT, "budget_actor_changed")
         return _json(HTTPStatus.CONFLICT, {"error": {"code": "budget_actor_changed"}})
+    binding = {"owner": envelope.username}
     if auth_state.policy_phase == authz.POLICY_PHASE_LEGACY:
         allowed = _role_allows(auth_state.role, _required_role(request.method, request.path))
     else:
+        budget = request.path.startswith(ingress_credential.BUDGET_PREFIX)
+        binding["owner"] = None
         try:
             allowed = await asyncio.to_thread(
                 _catalog_request_allowed, envelope.username, request.method, request.path,
-                ingress_credential.from_session_context(session_context)
-                if request.path.startswith(ingress_credential.BUDGET_PREFIX) else None,
+                ingress_credential.from_session_context(session_context) if budget else None,
+                binding if budget else None,
             )
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response(request)
@@ -849,7 +861,8 @@ async def _auth_middleware(request, handler):
                 return origin_err
     if request.path.startswith(ingress_credential.BUDGET_PREFIX):
         # Budget stores re-check this credential inside their locked transaction (#410).
-        with ingress_credential.bound(ingress_credential.from_session_context(session_context)):
+        credential = ingress_credential.from_session_context(session_context, binding["owner"])
+        with ingress_credential.bound(credential):
             return await handler(request)
     return await handler(request)
 
@@ -1009,6 +1022,11 @@ def _legacy_role_permissions(role):
     }.get(role, frozenset())
 
 
+# Internal marker: ``_me_capabilities`` emits ``delegated_budget`` only for a negotiated contract (#413).
+_DELEGATED_BUDGET_KEY = "delegated_budget"
+_DELEGATED_RECEIPTS_CURRENT_KEY = "_delegated_receipts_current"
+
+
 def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
     if state.backend == "json":
         installation = _legacy_role_permissions(state.role)
@@ -1027,7 +1045,7 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
     household_enabled = budget_enabled and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
     with store_sql.authorization_snapshot() as session:
         authoritative = session.get(AppMeta, "users_authoritative") is not None
-        delegated = None
+        delegated = delegated_current = delegated_budget = None
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
             installation = _legacy_role_permissions(state.role)
             legacy_owner = authoritative and state.role == _ADMIN
@@ -1051,11 +1069,21 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
                 "can_use_receipts": receipts_enabled and bool(own_permissions & authz.LEGACY_RECEIPT_PERMISSIONS),
                 "can_manage_devices": receipts_enabled,
             } if active_owner else None
-            delegated_permissions = authz.delegated_receipt_permissions(session, actor)
-            delegated = {
-                "permissions": sorted(delegated_permissions), "can_use": receipts_enabled,
-            } if delegated_permissions else None
-        return {
+            # Unnegotiated callers keep the pre-0.87.0 projection byte for byte (#413).
+            delegated, delegated_current = (
+                {"permissions": sorted(permissions), "can_use": receipts_enabled} if permissions else None
+                for permissions in (
+                    authz.delegated_receipt_permissions(session, actor, legacy=True),
+                    authz.delegated_receipt_permissions(session, actor),
+                )
+            )
+            budget_permissions = authz.delegated_budget_permissions(session, actor)
+            delegated_budget = {
+                "permissions": sorted(budget_permissions),
+                "can_view": budget_enabled and "budget.view" in budget_permissions,
+                "can_use_receipts": receipts_enabled and bool(budget_permissions & authz.LEGACY_RECEIPT_PERMISSIONS),
+            } if budget_permissions else None
+        payload = {
             "user": actor,
             "actor_tag": budget_api.actor_digest(actor),
             "installation_permissions": sorted(installation),
@@ -1063,6 +1091,10 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
             "delegated_receipts": delegated,
             "household_available": household_enabled and authz.household_available(session, actor),
         }
+    if delegated_budget is not None:
+        payload[_DELEGATED_BUDGET_KEY] = delegated_budget
+    payload[_DELEGATED_RECEIPTS_CURRENT_KEY] = delegated_current
+    return payload
 
 
 async def _me_capabilities(request):
@@ -1084,6 +1116,15 @@ async def _me_capabilities(request):
             payload = await asyncio.to_thread(_capability_payload, actor, state)
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
+    delegated_budget = payload.pop(_DELEGATED_BUDGET_KEY, None)
+    delegated_current = payload.pop(_DELEGATED_RECEIPTS_CURRENT_KEY, None)
+    try:
+        version = _contract_version(request)
+    except ValueError:
+        version = (0, 0, 0)  # like /api/auth/features: an invalid version gets the unversioned payload
+    if version >= api_contract.DELEGATED_BUDGET_VERSION:
+        payload[_DELEGATED_BUDGET_KEY] = delegated_budget
+        payload["delegated_receipts"] = delegated_current
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -1227,9 +1268,14 @@ async def _device_exchange(request):
     if prior is not None and (not isinstance(prior, str) or not prior):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
+        delegated = _contract_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
+    except ValueError:
+        delegated = False  # an invalid version gets the unversioned issuance, never a 400
+    try:
         result = await asyncio.to_thread(
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
-                ctx.username, body["device_name"], prior, generation=ctx.generation,
+                ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
+                delegated=delegated,
             ),
         )
     except device_token.DeviceTokenError as exc:
@@ -1277,6 +1323,8 @@ async def _auth_features(request):
             payload["receipt_device_evidence"] = receipt_device_matching
     if version >= api_contract.RECEIPT_DEVICE_GROUP_DETAIL_VERSION:
         payload["receipt_device_group_detail"] = native_receipts
+    if version >= api_contract.DELEGATED_BUDGET_VERSION:
+        payload["budget_delegated_read"] = native_receipts
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response

@@ -172,8 +172,9 @@ def _reserved_by_omitted_peers(session, owner, now, offers, scanned_ids, open_to
 class ReceiptBulkPreview(BudgetReceiptStore):
     def bulk_preview(self, owner):
         with self._read(owner, permission=None) as session:
-            if (self._device_id is not None or self._session_actor != owner
-                    or not _PREVIEW_PERMISSIONS <= self._permissions):
+            # A browser delegate previews its sole target ledger (#413).
+            owner = self._owner(session, owner)
+            if self._device_id is not None or not _PREVIEW_PERMISSIONS <= self._permissions:
                 raise DeviceTokenError(403, "budget_forbidden")
 
             now = self._now()
@@ -195,7 +196,9 @@ class ReceiptBulkPreview(BudgetReceiptStore):
                     include_receipt_id=receipt.id if receipt.linked_account_id is not None else None,
                 )
                 contender_counts.update({_debit_key(candidate) for candidate in candidates})
-                own_draft = receipt.status == "draft" and receipt.submitted_by in (None, owner)
+                own_draft = receipt.status == "draft" and (
+                    receipt.submitted_by == self._session_actor
+                    or (receipt.submitted_by is None and self._session_actor == owner))
                 if len(candidates) != 1 or not (own_draft or can_edit):
                     continue
                 candidate, = candidates

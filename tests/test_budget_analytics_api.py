@@ -858,12 +858,12 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             with self.sessions.begin() as session:
                 user = session.get(db.User, "alice")
                 user.role, user.disabled = "admin", False
-            def revoke(*args):
+            def revoke(*args, **kwargs):
                 with self.sessions.begin() as session:
                     user = session.get(db.User, "alice")
                     for key, value in change.items():
                         setattr(user, key, value)
-                return original(*args)
+                return original(*args, **kwargs)
             with mock.patch.object(analytics_api, "_read", side_effect=revoke):
                 response = await self.get("transactions")
                 self.assertEqual(response.status, expected)
@@ -888,10 +888,10 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["transactions"], [])
         original = analytics_api._read
-        def remove_authority(*args):
+        def remove_authority(*args, **kwargs):
             with self.sessions.begin() as session:
                 session.delete(session.get(db.AppMeta, "users_authoritative"))
-            return original(*args)
+            return original(*args, **kwargs)
         with mock.patch.object(analytics_api, "_read", side_effect=remove_authority):
             response = await self.get("overview")
             self.assertEqual(response.status, 409)

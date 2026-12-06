@@ -215,7 +215,7 @@ class GrantEditorStoreTests(unittest.TestCase):
             ("invalid_target_owner", [_grant("budget.receipts.add", "other")], "delegate", "admin"),
             ("invalid_target_owner", [_grant("budget.receipts.add", "disabled_owner")], "delegate", "admin"),
             ("invalid_target_owner", [_grant("budget.receipts.add", 3)], "delegate", "admin"),
-            ("self_only_delegation", [_grant("budget.view", "owner")], "delegate", "admin"),
+            ("self_only_delegation", [_grant("budget.edit", "owner")], "delegate", "admin"),
             (
                 "multiple_targets",
                 [_grant("budget.receipts.add", "owner"), _grant("household.view", "owner2")],

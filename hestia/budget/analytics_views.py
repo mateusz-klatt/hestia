@@ -45,7 +45,6 @@ from .client import _reject_constant, _unique_error_fields
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
-from .scheduler import shared_state
 from .store import BudgetStoreError, load_credit_limits
 from .views import BudgetHTTPStore
 
@@ -929,11 +928,13 @@ def _receipt_shop_name(raw_shop_name, shop_name, forwarded_sender_domain):
     return redact_digit_field(candidate) if candidate else forwarded_sender_domain
 
 
-def _can_view_receipt_links(session, owner, device_id=None):
+def _can_view_receipt_links(session, owner, device_id=None, actor=None):
+    """Receipt-link projection needs ``budget.receipts.match`` held by the caller on this ledger (#413)."""
+    actor = owner if actor is None else actor
     if not device_token.receipts_enabled():
         return False
     if authz.policy_phase(session) != authz.POLICY_PHASE_LEGACY and not authz.authorize(
-        session, owner, "budget.receipts.match", owner=owner,
+        session, actor, "budget.receipts.match", owner=owner,
     ):
         return False
     if device_id is None:
@@ -942,7 +943,7 @@ def _can_view_receipt_links(session, owner, device_id=None):
     return (
         token is not None
         and token.owner == owner
-        and (token.actor or token.owner) == owner
+        and (token.actor or token.owner) == actor
         and token.revoked_at is None
         and "budget.receipts.match" in device_token._issued_mask(token)
     )
@@ -1226,6 +1227,14 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         connection.info["budget_projection"] = revision, key
         return value
 
+    def _receipt_links(self, session, owner, device_id=None):
+        """Whether to project linked receipts; a yes adds ``budget.receipts.match`` to the
+        permissions the response depends on, so the final binding check re-verifies it (#413)."""
+        allowed = _can_view_receipt_links(session, owner, device_id, self._viewer)
+        if allowed:
+            self.response_permissions = self.response_permissions | {"budget.receipts.match"}
+        return allowed
+
     def _freshness(self, session, snapshot, now):
         owner = snapshot["owner"]
         connections = {row.id: row for row in session.scalars(select(db.BudgetConnection).where(db.BudgetConnection.owner == owner))}
@@ -1233,7 +1242,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             db.BudgetAccount.owner == owner, db.BudgetAccount.enabled))}
         accounts = session.scalars(select(db.BudgetAccount).join(db.BudgetConnection).where(
             db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(db.BudgetAccount.id))
-        shared = {key: shared_state(session, row) for key, row in connections.items()}
+        shared = {key: self._shared_state(session, row) for key, row in connections.items()}
         return [{"account_id": account.id, **{operation: self._component_status(
             components.get((account.id, operation)), operation, account, connections[account.connection_id], now,
             shared[account.connection_id]) for operation in ("transactions", "balances")}}
@@ -1294,6 +1303,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         limit, now = filters["limit"], self._now()
         if type(limit) is not int or not 1 <= limit <= 200:
             raise AnalyticsError()
+        if self._viewer not in (None, filters["owner"]):
+            filters = {**filters, "actor": self._viewer}  # a delegate's cursor never replays for anyone else (#413)
         context = core.projection_digest(filters)
         index = self._cursor_index(cursor, context, snapshot, now)
         if index > len(rows):
@@ -1312,7 +1323,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return None if query is None else query.casefold().strip()
 
     def _transactions_response(self, owner, period, start, end, cursor, filters, select_rows, *,
-                               include_receipts=False, device_id=None):
+                               include_receipts=False):
         category_id, kind, query = filters["category_id"], filters["kind"], filters["query"]
         with _read_lock, self._read(owner) as session:
             snapshot = self._projection(session, owner)
@@ -1324,7 +1335,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                       reverse=True)
             page, next_cursor = self._page(rows, cursor, filters, snapshot["digest"])
             wired = deepcopy([_wire_transaction(row) for row in page])
-            if include_receipts and _can_view_receipt_links(session, owner, device_id):
+            if include_receipts and self._receipt_links(session, owner, self._viewer_device):
                 receipts_by_key = (
                     _linked_receipts_for_transactions(
                         session, owner, [(row["account_id"], row["entry_reference"]) for row in page],
@@ -1339,7 +1350,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "next_cursor": next_cursor}
 
     def transactions(self, owner, period, *, currency=None, category_id=None, kind=None, query=None, limit=50,
-                     cursor=None, include_receipts=False, device_id=None):
+                     cursor=None, include_receipts=False):
         start, end = core.parse_period(period)
         currency = _currency(currency)
         query = self._validate_transaction_filters(category_id, kind, query)
@@ -1348,7 +1359,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return self._transactions_response(
             owner, period, start, end, cursor, filters,
             lambda snapshot: _period_rows(snapshot, start, end, currency),
-            include_receipts=include_receipts, device_id=device_id,
+            include_receipts=include_receipts,
         )
 
     def uncategorised(self, owner, period=None):
@@ -1366,7 +1377,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             snapshot = self._projection(session, owner)
             return {"groups": uncategorised_mod.groups(
                 session, snapshot, _period_rows(snapshot, start, end, None),
-                include_receipts=_can_view_receipt_links(session, owner),
+                include_receipts=self._receipt_links(session, owner),
             )}
 
     def transactions_by_keys(self, owner, *, row_keys, currency=None, category_id=None, kind=None, query=None,

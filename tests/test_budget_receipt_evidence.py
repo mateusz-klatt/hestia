@@ -1185,8 +1185,9 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
                                 "budget.receipts.edit", "budget.receipts.match",
                             ))
         self.assertEqual((await self.detail(source))["evidence_target"]["receipt_id"], local)
-        self.assertNotIn("evidence_target", await self.detail(source, user="operator"))
-        self.assertEqual((await self.attach(source, local, user="operator")).status, 403)
+        # #413: a delegate holding match and edit sees and attaches evidence on the owner's ledger.
+        self.assertEqual((await self.detail(source, user="operator"))["evidence_target"]["receipt_id"], local)
+        self.assertEqual((await self.attach(source, local, user="operator")).status, 200)
         with self.sessions.begin() as session:
             session.query(db.PermissionGrant).filter(
                 db.PermissionGrant.username == "alice", db.PermissionGrant.permission_id == "budget.receipts.match",
@@ -1274,12 +1275,13 @@ class ReceiptEvidenceTests(unittest.IsolatedAsyncioTestCase):
         audits = self.rows(db.BudgetAnalyticsAudit)
         audit, = (row for row in audits if row.action == "attach_evidence")
         device_audit, = (row for row in audits if row.action == "receipt_attach_evidence")
-        actor = "device:" + device["token_id"]
         self.assertEqual((audit.owner, audit.subject_type, audit.subject_id), ("alice", "receipt", source))
-        self.assertEqual(json.loads(audit.after_json)["actor"], actor)
+        self.assertEqual(json.loads(audit.after_json)["actor"], "alice")
+        self.assertEqual(json.loads(audit.after_json)["token_id"], device["token_id"])
         self.assertEqual((device_audit.owner, device_audit.subject_type, device_audit.subject_id),
                          ("alice", "receipt_device_token", device["token_id"]))
-        self.assertEqual(json.loads(device_audit.after_json), {"actor": actor})
+        self.assertEqual(json.loads(device_audit.after_json),
+                         {"actor": "alice", "device_name": None, "token_id": device["token_id"]})
 
     async def test_evidence_target_redacts_merchant_names_with_long_digit_runs(self):
         source = self.source()

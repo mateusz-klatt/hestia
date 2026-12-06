@@ -1081,7 +1081,8 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.source_kind, "local_ocr")
             audit = next(item for item in session.scalars(select(db.BudgetAnalyticsAudit))
                          if item.subject_id == draft["receipt_id"] and item.action == "create")
-            self.assertEqual(json.loads(audit.after_json)["actor"], "device:" + device["token_id"])
+            self.assertEqual(json.loads(audit.after_json)["actor"], "alice")
+            self.assertEqual(json.loads(audit.after_json)["token_id"], device["token_id"])
         confirmed = await self._post(receipt_api.PREFIX + "/confirm", confirm_values(draft), self._auth(device))
         _status(confirmed, 200)
         receipt = (await confirmed.json())["receipt"]
@@ -1097,7 +1098,8 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
                 db.BudgetAnalyticsAudit.subject_id == receipt["receipt_id"],
                 db.BudgetAnalyticsAudit.action == "confirm",
             ))
-            self.assertEqual(json.loads(audit.after_json)["actor"], "device:" + device["token_id"])
+            self.assertEqual(json.loads(audit.after_json)["actor"], "alice")
+            self.assertEqual(json.loads(audit.after_json)["token_id"], device["token_id"])
         removed = await self._post(receipt_api.PREFIX + "/delete",
                                    {"receipt_id": receipt["receipt_id"], "expected_version": receipt["version"]},
                                    self._auth(device))
@@ -1108,7 +1110,9 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
                 db.BudgetAnalyticsAudit.action == "receipt_delete",
             ))
             self.assertEqual((deleted.owner, deleted.subject_id), ("alice", device["token_id"]))
-            self.assertEqual(json.loads(deleted.after_json), {"actor": "device:" + device["token_id"]})
+            self.assertEqual(json.loads(deleted.after_json), {
+                "actor": "alice", "device_name": None, "token_id": device["token_id"],
+            })
             self.assertIsNone(session.scalar(select(db.BudgetAnalyticsAudit).where(
                 db.BudgetAnalyticsAudit.subject_id == receipt["receipt_id"],
             )))

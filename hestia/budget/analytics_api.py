@@ -11,12 +11,14 @@ from aiohttp import web
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
-from . import api, device_token
+from . import api
 from .analytics_core import AnalyticsError
+from .delegated_audit import record_delegated_read
+from .ingress_credential import require_request_binding
 from .analytics_views import (BudgetAnalyticsViews, _forecast_query, _monthly_budget_charts_query,
                               _monthly_budget_query)
 from .i18n import DisplayResolver
-from .views import BudgetUsersBackendRequired
+from .views import BudgetAccessDenied, BudgetUsersBackendRequired
 
 _log = logging.getLogger("hestia.budget.analytics_api")
 # A constant non-session key satisfies the store constructor. The conversion never reads or writes a cursor.
@@ -175,13 +177,23 @@ def _encode_bounded(payload, limit):
     return body
 
 
-def _read(owner, operation, query, secret):
+def _read(principal, operation, query, secret, *, actor=None, device_id=None):
     store = _store(secret)
+    actor = principal if actor is None else actor
+    owner = store.bind_viewer(actor, device_id=device_id, owner=principal)
+    if actor != owner and operation == "inbox":
+        raise BudgetAccessDenied(403)  # the owner inbox is never a delegated read (#413)
     result = getattr(store, operation.replace("-", "_").replace("/", "_"))(owner, **query)
     if operation != _UNCATEGORISED_OP:
         with store._read(owner, permission=None if operation == "inbox" else "budget.view") as session:
-            result = DisplayResolver(session, owner, owner).decorate(
+            result = DisplayResolver(session, owner, actor).decorate(
                 result, include_category_translations=operation == "categories")
+    if operation != "inbox":
+        # Last snapshot before release: the full set this response depends on, linked receipts included (#413).
+        require_request_binding(store.sessions, owner, store.response_permissions)
+    if actor != owner:
+        record_delegated_read(store.sessions, owner=owner, actor=actor, operation="analytics/" + operation,
+                              now=store.clock(), device_id=device_id, permission=store.response_permissions)
     if operation in _BOUNDED_READ_CAPS:
         return _encode_bounded(result, _BOUNDED_READ_CAPS[operation]())
     return {operation: result} if operation in ("categories", "rules") else result
@@ -232,7 +244,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 if operation == "inbox":
                     query = {**query, "include_appointments": version >= _APPOINTMENTS_INBOX_VERSION}
                 elif operation == "transactions" and version >= _LINK_INDICATORS_VERSION:
-                    query = {**query, "include_receipts": True, "device_id": request.get(device_token.REQUEST_KEY)}
+                    query = {**query, "include_receipts": True}
                 elif operation == "quarantine" and version >= _QUARANTINE_DISMISS_VERSION:
                     query["include_import_keys"] = True
                 elif operation == "recurring" and version >= _MONTH_PACE_EVIDENCE_VERSION:
@@ -245,7 +257,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                         query["include_schedule_links"] = version >= _FORECAST_SCHEDULE_LINKS_VERSION
                         if version >= _MONTH_PACE_EVIDENCE_VERSION:
                             query["include_late_paid_links"] = True
-                result = await asyncio.to_thread(_read, owner, operation, query, secret)
+                actor, device_id = api.request_actor(request, owner)
+                result = await asyncio.to_thread(_read, owner, operation, query, secret,
+                                                 actor=actor, device_id=device_id)
                 if operation in _BOUNDED_READ_CAPS:
                     return web.Response(body=result, content_type="application/json", charset="utf-8",
                                         headers=api.PRIVATE_HEADERS)

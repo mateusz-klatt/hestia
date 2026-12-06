@@ -18,10 +18,13 @@ from .. import authz, store_sql
 from ..db import AppMeta, User, BudgetAccount as Account, BudgetConnection as Connection
 from ..db import BudgetComponent as Component, BudgetTransaction as Transaction, BudgetImportBatch as ImportBatch
 from ..db import BudgetRequestLimit as RequestLimit
+from ..db import BudgetReceiptDeviceToken as DeviceToken
 from ..db import BudgetAccountDisplay as AccountDisplay
+from . import device_token
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
-from .ingress_credential import verify_bound_credential
+from .store import NEUTRAL_SHARED
+from .ingress_credential import bound_credential, verify_bound_credential, verify_request_binding
 from .job_store import BudgetJobStore
 from .store import (BudgetControlConflict, BudgetNotFound, BudgetStore, BudgetStoreError, OPERATIONS,
                     load_account_credit_limit, observed_balance_currencies)
@@ -63,6 +66,11 @@ def _date_filter(value):
 
 
 class BudgetHTTPStore(BudgetJobStore):
+    # The authenticated caller (#413). ``None`` keeps the self-owner checks for internal callers.
+    _viewer_device = None
+    # Every permission the response built so far depends on; the final binding check re-verifies all.
+    response_permissions = frozenset({"budget.view"})
+
     def __init__(self, sessions, *, clock=time.time, cursor_secret: bytes):
         super().__init__(sessions, clock=clock)
         if not isinstance(cursor_secret, bytes) or not cursor_secret:
@@ -89,6 +97,56 @@ class BudgetHTTPStore(BudgetJobStore):
         ):
             raise BudgetAccessDenied(403)
 
+    def bind_viewer(self, actor, *, device_id=None, owner=None):
+        """Bind the authenticated caller and return the ledger its reads target (#413).
+
+        A native call names the verified token's owner; ``_read`` re-checks that token in its own
+        transaction. A browser call takes the exact owner the middleware bound at ingress; ``_read``
+        requires its snapshot to resolve to that same owner, so a grant change in between fails
+        closed with 403 and never switches ledgers. Unbound (internal) callers resolve here.
+        """
+        self._viewer, self._viewer_device = actor, device_id
+        if device_id is not None:
+            return owner
+        credential = bound_credential()
+        if credential is not None and credential.owner is not None:
+            return credential.owner
+        with self.sessions() as session:
+            session.execute(text("BEGIN"))
+            legacy = authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY
+            target = None if legacy else authz.resolve_budget_target(session, actor)
+        return actor if target is None else target
+
+    def _authorize_viewer(self, session, owner, permission, *, phase):
+        actor = self._viewer
+        if self._viewer_device is not None:
+            token = session.get(DeviceToken, self._viewer_device)
+            if (token is None or token.owner != owner or token.revoked_at is not None
+                    or self.clock() >= min(token.expires_at, token.hard_expires_at)
+                    or (token.actor or token.owner) != actor):
+                raise BudgetAccessDenied(401)
+            allowed = (device_token._issued_mask(token) & authz.DEVICE_ELIGIBLE_PERMISSIONS
+                       & authz.effective_permissions(session, actor, owner=owner))
+            if permission not in allowed:
+                raise BudgetAccessDenied(403)
+        elif phase == authz.POLICY_PHASE_LEGACY:
+            if actor != owner:
+                raise BudgetAccessDenied(403)
+        elif (authz.resolve_budget_target(session, actor) != owner
+              or not authz.authorize(session, actor, permission, owner=owner)):
+            raise BudgetAccessDenied(403)
+        verify_request_binding(session, owner, permission)
+
+    def _shared_state(self, session, connection):
+        """Request-limit state (retry timing, suspension) is the owner's alone (#413).
+
+        A delegate gets neutral shared state: no retry deadline, suspension, or 429 backoff (which
+        also lands in ``next_attempt``), so it can neither read it nor infer it from freshness.
+        """
+        if self._viewer in (None, connection.owner):
+            return shared_state(session, connection)
+        return NEUTRAL_SHARED
+
     @contextmanager
     def _read(self, owner, permission="budget.view"):
         with self.sessions() as session:
@@ -96,12 +154,15 @@ class BudgetHTTPStore(BudgetJobStore):
             phase = authz.require_supported_policy_phase(session)
             self._owner(session, owner)
             if permission is not None:
-                self._authorize_operation(session, owner, permission, phase=phase)
+                if self._viewer is None:
+                    self._authorize_operation(session, owner, permission, phase=phase)
+                else:
+                    self._authorize_viewer(session, owner, permission, phase=phase)
             yield session
 
     def _account_dict(self, account, connection, *, session=None):
         metadata = super()._account_dict(account, connection, session=session)
-        state = shared_state(session, connection)
+        state = self._shared_state(session, connection)
         display = session.get(AccountDisplay, account.id)
         currencies = observed_balance_currencies(account)
         return {**metadata, "components": self._account_status(session, account, connection, self.clock(), state)["components"],
@@ -195,6 +256,8 @@ class BudgetHTTPStore(BudgetJobStore):
             raise BudgetQueryError("Invalid transaction page size")
         context = {"version": 1, "owner": owner, "account": account_id,
                    "date_from": date_from, "date_to": date_to, "limit": limit}
+        if self._viewer not in (None, owner):
+            context["actor"] = self._viewer  # a delegate's cursor never replays for anyone else (#413)
         now = self.clock()
         with self._read(owner) as session:
             self._owned_account(session, owner, account_id)
@@ -237,7 +300,7 @@ class BudgetHTTPStore(BudgetJobStore):
                 ImportBatch.account_id == account.id, ImportBatch.balances_json.is_not(None)).order_by(
                     ImportBatch.fetched_at.desc(), ImportBatch.id.desc()).limit(MAX_ARCHIVED_IMPORTS + 1)
             archived = list(session.execute(query))
-            state = shared_state(session, connection)
+            state = self._shared_state(session, connection)
             freshness = self._component_status(session.get(Component, (account.id, "balances")), "balances",
                                                 account, connection, self.clock(), state)
             return {"account_id": account_id, "balances": live, "balances_total": len(raw),

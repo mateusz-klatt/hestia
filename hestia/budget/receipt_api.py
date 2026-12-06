@@ -17,7 +17,7 @@ from . import api, consent_context, device_token, gmail_config, payslip_store
 from .account_label import label_candidates
 from .analytics_core import canonical_money
 from .config import BudgetConfigError
-from .ingress_credential import verify_bound_credential
+from .ingress_credential import verify_request_binding
 from .receipt_bulk import ReceiptBulkPreview
 from .receipt_fx_rates import prefetch_nbp_quotes
 from .receipt_parser import ReceiptError
@@ -126,11 +126,16 @@ def _prefetch_rates():
         prefetch_nbp_quotes(sessions, time.time())
 
 
+# Bank candidates and their labels exist only because the caller may match receipts (#413).
+_LABEL_PERMISSIONS = frozenset({"budget.receipts.view", "budget.receipts.match"})
+
+
 def _with_account_labels(store, result, candidates):
     if candidates:
         with store.sessions() as session:
             session.execute(text("BEGIN"))
-            verify_bound_credential(session)
+            # A second snapshot: the credential, ledger, and match permission must all still hold.
+            verify_request_binding(session, store.bound_owner, _LABEL_PERMISSIONS)
             label_candidates(session, candidates)
     return result
 
@@ -186,6 +191,14 @@ _DEVICE_BROWSER_REQUESTS = {
     "list": api_contract.BudgetReceiptDeviceBrowserRequest,
     "revoke": api_contract.BudgetReceiptDeviceRevokeRequest,
 }
+
+
+def _device_list_version(request):
+    """Negotiate the device-list ``actor`` field (#413); an invalid version keeps the old shape, never a 400."""
+    try:
+        return _receipt_contract(request, "list")
+    except api._Rejected:
+        return (0, 0, 0)
 
 
 def _receipt_contract(request, operation):
@@ -508,6 +521,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if not enabled():
                 raise api._Rejected(404, "budget_receipts_disabled")
             code_id = None
+            include_actor = operation == "list" and _device_list_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
             if device_id is not None:
                 token_id = body.get("token_id") if isinstance(body, dict) and set(body) == {"token_id"} else None
             else:
@@ -523,7 +537,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 if operation == "pair-code-cancel":
                     return store.cancel_code(owner, code_id)
                 if operation == "list":
-                    return store.list_tokens(owner)
+                    return store.list_tokens(owner, include_actor=include_actor)
                 return store.revoke(
                     owner, token_id, actor_token_id=device_id,
                     actor_token_proof=request.get(device_token.PROOF_REQUEST_KEY),

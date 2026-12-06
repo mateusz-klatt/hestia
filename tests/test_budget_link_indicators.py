@@ -13,6 +13,7 @@ from hestia import api_contract, authz, db, store_sql
 from hestia.budget import analytics_api, device_token, receipt_api
 from hestia.budget.analytics_views import BudgetAnalyticsViews, clear_projection_cache
 from hestia.budget.receipt_store import BudgetReceiptStore
+from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_api as fixture
 from tests.test_budget_analytics_store import AnalyticsCase
 
@@ -531,13 +532,25 @@ class LinkIndicatorsStoreTests(AnalyticsCase):
             ))
 
         # Device tokens without budget.receipts.match (or revoked/missing) omit `receipt`; full token & owner include it.
-        for dev_id in ("dev-view-only", "dev-view-rcpt-no-match", "dev-revoked", "dev-missing"):
-            resp = self.views.transactions("owner", "2026-11", include_receipts=True, device_id=dev_id)
+        def device_read(dev_id):
+            # The native reader is bound to the store (#413); unbound, the owner's own browser reads.
+            self.views._viewer, self.views._viewer_device = ("owner", dev_id) if dev_id else (None, None)
+            try:
+                with mock.patch.object(self.views, "clock", lambda: self.now):  # the tokens' own clock
+                    return self.views.transactions("owner", "2026-11", include_receipts=True)
+            finally:
+                self.views._viewer, self.views._viewer_device = None, None
+
+        for dev_id in ("dev-view-only", "dev-view-rcpt-no-match"):
+            resp = device_read(dev_id)
             self.assertTrue(resp["transactions"])
             for row in resp["transactions"]:
                 self.assertNotIn("receipt", row)
+        for dev_id in ("dev-revoked", "dev-missing"):  # a dead token reads nothing at all
+            with self.assertRaises(BudgetAccessDenied):
+                device_read(dev_id)
         for dev_id in ("dev-full", None):
-            resp = self.views.transactions("owner", "2026-11", include_receipts=True, device_id=dev_id)
+            resp = device_read(dev_id)
             by_ref = {row["entry_reference"]: row["receipt"] for row in resp["transactions"]}
             self.assertEqual(by_ref["tx-1to1"]["shop_name"], "Biedronka")
             self.assertIsNone(by_ref["tx-unlinked"])
@@ -577,6 +590,16 @@ class LinkIndicatorsStoreTests(AnalyticsCase):
             for row in rows:
                 self.assertIsNone(row["linked_transaction"])
         self.assertEqual(tx_queries, [])
+
+        # An unbound store (internal caller, no ingress credential) still refuses dead device rows itself.
+        for dev_id, clock, code in (("dev-missing", self.now, "device_token_invalid"),
+                                    ("dev-revoked", self.now, "device_token_revoked"),
+                                    ("dev-full", self.now + 121, "device_token_expired")):
+            store = BudgetReceiptStore(self.sessions, clock=lambda clock=clock: clock,
+                                       cursor_secret=b"synthetic-secret", device_id=dev_id, actor="owner")
+            with self.assertRaises(device_token.DeviceTokenError) as refused:
+                store.list("owner", {})
+            self.assertEqual((refused.exception.status, refused.exception.code), (401, code))
 
         # Owner in custom phase with budget.receipts.view but WITHOUT budget.receipts.match -> analytics omits `receipt`.
         with self.sessions.begin() as session:

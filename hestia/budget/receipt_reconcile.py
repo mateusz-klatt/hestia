@@ -24,13 +24,15 @@ _EVIDENCE_KEYS = (
 )
 
 
-def audit_payload(row, action, actor=None):
+def audit_payload(row, action, actor=None, *, token_id=None):
     payload = {
         "receipt_id": row.id, "action": action, "status": row.status, "version": row.version,
         "linked": row.linked_account_id is not None, "source_kind": row.source_kind,
     }
     if actor is not None:
         payload["actor"] = actor
+    if token_id is not None:
+        payload["token_id"] = token_id
     return payload
 
 
@@ -227,7 +229,7 @@ def group_link_evidence(owner, account_id, entry_reference, payload, creditor, f
     }
 
 
-def group_audit_payload(group, action, member_count, actor=None):
+def group_audit_payload(group, action, member_count, actor=None, *, token_id=None):
     """Build a sanitized audit payload for one receipt link group without bank or shop text."""
     payload = {
         "group_id": group.id,
@@ -239,6 +241,8 @@ def group_audit_payload(group, action, member_count, actor=None):
     }
     if actor is not None:
         payload["actor"] = actor
+    if token_id is not None:
+        payload["token_id"] = token_id
     return payload
 
 
