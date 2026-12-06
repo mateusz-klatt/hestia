@@ -382,6 +382,21 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
             hints=[hint], snapshot_digest="d" * 64, schedules_version="a" * 64),
             _forecast(schedules=[linked], hints=[hint], months=1, reference_secret=None))
 
+    def test_keyless_direct_call_matches_like_a_schedule_without_references(self):
+        # #426: without the rule key the API path reads schedules without references. A direct
+        # call must match the same way, so stored references cannot block exact or inferred matches.
+        references = (_match_reference("LOAN998877"),)
+        for schedule, hint in ((_schedule("exact", label="Abonament", amount="95"), _hint("SYNTHETIC GYM", amount="95")),
+                               (_schedule("inferred", label="Rata kredytu"), _hint("RATA KREDYTU", amount="97"))):
+            with self.subTest(schedule=schedule.schedule_id):
+                keyless = _forecast(schedules=[replace(schedule, match_references=references)], hints=[hint],
+                                    months=1, reference_secret=None, include_schedule_links=True)
+                plain = _forecast(schedules=[schedule], hints=[hint], months=1, reference_secret=None,
+                                  include_schedule_links=True)
+                self.assertEqual(keyless, plain)
+                self.assertEqual([row["reason"] for row in keyless["deduplications"]],
+                                 [f"covered by schedule {schedule.schedule_id}"])
+
     def test_generic_recurring_references_are_not_offered_for_schedule_links(self):
         hint = _hint("Synthetic monthly debit REF 91000001", amount="100")
         upcoming = _forecast(hints=[hint], months=1, include_schedule_links=True)
