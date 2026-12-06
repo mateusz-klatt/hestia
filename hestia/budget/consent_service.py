@@ -211,12 +211,21 @@ class BudgetConsentService:
             return {"flow_id": flow["id"], "authorization_url": authorization_url,
                     "expires_at": flow["expires_at"], "_nonce": nonce}
         except BudgetAccessDenied:
+            self._retire_unstarted(owner, flow["id"])
             raise
         except Exception as exc:
             self.store.fail_flow(owner, flow["id"], _error(exc))
             if isinstance(exc, BudgetConsentError):
                 raise
             raise BudgetConsentError("budget_consent_unavailable", 503) from None
+
+    def _retire_unstarted(self, owner, flow_id):
+        """Cancel a flow whose revoked browser never got its nonce, so a fresh session can start again."""
+        try:
+            with exempt():  # internal cleanup of this one flow; see ingress_credential
+                self.store.retire_unstarted_flow(owner, flow_id)
+        except Exception:
+            pass  # The 401 still stands; the flow then expires on its own within 15 minutes.
 
     @staticmethod
     def _bank(response, connection, psu):
@@ -396,9 +405,12 @@ class BudgetConsentService:
             raise
         except Exception as exc:
             if attempted and candidate is None:
-                with exempt():  # keep the exchange-uncertain fence even for a revoked session
-                    failed = self.store.fail_flow(owner, flow_id, "exchange_uncertain")
-                require_bound_credential(self.store.sessions)
+                try:
+                    with exempt():  # keep the exchange-uncertain fence even for a revoked session
+                        failed = self.store.fail_flow(owner, flow_id, "exchange_uncertain")
+                finally:
+                    # Even when the write fails, a revoked session gets the 401 rather than that error.
+                    require_bound_credential(self.store.sessions)
                 return self._result(flow, failed["status"], error=failed["error"])
             require_bound_credential(self.store.sessions)
             if candidate is not None:

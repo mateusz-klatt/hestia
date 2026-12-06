@@ -13,6 +13,7 @@ import os
 import sqlite3
 from pathlib import Path
 import tempfile
+import uuid
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -26,10 +27,13 @@ from hestia.budget import (analytics_api, consent_api, gmail_api, household_api,
 from hestia.budget import api
 from hestia.budget.client import BudgetAPIError
 from hestia.budget.consent_control import BudgetConsentControlStore
+from hestia.budget import consent_service
+from hestia.budget.consent_store import BudgetConsentStore
 from hestia.budget.ingress_credential import (IngressCredential, bound, bound_credential, from_session_context,
                                               verify_bound_credential, verify_ingress_credential)
 from hestia.budget.store import BudgetStore
 from hestia.budget.views import BudgetAccessDenied
+from tests import test_budget_consent_api as consent_fixture
 from tests import test_budget_household as household_fixture
 from tests.test_budget_api import ORIGIN, PRIVATE_A, SECRET
 from tests.test_budget_consent_service import SESSION_ID, ServiceCase
@@ -278,6 +282,27 @@ class RouteFamilyRecheckTests(unittest.IsolatedAsyncioTestCase):
         self.consent.status.side_effect = self.store.managed
         await self.assert_refused("GET", consent_api.PREFIX + "/status", disable=True)
 
+    async def test_catalog_phase_denial_for_a_revoked_session_is_401(self):
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key="authz_policy_phase", value="catalog_compat"))
+        ok = await self.send("GET", api.PREFIX + "/accounts")
+        self.assertEqual(ok.status, 200, await ok.text())
+        real = store_sql.authorization_snapshot
+
+        @contextmanager
+        def disabled_first(**kwargs):
+            # The middleware validated the session; the user is disabled before its catalog snapshot.
+            with self.sessions.begin() as session:
+                session.get(db.User, "alice").disabled = True
+            with real(**kwargs) as session:
+                yield session
+
+        headers = self.headers()
+        with mock.patch.object(store_sql, "authorization_snapshot", disabled_first):
+            response = await self.client.get(api.PREFIX + "/accounts", headers=headers)
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+
     def _enable(self):
         with self.sessions.begin() as session:
             session.get(db.User, "alice").disabled = False
@@ -406,7 +431,7 @@ class ConsentCompletionRecheckTests(ServiceCase):
     """The real consent service and store, with the browser credential bound as the middleware does."""
 
     def bound_complete(self, result):
-        with bound(IngressCredential("owner", 0)):
+        with bound(IngressCredential("owner", self.generation())):
             return self.complete(result)
 
     def revoke(self):
@@ -471,9 +496,92 @@ class ConsentCompletionRecheckTests(ServiceCase):
             self.bound_complete(result)
         self.assertGreater(self.connection().next_attempt, before)
 
-    def test_revoked_during_start_answers_401_before_the_authorization_url(self):
+    def bound_start(self, generation=0):
+        with bound(IngressCredential("owner", generation)):
+            return self.service.start("owner", "bank", intent="renew", expected_version=self.version(),
+                                      auth_fingerprint=AUTH)
+
+    def test_revoked_during_start_retires_its_flow_so_a_fresh_session_can_start(self):
         self.provider.hooks[("GET", "/aspsps")] = self.revoke
-        with bound(IngressCredential("owner", 0)), self.assertRaises(BudgetAccessDenied):
-            self.service.start("owner", "bank", intent="renew", expected_version=self.version(),
-                               auth_fingerprint=AUTH)
+        with self.assertRaises(BudgetAccessDenied):
+            self.bound_start()
         self.assertEqual(self.method_calls("POST", "/auth"), [])
+        (retired,) = self.rows(db.BudgetConsentFlow)
+        self.assertEqual((retired.status, retired.error), ("canceled", "canceled"))
+        del self.provider.hooks[("GET", "/aspsps")]
+        self.now += 61  # past the existing one-start-per-minute pacing; no 409 in_progress
+        started = self.bound_start(generation=1)
+        self.assertNotEqual(started["flow_id"], retired.id)
+
+    def test_a_failed_retirement_still_answers_401(self):
+        self.provider.hooks[("GET", "/aspsps")] = self.revoke
+        with mock.patch.object(self.store, "retire_unstarted_flow", side_effect=RuntimeError("locked")), \
+                self.assertRaises(BudgetAccessDenied):
+            self.bound_start()
+
+    def test_retirement_touches_only_an_active_unexchanged_flow_of_that_owner(self):
+        result, _ = self.stage()
+        for owner, flow_id in (("owner", str(uuid.uuid4())), ("other", result["flow_id"])):
+            self.store.retire_unstarted_flow(owner, flow_id)
+        self.assertEqual(self.flow_row(result).status, "staged")
+
+    def failed_fence_write(self, *, revoked):
+        result, _ = self.stage()
+        if revoked:
+            self.provider.hooks[("POST", "/sessions")] = self.revoke
+        self.provider.failures[("POST", "/sessions")] = BudgetAPIError(code="unavailable")
+        with mock.patch.object(self.store, "fail_flow", side_effect=RuntimeError("database is locked")):
+            self.bound_complete(result)
+
+    def test_a_failed_fence_write_is_401_for_a_revoked_session(self):
+        with self.assertRaises(BudgetAccessDenied):
+            self.failed_fence_write(revoked=True)
+
+    def test_a_failed_fence_write_keeps_its_error_for_a_current_session(self):
+        with self.assertRaisesRegex(RuntimeError, "database is locked"):
+            self.failed_fence_write(revoked=False)
+
+    def generation(self):
+        with self.sessions() as session:
+            return session.get(db.User, "owner").credential_generation
+
+
+class ConsentLateAdoptionRaceTests(unittest.IsolatedAsyncioTestCase):
+    """Real consent store and service through the HTTP handler (legacy session phase)."""
+
+    asyncSetUp = consent_fixture.ConsentAPITests.asyncSetUp
+    new_client = consent_fixture.ConsentAPITests.new_client
+    headers = consent_fixture.ConsentAPITests.headers
+    post = consent_fixture.ConsentAPITests.post
+    real_service = consent_fixture.ConsentAPITests.real_service
+
+    async def test_revoked_after_the_verified_expiry_write_is_401_and_not_adopted(self):
+        provider, _calls = self.real_service()
+        real_record = BudgetConsentStore.record_candidate
+
+        def record_then_disable(store, owner, flow_id, **kwargs):
+            result = real_record(store, owner, flow_id, **kwargs)
+            if kwargs["valid_until"] is not None:
+                with self.sessions.begin() as session:
+                    session.get(db.User, "alice").disabled = True
+            return result
+
+        with mock.patch.object(consent_service, "_read_secret", return_value=b"synthetic-key-no-real-secret"):
+            started = await self.post("start", {"connection_id": "bank", "expected_version": 1, "intent": "connect"})
+            self.assertEqual(started.status, 200, await started.text())
+            flow = (await started.json())["flow_id"]
+            nonce = started.cookies[consent_api.cookie_name(flow)].value
+            callback = await self.client.get(consent_api.CALLBACK, params={"state": provider.state, "code": "c"},
+                                             headers={"Cookie": consent_api.cookie_name(flow) + "=" + nonce},
+                                             allow_redirects=False)
+            self.assertEqual(callback.status, 303, await callback.text())
+            with mock.patch.object(BudgetConsentStore, "record_candidate", record_then_disable):
+                response = await self.post("complete", {"flow_id": flow},
+                                           headers=self.headers(nonce=nonce, flow=flow))
+        self.assertEqual(response.status, 401, await response.text())
+        self.assertEqual(await response.json(), _NOT_SIGNED_IN)
+        with self.sessions() as session:
+            (candidate,) = session.scalars(select(db.BudgetConsent)).all()
+            self.assertEqual(candidate.status, "UNADOPTED")
+            self.assertIsNotNone(candidate.valid_until)
+            self.assertIsNone(session.get(db.BudgetConnection, "bank").active_consent_id)

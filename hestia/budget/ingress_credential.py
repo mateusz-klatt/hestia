@@ -18,7 +18,9 @@ claimed, the bank call has happened. Its result (the candidate capsule, the
 exchange-uncertain fence) and any trusted 429 rate-limit state must persist even if
 the session was revoked meanwhile, or the fence and quota state go wrong. Those
 writes run inside :func:`exempt`. The browser still gets the ingress 401: the
-caller re-checks with :func:`require_bound_credential` before answering.
+caller re-checks with :func:`require_bound_credential` before answering, even when
+the bookkeeping write itself fails. The fourth exemption cancels the one flow a
+revoked ``start`` just created (no provider call), so a fresh session can start again.
 """
 from __future__ import annotations
 
