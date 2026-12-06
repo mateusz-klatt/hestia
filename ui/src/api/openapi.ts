@@ -20665,7 +20665,16 @@ export interface operations {
                     "application/json": components["schemas"]["OkResult"];
                 };
             };
-            /** @description From 0.84.0: `logout_unavailable`. The revocation could not be recorded, the cookie is kept and the session stays valid; retry the logout. */
+            /** @description From 0.84.0: `origin_required`. A revocable session cookie arrived without the core `Origin`; nothing is revoked and the cookie is kept. Bearer-only logout needs no `Origin`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description From 0.84.0: `logout_unavailable` (the revocation could not be recorded) or `auth_origin_unavailable` (the configured public origin is invalid). The cookie is kept and the session stays valid; retry the logout. */
             503: {
                 headers: {
                     [name: string]: unknown;

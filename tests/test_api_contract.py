@@ -62,8 +62,9 @@ class OpenApiArtifactTests(unittest.TestCase):
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], "0.84.0")
         logout = paths["/api/logout"]["post"]
-        self.assertEqual(logout["responses"].pop("503")["content"]["application/json"]["schema"],
-                         {"$ref": "#/components/schemas/ControlError"})
+        for code in ("403", "503"):
+            self.assertEqual(logout["responses"].pop(code)["content"]["application/json"]["schema"],
+                             {"$ref": "#/components/schemas/ControlError"})
         self.assertIn("0.84.0", logout["description"])
         logout["description"] = "Public. Clears the cookie; a bearer client simply discards its token."
         document["info"]["version"] = "0.83.0"

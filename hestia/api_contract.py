@@ -4992,8 +4992,13 @@ def build_openapi() -> dict:
                             "description": "logged out",
                             "content": {_APP_JSON: {"schema": _ref("OkResult")}},
                         },
-                        "503": {"description": "From 0.84.0: `logout_unavailable`. The revocation could not be "
-                                "recorded, the cookie is kept and the session stays valid; retry the logout.",
+                        "403": {"description": "From 0.84.0: `origin_required`. A revocable session cookie "
+                                "arrived without the core `Origin`; nothing is revoked and the cookie is kept. "
+                                "Bearer-only logout needs no `Origin`.",
+                                **err},
+                        "503": {"description": "From 0.84.0: `logout_unavailable` (the revocation could not be "
+                                "recorded) or `auth_origin_unavailable` (the configured public origin is "
+                                "invalid). The cookie is kept and the session stays valid; retry the logout.",
                                 **err},
                     },
                 }
