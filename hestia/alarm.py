@@ -546,10 +546,7 @@ class AlarmEngine:
         task.add_done_callback(lambda done: self._pending.pop(event_id, None) if not done.cancelled() else None)
 
     async def _finish_after_delay(self, event_id: str, delay: int) -> None:
-        try:
-            await self._sleep(delay)
-        except asyncio.CancelledError:
-            return
+        await self._sleep(delay)
         self._complete(event_id, EVENT_FIRED)
 
     def _complete(self, event_id: str, state: str) -> None:
