@@ -1630,6 +1630,37 @@ class ForecastProjectionTests(ProjectionCase):
         self.assertEqual(budget["summary"]["spent"], "770")
         self.assertIsNone(budget["pass_through"])
 
+    def test_instalment_hint_survives_insurance_titles_that_embed_its_account_digits(self):
+        acct_a, acct_b, acct_c = ("11112222333344445555666677", "22223333444455556666777788",
+                                  "33334444555566667777888899")
+        tail = acct_c[-10:]
+        amounts = {
+            acct_a: ("5810.11", "5790.22", "5820.33", "5785.44", "5801.55", "5799.66", "5805.77"),
+            acct_b: ("1410.11", "1390.22", "1420.33", "1385.44", "1401.55", "1399.66", "1405.77"),
+            acct_c: ("2290.33", "2283.85", "2270.75", "2285.51", "2277.79", "2283.97", "2274.71"),
+        }
+        insurance = ("148.11", "151.22", "149.33", "152.44", "147.55", "150.66", "153.77")
+        self.rule(value="RATA KREDYTU", field="description", kind="expense", priority=10)
+        self.rule(value="BEZP KREDYT", field="description", kind="expense", priority=20)
+        for index, month in enumerate(range(5, 12)):
+            day = f"2026-{month:02d}-05"
+            for acct, series in amounts.items():
+                prefix = {acct_a: "a", acct_b: "b", acct_c: "c"}[acct]
+                remittance = [f"RATA KREDYTU NR  {acct} Zlec na ra.  50/{acct}/000/00"]
+                self.add_transaction("a", f"{prefix}-{month}", amount=series[index], booking_date=day,
+                                     remittance_information=remittance)
+            self.add_transaction("a", f"ins-{month}", amount=insurance[index], booking_date=day,
+                                 remittance_information=[f"{tail}SKŁADKA Twój Bezp Kredyt SYNTHNAME 444455556666"])
+        hints = {hint["label"]: hint for hint in self.store.recurring("owner")["hints"]}
+        instalment_c = next(label for label in hints if acct_c in label)
+        insurance = next(label for label in hints if "składka" in label.casefold() or "skladka" in label.casefold())
+        self.assertEqual(hints[instalment_c]["label_source"], "description")
+        self.assertEqual(hints[instalment_c]["occurrence_count"], 7)
+        self.assertEqual(hints[instalment_c]["amount"], "2274.71")
+        self.assertNotEqual(instalment_c, insurance)
+        last4s = [item["last4"] for item in self.store.mortgage_reference_candidates("owner")["candidates"]]
+        self.assertIn(acct_c[-4:], last4s)
+
     def test_snapshot_recurring_omits_rule_excluded_bank_loan_series_that_forecast_still_dedups(self):
         schedule = self.add_schedule("Rata + ubezpieczenie", amount="100", due_day=15, start_date="2026-08-01")
         self.rule(value="RATA KREDYTU", kind="excluded")

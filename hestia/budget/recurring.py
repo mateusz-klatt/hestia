@@ -33,7 +33,7 @@ from itertools import groupby
 import re
 import unicodedata
 
-RULE_VERSION = 7
+RULE_VERSION = 8
 MIN_OCCURRENCES = 3
 MIN_GAP_DAYS = 23
 MAX_GAP_DAYS = 38
@@ -42,6 +42,7 @@ MAX_TEXT = 1024
 MAX_DESCRIPTION = 512 * 1024
 MAX_AMOUNT = 80
 MAX_REFERENCE_TOKENS = 8
+_AMOUNT_BAND_RATIO = 10
 LABEL_SOURCES = ("counterparty_name", "description")
 EFFECTIVE_KINDS = frozenset({"expense", "income", "refund", "excluded", "unclassified_credit", "transfer"})
 
@@ -63,6 +64,7 @@ _INSURANCE_CONTEXT = re.compile(
     rf"{_PREMIUM_TERM}\s+{_INSURANCE_CODE}|{_INSURANCE_CODE}\s+{_PREMIUM_TERM})\b"
 )
 _PREMIUM_WORD = re.compile(rf"\b{_PREMIUM_TERM}\b")
+_INSTALMENT_TITLE = re.compile(r"\b(?:rata|sp[łl]ata)\s+(?:kredytu|pozyczki|pożyczki)\b")
 _YEAR_CODE = re.compile(r"[12][0-9]{3}")
 _COMPACT_DATE = re.compile(r"[0-9]{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])")
 _PHONE_PREFIX = re.compile(r"(?:\btel\.?\s*+(?:[:=]\s*+)?\+?|\+48[\s-]*+|\+)\Z")
@@ -451,18 +453,42 @@ def _same_monthly_cadence(left, right):
     )
 
 
+def _amounts_an_order_apart(left, right):
+    smaller, larger = sorted((Fraction(left.amount), Fraction(right.amount)))
+    return larger >= smaller * _AMOUNT_BAND_RATIO
+
+
+def _title_kind(label):
+    folded = label.casefold()
+    if _INSURANCE_CONTEXT.search(folded) is not None or _PREMIUM_WORD.search(folded) is not None:
+        return "insurance"
+    if _INSTALMENT_TITLE.search(folded) is not None:
+        return "instalment"
+    return None
+
+
+def _instalment_insurance_pair(left_label, right_label):
+    return {_title_kind(left_label), _title_kind(right_label)} == {"instalment", "insurance"}
+
+
 def _merge_sequential_lanes(lanes):
     ordered = sorted(lanes, key=lambda lane: (lane[0].day, lane[0].occurrence.entry_reference))
     while True:
         merged_pair = None
         for i, left in enumerate(ordered):
-            next_candidates = [j for j, right in enumerate(ordered)
-                               if j != i and _same_monthly_cadence(left[-1], right[0])]
+            next_candidates = [
+                j for j, right in enumerate(ordered)
+                if j != i and _same_monthly_cadence(left[-1], right[0])
+                and not _amounts_an_order_apart(left[-1], right[0])
+            ]
             if len(next_candidates) == 1:
                 target = next_candidates[0]
                 right = ordered[target]
-                prev_candidates = [k for k, other in enumerate(ordered)
-                                   if k != target and _same_monthly_cadence(other[-1], right[0])]
+                prev_candidates = [
+                    k for k, other in enumerate(ordered)
+                    if k != target and _same_monthly_cadence(other[-1], right[0])
+                    and not _amounts_an_order_apart(other[-1], right[0])
+                ]
                 if len(prev_candidates) == 1:
                     merged_pair = (i, target)
                     break
@@ -512,6 +538,59 @@ def _fixed_fallback_lanes(cluster, raw_gaps):
     return merged
 
 
+def _split_amount_bands(items):
+    ordered = sorted(items, key=lambda item: (Fraction(item.amount), item.day, item.occurrence.entry_reference))
+    bands, band_max = [[ordered[0]]], Fraction(ordered[0].amount)
+    for item in ordered[1:]:
+        value = Fraction(item.amount)
+        if value >= band_max * _AMOUNT_BAND_RATIO:
+            bands.append([item])
+            band_max = value
+        else:
+            bands[-1].append(item)
+            if value > band_max:
+                band_max = value
+    return bands
+
+
+def _lanes_from_band(items):
+    recovered = []
+    for sub in _clusters(items):
+        if _is_strict_monthly_lane(sub):
+            recovered.append(sub)
+            continue
+        gaps = [right.day - left.day for left, right in zip(sub, sub[1:])]
+        if not gaps or len(sub) == MIN_OCCURRENCES or max(gaps) <= 8:
+            continue
+        sub_lanes = _cadence_lanes(sub, gaps)
+        if sub_lanes:
+            recovered.extend(sub_lanes)
+            continue
+        fallback = _fixed_fallback_lanes(sub, gaps)
+        if fallback:
+            recovered.extend(fallback)
+    return recovered
+
+
+def _amount_band_lanes(cluster):
+    if len(cluster) < 2 * MIN_OCCURRENCES:
+        return ()
+    bands = _split_amount_bands(cluster)
+    if len(bands) < 2:
+        return ()
+    lanes = []
+    for band in bands:
+        recovered = _lanes_from_band(band)
+        if recovered:
+            lanes.extend(_merge_sequential_lanes(recovered))
+    if not lanes:
+        return ()
+    raw_gaps = [right.day - left.day for left, right in zip(cluster, cluster[1:])]
+    if _is_submonthly_rhythm(raw_gaps, lanes):
+        return ()
+    return lanes
+
+
 def _monthly_lanes(items):
     if len(items) < MIN_OCCURRENCES:
         return
@@ -526,8 +605,8 @@ def _monthly_lanes(items):
         if len(cluster) == MIN_OCCURRENCES or max(raw_gaps) <= 8:
             continue
         lanes = _cadence_lanes(cluster, raw_gaps)
-        if lanes is None:
-            lanes = _fixed_fallback_lanes(cluster, raw_gaps)
+        if not lanes:
+            lanes = _fixed_fallback_lanes(cluster, raw_gaps) or _amount_band_lanes(cluster)
         yield from lanes
 
 
@@ -591,6 +670,8 @@ def _bridge_prefix_end(reference, runs, start):
         right_key, right = runs[index]
         if left_key[3] == right_key[3] or not _same_monthly_cadence(left[-1], right[0]):
             return index
+        if _instalment_insurance_pair(left_key[3], right_key[3]):
+            return index
         if not _has_bridge_context(reference, left_key[3], right_key[3], left, right):
             return index
         previous, current = Fraction(left[-1].amount), Fraction(right[0].amount)
@@ -649,9 +730,11 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     months with consecutive date gaps in [23, 38] days. Amounts can vary freely
     within a label, and the latest amount is used for the estimate. Overlapping
     charges on the same account separate unambiguous cadence lanes first, and
-    otherwise retain independently monthly fixed-amount histories. A reference
-    can connect established runs with different labels, the same account,
-    currency and cadence, and amount drift within ten percent at the bridge.
+    otherwise retain independently monthly fixed-amount histories. After cadence
+    fails, a cluster that mixes amounts a factor of ten apart recovers each band
+    on its own. A reference can connect established runs with different labels,
+    the same account, currency and cadence, and amount drift within ten percent
+    at the bridge, but not a bank instalment title with an insurance title.
     A bare number without a contract marker requires insurance context on both
     labels. A rejected boundary leaves the established prefix joined and starts
     a fresh walk with its own initial amount.
