@@ -142,6 +142,8 @@ class BudgetHTTPStore(BudgetJobStore):
 
         A delegate gets neutral shared state: no retry deadline, suspension, or 429 backoff (which
         also lands in ``next_attempt``), so it can neither read it nor infer it from freshness.
+        Projections that reuse this state also map ``last_error`` to null (#431). The field is
+        nullable on every budget status model, so the wire shape stays the same.
         """
         if self._viewer in (None, connection.owner):
             return shared_state(session, connection)
@@ -170,9 +172,16 @@ class BudgetHTTPStore(BudgetJobStore):
                 "observed_balance_currencies": currencies,
                 "credit_limit": load_account_credit_limit(session, account.id)}
 
+    def _connection_view(self, session, row):
+        item = self._connection_dict(row)
+        # Same delegate gate as ``_shared_state``. This list does not otherwise carry it (#431).
+        if self._shared_state(session, row) is NEUTRAL_SHARED:
+            return {**item, "last_error": None}
+        return item
+
     def connections(self, owner):
         with self._read(owner) as session:
-            return [self._connection_dict(row) for row in session.scalars(
+            return [self._connection_view(session, row) for row in session.scalars(
                 select(Connection).where(Connection.owner == owner).order_by(Connection.id))]
 
     def accounts(self, owner, connection_id=None):

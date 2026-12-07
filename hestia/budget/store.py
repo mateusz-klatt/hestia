@@ -211,6 +211,22 @@ def _covered(stamp, window):
 NEUTRAL_SHARED = MappingProxyType({"next_attempt": None, "retry_at": None, "suspended": False})
 
 
+class _DelegateConnection:
+    """Freshness inputs for a delegated read, with the connection error code removed (#431).
+
+    ``last_error`` can name a 429 (``rate_limit``) or a consent failure. Those codes stay on the
+    stored row for the owner; a delegate's projection must not consult them when deciding ``blocked``.
+    """
+
+    __slots__ = ("enabled", "paused", "valid_until", "last_error")
+
+    def __init__(self, connection):
+        self.enabled = connection.enabled
+        self.paused = connection.paused
+        self.valid_until = connection.valid_until
+        self.last_error = None
+
+
 class BudgetStore:
     _viewer = None  # the authenticated reader, set by ``BudgetHTTPStore.bind_viewer`` (#413)
 
@@ -879,8 +895,9 @@ class BudgetStore:
         age = None if success is None else max(0, now - success)
         error = getattr(component, "last_error", None)
         if shared is NEUTRAL_SHARED:
-            # A delegated read (#413): no retry deadline, suspension, or backoff timing at all.
+            # A delegated read (#413, #431): no retry deadline, suspension, backoff, or error code.
             retry_at, suspended, next_attempt = None, False, 0
+            connection = _DelegateConnection(connection)
         else:
             deadlines = [stamp for stamp in (getattr(component, "retry_at", None), shared["retry_at"])
                          if stamp is not None]
@@ -890,6 +907,9 @@ class BudgetStore:
                                getattr(component, "backoff_until", 0), retry_at or 0)
         state, error = BudgetStore._component_state(component, account, connection, now,
                                                     success, age, error, next_attempt, operation, suspended)
+        if shared is NEUTRAL_SHARED:
+            # ``_component_state`` can replace the stored code (for example ``interrupted``).
+            error = None
         return {"last_attempt": getattr(component, "last_attempt", None),
                 "last_success": success, "last_error": error,
                 "failures": getattr(component, "failures", 0),
@@ -924,7 +944,8 @@ class BudgetStore:
                 "control_version": account.control_version, "paused": connection.paused,
                 "kind": account.kind, "kind_confirmed_at": account.kind_confirmed_at,
                 "last_attempt": account.last_attempt, "last_success": account.observed_at,
-                "last_error": account.last_error,
+                # Account codes embed the component code (``transactions_rate_limit``) (#431).
+                "last_error": None if shared is NEUTRAL_SHARED else account.last_error,
                 "components": {op: self._component_status(session.get(Component, (account.id, op)),
                                                            op, account, connection, now, shared) for op in OPERATIONS}}
 
@@ -976,8 +997,9 @@ class BudgetStore:
                            "offline_unresolved": import_unresolved,
                            "last_attempt": row.last_attempt, "last_success": row.last_success,
                            # A 429 backoff lands in next_attempt; a delegated read gets 0 (#413).
+                           # The connection error code (429 or consent) is owner-only too (#431).
                            "next_attempt": 0 if shared is NEUTRAL_SHARED else row.next_attempt,
-                           "last_error": row.last_error,
+                           "last_error": None if shared is NEUTRAL_SHARED else row.last_error,
                            "failures": row.failures, "valid_until": row.valid_until,
                            # A delegated read omits the owner's request-limit state (#413).
                            **({} if shared is NEUTRAL_SHARED else {"request_limits": shared}),
