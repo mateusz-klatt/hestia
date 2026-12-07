@@ -575,7 +575,7 @@ class BudgetForecastTests(unittest.TestCase):
         )
         instalment_days = tuple(f"2026-{month:02d}-05" for month in range(4, 12))
         instalment = _observed_hints(
-            instalment_days, description=f"RATA KREDYTU NR {ref}", amount="2400", entry_prefix="a-",
+            instalment_days, description=f"RATA KREDYTU NR {ref}", amount="2410", entry_prefix="a-",
         )
         prior_insurance = _observed_hints(
             ("2026-08-10", "2026-09-10", "2026-10-10"),
@@ -583,7 +583,7 @@ class BudgetForecastTests(unittest.TestCase):
         )
         expected = frozenset(f"2026-{month:02d}" for month in range(4, 12))
 
-        # Day 7: day-5 instalment is booked for November, day-10 insurance is only booked through October.
+        # Day 7: day-5 instalment (2410 vs 2400) is booked for November, day-10 insurance only through October.
         day7_ts = {"source": (_stamp("2026-11-07"), None)}
         self.assertEqual(
             forecast.schedule_evidence_paid_months(
@@ -599,11 +599,27 @@ class BudgetForecastTests(unittest.TestCase):
         self.assertEqual([(item.due_date, item.status) for item in reminders],
                          [("2026-12-05", "upcoming")])
         day7_forecast = _forecast(
-            evaluation_date="2026-11-07", months=1, schedules=[schedule],
+            evaluation_date="2026-11-07", months=2, schedules=[schedule],
             hints=[*instalment, *prior_insurance], account_timestamps=day7_ts,
+            include_late_paid_links=True,
         )
         self.assertEqual(day7_forecast["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(
+            [(row["schedule_id"], row["match_type"], row["amount"], row["amount_delta"],
+              row["matched_due_date"], row["matched_evidence_key"]) for row in day7_forecast["deduplications"]],
+            [("mtg-a", "linked", "2410", "10", "2026-11-05", forecast.recurring_evidence_key(instalment[0]))],
+        )
         self.assertEqual([item["source"] for item in day7_forecast["months"][0]["items"]], ["recurring"])
+        self.assertEqual([item["source"] for item in day7_forecast["months"][1]["items"]], ["mortgage", "recurring"])
+        prior_non_insurance = _observed_hints(
+            ("2026-08-10", "2026-09-10", "2026-10-10"),
+            description=f"OPŁATA NR {ins}", amount="25", entry_prefix="np-",
+        )
+        self.assertEqual(
+            _forecast(evaluation_date="2026-11-07", months=1, schedules=[schedule],
+                      hints=[*instalment, *prior_non_insurance], account_timestamps=day7_ts)["deduplications"],
+            [],
+        )
         self.assertEqual(
             _forecast(evaluation_date="2026-11-07", months=1, schedules=[schedule], hints=(),
                       account_timestamps=day7_ts)["months"][0]["items"][0]["schedule_id"],

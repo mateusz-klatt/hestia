@@ -184,7 +184,10 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   for (const scheduleId of matchedSchedules) paidScheduleIds.add(scheduleId);
   return {
     mortgageAmounts: schedules.filter(({ schedule }) => paidScheduleIds.has(schedule.id))
-      .flatMap(({ schedule }) => linkedAmounts.get(schedule.id) ?? [schedule.amount]),
+      .flatMap(({ schedule }) => linkedAmounts.get(schedule.id)
+        ?? (matchedSchedules.has(schedule.id) || schedule.auto_paid_months?.includes(period) !== true
+          ? [schedule.amount]
+          : [])),
     nonPassThroughMortgageAmounts,
     passThroughDebitAmounts: [...passThroughDebits.values()],
     // The monthly budget already accounts for these exact debits through rent pass-through.

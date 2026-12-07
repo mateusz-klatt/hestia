@@ -1229,5 +1229,54 @@ describe("buildMonthPaceProjection", () => {
     );
     expect(paidProjection?.scheduledItems).toEqual([]);
     expect(paidProjection?.dailyRate).toEqual({ numerator: "2000", denominator: 20 });
+
+    // Defence in depth: even when forecast.deduplications is empty, an auto_paid_months schedule with a
+    // different bank debit amount (2410 vs 2400) subtracts the bank debit once (including under rent pass-through),
+    // matching the dedup-present projection.
+    const autoPaidSchedule = mortgageSchedule({
+      id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400", due_day: 5,
+      paid_months: [], auto_paid_months: ["2026-09", "2026-10", "2026-11"],
+    });
+    for (const deduplications of [[], [loanDedup]]) {
+      const directPace = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-07",
+          evaluation_date: "2026-11-07",
+          summary: { start_budget: "15000", spent: "3110", remaining: "11890" },
+          pace: monthlyBudgetPace({ budget: "15000" }),
+        }),
+        scheduleData({
+          forecast: { months: [{ month: "2026-11", currencies: [], items: [] }], deduplications },
+          schedules: [autoPaidSchedule],
+          hints: [loanHint],
+        }),
+      );
+      expect(directPace?.scheduledItems).toEqual([]);
+      expect(directPace?.dailyRate).toEqual({ numerator: "700", denominator: 7 });
+      // 3110 spent + (700 / 7) * 23 remaining days = 5410 = 37870 / 7.
+      expect(directPace?.projectedMonthSpend).toEqual({ numerator: "37870", denominator: 7 });
+
+      const passThroughPace = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-07",
+          evaluation_date: "2026-11-07",
+          summary: { start_budget: "15000", spent: "1110", remaining: "13890" },
+          pace: monthlyBudgetPace({ budget: "15000" }),
+          pass_through: monthlyBudgetPassThrough({
+            rent_received: "2000", mortgage_debits: "2410", matched: "2000", uncovered_mortgage: "410",
+            mortgage_debit_keys: [loanKey],
+          }),
+        }),
+        scheduleData({
+          forecast: { months: [{ month: "2026-11", currencies: [], items: [] }], deduplications },
+          schedules: [autoPaidSchedule],
+          hints: [loanHint],
+        }),
+      );
+      expect(passThroughPace?.scheduledItems).toEqual([]);
+      expect(passThroughPace?.dailyRate).toEqual({ numerator: "700", denominator: 7 });
+      // 1110 spent + (700 / 7) * 23 remaining days = 3410 = 23870 / 7.
+      expect(passThroughPace?.projectedMonthSpend).toEqual({ numerator: "23870", denominator: 7 });
+    }
   });
 });

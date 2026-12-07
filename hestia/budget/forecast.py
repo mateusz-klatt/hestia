@@ -933,18 +933,32 @@ def _same_debit_window(first, second):
 
 
 def _linked_by_schedule(linked):
-    # A cross-claimed series, two linked instalments or links spread over debit windows require owner review.
+    # A cross-claimed series, two linked instalments or links spread over accounts/non-insurance windows require review.
     blocked = {match.schedule.schedule_id for rows in linked.values() if len(rows) > 1 for match in rows}
     by_schedule = defaultdict(list)
     for rows in linked.values():
         if len(rows) == 1:
             by_schedule[rows[0].schedule.schedule_id].append(rows[0])
+    kept = {}
     for schedule_id, rows in by_schedule.items():
-        instalments = sum(row.active.loan_kind == "instalment" for row in rows)
-        # The owner may link an instalment with several premiums debited together, such as loan and life cover.
-        if instalments > 1 or not all(_same_debit_window(rows[0], row) for row in rows[1:]):
+        accounts = rows[0].active.hint.account_ids
+        if len(accounts) != 1 or any(row.active.hint.account_ids != accounts for row in rows[1:]):
             blocked.add(schedule_id)
-    return {key: rows for key, rows in by_schedule.items() if key not in blocked}, blocked
+            continue
+        instalments = [row for row in rows if row.active.loan_kind == "instalment"]
+        if len(instalments) > 1:
+            blocked.add(schedule_id)
+            continue
+        # The owner may link an instalment with several premiums; lagging companion insurance cannot drop the instalment.
+        if all(_same_debit_window(rows[0], row) for row in rows[1:]):
+            kept[schedule_id] = rows
+        elif (len(instalments) == 1
+              and all(row.active.loan_kind in ("insurance", "other_insurance")
+                      for row in rows if not _same_debit_window(instalments[0], row))):
+            kept[schedule_id] = [row for row in rows if _same_debit_window(instalments[0], row)]
+        else:
+            blocked.add(schedule_id)
+    return {key: rows for key, rows in kept.items() if key not in blocked}, blocked
 
 
 def _matched_schedule_month(schedule, observed: date) -> str | None:
