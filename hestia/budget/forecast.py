@@ -821,7 +821,7 @@ def _freshness(account_timestamps, evaluation):
 
 
 def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secret, enforce_limit=True):
-    active = []
+    active, lapsed = [], []
     lapsed_count = stale_count = 0
     for hint in hints:
         try:
@@ -829,12 +829,13 @@ def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secr
         except (ValueError, TypeError):
             raise ForecastDataError() from None
         account_stale = any(account in stale_accounts for account in hint.account_ids)
-        if not account_stale and (evaluation - last_date).days > LAPSED_AFTER_DAYS:
+        is_lapsed = not account_stale and (evaluation - last_date).days > LAPSED_AFTER_DAYS
+        if is_lapsed:
             lapsed_count += not hint.matching_only
-            continue
-        stale_count += account_stale and not hint.matching_only
-        if enforce_limit and len(active) >= MAX_FORECAST_HINTS:
-            raise ForecastLimitError()
+        else:
+            stale_count += account_stale and not hint.matching_only
+            if enforce_limit and len(active) >= MAX_FORECAST_HINTS:
+                raise ForecastLimitError()
         amount = canonical_money(hint.amount)
         key = (hint.currency, hint.normalized_label, hint.label_source, amount,
                hint.first_date, hint.last_date, hint.account_ids)
@@ -845,8 +846,10 @@ def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secr
             if reference_secret is not None:
                 candidates = tuple(loan_reference_candidates(hint.label, owner=owner, secret=reference_secret))
         references = {row["hash"] for row in candidates}
-        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references, candidates))
-    return active, lapsed_count, stale_count
+        row = _ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references, candidates)
+        # Lapsed series stay out of remaining/projection, but still feed auto-paid matching.
+        (lapsed if is_lapsed else active).append(row)
+    return active, lapsed, lapsed_count, stale_count
 
 
 def _schedule_link_fields(active):
@@ -967,13 +970,36 @@ def _linked_row_paid_months(schedule, active) -> set[str]:
 def _auto_paid_months(linked_schedules) -> dict[str, frozenset[str]]:
     paid = {}
     for schedule_id, rows in linked_schedules.items():
-        if rows[0].active.account_stale:
+        # Complementary insurance is a same-window companion, not a second vote on paid months.
+        # Stale rows never contribute and cannot drop months from a fresh instalment series.
+        instalments = [row for row in rows if row.active.loan_kind == "instalment"]
+        sources = instalments if instalments else rows
+        fresh = [row for row in sources if not row.active.account_stale]
+        if not fresh:
             continue
-        schedule = rows[0].schedule
-        months = set.intersection(*(_linked_row_paid_months(schedule, row.active) for row in rows))
+        schedule = fresh[0].schedule
+        months = set()
+        for row in fresh:
+            months |= _linked_row_paid_months(schedule, row.active)
         if months:
             paid[schedule_id] = frozenset(months)
     return paid
+
+
+def _linked_auto_paid(schedules, active_hints) -> dict[str, frozenset[str]]:
+    if not active_hints:
+        return {}
+    linked, *_ = _bucket_matches(_candidate_matches(schedules, active_hints, include_late_paid_links=False))
+    linked_schedules, _blocked = _linked_by_schedule(linked)
+    return _auto_paid_months(linked_schedules)
+
+
+def _merge_auto_paid(left, right) -> dict[str, frozenset[str]]:
+    if not right:
+        return left
+    if not left:
+        return right
+    return {key: left.get(key, frozenset()) | right.get(key, frozenset()) for key in set(left) | set(right)}
 
 
 def schedule_evidence_paid_months(
@@ -994,13 +1020,11 @@ def schedule_evidence_paid_months(
     evaluation = _iso_day(evaluation_date)
     _latest, stale_accounts = _freshness(account_timestamps, evaluation)
     currencies = {schedule.currency for schedule in enabled}
-    active, _lapsed, _stale = _partition_hints(
+    active, lapsed, _lapsed_count, _stale = _partition_hints(
         (hint for hint in hints if hint.currency in currencies),
         evaluation, stale_accounts, owner=owner, reference_secret=reference_secret, enforce_limit=False,
     )
-    linked, *_ = _bucket_matches(_candidate_matches(enabled, active, include_late_paid_links=False))
-    linked_schedules, _blocked = _linked_by_schedule(linked)
-    return _auto_paid_months(linked_schedules)
+    return _merge_auto_paid(_linked_auto_paid(enabled, active), _linked_auto_paid(enabled, lapsed))
 
 
 def _complementary_linked_debits(first, second):
@@ -1378,10 +1402,11 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
         # which reads schedules without references, so exact and inferred matching stay available.
         enabled = [replace(schedule, match_references=None) for schedule in enabled]
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
-    active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts, owner=owner,
-                                                         reference_secret=reference_secret)
+    active, lapsed, lapsed_count, stale_count = _partition_hints(
+        filtered_hints, evaluation, stale_accounts, owner=owner, reference_secret=reference_secret)
     match_audits, remaining, auto_paid = _deduplicate(enabled, active, include_schedule_links=include_schedule_links,
                                                       include_late_paid_links=include_late_paid_links)
+    auto_paid = _merge_auto_paid(auto_paid, _linked_auto_paid(enabled, lapsed))
     if auto_paid:
         enabled = [replace(schedule, auto_paid_months=auto_paid[schedule.schedule_id])
                    if schedule.schedule_id in auto_paid else schedule for schedule in enabled]
