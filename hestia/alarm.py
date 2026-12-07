@@ -44,6 +44,8 @@ DEFAULT_ENTRY_DELAY_S = 30
 DEFAULT_STALE_S = 86400
 DEFAULT_QUIET_START = "23:00"
 DEFAULT_QUIET_END = "06:00"
+DEFAULT_QUIET_START_MIN = 23 * 60
+DEFAULT_QUIET_END_MIN = 6 * 60
 DEBOUNCE_S = 60.0
 EVENT_RETENTION_S = 90 * 86400.0
 SENSOR_KINDS = frozenset({KIND_DOOR, KIND_MOTION})
@@ -127,10 +129,21 @@ def parse_hhmm(value: str) -> "int | None":
     return int(hours) * 60 + int(minutes)
 
 
-def in_quiet_hours(moment: float, start: str, end: str, *, zone: "ZoneInfo | None" = None) -> bool:
+def format_hhmm(minutes: int) -> str:
+    hours, mins = divmod(int(minutes), 60)
+    return f"{hours:02d}:{mins:02d}"
+
+
+def _quiet_minutes(value) -> "int | None":
+    if type(value) is int and 0 <= value <= 1439:
+        return value
+    return parse_hhmm(value)
+
+
+def in_quiet_hours(moment: float, start, end, *, zone: "ZoneInfo | None" = None) -> bool:
     """True when local ``moment`` is inside ``start``–``end``, including a window that wraps midnight."""
-    start_m = parse_hhmm(start)
-    end_m = parse_hhmm(end)
+    start_m = _quiet_minutes(start)
+    end_m = _quiet_minutes(end)
     if start_m is None or end_m is None or start_m == end_m:
         return False
     local = datetime.fromtimestamp(moment, timezone.utc).astimezone(zone or configured_zone())
@@ -245,7 +258,7 @@ def event_payload(row: AlarmEventRow) -> dict:
 def settings_payload(row: AlarmSettings, sensors: list[dict[str, object]]) -> dict:
     return {
         "entry_delay_s": row.entry_delay_s,
-        "quiet_hours": {"start": row.quiet_start, "end": row.quiet_end},
+        "quiet_hours": {"start": format_hhmm(row.quiet_start), "end": format_hhmm(row.quiet_end)},
         "presence_stale_s": row.presence_stale_s,
         "enabled_sensors": sensors,
     }
@@ -302,8 +315,8 @@ class AlarmEngine:
         row = session.get(AlarmSettings, 1)
         if row is None:
             row = AlarmSettings(
-                id=1, entry_delay_s=DEFAULT_ENTRY_DELAY_S, quiet_start=DEFAULT_QUIET_START,
-                quiet_end=DEFAULT_QUIET_END, presence_stale_s=DEFAULT_STALE_S, enabled_sensors="[]",
+                id=1, entry_delay_s=DEFAULT_ENTRY_DELAY_S, quiet_start=DEFAULT_QUIET_START_MIN,
+                quiet_end=DEFAULT_QUIET_END_MIN, presence_stale_s=DEFAULT_STALE_S, enabled_sensors="[]",
             )
             session.add(row)
             session.flush()
@@ -418,11 +431,13 @@ class AlarmEngine:
             if quiet is not None:
                 if not isinstance(quiet, dict):
                     raise ValueError("alarm_settings_invalid")
-                start = quiet.get("start", row.quiet_start)
-                end = quiet.get("end", row.quiet_end)
-                if parse_hhmm(start) is None or parse_hhmm(end) is None:
+                start = quiet.get("start")
+                end = quiet.get("end")
+                start_m = row.quiet_start if start is None else parse_hhmm(start)
+                end_m = row.quiet_end if end is None else parse_hhmm(end)
+                if start_m is None or end_m is None:
                     raise ValueError("alarm_settings_invalid")
-                row.quiet_start, row.quiet_end = start, end
+                row.quiet_start, row.quiet_end = start_m, end_m
             if "presence_stale_s" in body:
                 stale = body["presence_stale_s"]
                 if type(stale) is not int or isinstance(stale, bool) or not 60 <= stale <= 604800:

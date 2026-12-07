@@ -66,9 +66,6 @@ class CatalogValidationTests(unittest.TestCase):
                 "budget.receipts.view",
                 "budget.receipts.edit",
                 "budget.receipts.match",
-                "presence.report",
-                "alarm.view",
-                "alarm.control",
             },
         )
         self.assertTrue(authz.CATALOG["system.manage_users"].protected)

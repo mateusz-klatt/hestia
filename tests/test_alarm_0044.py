@@ -47,7 +47,7 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
             delay, start, end, stale, sensors = conn.exec_driver_sql(
                 "SELECT entry_delay_s, quiet_start, quiet_end, presence_stale_s, enabled_sensors "
                 "FROM alarm_settings").one()
-            self.assertEqual((delay, start, end, stale, sensors), (30, "23:00", "06:00", 86400, "[]"))
+            self.assertEqual((delay, start, end, stale, sensors), (30, 1380, 360, 86400, "[]"))
 
         with self.sessions.begin() as session:
             session.add(db.AlarmPresence(
@@ -66,6 +66,8 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
                 "VALUES ('evt-2', 18, 'smoke', 1, 'pending')")
         with self.assertRaises(IntegrityError), self.engine.begin() as conn:
             conn.exec_driver_sql("INSERT INTO alarm_mode (id, mode, set_at) VALUES (2, 'auto', 0)")
+        with self.assertRaises(IntegrityError), self.engine.begin() as conn:
+            conn.exec_driver_sql("UPDATE alarm_settings SET quiet_start = 1440 WHERE id = 1")
 
         self.engine.dispose()
         db.downgrade_db(self.path, "0043")

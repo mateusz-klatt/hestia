@@ -44,6 +44,10 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(alarm.in_quiet_hours(winter_day, "10:00", "18:00", zone=zone))
         self.assertFalse(alarm.in_quiet_hours(winter_day, "23:00", "23:00", zone=zone))
         self.assertFalse(alarm.in_quiet_hours(winter_day, "nope", "06:00", zone=zone))
+        self.assertTrue(alarm.in_quiet_hours(winter_late, 1380, 360, zone=zone))
+        self.assertFalse(alarm.in_quiet_hours(winter_day, 1440, 360, zone=zone))
+        self.assertEqual(alarm.format_hhmm(1380), "23:00")
+        self.assertEqual(alarm.format_hhmm(360), "06:00")
         self.assertIsNone(alarm.parse_hhmm("24:00"))
         self.assertIsNone(alarm.parse_hhmm(None))
         with mock.patch.object(alarm, "configured_zone", return_value=zone):
@@ -213,6 +217,8 @@ class EngineTests(unittest.TestCase):
         self.engine.put_settings({}, "owner")
         self.engine.put_settings({"quiet_hours": {"end": "07:00"}}, "owner")
         self.assertEqual(self.engine.get_settings()["quiet_hours"]["end"], "07:00")
+        self.engine.put_settings({"quiet_hours": {"start": "22:00"}}, "owner")
+        self.assertEqual(self.engine.get_settings()["quiet_hours"]["start"], "22:00")
         with self.assertRaises(ValueError):
             self.engine.list_events(limit=0)
         with self.assertRaises(ValueError):

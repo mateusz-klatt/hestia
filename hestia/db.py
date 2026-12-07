@@ -1646,13 +1646,11 @@ class AlarmSettings(Base):
             name="ck_alarm_settings_entry_delay",
         ),
         CheckConstraint(
-            "typeof(quiet_start) = 'text' AND (quiet_start GLOB '[0-1][0-9]:[0-5][0-9]' "
-            "OR quiet_start GLOB '2[0-3]:[0-5][0-9]')",
+            "typeof(quiet_start) = 'integer' AND quiet_start >= 0 AND quiet_start <= 1439",
             name="ck_alarm_settings_quiet_start",
         ),
         CheckConstraint(
-            "typeof(quiet_end) = 'text' AND (quiet_end GLOB '[0-1][0-9]:[0-5][0-9]' "
-            "OR quiet_end GLOB '2[0-3]:[0-5][0-9]')",
+            "typeof(quiet_end) = 'integer' AND quiet_end >= 0 AND quiet_end <= 1439",
             name="ck_alarm_settings_quiet_end",
         ),
         CheckConstraint(
@@ -1667,8 +1665,8 @@ class AlarmSettings(Base):
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     entry_delay_s: Mapped[int] = mapped_column(server_default=text("30"))
-    quiet_start: Mapped[str] = mapped_column(server_default=text("'23:00'"))
-    quiet_end: Mapped[str] = mapped_column(server_default=text("'06:00'"))
+    quiet_start: Mapped[int] = mapped_column(server_default=text("1380"))
+    quiet_end: Mapped[int] = mapped_column(server_default=text("360"))
     presence_stale_s: Mapped[int] = mapped_column(server_default=text("86400"))
     enabled_sensors: Mapped[str] = mapped_column(Text, server_default=text("'[]'"))
 

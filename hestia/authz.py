@@ -183,7 +183,7 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         storage_scope="installation",
         delegation=None,
         requires=(),
-        device_eligible=True,
+        device_eligible=False,
         label="Report device home/away presence",
     ),
     PermissionSpec(
@@ -192,7 +192,7 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         storage_scope="installation",
         delegation=None,
         requires=(),
-        device_eligible=True,
+        device_eligible=False,
         label="View alarm status and events",
     ),
     PermissionSpec(
@@ -201,7 +201,7 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         storage_scope="installation",
         delegation=None,
         requires=("alarm.view",),
-        device_eligible=True,
+        device_eligible=False,
         label="Arm, disarm, and acknowledge alarm events",
     ),
 )

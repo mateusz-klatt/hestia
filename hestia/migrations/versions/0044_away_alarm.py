@@ -15,11 +15,6 @@ _PRESENCE = "alarm_presence"
 _MODE = "alarm_mode"
 _SETTINGS = "alarm_settings"
 _EVENTS = "alarm_events"
-_HHMM = (
-    "({col} GLOB '[0-1][0-9]:[0-5][0-9]' OR {col} GLOB '2[0-3]:[0-5][0-9]')"
-)
-
-
 def upgrade() -> None:
     op.create_table(
         _PRESENCE,
@@ -65,8 +60,8 @@ def upgrade() -> None:
         _SETTINGS,
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("entry_delay_s", sa.Integer(), nullable=False, server_default=sa.text("30")),
-        sa.Column("quiet_start", sa.String(), nullable=False, server_default=sa.text("'23:00'")),
-        sa.Column("quiet_end", sa.String(), nullable=False, server_default=sa.text("'06:00'")),
+        sa.Column("quiet_start", sa.Integer(), nullable=False, server_default=sa.text("1380")),
+        sa.Column("quiet_end", sa.Integer(), nullable=False, server_default=sa.text("360")),
         sa.Column("presence_stale_s", sa.Integer(), nullable=False, server_default=sa.text("86400")),
         sa.Column("enabled_sensors", sa.Text(), nullable=False, server_default=sa.text("'[]'")),
         sa.PrimaryKeyConstraint("id"),
@@ -76,11 +71,11 @@ def upgrade() -> None:
             name="ck_alarm_settings_entry_delay",
         ),
         sa.CheckConstraint(
-            "typeof(quiet_start) = 'text' AND " + _HHMM.format(col="quiet_start"),
+            "typeof(quiet_start) = 'integer' AND quiet_start >= 0 AND quiet_start <= 1439",
             name="ck_alarm_settings_quiet_start",
         ),
         sa.CheckConstraint(
-            "typeof(quiet_end) = 'text' AND " + _HHMM.format(col="quiet_end"),
+            "typeof(quiet_end) = 'integer' AND quiet_end >= 0 AND quiet_end <= 1439",
             name="ck_alarm_settings_quiet_end",
         ),
         sa.CheckConstraint(
@@ -128,7 +123,7 @@ def upgrade() -> None:
     op.execute("INSERT INTO alarm_mode (id, mode, set_by, set_at) VALUES (1, 'auto', NULL, 0)")
     op.execute(
         "INSERT INTO alarm_settings (id, entry_delay_s, quiet_start, quiet_end, presence_stale_s, "
-        "enabled_sensors) VALUES (1, 30, '23:00', '06:00', 86400, '[]')"
+        "enabled_sensors) VALUES (1, 30, 1380, 360, 86400, '[]')"
     )
 
 
