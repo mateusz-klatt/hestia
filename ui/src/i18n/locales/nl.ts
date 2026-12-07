@@ -1272,6 +1272,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} als betaald markeren",
   "budget.mortgages.paidMonths": "Betaalde termijnen ({count})",
   "budget.mortgages.noPaidMonths": "Nog geen termijnen als betaald gemarkeerd.",
+  "budget.mortgages.paidAuto": "Betaald (overschrijving gedetecteerd)",
   "budget.mortgages.unmark": "Markering verwijderen",
   "budget.mortgages.monthInput": "Maand (YYYY-MM)",
   "budget.mortgages.markPaid": "Als betaald markeren",

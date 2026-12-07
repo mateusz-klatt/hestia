@@ -1290,6 +1290,7 @@ const pl: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Oznacz {month} jako opłaconą",
   "budget.mortgages.paidMonths": "Opłacone raty ({count})",
   "budget.mortgages.noPaidMonths": "Żadna rata nie została jeszcze oznaczona jako opłacona.",
+  "budget.mortgages.paidAuto": "Opłacone (wykryto przelew)",
   "budget.mortgages.unmark": "Cofnij",
   "budget.mortgages.monthInput": "Miesiąc (RRRR-MM)",
   "budget.mortgages.markPaid": "Oznacz opłaconą",

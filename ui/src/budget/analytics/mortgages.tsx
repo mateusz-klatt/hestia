@@ -278,7 +278,11 @@ interface ScheduleRowProps {
 function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment, readOnly }: ScheduleRowProps) {
   const [monthDraft, setMonthDraft] = useState("");
   const trimmedMonth = monthDraft.trim();
-  const canMark = !busy && isMonth(trimmedMonth) && !schedule.paid_months.includes(trimmedMonth);
+  const manualSet = new Set(schedule.paid_months);
+  const autoSet = new Set(schedule.auto_paid_months ?? []);
+  const allPaidMonths = [...new Set([...schedule.paid_months, ...(schedule.auto_paid_months ?? [])])]
+    .sort((a, b) => a.localeCompare(b));
+  const canMark = !busy && isMonth(trimmedMonth) && !manualSet.has(trimmedMonth) && !autoSet.has(trimmedMonth);
   const windowText = schedule.end_date === null
     ? t("budget.mortgages.windowOpen", { start: schedule.start_date })
     : t("budget.mortgages.windowRange", { start: schedule.start_date, end: schedule.end_date });
@@ -310,18 +314,23 @@ function ScheduleRow({ schedule, busy, locale, onEdit, onToggle, onSetPayment, r
         )}
       </div>
       <details className="budget-mortgage-paid">
-        <summary>{t("budget.mortgages.paidMonths", { count: schedule.paid_months.length })}</summary>
-        {schedule.paid_months.length === 0 ? <p className="budget-muted">{t("budget.mortgages.noPaidMonths")}</p> : (
+        <summary>{t("budget.mortgages.paidMonths", { count: allPaidMonths.length })}</summary>
+        {allPaidMonths.length === 0 ? <p className="budget-muted">{t("budget.mortgages.noPaidMonths")}</p> : (
           <ul className="budget-mortgage-months">
-            {schedule.paid_months.map((month) => (
-              <li key={`${schedule.id}/${month}`}>
-                <span>{month}</span>
-                {readOnly ? null : (
-                  <button type="button" disabled={busy}
-                    onClick={() => { onSetPayment(schedule, month, false); }}>{t("budget.mortgages.unmark")}</button>
-                )}
-              </li>
-            ))}
+            {allPaidMonths.map((month) => {
+              const isManual = manualSet.has(month);
+              const isAuto = autoSet.has(month);
+              return (
+                <li key={`${schedule.id}/${month}`}>
+                  <span>{month}</span>
+                  {isAuto ? <span className="budget-chip">{t("budget.mortgages.paidAuto")}</span> : null}
+                  {!readOnly && isManual ? (
+                    <button type="button" disabled={busy}
+                      onClick={() => { onSetPayment(schedule, month, false); }}>{t("budget.mortgages.unmark")}</button>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         )}
         {readOnly ? null : <form className="budget-entry-editor" onSubmit={(event) => {

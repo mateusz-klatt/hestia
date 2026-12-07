@@ -12,7 +12,7 @@ from unittest.mock import patch
 from hestia.budget import forecast
 from hestia.budget.config import BudgetConfigError
 from hestia.budget.loan_references import keyed_reference_hash
-from hestia.budget.mortgage_reminders import MortgageSchedule
+from hestia.budget.mortgage_reminders import MortgageSchedule, evaluate_mortgage_reminders
 from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
 
 
@@ -408,9 +408,316 @@ class BudgetForecastTests(unittest.TestCase):
                 self.assertEqual([(row["match_type"], row["amount"], row["amount_delta"]) for row in result["deduplications"]],
                                  [("linked", amount, delta)])
                 self.assertEqual([[(item["source"], item["amount"]) for item in row["items"]] for row in result["months"]],
-                                 [[("mortgage", "200")], [("mortgage", "200")]])
+                                 [[], [("mortgage", "200")]])
                 self.assertNotIn(reference, json.dumps(result))
                 self.assertIn("1234", result["deduplications"][0]["recurring_label"])
+
+    def test_linked_non_stale_evidence_marks_month_paid_without_manual_mark(self):
+        ref_a, ref_b, ref_c = "TESTLN1111", "TESTLN2222", "TESTLN3333"
+        schedules = [
+            _schedule("mtg-a", start_date="2026-09-01", due_day=5, amount="2400",
+                      match_references=[_match_reference(ref_a)]),
+            _schedule("mtg-b", start_date="2026-09-01", due_day=5, amount="3100",
+                      match_references=[_match_reference(ref_b)]),
+            _schedule("mtg-c", start_date="2026-09-01", due_day=5, amount="1800",
+                      match_references=[_match_reference(ref_c)]),
+        ]
+        days = ("2026-09-05", "2026-10-05", "2026-11-05")
+        hints = [
+            *_observed_hints(days, description=f"RATA KREDYTU NR {ref_a}", amount="2405", entry_prefix="a-"),
+            *_observed_hints(days, description=f"RATA KREDYTU NR {ref_b}", amount="3100", entry_prefix="b-"),
+            *_observed_hints(days, description=f"RATA KREDYTU NR {ref_c}", amount="1790", entry_prefix="c-"),
+            *_observed_hints(days, label="Synthetic Housing Cooperative Fee", amount="850", entry_prefix="fee-"),
+        ]
+        fresh_ts = {"source": (_stamp("2026-11-07"), None)}
+        result = _forecast(evaluation_date="2026-11-07", months=2, schedules=schedules, hints=hints,
+                           account_timestamps=fresh_ts, include_late_paid_links=True)
+        self.assertEqual(result["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(result["months"][0]["month"], "2026-11")
+        self.assertEqual(result["months"][0]["items"], [])
+        self.assertEqual(
+            [(item["source"], item["schedule_id"], item["label"]) for item in result["months"][1]["items"]],
+            [
+                ("mortgage", "mtg-a", "mtg-a"),
+                ("mortgage", "mtg-b", "mtg-b"),
+                ("mortgage", "mtg-c", "mtg-c"),
+                ("recurring", None, "Synthetic Housing Cooperative Fee"),
+            ],
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=fresh_ts,
+                schedules=schedules, hints=hints, reference_secret=_REFERENCE_SECRET,
+            ),
+            {
+                "mtg-a": frozenset({"2026-09", "2026-10", "2026-11"}),
+                "mtg-b": frozenset({"2026-09", "2026-10", "2026-11"}),
+                "mtg-c": frozenset({"2026-09", "2026-10", "2026-11"}),
+            },
+        )
+
+        # Evidence on a stale account does not auto-mark paid; manual paid_months still works.
+        stale_ts = {"source": (None, None)}
+        stale_result = _forecast(evaluation_date="2026-11-07", months=1, schedules=schedules, hints=hints,
+                                 account_timestamps=stale_ts, include_late_paid_links=True)
+        self.assertEqual(stale_result["summary"]["overdue_mortgage_schedule_count"], 3)
+        self.assertEqual(
+            [(item["schedule_id"], item["past_due"]) for item in stale_result["months"][0]["items"]],
+            [("mtg-a", True), ("mtg-b", True), ("mtg-c", True)],
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=stale_ts,
+                schedules=schedules, hints=hints, reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        manually_paid = [replace(schedules[0], paid_months=frozenset({"2026-09", "2026-10", "2026-11"}))]
+        manual_stale = _forecast(evaluation_date="2026-11-07", months=1, schedules=manually_paid, hints=hints[:1],
+                                 account_timestamps=stale_ts)
+        self.assertEqual(manual_stale["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(manual_stale["months"][0]["items"], [])
+
+        # Unlinked / inferred-only / exact-only / keyless calls leave schedule items unpaid.
+        inferred_schedule = _schedule("mtg-inferred", start_date="2026-09-01", due_day=5, amount="2400")
+        inferred_hint, = _observed_hints(days, description="RATA KREDYTU HIPOTECZNEGO", amount="2400", entry_prefix="inf-")
+        inferred_result = _forecast(evaluation_date="2026-11-07", months=1, schedules=[inferred_schedule],
+                                    hints=[inferred_hint], account_timestamps=fresh_ts)
+        self.assertEqual(inferred_result["deduplications"][0]["match_type"], "inferred")
+        self.assertEqual(inferred_result["summary"]["overdue_mortgage_schedule_count"], 1)
+        self.assertEqual([(item["schedule_id"], item["past_due"]) for item in inferred_result["months"][0]["items"]],
+                         [("mtg-inferred", True)])
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=fresh_ts,
+                schedules=[inferred_schedule], hints=[inferred_hint], reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=fresh_ts,
+                schedules=schedules, hints=hints, reference_secret=None,
+            ),
+            {},
+        )
+
+    def test_lapsed_linked_evidence_keeps_paid_months_and_does_not_rewind_reminder(self):
+        ref_lapsed, ref_fresh = "TESTLN1111", "TESTLN2222"
+        lapsed_schedule = _schedule("mtg-lapsed", start_date="2026-09-01", due_day=5, amount="2400",
+                                    match_references=[_match_reference(ref_lapsed)])
+        fresh_schedule = _schedule("mtg-fresh", start_date="2026-10-01", due_day=5, amount="3100",
+                                   match_references=[_match_reference(ref_fresh)])
+        lapsed_hints = _observed_hints(
+            ("2026-09-05", "2026-10-05", "2026-11-05"),
+            description=f"RATA KREDYTU NR {ref_lapsed}", amount="2400", entry_prefix="l-",
+        )
+        fresh_hints = _observed_hints(
+            ("2026-10-05", "2026-11-05", "2026-12-05"),
+            description=f"RATA KREDYTU NR {ref_fresh}", amount="3100", entry_prefix="f-",
+        )
+        paid_months = frozenset({"2026-09", "2026-10", "2026-11"})
+
+        # Fresh account, missed December, series not yet lapsed: reminder stays on December.
+        missed_ts = {"source": (_stamp("2026-12-10"), None)}
+        missed_paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-10", account_timestamps=missed_ts,
+            schedules=[lapsed_schedule], hints=lapsed_hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertEqual(missed_paid, {"mtg-lapsed": paid_months})
+        missed_reminders = evaluate_mortgage_reminders(
+            "test-owner", "2026-12-10",
+            [replace(lapsed_schedule, auto_paid_months=paid_months)], ledger_as_of="2026-12-10",
+        )
+        self.assertEqual([(item.due_date, item.status) for item in missed_reminders],
+                         [("2026-12-05", "overdue")])
+
+        # More than LAPSED_AFTER_DAYS after the last debit: still keep Sep–Nov, reminder stays on December.
+        lapsed_ts = {"source": (_stamp("2026-12-21"), None)}
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-12-21", account_timestamps=lapsed_ts,
+                schedules=[lapsed_schedule], hints=lapsed_hints, reference_secret=_REFERENCE_SECRET,
+            ),
+            {"mtg-lapsed": paid_months},
+        )
+        lapsed_paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-21", account_timestamps=lapsed_ts,
+            schedules=[lapsed_schedule, fresh_schedule], hints=[*lapsed_hints, *fresh_hints],
+            reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertEqual(
+            lapsed_paid,
+            {"mtg-lapsed": paid_months, "mtg-fresh": frozenset({"2026-10", "2026-11", "2026-12"})},
+        )
+        lapsed_reminders = evaluate_mortgage_reminders(
+            "test-owner", "2026-12-21",
+            [replace(lapsed_schedule, auto_paid_months=paid_months)], ledger_as_of="2026-12-21",
+        )
+        self.assertEqual([(item.due_date, item.status) for item in lapsed_reminders],
+                         [("2026-12-05", "overdue")])
+        result = _forecast(
+            evaluation_date="2026-12-21", months=1, schedules=[lapsed_schedule, fresh_schedule],
+            hints=[*lapsed_hints, *fresh_hints], account_timestamps=lapsed_ts,
+        )
+        self.assertEqual(result["summary"]["lapsed_recurring_count"], 1)
+        self.assertEqual(result["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(
+            [(item["schedule_id"], item["past_due"]) for item in result["months"][0]["items"]],
+            [("mtg-lapsed", True)],
+        )
+
+    def test_linked_insurance_does_not_drop_instalment_auto_paid_months(self):
+        ref, ins, conflict_ref = "TESTLN1111", "INSURANCE3456", "TESTLN9999"
+        schedule = _schedule(
+            "mtg-a", start_date="2026-04-01", due_day=5, amount="2400",
+            match_references=[_match_reference(ref), _match_reference(ins)],
+        )
+        instalment_days = tuple(f"2026-{month:02d}-05" for month in range(4, 12))
+        instalment = _observed_hints(
+            instalment_days, description=f"RATA KREDYTU NR {ref}", amount="2410", entry_prefix="a-",
+        )
+        prior_insurance = _observed_hints(
+            ("2026-08-10", "2026-09-10", "2026-10-10"),
+            description=f"UBEZPIECZENIE NR {ins}", amount="25", entry_prefix="ip-",
+        )
+        expected = frozenset(f"2026-{month:02d}" for month in range(4, 12))
+
+        # Day 7: day-5 instalment (2410 vs 2400) is booked for November, day-10 insurance only through October.
+        day7_ts = {"source": (_stamp("2026-11-07"), None)}
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=day7_ts,
+                schedules=[schedule], hints=[*instalment, *prior_insurance], reference_secret=_REFERENCE_SECRET,
+            ),
+            {"mtg-a": expected},
+        )
+        reminders = evaluate_mortgage_reminders(
+            "test-owner", "2026-11-07", [replace(schedule, auto_paid_months=expected)],
+            ledger_as_of="2026-11-07",
+        )
+        self.assertEqual([(item.due_date, item.status) for item in reminders],
+                         [("2026-12-05", "upcoming")])
+        day7_forecast = _forecast(
+            evaluation_date="2026-11-07", months=2, schedules=[schedule],
+            hints=[*instalment, *prior_insurance], account_timestamps=day7_ts,
+            include_late_paid_links=True,
+        )
+        self.assertEqual(day7_forecast["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(
+            [(row["schedule_id"], row["match_type"], row["amount"], row["amount_delta"],
+              row["matched_due_date"], row["matched_evidence_key"]) for row in day7_forecast["deduplications"]],
+            [("mtg-a", "linked", "2410", "10", "2026-11-05", forecast.recurring_evidence_key(instalment[0]))],
+        )
+        self.assertEqual([item["source"] for item in day7_forecast["months"][0]["items"]], ["recurring"])
+        self.assertEqual([item["source"] for item in day7_forecast["months"][1]["items"]], ["mortgage", "recurring"])
+        prior_non_insurance = _observed_hints(
+            ("2026-08-10", "2026-09-10", "2026-10-10"),
+            description=f"OPŁATA NR {ins}", amount="25", entry_prefix="np-",
+        )
+        self.assertEqual(
+            _forecast(evaluation_date="2026-11-07", months=1, schedules=[schedule],
+                      hints=[*instalment, *prior_non_insurance], account_timestamps=day7_ts)["deduplications"],
+            [],
+        )
+        self.assertEqual(
+            _forecast(evaluation_date="2026-11-07", months=1, schedules=[schedule], hints=(),
+                      account_timestamps=day7_ts)["months"][0]["items"][0]["schedule_id"],
+            "mtg-a",
+        )
+
+        # Companion insurance and standalone insurance-only schedules never contribute auto-paid months.
+        posted_insurance = _observed_hints(
+            ("2026-09-10", "2026-10-10", "2026-11-10"),
+            description=f"UBEZPIECZENIE KREDYTU NR {ins}", amount="25", entry_prefix="i-",
+        )
+        insurance_only = _schedule(
+            "mtg-ins", start_date="2026-09-01", due_day=5, amount="25",
+            match_references=[_match_reference(ins)],
+        )
+        for ins_hints in (prior_insurance, posted_insurance):
+            self.assertEqual(
+                forecast.schedule_evidence_paid_months(
+                    owner="test-owner", evaluation_date="2026-11-12",
+                    account_timestamps={"source": (_stamp("2026-11-12"), None)},
+                    schedules=[insurance_only], hints=ins_hints, reference_secret=_REFERENCE_SECRET,
+                ),
+                {},
+            )
+
+        # Missed November instalment with November insurance posting: never auto-paid before or after lapse.
+        missed_instalment = _observed_hints(
+            instalment_days[:-1], description=f"RATA KREDYTU NR {ref}", amount="2400", entry_prefix="m-",
+        )
+        paid_through_oct = frozenset(f"2026-{month:02d}" for month in range(4, 11))
+        for eval_day in ("2026-11-15", "2026-11-21", "2026-12-27"):
+            with self.subTest(eval_day=eval_day):
+                ts = {"source": (_stamp(eval_day), None)}
+                paid = forecast.schedule_evidence_paid_months(
+                    owner="test-owner", evaluation_date=eval_day, account_timestamps=ts,
+                    schedules=[schedule], hints=[*missed_instalment, *posted_insurance],
+                    reference_secret=_REFERENCE_SECRET,
+                )
+                self.assertEqual(paid, {"mtg-a": paid_through_oct})
+                due_reminders = evaluate_mortgage_reminders(
+                    "test-owner", eval_day, [replace(schedule, auto_paid_months=paid["mtg-a"])],
+                    ledger_as_of=eval_day,
+                )
+                self.assertEqual([(item.due_date, item.status) for item in due_reminders],
+                                 [("2026-11-05", "overdue")])
+                missed_forecast = _forecast(
+                    evaluation_date=eval_day, months=1, schedules=[schedule],
+                    hints=[*missed_instalment, *posted_insurance], account_timestamps=ts,
+                )
+                self.assertEqual(
+                    [(item["schedule_id"], item["past_due"]) for item in missed_forecast["months"][0]["items"]
+                     if item["source"] == "mortgage"],
+                    [("mtg-a", True)],
+                )
+
+        # Conflicting active + lapsed instalments and multi-account active + lapsed links block auto-pay.
+        conflict_schedule = _schedule(
+            "mtg-conflict", start_date="2026-08-01", due_day=5, amount="2400",
+            match_references=[_match_reference(ref), _match_reference(conflict_ref), _match_reference(ins)],
+        )
+        lapsed_instalment = _observed_hints(
+            ("2026-08-05", "2026-09-05", "2026-10-05"),
+            description=f"RATA KREDYTU NR {ref}", amount="2400", entry_prefix="cl-",
+        )
+        active_instalment = _observed_hints(
+            ("2026-09-05", "2026-10-05", "2026-11-05"),
+            description=f"RATA KREDYTU NR {conflict_ref}", amount="2400", entry_prefix="ca-",
+        )
+        lapsed_ts = {"source": (_stamp("2026-11-21"), None), "other": (_stamp("2026-11-21"), None)}
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-21", account_timestamps=lapsed_ts,
+                schedules=[conflict_schedule], hints=[*lapsed_instalment, *active_instalment],
+                reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        other_account_insurance = [replace(posted_insurance[0], account_ids=("other",))]
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-21", account_timestamps=lapsed_ts,
+                schedules=[conflict_schedule], hints=[*lapsed_instalment, *other_account_insurance],
+                reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+
+        unmatched_evidence = _hint(
+            f"RATA KREDYTU NR {ref}", last_date="2026-11-05", amount="2400",
+            evidence=(RecurringOccurrence("source", "e1", "2026-06-20", "f" * 64),),
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=day7_ts,
+                schedules=[schedule], hints=[unmatched_evidence], reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
 
     def test_links_keep_same_day_loans_separate_and_also_cover_insurance(self):
         first, second, insurance = "TESTLN1234", "TESTLN5678", "INSURANCE3456"
@@ -891,8 +1198,10 @@ class BudgetForecastTests(unittest.TestCase):
 
     def test_validation_errors_are_fixed_before_currency_filter_and_redact_reprs(self):
         confidential = _hint("private label", amount="123456789.987654321")
-        active, _, _ = forecast._partition_hints([confidential], date(2026, 11, 22), set(), owner="test-owner",
-                                                 reference_secret=_REFERENCE_SECRET)
+        active, lapsed, _, _ = forecast._partition_hints(
+            [confidential], date(2026, 11, 22), set(), owner="test-owner",
+            reference_secret=_REFERENCE_SECRET)
+        self.assertEqual(lapsed, [])
         for private_value in ("private label", "123456789.987654321"):
             self.assertNotIn(private_value, repr(active[0]))
         corrupt = _schedule("corrupt", amount="private amount", enabled=False, currency="EUR")

@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "将 {month} 标为已付",
   "budget.mortgages.paidMonths": "已付期数（{count}）",
   "budget.mortgages.noPaidMonths": "尚无标为已付的还款。",
+  "budget.mortgages.paidAuto": "已付（检测到转账）",
   "budget.mortgages.unmark": "取消标记",
   "budget.mortgages.monthInput": "月份（YYYY-MM）",
   "budget.mortgages.markPaid": "标为已付",

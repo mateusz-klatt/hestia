@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Atzīmēt {month} kā samaksātu",
   "budget.mortgages.paidMonths": "Samaksātie maksājumi ({count})",
   "budget.mortgages.noPaidMonths": "Vēl nav maksājumu, kas atzīmēti kā samaksāti.",
+  "budget.mortgages.paidAuto": "Samaksāts (konstatēts pārskaitījums)",
   "budget.mortgages.unmark": "Noņemt atzīmi",
   "budget.mortgages.monthInput": "Mēnesis (YYYY-MM)",
   "budget.mortgages.markPaid": "Atzīmēt kā samaksātu",

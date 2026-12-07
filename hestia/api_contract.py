@@ -158,7 +158,7 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.87.0: delegated full budget reads and receipt matching (#413): negotiated delegated_budget capability,
 #         budget_delegated_read feature and device-list actor; delegated status reads omit request_limits,
 #         unnegotiated delegated_receipts and device exchange keep their pre-0.87.0 projection; no migration.
-CONTRACT_VERSION = "0.87.0"
+CONTRACT_VERSION = "0.88.0"
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -2643,6 +2643,10 @@ class BudgetAnalyticsMortgageSchedule(BaseModel):
     updated_at: float
     match_references: Annotated[_MortgageMatchReferences, Field(
         json_schema_extra=_OMIT, description="Available from 0.64.0.",
+    )] = None
+    auto_paid_months: Annotated[list[Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$")]], Field(
+        max_length=1200, json_schema_extra=_OMIT,
+        description="Available from 0.88.0. Scheduled YYYY-MM months satisfied by non-stale linked bank evidence.",
     )] = None
 
 
@@ -6318,7 +6322,11 @@ def _analytics_paths():
             "description": "Opt in to the latest debit's reporting date and evidence key from 0.80.0.",
         }]),
         ("spending-limits", "getBudgetAnalyticsSpendingLimits", "BudgetAnalyticsSpendingLimits", [month, currency]),
-        ("mortgages", "getBudgetAnalyticsMortgages", "BudgetAnalyticsMortgages", [mortgage_contract_version]),
+        ("mortgages", "getBudgetAnalyticsMortgages", "BudgetAnalyticsMortgages", [{
+            **mortgage_contract_version,
+            "description": mortgage_contract_version["description"]
+                           + " From 0.88.0, schedules include auto_paid_months derived from non-stale linked bank evidence.",
+        }]),
         ("mortgage-reference-candidates", "getBudgetAnalyticsMortgageReferenceCandidates",
          "BudgetAnalyticsMortgageReferenceCandidates", [{**mortgage_contract_version, "required": True}]),
         ("inbox", "getBudgetAnalyticsInbox", "BudgetAnalyticsInbox", [{

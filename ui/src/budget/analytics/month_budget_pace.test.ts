@@ -995,4 +995,288 @@ describe("buildMonthPaceProjection", () => {
     expect(projection?.scheduledItems.map((item) => item.label)).toEqual(["Upcoming Mortgage"]);
     expect(projection?.dailyRate).toEqual({ numerator: "800", denominator: 10 });
   });
+
+  it("treats unmarked schedules with fresh keyed linked evidence and a paid housing-fee hint as paid without double counting", () => {
+    const keys = ["1".repeat(64), "2".repeat(64), "3".repeat(64), "4".repeat(64)] as const;
+    const loans = [
+      { id: "mtg-alpha", label: "Synthetic Loan Alpha", scheduled: "2400", actual: "2410", delta: "10", key: keys[0] },
+      { id: "mtg-beta", label: "Synthetic Loan Beta", scheduled: "3100", actual: "3100", delta: "0", key: keys[1] },
+      { id: "mtg-gamma", label: "Synthetic Loan Gamma", scheduled: "1800", actual: "1790", delta: "-10", key: keys[2] },
+    ] as const;
+    const housingFee = recurringHint({
+      label: "Synthetic Housing Cooperative Fee", amount: "850", occurrence_count: 4, distinct_months: 4,
+      first_date: "2026-08-05", last_date: "2026-11-05", min_gap_days: 30, max_gap_days: 31,
+      last_report_date: "2026-11-05", last_evidence_key: keys[3],
+    });
+    // Total spent = 2410 + 3100 + 1790 (7300 loans) + 850 (housing fee) + 700 (discretionary over 7 days) = 8850.
+    const current = budget({
+      cutoff: "2026-11-07",
+      evaluation_date: "2026-11-07",
+      summary: { start_budget: "15000", spent: "8850", remaining: "6150" },
+      pace: monthlyBudgetPace({ budget: "15000" }),
+    });
+    const deduplications = loans.map(({ id, label, actual, delta, key }) => forecastDeduplication({
+      schedule_id: id,
+      schedule_label: label,
+      recurring_label: `RATA KREDYTU NR ••••${id.slice(-4).toUpperCase()}`,
+      amount: actual,
+      currency: "PLN",
+      matched_due_date: "2026-11-05",
+      last_observed_date: "2026-11-05",
+      day_distance: 0,
+      match_type: "linked",
+      amount_delta: delta,
+      matched_evidence_key: key,
+      account_stale: false,
+    }));
+    const schedules = loans.map(({ id, label, scheduled }) => mortgageSchedule({
+      id, label, amount: scheduled, due_day: 5, paid_months: [],
+    }));
+    const hints = [
+      ...loans.map(({ id, actual, key }) => recurringHint({
+        label: `RATA KREDYTU NR TEST${id.slice(-4).toUpperCase()}`,
+        amount: actual,
+        occurrence_count: 4,
+        distinct_months: 4,
+        first_date: "2026-08-05",
+        last_date: "2026-11-05",
+        min_gap_days: 30,
+        max_gap_days: 31,
+        last_report_date: "2026-11-05",
+        last_evidence_key: key,
+      })),
+      housingFee,
+    ];
+
+    // Works both when the server omits paid items and if a stale/rolling forecast still emitted them.
+    for (const items of [
+      [],
+      loans.map(({ id, label, scheduled }) => forecastItem({
+        schedule_id: id, label, amount: scheduled, expected_date: "2026-11-05", past_due: true,
+      })),
+    ]) {
+      const projection = buildMonthPaceProjection(current, scheduleData({
+        forecast: { months: [{ month: "2026-11", currencies: [], items }], deduplications },
+        schedules,
+        hints,
+      }));
+      expect(projection?.scheduledItems).toEqual([]);
+      expect(projection?.dailyRate).toEqual({ numerator: "700", denominator: 7 });
+      // 8850 spent + (700 / 7) * 23 remaining days = 8850 + 2300 = 11150 = 78050 / 7 (within 15000 budget).
+      expect(projection?.projectedMonthSpend).toEqual({ numerator: "78050", denominator: 7 });
+      expect(projection?.status).toBe("within_budget");
+    }
+
+    // Consistent with rent pass-through covering mtg-alpha (2000 rent against 2410 debit -> 410 uncovered).
+    // Adjusted spent = 410 (uncovered alpha) + 3100 + 1790 + 850 + 700 = 6850.
+    const withPassThrough = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-07",
+        evaluation_date: "2026-11-07",
+        summary: { start_budget: "15000", spent: "6850", remaining: "8150" },
+        pace: monthlyBudgetPace({ budget: "15000" }),
+        pass_through: monthlyBudgetPassThrough({
+          rent_received: "2000", mortgage_debits: "2410", matched: "2000", uncovered_mortgage: "410",
+          mortgage_debit_keys: [keys[0]],
+        }),
+      }),
+      scheduleData({
+        forecast: { months: [{ month: "2026-11", currencies: [], items: [] }], deduplications },
+        schedules,
+        hints,
+      }),
+    );
+    expect(withPassThrough?.scheduledItems).toEqual([]);
+    expect(withPassThrough?.dailyRate).toEqual({ numerator: "700", denominator: 7 });
+    // 6850 + 2300 = 9150 = 64050 / 7.
+    expect(withPassThrough?.projectedMonthSpend).toEqual({ numerator: "64050", denominator: 7 });
+
+    // Stale account or unkeyed linked deduplication does not auto-mark an unmarked schedule paid.
+    const alphaSchedule = mortgageSchedule({
+      id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400", due_day: 5, paid_months: [],
+    });
+    const alphaHint = recurringHint({
+      label: "RATA KREDYTU NR TESTLPHA", amount: "2410", occurrence_count: 4, distinct_months: 4,
+      first_date: "2026-08-05", last_date: "2026-11-05", min_gap_days: 30, max_gap_days: 31,
+      last_report_date: "2026-11-05", last_evidence_key: keys[0],
+    });
+    for (const badDedup of [
+      forecastDeduplication({
+        schedule_id: "mtg-alpha", schedule_label: "Synthetic Loan Alpha",
+        recurring_label: "RATA KREDYTU NR ••••LPHA", amount: "2410", currency: "PLN",
+        matched_due_date: "2026-11-05", last_observed_date: "2026-11-05", day_distance: 0,
+        match_type: "linked", amount_delta: "10", matched_evidence_key: keys[0], account_stale: true,
+      }),
+      forecastDeduplication({
+        schedule_id: "mtg-alpha", schedule_label: "Synthetic Loan Alpha",
+        recurring_label: alphaHint.label, amount: "2410", currency: "PLN",
+        matched_due_date: "2026-11-05", last_observed_date: "2026-11-05", day_distance: 0,
+        match_type: "linked", amount_delta: "10", account_stale: false,
+      }),
+    ]) {
+      const staleOrUnkeyed = buildMonthPaceProjection(current, scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400",
+              expected_date: "2026-11-05", past_due: true,
+            })],
+          }],
+          deduplications: [badDedup],
+        },
+        schedules: [alphaSchedule],
+        hints: [alphaHint],
+      }));
+      expect(staleOrUnkeyed?.scheduledItems.map((item) => ({ label: item.label, overdue: item.overdue }))).toEqual([
+        { label: "Synthetic Loan Alpha", overdue: true },
+      ]);
+    }
+  });
+
+  it("honours server auto_paid_months from 0.88.0 without hiding an unpaid mortgage behind companion insurance dedup", () => {
+    const insKey = "9".repeat(64);
+    const loanKey = "8".repeat(64);
+    const insuranceHint = recurringHint({
+      label: "UBEZPIECZENIE KREDYTU NR TESTIN5678", amount: "25", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-10", last_date: "2026-11-10", min_gap_days: 30, max_gap_days: 31,
+      last_report_date: "2026-11-10", last_evidence_key: insKey,
+    });
+    const insuranceDedup = forecastDeduplication({
+      schedule_id: "mtg-alpha",
+      schedule_label: "Synthetic Loan Alpha",
+      recurring_label: "UBEZPIECZENIE KREDYTU NR ••••5678",
+      amount: "25",
+      currency: "PLN",
+      matched_due_date: "2026-11-05",
+      last_observed_date: "2026-11-10",
+      day_distance: 5,
+      match_type: "linked",
+      amount_delta: "-2375",
+      matched_evidence_key: insKey,
+      account_stale: false,
+    });
+    // Spent = 25 (November companion insurance) + 2000 (discretionary over 20 days); November 2400 instalment missed.
+    const unpaidProjection = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-20",
+        evaluation_date: "2026-11-20",
+        summary: { start_budget: "10000", spent: "2025", remaining: "7975" },
+        pace: monthlyBudgetPace({ budget: "10000" }),
+      }),
+      scheduleData({
+        forecast: {
+          months: [{
+            month: "2026-11",
+            currencies: [],
+            items: [forecastItem({
+              schedule_id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400",
+              expected_date: "2026-11-05", past_due: true,
+            })],
+          }],
+          deduplications: [insuranceDedup],
+        },
+        schedules: [mortgageSchedule({
+          id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400", due_day: 5,
+          paid_months: [], auto_paid_months: ["2026-09", "2026-10"],
+        })],
+        hints: [insuranceHint],
+      }),
+    );
+    expect(unpaidProjection?.scheduledItems.map((item) => ({
+      label: item.label, amount: item.amount, overdue: item.overdue,
+    }))).toEqual([{ label: "Synthetic Loan Alpha", amount: "2400", overdue: true }]);
+    expect(unpaidProjection?.dailyRate).toEqual({ numerator: "2000", denominator: 20 });
+    // 2025 spent + (2000 / 20) * 10 remaining days + 2400 overdue mortgage = 5425 = 108500 / 20.
+    expect(unpaidProjection?.projectedMonthSpend).toEqual({ numerator: "108500", denominator: 20 });
+
+    // When auto_paid_months includes the period, the schedule is paid and pairs both linked components cleanly.
+    const loanHint = recurringHint({
+      label: "RATA KREDYTU NR TESTLN1111", amount: "2410", occurrence_count: 3, distinct_months: 3,
+      first_date: "2026-09-05", last_date: "2026-11-05", min_gap_days: 30, max_gap_days: 31,
+      last_report_date: "2026-11-05", last_evidence_key: loanKey,
+    });
+    const loanDedup = forecastDeduplication({
+      schedule_id: "mtg-alpha",
+      schedule_label: "Synthetic Loan Alpha",
+      recurring_label: "RATA KREDYTU NR ••••1111",
+      amount: "2410",
+      currency: "PLN",
+      matched_due_date: "2026-11-05",
+      last_observed_date: "2026-11-05",
+      day_distance: 0,
+      match_type: "linked",
+      amount_delta: "10",
+      matched_evidence_key: loanKey,
+      account_stale: false,
+    });
+    const paidProjection = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-20",
+        evaluation_date: "2026-11-20",
+        summary: { start_budget: "10000", spent: "4435", remaining: "5565" },
+        pace: monthlyBudgetPace({ budget: "10000" }),
+      }),
+      scheduleData({
+        forecast: { months: [{ month: "2026-11", currencies: [], items: [] }], deduplications: [loanDedup, insuranceDedup] },
+        schedules: [mortgageSchedule({
+          id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400", due_day: 5,
+          paid_months: [], auto_paid_months: ["2026-09", "2026-10", "2026-11"],
+        })],
+        hints: [loanHint, insuranceHint],
+      }),
+    );
+    expect(paidProjection?.scheduledItems).toEqual([]);
+    expect(paidProjection?.dailyRate).toEqual({ numerator: "2000", denominator: 20 });
+
+    // Defence in depth: even when forecast.deduplications is empty, an auto_paid_months schedule with a
+    // different bank debit amount (2410 vs 2400) subtracts the bank debit once (including under rent pass-through),
+    // matching the dedup-present projection.
+    const autoPaidSchedule = mortgageSchedule({
+      id: "mtg-alpha", label: "Synthetic Loan Alpha", amount: "2400", due_day: 5,
+      paid_months: [], auto_paid_months: ["2026-09", "2026-10", "2026-11"],
+    });
+    for (const deduplications of [[], [loanDedup]]) {
+      const directPace = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-07",
+          evaluation_date: "2026-11-07",
+          summary: { start_budget: "15000", spent: "3110", remaining: "11890" },
+          pace: monthlyBudgetPace({ budget: "15000" }),
+        }),
+        scheduleData({
+          forecast: { months: [{ month: "2026-11", currencies: [], items: [] }], deduplications },
+          schedules: [autoPaidSchedule],
+          hints: [loanHint],
+        }),
+      );
+      expect(directPace?.scheduledItems).toEqual([]);
+      expect(directPace?.dailyRate).toEqual({ numerator: "700", denominator: 7 });
+      // 3110 spent + (700 / 7) * 23 remaining days = 5410 = 37870 / 7.
+      expect(directPace?.projectedMonthSpend).toEqual({ numerator: "37870", denominator: 7 });
+
+      const passThroughPace = buildMonthPaceProjection(
+        budget({
+          cutoff: "2026-11-07",
+          evaluation_date: "2026-11-07",
+          summary: { start_budget: "15000", spent: "1110", remaining: "13890" },
+          pace: monthlyBudgetPace({ budget: "15000" }),
+          pass_through: monthlyBudgetPassThrough({
+            rent_received: "2000", mortgage_debits: "2410", matched: "2000", uncovered_mortgage: "410",
+            mortgage_debit_keys: [loanKey],
+          }),
+        }),
+        scheduleData({
+          forecast: { months: [{ month: "2026-11", currencies: [], items: [] }], deduplications },
+          schedules: [autoPaidSchedule],
+          hints: [loanHint],
+        }),
+      );
+      expect(passThroughPace?.scheduledItems).toEqual([]);
+      expect(passThroughPace?.dailyRate).toEqual({ numerator: "700", denominator: 7 });
+      // 1110 spent + (700 / 7) * 23 remaining days = 3410 = 23870 / 7.
+      expect(passThroughPace?.projectedMonthSpend).toEqual({ numerator: "23870", denominator: 7 });
+    }
+  });
 });

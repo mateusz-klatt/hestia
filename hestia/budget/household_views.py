@@ -361,7 +361,7 @@ class HouseholdReader:
                 "due_day": row["due_day"],
                 "start_date": row["start_date"],
                 "end_date": row["end_date"],
-                "paid_months": list(row["paid_months"]),
+                "paid_months": sorted(set(row["paid_months"]) | set(row.get("auto_paid_months", ()))),
             })
         safe_reminders = []
         for item in reminders:

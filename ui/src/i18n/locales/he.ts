@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "סימון {month} כשולם",
   "budget.mortgages.paidMonths": "תשלומים ששולמו ({count})",
   "budget.mortgages.noPaidMonths": "טרם סומנו תשלומים כשולמו.",
+  "budget.mortgages.paidAuto": "שולם (זוהתה העברה)",
   "budget.mortgages.unmark": "הסרת סימון",
   "budget.mortgages.monthInput": "חודש (YYYY-MM)",
   "budget.mortgages.markPaid": "סימון כשולם",

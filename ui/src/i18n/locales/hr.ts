@@ -1275,6 +1275,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Označi {month} kao plaćeno",
   "budget.mortgages.paidMonths": "Plaćene rate ({count})",
   "budget.mortgages.noPaidMonths": "Još nijedna rata nije označena kao plaćena.",
+  "budget.mortgages.paidAuto": "Plaćeno (otkriven prijenos)",
   "budget.mortgages.unmark": "Ukloni oznaku",
   "budget.mortgages.monthInput": "Mjesec (YYYY-MM)",
   "budget.mortgages.markPaid": "Označi kao plaćeno",

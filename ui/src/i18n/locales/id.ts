@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Tandai {month} lunas",
   "budget.mortgages.paidMonths": "Angsuran lunas ({count})",
   "budget.mortgages.noPaidMonths": "Belum ada angsuran yang ditandai lunas.",
+  "budget.mortgages.paidAuto": "Lunas (transfer terdeteksi)",
   "budget.mortgages.unmark": "Hapus tanda",
   "budget.mortgages.monthInput": "Bulan (YYYY-MM)",
   "budget.mortgages.markPaid": "Tandai lunas",

@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Merkja {month} sem greiddan",
   "budget.mortgages.paidMonths": "Greiddar afborganir ({count})",
   "budget.mortgages.noPaidMonths": "Engar afborganir hafa verið merktar greiddar.",
+  "budget.mortgages.paidAuto": "Greitt (millifærsla greind)",
   "budget.mortgages.unmark": "Afmerkja",
   "budget.mortgages.monthInput": "Mánuður (YYYY-MM)",
   "budget.mortgages.markPaid": "Merkja greitt",

@@ -820,8 +820,8 @@ def _freshness(account_timestamps, evaluation):
     return latest.isoformat() if latest is not None else None, stale
 
 
-def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secret):
-    active = []
+def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secret, enforce_limit=True):
+    active, lapsed = [], []
     lapsed_count = stale_count = 0
     for hint in hints:
         try:
@@ -829,12 +829,13 @@ def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secr
         except (ValueError, TypeError):
             raise ForecastDataError() from None
         account_stale = any(account in stale_accounts for account in hint.account_ids)
-        if not account_stale and (evaluation - last_date).days > LAPSED_AFTER_DAYS:
+        is_lapsed = not account_stale and (evaluation - last_date).days > LAPSED_AFTER_DAYS
+        if is_lapsed:
             lapsed_count += not hint.matching_only
-            continue
-        stale_count += account_stale and not hint.matching_only
-        if len(active) >= MAX_FORECAST_HINTS:
-            raise ForecastLimitError()
+        else:
+            stale_count += account_stale and not hint.matching_only
+            if enforce_limit and len(active) >= MAX_FORECAST_HINTS:
+                raise ForecastLimitError()
         amount = canonical_money(hint.amount)
         key = (hint.currency, hint.normalized_label, hint.label_source, amount,
                hint.first_date, hint.last_date, hint.account_ids)
@@ -845,8 +846,10 @@ def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secr
             if reference_secret is not None:
                 candidates = tuple(loan_reference_candidates(hint.label, owner=owner, secret=reference_secret))
         references = {row["hash"] for row in candidates}
-        active.append(_ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references, candidates))
-    return active, lapsed_count, stale_count
+        row = _ActiveHint(hint, key, amount, last_date, account_stale, loan_kind, references, candidates)
+        # Lapsed series stay out of remaining/projection, but still feed auto-paid matching.
+        (lapsed if is_lapsed else active).append(row)
+    return active, lapsed, lapsed_count, stale_count
 
 
 def _schedule_link_fields(active):
@@ -930,18 +933,121 @@ def _same_debit_window(first, second):
 
 
 def _linked_by_schedule(linked):
-    # A cross-claimed series, two linked instalments or links spread over debit windows require owner review.
+    # A cross-claimed series, two linked instalments or links spread over accounts/non-insurance windows require review.
     blocked = {match.schedule.schedule_id for rows in linked.values() if len(rows) > 1 for match in rows}
     by_schedule = defaultdict(list)
     for rows in linked.values():
         if len(rows) == 1:
             by_schedule[rows[0].schedule.schedule_id].append(rows[0])
+    kept = {}
     for schedule_id, rows in by_schedule.items():
-        instalments = sum(row.active.loan_kind == "instalment" for row in rows)
-        # The owner may link an instalment with several premiums debited together, such as loan and life cover.
-        if instalments > 1 or not all(_same_debit_window(rows[0], row) for row in rows[1:]):
+        accounts = rows[0].active.hint.account_ids
+        if len(accounts) != 1 or any(row.active.hint.account_ids != accounts for row in rows[1:]):
             blocked.add(schedule_id)
-    return {key: rows for key, rows in by_schedule.items() if key not in blocked}, blocked
+            continue
+        instalments = [row for row in rows if row.active.loan_kind == "instalment"]
+        if len(instalments) > 1:
+            blocked.add(schedule_id)
+            continue
+        # The owner may link an instalment with several premiums; lagging companion insurance cannot drop the instalment.
+        if all(_same_debit_window(rows[0], row) for row in rows[1:]):
+            kept[schedule_id] = rows
+        elif (len(instalments) == 1
+              and all(row.active.loan_kind in ("insurance", "other_insurance")
+                      for row in rows if not _same_debit_window(instalments[0], row))):
+            kept[schedule_id] = [row for row in rows if _same_debit_window(instalments[0], row)]
+        else:
+            blocked.add(schedule_id)
+    return {key: rows for key, rows in kept.items() if key not in blocked}, blocked
+
+
+def _matched_schedule_month(schedule, observed: date) -> str | None:
+    observed_month = _month_number(observed)
+    for number in range(max(_FIRST_MONTH, observed_month - 1), min(_LAST_MONTH, observed_month + 1) + 1):
+        month = _month_name(number)
+        due = _due_date(schedule, month)
+        if due is not None and abs((observed - date.fromisoformat(due)).days) <= _MAX_MATCH_DISTANCE:
+            return month
+    return None
+
+
+def _linked_row_paid_months(schedule, active) -> set[str]:
+    dates = (_iso_day(item.date) for item in active.hint.evidence) if active.hint.evidence else (active.last_date,)
+    months = set()
+    for observed in dates:
+        month = _matched_schedule_month(schedule, observed)
+        if month is not None:
+            months.add(month)
+    return months
+
+
+def _linked_matches(schedules, hints):
+    by_hint = defaultdict(list)
+    for schedule in schedules:
+        references = {reference["hash"] for reference in schedule.match_references}
+        for active in hints:
+            if (active.hint.receipt_label or schedule.currency != active.hint.currency
+                    or active.hint.cadence != "monthly" or references.isdisjoint(active.references)):
+                continue
+            match = _due_match(schedule, active, "linked")
+            if match is not None:
+                by_hint[active.key].append(match)
+    return by_hint
+
+
+def _auto_paid_months(by_hint) -> dict[str, frozenset[str]]:
+    # Auto-paid months come only from a schedule's single unambiguous linked instalment series on
+    # one non-stale account across active and lapsed hints. Cross-claimed hints, multiple linked
+    # instalment series, multi-account links, companion insurance and insurance-only schedules never auto-pay.
+    blocked = {match.schedule.schedule_id for rows in by_hint.values() if len(rows) > 1 for match in rows}
+    by_schedule = defaultdict(list)
+    for rows in by_hint.values():
+        if len(rows) == 1 and rows[0].schedule.schedule_id not in blocked:
+            by_schedule[rows[0].schedule.schedule_id].append(rows[0])
+    paid = {}
+    for schedule_id, rows in by_schedule.items():
+        accounts = rows[0].active.hint.account_ids
+        if len(accounts) != 1 or any(row.active.hint.account_ids != accounts for row in rows[1:]):
+            continue
+        instalments = [row for row in rows if row.active.loan_kind == "instalment"]
+        if len(instalments) != 1 or instalments[0].active.account_stale:
+            continue
+        months = _linked_row_paid_months(instalments[0].schedule, instalments[0].active)
+        if months:
+            paid[schedule_id] = frozenset(months)
+    return paid
+
+
+def _linked_auto_paid(schedules, hints) -> dict[str, frozenset[str]]:
+    linked_schedules = [schedule for schedule in schedules if schedule.match_references]
+    if not linked_schedules or not hints:
+        return {}
+    return _auto_paid_months(_linked_matches(linked_schedules, hints))
+
+
+def schedule_evidence_paid_months(
+    *,
+    owner: str,
+    evaluation_date: str,
+    account_timestamps: Mapping[str, tuple[int | float | None, int | float | None]],
+    schedules: Sequence[MortgageSchedule],
+    hints: Sequence[RecurringHint],
+    reference_secret: bytes | None,
+) -> dict[str, frozenset[str]]:
+    """Return scheduled YYYY-MM months per schedule_id satisfied by non-stale linked instalment evidence."""
+    if reference_secret is None:
+        return {}
+    enabled = [schedule for schedule in schedules if schedule.enabled and schedule.match_references]
+    if not enabled:
+        return {}
+    evaluation = _iso_day(evaluation_date)
+    _latest, stale_accounts = _freshness(account_timestamps, evaluation)
+    currencies = {schedule.currency for schedule in enabled}
+    active, lapsed, _lapsed_count, _stale = _partition_hints(
+        (hint for hint in hints if hint.currency in currencies),
+        evaluation, stale_accounts, owner=owner, reference_secret=reference_secret, enforce_limit=False,
+    )
+    return _linked_auto_paid(enabled, [*active, *lapsed])
 
 
 def _complementary_linked_debits(first, second):
@@ -1218,7 +1324,7 @@ def _select_matches(linked, pairs, inferred, exact, late_links):
 def _project_month(month, evaluation_date, schedules, hints, pending_schedule_links):
     items = []
     for schedule in schedules:
-        if month in schedule.paid_months:
+        if month in schedule.paid_months or month in schedule.auto_paid_months:
             continue
         due = _due_date(schedule, month)
         if due is None:
@@ -1318,10 +1424,17 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
         # which reads schedules without references, so exact and inferred matching stay available.
         enabled = [replace(schedule, match_references=None) for schedule in enabled]
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
-    active, lapsed_count, stale_count = _partition_hints(filtered_hints, evaluation, stale_accounts, owner=owner,
-                                                         reference_secret=reference_secret)
+    active, lapsed, lapsed_count, stale_count = _partition_hints(
+        filtered_hints, evaluation, stale_accounts, owner=owner, reference_secret=reference_secret)
     match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links,
-                                          include_late_paid_links=include_late_paid_links)
+                                           include_late_paid_links=include_late_paid_links)
+    auto_paid = _linked_auto_paid(enabled, [*active, *lapsed])
+    if auto_paid:
+        enabled = [replace(schedule, auto_paid_months=auto_paid[schedule.schedule_id])
+                   if schedule.schedule_id in auto_paid else schedule for schedule in enabled]
+        schedules = [replace(schedule, auto_paid_months=auto_paid[schedule.schedule_id])
+                     if schedule.schedule_id in auto_paid else schedule for schedule in schedules]
+        reminders = evaluate_mortgage_reminders(owner, evaluation_date, schedules)
     # One action per hint, even when the same series projects in several months.
     schedule_links = {hint.key: _schedule_link_fields(hint) for hint in remaining} if include_schedule_links else {}
     projected = [_project_month(month, evaluation_date, enabled, remaining, schedule_links) for month in horizon]

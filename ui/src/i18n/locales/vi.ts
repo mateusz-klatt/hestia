@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Đánh dấu {month} đã trả",
   "budget.mortgages.paidMonths": "Kỳ trả góp đã trả ({count})",
   "budget.mortgages.noPaidMonths": "Chưa có kỳ trả góp được đánh dấu đã trả.",
+  "budget.mortgages.paidAuto": "Đã trả (phát hiện chuyển khoản)",
   "budget.mortgages.unmark": "Bỏ đánh dấu",
   "budget.mortgages.monthInput": "Tháng (YYYY-MM)",
   "budget.mortgages.markPaid": "Đánh dấu đã trả",

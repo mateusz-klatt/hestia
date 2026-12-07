@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} ကို ပေးပြီးဟု မှတ်ရန်",
   "budget.mortgages.paidMonths": "ပေးပြီးသော အရစ်ကျများ ({count})",
   "budget.mortgages.noPaidMonths": "အရစ်ကျ ပေးပြီးဟု မမှတ်ရသေးပါ။",
+  "budget.mortgages.paidAuto": "ပေးပြီး (ငွေလွှဲမှု တွေ့ရှိသည်)",
   "budget.mortgages.unmark": "အမှတ်ဖယ်ရန်",
   "budget.mortgages.monthInput": "လ (YYYY-MM)",
   "budget.mortgages.markPaid": "ပေးပြီးဟု မှတ်ရန်",

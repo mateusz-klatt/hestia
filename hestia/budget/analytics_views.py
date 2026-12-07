@@ -726,6 +726,7 @@ def _mortgage_models(owner, schedules):
             destination_kind=item["destination_kind"], end_date=item["end_date"],
             remind_days_before=item["remind_days_before"], paid_months=frozenset(item["paid_months"]),
             enabled=item["enabled"], match_references=item.get("match_references"),
+            auto_paid_months=frozenset(item.get("auto_paid_months", ())),
         )
         for item in schedules
     ]
@@ -1488,10 +1489,11 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         observed = datetime.fromtimestamp(max(stamps), timezone.utc).date().isoformat()
         return min(observed, evaluation_date)
 
-    def _mortgage_reminders_in_session(self, session, owner, evaluation_date, *, key_context=None):
+    def _mortgage_reminders_in_session(self, session, owner, evaluation_date, *, use_cache=True):
         from .mortgage_reminders import (MortgageInputError, MortgageLimitError,
                                          evaluate_mortgage_reminders)
 
+        key_context = self._rule_key_context(required=False)
         rows = list(session.scalars(
             select(db.BudgetMortgageSchedule).where(db.BudgetMortgageSchedule.owner == owner)
             .order_by(db.BudgetMortgageSchedule.id)))
@@ -1502,24 +1504,46 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             payments_by_schedule[payment.schedule_id].append(payment.month)
         schedules = [self._mortgage_schedule_dict(row, payments_by_schedule[row.id], key_context) for row in rows]
         ledger_as_of = self._ledger_as_of(session, owner, evaluation_date)
+        models = _mortgage_models(owner, schedules)
         try:
-            reminders = evaluate_mortgage_reminders(owner, evaluation_date, _mortgage_models(owner, schedules),
+            reminders = evaluate_mortgage_reminders(owner, evaluation_date, models,
                                                     ledger_as_of=ledger_as_of)
+            auto_paid = {}
+            if key_context is not None and any(model.enabled and model.match_references for model in models):
+                snapshot = self._projection(session, owner) if use_cache else self._account_projection(session, owner)
+                _sync_receipt_merchants(session, owner, snapshot)
+                auto_paid = forecast_mod.schedule_evidence_paid_months(
+                    owner=owner,
+                    evaluation_date=evaluation_date,
+                    account_timestamps=self._forecast_account_timestamps(session, owner),
+                    schedules=models,
+                    hints=_forecast_recurring(snapshot),
+                    reference_secret=key_context[0],
+                )
+            for row in schedules:
+                row["auto_paid_months"] = sorted(auto_paid.get(row["id"], ()))
+            if auto_paid:
+                models = [replace(model, auto_paid_months=auto_paid[model.schedule_id])
+                          if model.schedule_id in auto_paid else model for model in models]
+                reminders = evaluate_mortgage_reminders(owner, evaluation_date, models,
+                                                        ledger_as_of=ledger_as_of)
         except MortgageLimitError:
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
-        except MortgageInputError:
+        except (MortgageInputError, forecast_mod.ForecastDataError):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         return schedules, ledger_as_of, reminders
 
-    def mortgages(self, owner, *, include_match_references=False):
+    def mortgages(self, owner, *, include_match_references=False, include_auto_paid_months=False):
         """Evaluate owner-private mortgage schedules against server UTC today in one read snapshot."""
         from .mortgage_reminders import RULE_VERSION
 
         evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
-        key_context = self._rule_key_context(required=False) if include_match_references else None
         with _read_lock, self._read(owner) as session:
             schedules, ledger_as_of, reminders = self._mortgage_reminders_in_session(
-                session, owner, evaluation_date, key_context=key_context)
+                session, owner, evaluation_date)
+            if not include_auto_paid_months:
+                for schedule in schedules:
+                    schedule.pop("auto_paid_months", None)
             result = {
                 "evaluation_date": evaluation_date,
                 "evaluation_timezone": "UTC",
@@ -1530,7 +1554,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 "reminders": [_wire_mortgage_reminder(item) for item in reminders],
             }
             # Links need the rule key. Without it the response reads like a client before 0.64.0.
-            if include_match_references and key_context is not None:
+            if include_match_references and self._rule_key_context(required=False) is not None:
                 result["match_references_supported"] = True
             else:
                 for schedule in schedules:
@@ -1764,8 +1788,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             })
         return entries
 
-    def _inbox_mortgage_entries(self, session, owner, evaluation_date):
-        _, _, reminders = self._mortgage_reminders_in_session(session, owner, evaluation_date)
+    def _inbox_mortgage_entries(self, session, owner, evaluation_date, *, use_cache=True):
+        _, _, reminders = self._mortgage_reminders_in_session(session, owner, evaluation_date, use_cache=use_cache)
         return [
             {
                 "kind": inbox_mod.KIND_MORTGAGE,
@@ -1891,7 +1915,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             if inbox_mod.KIND_CONSENT in selected:
                 entries.extend(self._inbox_consent_entries(session, owner, evaluated_at))
             if inbox_mod.KIND_MORTGAGE in selected:
-                entries.extend(self._inbox_mortgage_entries(session, owner, evaluation_date))
+                entries.extend(self._inbox_mortgage_entries(session, owner, evaluation_date, use_cache=use_cache))
             if inbox_mod.KIND_SPENDING in selected:
                 entries.extend(self._inbox_spending_entries(session, owner, evaluation_date[:7], use_cache=use_cache))
             if (

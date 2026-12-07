@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} 납부 완료 표시",
   "budget.mortgages.paidMonths": "납부 완료한 회차 ({count})",
   "budget.mortgages.noPaidMonths": "아직 납부 완료로 표시한 회차가 없습니다.",
+  "budget.mortgages.paidAuto": "납부 완료 (이체 감지됨)",
   "budget.mortgages.unmark": "표시 해제",
   "budget.mortgages.monthInput": "월 (YYYY-MM)",
   "budget.mortgages.markPaid": "납부 완료 표시",

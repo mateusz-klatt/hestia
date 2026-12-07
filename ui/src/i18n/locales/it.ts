@@ -1272,6 +1272,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Segna {month} come pagato",
   "budget.mortgages.paidMonths": "Rate pagate ({count})",
   "budget.mortgages.noPaidMonths": "Nessuna rata ancora segnata come pagata.",
+  "budget.mortgages.paidAuto": "Pagata (bonifico rilevato)",
   "budget.mortgages.unmark": "Rimuovi contrassegno",
   "budget.mortgages.monthInput": "Mese (YYYY-MM)",
   "budget.mortgages.markPaid": "Segna come pagata",

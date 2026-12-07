@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Weka {month} kuwa imelipwa",
   "budget.mortgages.paidMonths": "Awamu zilizolipwa ({count})",
   "budget.mortgages.noPaidMonths": "Hakuna awamu zilizowekewa alama ya kulipwa bado.",
+  "budget.mortgages.paidAuto": "Imelipwa (uhamisho umegunduliwa)",
   "budget.mortgages.unmark": "Ondoa alama",
   "budget.mortgages.monthInput": "Mwezi (YYYY-MM)",
   "budget.mortgages.markPaid": "Weka kuwa imelipwa",

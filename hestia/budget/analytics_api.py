@@ -89,6 +89,7 @@ _MORTGAGE_REFERENCES_VERSION = (0, 64, 0)
 _UNCATEGORISED_VERSION = (0, 72, 0)
 _FORECAST_SCHEDULE_LINKS_VERSION = (0, 78, 0)
 _MONTH_PACE_EVIDENCE_VERSION = (0, 80, 0)
+_MORTGAGE_AUTO_PAID_VERSION = (0, 88, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
     _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "recurring", "quarantine", _UNCATEGORISED_OP,
@@ -253,7 +254,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     query["include_pass_through_evidence"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
-                    if operation == "forecast":
+                    if operation == "mortgages":
+                        query["include_auto_paid_months"] = version >= _MORTGAGE_AUTO_PAID_VERSION
+                    else:
                         query["include_schedule_links"] = version >= _FORECAST_SCHEDULE_LINKS_VERSION
                         if version >= _MONTH_PACE_EVIDENCE_VERSION:
                             query["include_late_paid_links"] = True

@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Позначити {month} як сплачений",
   "budget.mortgages.paidMonths": "Сплачені платежі ({count})",
   "budget.mortgages.noPaidMonths": "Платежів, позначених як сплачені, ще немає.",
+  "budget.mortgages.paidAuto": "Сплачено (виявлено переказ)",
   "budget.mortgages.unmark": "Зняти позначку",
   "budget.mortgages.monthInput": "Місяць (YYYY-MM)",
   "budget.mortgages.markPaid": "Позначити як сплачений",

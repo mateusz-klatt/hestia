@@ -591,7 +591,7 @@ describe("budget api", () => {
     expect(sent(fetchMock, 2).url.pathname).toBe("/api/budget/analytics/mortgage-reference-candidates");
     expect(sent(fetchMock, 2).url.search).toBe("");
     expect([0, 1, 2].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.64.0", "0.80.0", "0.64.0"]);
+      .toEqual(["0.88.0", "0.80.0", "0.64.0"]);
 
     const schedule = {
       schedule_id: null, label: "Synthetic Loan", amount: "7.5", currency: "PLN", due_day: 5,
@@ -608,19 +608,19 @@ describe("budget api", () => {
     const rejectVersion = () => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
     );
-    fetchMock.mockImplementationOnce(rejectVersion);
+    fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.mortgages()).toEqual({ ok: true, data: {} });
-    expect([5, 6].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.64.0", null]);
+    expect([5, 6, 7].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.88.0", "0.64.0", null]);
 
     fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.forecast()).toEqual({ ok: true, data: {} });
-    expect([7, 8].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([8, 9].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.80.0", "0.78.0"]);
 
     fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.forecast()).toEqual({ ok: true, data: {} });
-    expect([9, 10, 11, 12].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([10, 11, 12, 13].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.80.0", "0.78.0", "0.64.0", null]);
   });
 

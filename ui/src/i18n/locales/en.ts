@@ -1308,6 +1308,7 @@ const en = {
   "budget.mortgages.markMonthPaid": "Mark {month} paid",
   "budget.mortgages.paidMonths": "Paid installments ({count})",
   "budget.mortgages.noPaidMonths": "No installments marked paid yet.",
+  "budget.mortgages.paidAuto": "Paid (transfer detected)",
   "budget.mortgages.unmark": "Unmark",
   "budget.mortgages.monthInput": "Month (YYYY-MM)",
   "budget.mortgages.markPaid": "Mark paid",

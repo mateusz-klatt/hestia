@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Označit {month} jako zaplaceno",
   "budget.mortgages.paidMonths": "Zaplacené splátky ({count})",
   "budget.mortgages.noPaidMonths": "Zatím nejsou žádné splátky označeny jako zaplacené.",
+  "budget.mortgages.paidAuto": "Zaplaceno (zjištěn převod)",
   "budget.mortgages.unmark": "Zrušit označení",
   "budget.mortgages.monthInput": "Měsíc (YYYY-MM)",
   "budget.mortgages.markPaid": "Označit jako zaplaceno",

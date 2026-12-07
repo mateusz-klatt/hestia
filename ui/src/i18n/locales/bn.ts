@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} পরিশোধিত চিহ্নিত করুন",
   "budget.mortgages.paidMonths": "পরিশোধিত কিস্তি ({count})",
   "budget.mortgages.noPaidMonths": "এখনো কোনো কিস্তি পরিশোধিত চিহ্নিত নয়।",
+  "budget.mortgages.paidAuto": "পরিশোধিত (ট্রান্সফার শনাক্ত)",
   "budget.mortgages.unmark": "চিহ্ন সরান",
   "budget.mortgages.monthInput": "মাস (YYYY-MM)",
   "budget.mortgages.markPaid": "পরিশোধিত চিহ্নিত করুন",

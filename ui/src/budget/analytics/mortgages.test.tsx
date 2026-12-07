@@ -318,4 +318,55 @@ describe("MortgagesView", () => {
     await settle();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("could not be loaded");
   });
+
+  it("displays auto-paid transfer months alongside manual marks in EN and PL without offering unmark on evidence-only months", async () => {
+    const api = fakeApi();
+    api.mortgages.mockImplementation(() => ok(mortgagesOf(
+      [mortgageSchedule({
+        id: "mtg-auto",
+        label: "Synthetic Linked Mortgage",
+        paid_months: ["2026-09", "2026-10"],
+        auto_paid_months: ["2026-10", "2026-11"],
+      })],
+      [mortgageReminder({ schedule_id: "mtg-auto", due_date: "2026-12-10", days_until_due: 33, status: "upcoming" })],
+    )));
+
+    await act(async () => {
+      root.render(<MortgagesView api={api} accounts={accounts}
+        locale="en-US" revision={1} onAccessLoss={() => false} />);
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.textContent).toContain("Paid installments (3)");
+    const items = [...host.querySelectorAll(".budget-mortgage-months li")];
+    expect(items).toHaveLength(3);
+    expect(items[0]?.textContent).toContain("2026-09");
+    expect(items[0]?.textContent).not.toContain("Paid (transfer detected)");
+    expect(items[0]?.querySelector("button")?.textContent).toBe("Unmark");
+    expect(items[1]?.textContent).toContain("2026-10");
+    expect(items[1]?.textContent).toContain("Paid (transfer detected)");
+    expect(items[1]?.querySelector("button")?.textContent).toBe("Unmark");
+    expect(items[2]?.textContent).toContain("2026-11");
+    expect(items[2]?.textContent).toContain("Paid (transfer detected)");
+    expect(items[2]?.querySelector("button")).toBeNull();
+
+    // Auto-paid month cannot be submitted again in the manual mark form.
+    const monthInput = host.querySelector<HTMLInputElement>('input[name="paid_month"]');
+    await type(monthInput, "2026-11");
+    expect(button("Mark paid").disabled).toBe(true);
+    await type(monthInput, "2026-12");
+    expect(button("Mark paid").disabled).toBe(false);
+
+    await loadLocale("pl");
+    await act(async () => {
+      root.render(<MortgagesView api={api} accounts={accounts}
+        locale="pl-PL" revision={2} onAccessLoss={() => false} />);
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.textContent).toContain("Opłacone raty (3)");
+    expect(host.textContent).toContain("Opłacone (wykryto przelew)");
+  });
 });

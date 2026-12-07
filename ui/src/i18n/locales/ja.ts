@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} を支払い済みにする",
   "budget.mortgages.paidMonths": "支払い済みの返済（{count}）",
   "budget.mortgages.noPaidMonths": "支払い済みの返済はまだありません。",
+  "budget.mortgages.paidAuto": "支払い済み（振込を検出）",
   "budget.mortgages.unmark": "マークを解除",
   "budget.mortgages.monthInput": "月（YYYY-MM）",
   "budget.mortgages.markPaid": "支払い済みにする",

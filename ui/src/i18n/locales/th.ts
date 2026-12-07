@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "ทำเครื่องหมาย {month} ว่าชำระแล้ว",
   "budget.mortgages.paidMonths": "งวดที่ชำระแล้ว ({count})",
   "budget.mortgages.noPaidMonths": "ยังไม่มีงวดที่ทำเครื่องหมายว่าชำระแล้ว",
+  "budget.mortgages.paidAuto": "ชำระแล้ว (ตรวจพบการโอน)",
   "budget.mortgages.unmark": "เอาเครื่องหมายออก",
   "budget.mortgages.monthInput": "เดือน (YYYY-MM)",
   "budget.mortgages.markPaid": "ทำเครื่องหมายว่าชำระแล้ว",

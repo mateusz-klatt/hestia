@@ -57,6 +57,7 @@ const UNCATEGORISED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.72.0" } a
 const RECEIPT_DISPLAY_NAME_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.61.0" } as const;
 const QUARANTINE_CONTRACT_HEADERS = { "X-Hestia-Contract-Version": "0.63.0" } as const;
 const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.0" } as const;
+const MORTGAGE_AUTO_PAID_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.88.0" } as const;
 const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } as const;
 const MONTH_PACE_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.80.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
@@ -413,7 +414,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   saveSpendingLimit: (request: SpendingLimitSaveRequest) =>
     post<{ limit: SpendingLimitSaved }>("analytics/spending-limit-save", request),
   /** Owner-private mortgage schedules evaluated against server UTC today (evaluation-only). */
-  mortgages: () => readVersionedAnalytics<AnalyticsMortgages>(url("analytics/mortgages"), MORTGAGE_REFERENCES_CONTRACT_HEADERS),
+  mortgages: () => readVersionedAnalytics<AnalyticsMortgages>(url("analytics/mortgages"),
+    MORTGAGE_AUTO_PAID_CONTRACT_HEADERS, undefined, MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Masked references extracted from recurring debits that can be linked to a private schedule. */
   mortgageReferenceCandidates: () => call<MortgageReferenceCandidates>(url("analytics/mortgage-reference-candidates"),
     { headers: MORTGAGE_REFERENCES_CONTRACT_HEADERS }),

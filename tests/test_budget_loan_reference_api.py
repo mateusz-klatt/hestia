@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from aiohttp import web as aio_web
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from hestia import api_contract, db
@@ -239,6 +240,134 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
                         else:
                             self.assertEqual((audit["match_type"], audit["amount_delta"]), ("inferred", "1.25"))
                         self.assertEqual("reason" in audit, version == "0.78.0")
+
+    async def test_linked_bank_evidence_marks_schedules_paid_across_mortgages_forecast_inbox_and_household(self):
+        from hestia.budget import household_views
+
+        evaluated_now = datetime(2026, 11, 7, 12, 0, tzinfo=timezone.utc).timestamp()
+        with self.sessions.begin() as session:
+            for month in (9, 10, 11):
+                entry_reference = f"synthetic-linked-{month}"
+                entry = fixture.transaction(
+                    entry_reference, amount="100.5", booking_date=f"2026-{month:02d}-05",
+                    remittance_information=[f"RATA KREDYTU NR {_LOAN}"],
+                )
+                session.add(db.BudgetTransaction(
+                    account_id=self.alice_id, entry_reference=entry_reference,
+                    payload_json=json.dumps(entry), observed_at=evaluated_now, source="api", uncertain=False,
+                ))
+                inferred_ref = f"synthetic-inferred-{month}"
+                inferred_entry = fixture.transaction(
+                    inferred_ref, amount="200", booking_date=f"2026-{month:02d}-05",
+                    remittance_information=["RATA KREDYTU HIPOTECZNEGO"],
+                )
+                session.add(db.BudgetTransaction(
+                    account_id=self.alice_id, entry_reference=inferred_ref,
+                    payload_json=json.dumps(inferred_entry), observed_at=evaluated_now, source="api", uncertain=False,
+                ))
+
+        linked = await self._save(_schedule(
+            label="Synthetic linked mortgage", start_date="2026-09-01", due_day=5, amount="100",
+            match_references=[_reference(_LOAN)],
+        ))
+        unlinked = await self._save(_schedule(
+            label="Synthetic unlinked mortgage", start_date="2026-11-01", due_day=5, amount="200",
+        ))
+
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=evaluated_now):
+            current = await self._success(await self.get("mortgages", headers=self._headers("0.88.0")))
+            api_contract.BudgetAnalyticsMortgages.model_validate(current)
+            by_id = {row["id"]: row for row in current["schedules"]}
+            self.assertEqual(by_id[linked["id"]]["paid_months"], [])
+            self.assertEqual(by_id[linked["id"]]["auto_paid_months"], ["2026-09", "2026-10", "2026-11"])
+            self.assertEqual(by_id[unlinked["id"]]["auto_paid_months"], [])
+            reminders = {row["schedule_id"]: row for row in current["reminders"]}
+            self.assertEqual((reminders[linked["id"]]["due_date"], reminders[linked["id"]]["status"]),
+                             ("2026-12-05", "upcoming"))
+            self.assertEqual((reminders[unlinked["id"]]["due_date"], reminders[unlinked["id"]]["status"]),
+                             ("2026-11-05", "overdue"))
+
+            # Pre-0.88.0 responses omit auto_paid_months while keeping reminders accurate.
+            for legacy_version in ("0.87.0", "0.64.0", None):
+                legacy = await self._success(await self.get("mortgages", headers=self._headers(legacy_version)))
+                api_contract.BudgetAnalyticsMortgages.model_validate(legacy)
+                for row in legacy["schedules"]:
+                    self.assertNotIn("auto_paid_months", row)
+                legacy_reminders = {row["schedule_id"]: row for row in legacy["reminders"]}
+                self.assertEqual(legacy_reminders[linked["id"]]["status"], "upcoming")
+
+            # Forecast omits the auto-paid schedule for 2026-11 while keeping the inferred-only schedule past_due.
+            projected = await self._success(await self.get(
+                "forecast", params={"months": "2"}, headers=self._headers("0.88.0"),
+            ))
+            api_contract.BudgetAnalyticsForecast.model_validate(projected)
+            self.assertEqual(projected["summary"]["overdue_mortgage_schedule_count"], 0)
+            self.assertEqual(
+                [(item["schedule_id"], item["past_due"]) for item in projected["months"][0]["items"]],
+                [(unlinked["id"], True)],
+            )
+            self.assertCountEqual(
+                [item["schedule_id"] for item in projected["months"][1]["items"]],
+                [linked["id"], unlinked["id"]],
+            )
+
+            # Inbox only alerts on the unlinked overdue schedule; inbox-mark exercises uncached reminder evaluation.
+            inbox = await self._success(await self.get("inbox", headers=self._headers("0.88.0")))
+            mortgage_alerts = [item for item in inbox["items"] if item["kind"] == "mortgage_due"]
+            self.assertEqual([item["ref"]["schedule_id"] for item in mortgage_alerts], [unlinked["id"]])
+            mark_resp = await self.post("inbox-mark", {
+                "items": [{k: mortgage_alerts[0][k] for k in ("kind", "subject_id", "milestone")}],
+                "read": True,
+                "expected_reads_version": inbox["reads_version"],
+            }, headers=self._headers("0.88.0", origin=True))
+            self.assertEqual((await self._success(mark_resp))["inbox"]["changed_count"], 1)
+
+            # Household read-only mortgages view includes auto-paid months in paid_months and non-overdue reminder.
+            reader = household_views.HouseholdReader(self.sessions, cursor_secret=b"synthetic-household-secret")
+            with self.sessions() as session:
+                book = reader._book(session, "alice", "a" * 64)
+                hh_mortgages = reader._mortgages(session, "alice", book, "a" * 64)
+            api_contract.BudgetHouseholdMortgages.model_validate(hh_mortgages)
+            hh_by_amount = {row["amount"]: row for row in hh_mortgages["schedules"]}
+            self.assertEqual(hh_by_amount["100"]["paid_months"], ["2026-09", "2026-10", "2026-11"])
+            self.assertEqual(hh_by_amount["200"]["paid_months"], [])
+
+            # Manual mark and unmark still work for months without evidence (and alongside evidence).
+            marked = await self._success(await self.post("mortgage-payment-set", {
+                "schedule_id": linked["id"], "month": "2026-12", "paid": True, "expected_version": linked["version"],
+            }, headers=self._headers("0.88.0", origin=True)))
+            self.assertEqual(marked["payment"]["paid_months"], ["2026-12"])
+            after_mark = await self._success(await self.get("mortgages", headers=self._headers("0.88.0")))
+            linked_after = next(row for row in after_mark["schedules"] if row["id"] == linked["id"])
+            self.assertEqual(linked_after["paid_months"], ["2026-12"])
+            self.assertEqual(linked_after["auto_paid_months"], ["2026-09", "2026-10", "2026-11"])
+            linked_rem = next(row for row in after_mark["reminders"] if row["schedule_id"] == linked["id"])
+            self.assertEqual(linked_rem["due_date"], "2027-01-05")
+
+            unmarked = await self._success(await self.post("mortgage-payment-set", {
+                "schedule_id": linked["id"], "month": "2026-12", "paid": False,
+                "expected_version": marked["payment"]["version"],
+            }, headers=self._headers("0.88.0", origin=True)))
+            self.assertEqual(unmarked["payment"]["paid_months"], [])
+
+        # When the account is stale (>7 days since last observation), evidence does not auto-mark paid.
+        stale_now = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc).timestamp()
+        with self.sessions.begin() as session:
+            for comp in session.scalars(select(db.BudgetComponent).where(
+                db.BudgetComponent.account_id == self.alice_id
+            )):
+                comp.last_success = None
+            for tx in session.scalars(select(db.BudgetTransaction).where(
+                db.BudgetTransaction.account_id == self.alice_id
+            )):
+                tx.observed_at = evaluated_now
+        analytics_views.clear_projection_cache()
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=stale_now):
+            stale_mortgages = await self._success(await self.get("mortgages", headers=self._headers("0.88.0")))
+            stale_linked = next(row for row in stale_mortgages["schedules"] if row["id"] == linked["id"])
+            self.assertEqual(stale_linked["auto_paid_months"], [])
+            stale_rem = next(row for row in stale_mortgages["reminders"] if row["schedule_id"] == linked["id"])
+            self.assertEqual((stale_rem["due_date"], stale_rem["status"]), ("2026-09-05", "overdue"))
 
 
 class MortgageReferenceKeyTests(unittest.IsolatedAsyncioTestCase):

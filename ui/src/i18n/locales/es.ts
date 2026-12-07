@@ -1272,6 +1272,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Marcar {month} como pagado",
   "budget.mortgages.paidMonths": "Cuotas pagadas ({count})",
   "budget.mortgages.noPaidMonths": "Aún no hay cuotas marcadas como pagadas.",
+  "budget.mortgages.paidAuto": "Pagado (transferencia detectada)",
   "budget.mortgages.unmark": "Desmarcar",
   "budget.mortgages.monthInput": "Mes (YYYY-MM)",
   "budget.mortgages.markPaid": "Marcar como pagado",

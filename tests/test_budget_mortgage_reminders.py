@@ -278,6 +278,18 @@ class MortgageRemindersTests(unittest.TestCase):
         with self.assertRaises(MortgageLimitError):
             evaluate_mortgage_reminders("owner", "2026-11-21", [_schedule(paid_months=many_paid)])
 
+    def test_auto_paid_months_advance_reminders_alongside_manual_paid_months(self):
+        auto_only = _schedule("s-auto", start_date="2026-10-01", due_day=5,
+                              auto_paid_months=frozenset({"2026-10", "2026-11"}))
+        combined = _schedule("s-both", start_date="2026-10-01", due_day=5,
+                             paid_months=frozenset({"2026-10"}),
+                             auto_paid_months=frozenset({"2026-11"}))
+        reminders = evaluate_mortgage_reminders("owner", "2026-11-07", [auto_only, combined], ledger_as_of="2026-11-07")
+        self.assertEqual(
+            [(item.schedule_id, item.due_date, item.status) for item in reminders],
+            [("s-auto", "2026-12-05", "upcoming"), ("s-both", "2026-12-05", "upcoming")],
+        )
+
     def test_repr_redacts_all_private_financial_fields(self):
         sched = _schedule(
             "mort-secret-42",

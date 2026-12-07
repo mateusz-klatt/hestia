@@ -60,6 +60,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
+        self.assertEqual(document["info"]["version"], "0.88.0")
+        for schema_name in ("BudgetAnalyticsMortgageSchedule", "BudgetAnalyticsMortgageScheduleSaved"):
+            self.assertNotIn("auto_paid_months", schemas[schema_name]["required"])
+            auto_paid = schemas[schema_name]["properties"].pop("auto_paid_months")
+            self.assertNotIn("default", auto_paid)
+            self.assertIn("0.88.0", auto_paid["description"])
+        mortgages_header, = paths["/api/budget/analytics/mortgages"]["get"]["parameters"]
+        self.assertIn("0.88.0", mortgages_header["description"])
+        mortgages_header["description"] = mortgages_header["description"].removesuffix(
+            " From 0.88.0, schedules include auto_paid_months derived from non-stale linked bank evidence."
+        )
+        document["info"]["version"] = "0.87.0"
         self.assertEqual(document["info"]["version"], "0.87.0")
         # 0.87.0 (#413): negotiated delegated budget capability, feature, and device-list actor.
         delegated = schemas["MeCapabilities"]["properties"].pop("delegated_budget")
