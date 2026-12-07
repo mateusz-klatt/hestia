@@ -967,39 +967,48 @@ def _linked_row_paid_months(schedule, active) -> set[str]:
     return months
 
 
-def _auto_paid_months(linked_schedules) -> dict[str, frozenset[str]]:
+def _linked_matches(schedules, hints):
+    by_hint = defaultdict(list)
+    for schedule in schedules:
+        references = {reference["hash"] for reference in schedule.match_references}
+        for active in hints:
+            if (active.hint.receipt_label or schedule.currency != active.hint.currency
+                    or active.hint.cadence != "monthly" or references.isdisjoint(active.references)):
+                continue
+            match = _due_match(schedule, active, "linked")
+            if match is not None:
+                by_hint[active.key].append(match)
+    return by_hint
+
+
+def _auto_paid_months(by_hint) -> dict[str, frozenset[str]]:
+    # Auto-paid months come only from a schedule's single unambiguous linked instalment series on
+    # one non-stale account across active and lapsed hints. Cross-claimed hints, multiple linked
+    # instalment series, multi-account links, companion insurance and insurance-only schedules never auto-pay.
+    blocked = {match.schedule.schedule_id for rows in by_hint.values() if len(rows) > 1 for match in rows}
+    by_schedule = defaultdict(list)
+    for rows in by_hint.values():
+        if len(rows) == 1 and rows[0].schedule.schedule_id not in blocked:
+            by_schedule[rows[0].schedule.schedule_id].append(rows[0])
     paid = {}
-    for schedule_id, rows in linked_schedules.items():
-        # Complementary insurance is a same-window companion, not a second vote on paid months.
-        # Stale rows never contribute and cannot drop months from a fresh instalment series.
-        instalments = [row for row in rows if row.active.loan_kind == "instalment"]
-        sources = instalments if instalments else rows
-        fresh = [row for row in sources if not row.active.account_stale]
-        if not fresh:
+    for schedule_id, rows in by_schedule.items():
+        accounts = rows[0].active.hint.account_ids
+        if len(accounts) != 1 or any(row.active.hint.account_ids != accounts for row in rows[1:]):
             continue
-        schedule = fresh[0].schedule
-        months = set()
-        for row in fresh:
-            months |= _linked_row_paid_months(schedule, row.active)
+        instalments = [row for row in rows if row.active.loan_kind == "instalment"]
+        if len(instalments) != 1 or instalments[0].active.account_stale:
+            continue
+        months = _linked_row_paid_months(instalments[0].schedule, instalments[0].active)
         if months:
             paid[schedule_id] = frozenset(months)
     return paid
 
 
-def _linked_auto_paid(schedules, active_hints) -> dict[str, frozenset[str]]:
-    if not active_hints:
+def _linked_auto_paid(schedules, hints) -> dict[str, frozenset[str]]:
+    linked_schedules = [schedule for schedule in schedules if schedule.match_references]
+    if not linked_schedules or not hints:
         return {}
-    linked, *_ = _bucket_matches(_candidate_matches(schedules, active_hints, include_late_paid_links=False))
-    linked_schedules, _blocked = _linked_by_schedule(linked)
-    return _auto_paid_months(linked_schedules)
-
-
-def _merge_auto_paid(left, right) -> dict[str, frozenset[str]]:
-    if not right:
-        return left
-    if not left:
-        return right
-    return {key: left.get(key, frozenset()) | right.get(key, frozenset()) for key in set(left) | set(right)}
+    return _auto_paid_months(_linked_matches(linked_schedules, hints))
 
 
 def schedule_evidence_paid_months(
@@ -1011,7 +1020,7 @@ def schedule_evidence_paid_months(
     hints: Sequence[RecurringHint],
     reference_secret: bytes | None,
 ) -> dict[str, frozenset[str]]:
-    """Return scheduled YYYY-MM months per schedule_id satisfied by non-stale linked bank evidence."""
+    """Return scheduled YYYY-MM months per schedule_id satisfied by non-stale linked instalment evidence."""
     if reference_secret is None:
         return {}
     enabled = [schedule for schedule in schedules if schedule.enabled and schedule.match_references]
@@ -1024,7 +1033,7 @@ def schedule_evidence_paid_months(
         (hint for hint in hints if hint.currency in currencies),
         evaluation, stale_accounts, owner=owner, reference_secret=reference_secret, enforce_limit=False,
     )
-    return _merge_auto_paid(_linked_auto_paid(enabled, active), _linked_auto_paid(enabled, lapsed))
+    return _linked_auto_paid(enabled, [*active, *lapsed])
 
 
 def _complementary_linked_debits(first, second):
@@ -1235,11 +1244,10 @@ def _bucket_matches(candidates):
 
 def _deduplicate(schedules, active_hints, *, include_schedule_links, include_late_paid_links):
     candidates = _candidate_matches(schedules, active_hints, include_late_paid_links=include_late_paid_links)
-    matches, used_hints, linked_schedules = _select_matches(*_bucket_matches(candidates))
+    matches, used_hints = _select_matches(*_bucket_matches(candidates))
     audits = [match.audit(include_schedule_links=include_schedule_links, include_evidence_key=include_late_paid_links)
               for match in matches]
-    remaining = [active for active in active_hints if not active.hint.matching_only and active.key not in used_hints]
-    return audits, remaining, _auto_paid_months(linked_schedules)
+    return audits, [active for active in active_hints if not active.hint.matching_only and active.key not in used_hints]
 
 
 def _unique_matches(candidates):
@@ -1296,7 +1304,7 @@ def _select_matches(linked, pairs, inferred, exact, late_links):
         admitted = list(_eligible_late_paid_links(late_links, near_hints, linked_schedules, other_near_schedules))
         matches.extend(admitted)
         used_hints.update(match.active.key for match in admitted)
-    return matches, used_hints, linked_schedules
+    return matches, used_hints
 
 
 def _project_month(month, evaluation_date, schedules, hints, pending_schedule_links):
@@ -1404,9 +1412,9 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     filtered_hints = hints if currency is None else (hint for hint in hints if hint.currency == currency)
     active, lapsed, lapsed_count, stale_count = _partition_hints(
         filtered_hints, evaluation, stale_accounts, owner=owner, reference_secret=reference_secret)
-    match_audits, remaining, auto_paid = _deduplicate(enabled, active, include_schedule_links=include_schedule_links,
-                                                      include_late_paid_links=include_late_paid_links)
-    auto_paid = _merge_auto_paid(auto_paid, _linked_auto_paid(enabled, lapsed))
+    match_audits, remaining = _deduplicate(enabled, active, include_schedule_links=include_schedule_links,
+                                           include_late_paid_links=include_late_paid_links)
+    auto_paid = _linked_auto_paid(enabled, [*active, *lapsed])
     if auto_paid:
         enabled = [replace(schedule, auto_paid_months=auto_paid[schedule.schedule_id])
                    if schedule.schedule_id in auto_paid else schedule for schedule in enabled]

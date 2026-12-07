@@ -130,7 +130,8 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
   const passThroughKeys = budget.pass_through?.mortgage_debit_keys;
   const mortgageDebitKeys = new Set(passThroughKeys);
   const passThroughDebits = new Map<string, string>();
-  const paidScheduleIds = new Set(schedules.filter(({ schedule }) => schedule.paid_months.includes(period))
+  const paidScheduleIds = new Set(schedules.filter(({ schedule }) =>
+    schedule.paid_months.includes(period) || schedule.auto_paid_months?.includes(period) === true)
     .map(({ schedule }) => schedule.id));
   const keyedLinkedEdges: Edge[] = [];
   const linkedEdges: Edge[] = [];
@@ -144,6 +145,8 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     const hintKey = `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`;
     for (const { schedule, due } of schedules) {
       const markedPaid = paidScheduleIds.has(schedule.id);
+      // From 0.88.0 the server supplies auto_paid_months; never infer paid status from client deduplications.
+      if (!markedPaid && schedule.auto_paid_months !== undefined) continue;
       const linked = isLinkedScheduleDeduplication(hint, schedule.id, due, data.forecast.deduplications, markedPaid);
       const sameLegacyAmount = legacy && sameAmount(hint.amount, schedule.amount);
       if (!linked && !sameLegacyAmount) continue;
