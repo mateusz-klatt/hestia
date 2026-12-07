@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "အိမ်ငှားခ",
   "budget.monthBudget.mortgageLabel": "အိမ်ရာချေးငွေ",
   "budget.monthBudget.rentReceived": "ရရှိသော အိမ်ငှားခ",
+  "budget.monthBudget.expectedRent": "မျှော်မှန်းအိမ်ငှားခ",
   "budget.monthBudget.mortgageDebits": "အိမ်ရာချေးငွေ ပေးချေမှုများ",
   "budget.monthBudget.mortgageRefunds": "အိမ်ရာချေးငွေ အရစ်ကျပေးချေမှုမှ ပြန်အမ်းငွေများ",
   "budget.monthBudget.matchedRent": "အိမ်ငှားခဖြင့် ကာမိသည်",

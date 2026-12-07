@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "租金",
   "budget.monthBudget.mortgageLabel": "房貸",
   "budget.monthBudget.rentReceived": "已收到的租金",
+  "budget.monthBudget.expectedRent": "預期租金",
   "budget.monthBudget.mortgageDebits": "房貸付款",
   "budget.monthBudget.mortgageRefunds": "房貸期款退款",
   "budget.monthBudget.matchedRent": "已由租金支付",

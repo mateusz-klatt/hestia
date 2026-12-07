@@ -753,6 +753,49 @@ def _compute_expected_income(
     return {"status": "none", "total": _ZERO, "items": []}
 
 
+def _expected_rent_item(
+    category_id: str,
+    period: str,
+    income_start: str,
+    income_end: str,
+    prior_credits: Sequence[tuple[str, int]],
+) -> dict | None:
+    """One previous-month rent estimate for pass-through covering before actual rent arrives."""
+    if not prior_credits:
+        return None
+    amount = _sum_money_checked(credit[0] for credit in prior_credits)
+    days = {credit[1] for credit in prior_credits}
+    expected_date = (
+        _clamp_expected_date(next(iter(days)), period, income_start, income_end)
+        if len(days) == 1 else None
+    )
+    return {
+        "category_id": category_id,
+        "amount": amount,
+        "expected_date": expected_date,
+        "source": "previous_month",
+    }
+
+
+def _with_expected_rent_item(expected_income: Mapping, item: dict) -> dict:
+    """Add pass-through expected rent to the current-month expected-income envelope."""
+    items = [*expected_income["items"], item]
+    items.sort(key=lambda row: (row["category_id"], row["expected_date"] is None, row["expected_date"] or "", row["amount"]))
+    status = expected_income["status"]
+    total = expected_income["total"]
+    if status == "unavailable":
+        status = "partial"
+        total = item["amount"]
+    elif status == "none":
+        status = "estimated"
+        total = item["amount"]
+    elif total is None:
+        total = item["amount"]
+    else:
+        total = _add_money(total, item["amount"])
+    return {"status": status, "total": total, "items": items}
+
+
 def _compute_pace(
     period: str,
     current_month: str,
@@ -760,10 +803,17 @@ def _compute_pace(
     start_budget: str,
     spent: str,
     expected_income: Mapping,
+    *,
+    exclude_expected: str = _ZERO,
 ) -> dict:
     if expected_income["status"] in ("estimated", "partial") and expected_income["total"] is not None:
-        budget = _add_money(start_budget, expected_income["total"])
-        basis = "received_plus_expected"
+        extra = _sub_money(expected_income["total"], exclude_expected)
+        if core.compare_money(extra, _ZERO) > 0:
+            budget = _add_money(start_budget, extra)
+            basis = "received_plus_expected"
+        else:
+            budget = start_budget
+            basis = "received"
     else:
         budget = start_budget
         basis = "received"
@@ -860,14 +910,17 @@ def _income_period_for_posting_date(posting_date: str, start_day: int) -> str:
 def _finalize_pass_through(
     bucket: _BucketAccum,
     pass_through_cfg: PassThroughSettings | None,
+    *,
+    cover_rent: str | None = None,
 ) -> tuple[dict | None, tuple[str, str, str] | None, dict[str, list[str]], dict[str, list[str]]]:
     if pass_through_cfg is None:
         return None, None, {}, {}
     r_total = _sum_money_checked(bucket.rent_amounts)
+    cover = r_total if cover_rent is None else cover_rent
     m_total = _sum_money_checked(leg.amount for leg in bucket.mortgage_debits_legs)
     f_total = _sum_money_checked(leg.amount for leg in bucket.mortgage_refund_legs)
     m_minus_f = _max_money(_sub_money(m_total, f_total), _ZERO)
-    matched = _min_money(r_total, m_minus_f)
+    matched = _min_money(cover, m_minus_f)
     adj_expenses_by_date = _allocate_dated_adjustments(bucket.mortgage_debits_legs, matched)
     adj_expenses = _sum_money_checked(val for vals in adj_expenses_by_date.values() for val in vals)
     recognized_refunds = _min_money(f_total, _sub_money(m_total, matched))
@@ -882,7 +935,7 @@ def _finalize_pass_through(
         "mortgage_refunds": f_total,
         "unapplied_mortgage_refunds": _sub_money(f_total, adj_refunds),
         "matched": matched,
-        "unapplied_rent": _sub_money(r_total, matched),
+        "unapplied_rent": _sub_money(cover, matched),
         "uncovered_mortgage": uncovered_mortgage,
     }
     return wire, (adj_expenses, adj_refunds, uncovered_mortgage), adj_expenses_by_date, adj_refunds_by_date
@@ -893,8 +946,11 @@ def _bucket_category_totals(
     pass_through_cfg: PassThroughSettings | None,
     *,
     extra_categories: set[str] | frozenset[str] = frozenset(),
+    cover_rent: str | None = None,
 ) -> tuple[dict | None, dict[str, list[str]], dict[str, list[str]], list[tuple[str | None, str, str, str]], str, str]:
-    pass_through_wire, mortgage_net, adj_exp_dates, adj_ref_dates = _finalize_pass_through(bucket, pass_through_cfg)
+    pass_through_wire, mortgage_net, adj_exp_dates, adj_ref_dates = _finalize_pass_through(
+        bucket, pass_through_cfg, cover_rent=cover_rent,
+    )
     mortgage_cat_id = None if pass_through_cfg is None else pass_through_cfg.mortgage_category_id
     category_rows: list[tuple[str | None, str, str, str]] = []
     spent_terms: list[str] = []
@@ -1044,6 +1100,7 @@ def _evaluate_monthly_budget_core(
     one_off_secret: bytes | None = None,
     household_daily: bool = False,
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
+    include_expected_rent_pass_through: bool = False,
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1103,6 +1160,7 @@ def _evaluate_monthly_budget_core(
     ordinary_by_date: dict[str, list[str]] = defaultdict(list)
     prior_income_by_cat: dict[str, list[_IncomeCredit]] = defaultdict(list)
     current_income_by_cat: dict[str, list[_IncomeCredit]] = defaultdict(list)
+    prior_rent_credits: list[tuple[str, int]] = []
 
     for row in transactions:
         payload = row["payload"]
@@ -1231,6 +1289,11 @@ def _evaluate_monthly_budget_core(
                 acct_id, row["entry_reference"], amount,
                 date.fromisoformat(posting_date).day, _normalize_debtor_name(row["metadata"]),
             ))
+        if (include_expected_rent_pass_through and rent_cat_id is not None
+                and direction == "CRDT" and kind == "income" and cat_id == rent_cat_id
+                and posting_date[:7] == prev_period and effective_period == current_month
+                and core.compare_money(amount, _ZERO) > 0):
+            prior_rent_credits.append((amount, date.fromisoformat(posting_date).day))
 
     selected_bucket = buckets[effective_period]
     ledger_as_of, stale_selected_accounts = _compute_ledger_freshness(
@@ -1291,14 +1354,27 @@ def _evaluate_monthly_budget_core(
             unconfigured["_series_daily"] = _build_daily_series(start, cutoff, {}, {}, {})
         return unconfigured, None
 
+    cover_rent = None
+    expected_rent_item = None
+    if include_expected_rent_pass_through and pass_through_cfg is not None and effective_period == current_month:
+        expected_rent_item = _expected_rent_item(
+            pass_through_cfg.rent_category_id, effective_period, income_start, income_end, prior_rent_credits,
+        )
+        actual_rent = _sum_money_checked(selected_bucket.rent_amounts)
+        if expected_rent_item is not None and core.compare_money(actual_rent, _ZERO) <= 0:
+            cover_rent = expected_rent_item["amount"]
+        else:
+            expected_rent_item = None
     pass_through_wire, adj_exp_dates, adj_ref_dates, selected_rows, start_budget, spent = _bucket_category_totals(
-        selected_bucket, pass_through_cfg, extra_categories=set(active_limits),
+        selected_bucket, pass_through_cfg, extra_categories=set(active_limits), cover_rent=cover_rent,
     )
     if pass_through_wire is not None and mortgage_debit_evidence is not None:
         pass_through_wire["mortgage_debit_keys"] = sorted({
             key for leg in selected_bucket.mortgage_debits_legs
             if (key := mortgage_debit_evidence.get((leg.account_id, leg.entry_reference))) is not None
         })
+    if cover_rent is not None:
+        pass_through_wire["expected_rent"] = cover_rent
     # The split row shows only the remainder. The badge counts the full category total,
     # and a parent limit adds descendant totals the same way. Those are the amounts an
     # unlabelled month would use: a one-off label is not a budget exemption. One-off rows
@@ -1338,7 +1414,14 @@ def _evaluate_monthly_budget_core(
         effective_period, current_month, income_start, income_end,
         settings.income_category_ids, prior_income_by_cat, current_income_by_cat,
     )
-    pace = _compute_pace(effective_period, current_month, evaluation_date, start_budget, spent, expected_income)
+    exclude_expected = _ZERO
+    if expected_rent_item is not None:
+        expected_income = _with_expected_rent_item(expected_income, expected_rent_item)
+        exclude_expected = pass_through_wire["matched"]
+    pace = _compute_pace(
+        effective_period, current_month, evaluation_date, start_budget, spent, expected_income,
+        exclude_expected=exclude_expected,
+    )
 
     configuration = {"status": "ready", "source": "bootstrap"}
     if income_window_start_day > 1:
@@ -1425,6 +1508,7 @@ def evaluate_monthly_budget(
     one_off_secret: bytes | None = None,
     include_series: bool = False,
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
+    include_expected_rent_pass_through: bool = False,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
@@ -1440,6 +1524,7 @@ def evaluate_monthly_budget(
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
         household_daily=include_series,
         mortgage_debit_evidence=mortgage_debit_evidence,
+        include_expected_rent_pass_through=include_expected_rent_pass_through,
     )
     return budget
 
@@ -1466,6 +1551,7 @@ def evaluate_monthly_budget_charts(
     account_balance_timestamps: Mapping[str, int | float | None] | None = None,
     one_off_secret: bytes | None = None,
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
+    include_expected_rent_pass_through: bool = False,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1478,5 +1564,6 @@ def evaluate_monthly_budget_charts(
         account_balances=account_balances, account_credit_limits=account_credit_limits,
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
         mortgage_debit_evidence=mortgage_debit_evidence,
+        include_expected_rent_pass_through=include_expected_rent_pass_through,
     )
     return {"budget": budget, "series": series}

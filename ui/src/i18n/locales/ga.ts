@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Cíos",
   "budget.monthBudget.mortgageLabel": "Morgáiste",
   "budget.monthBudget.rentReceived": "Cíos faighte",
+  "budget.monthBudget.expectedRent": "Cíos ionchais",
   "budget.monthBudget.mortgageDebits": "Íocaíochtaí morgáiste",
   "budget.monthBudget.mortgageRefunds": "Aisíocaíochtaí morgáiste",
   "budget.monthBudget.matchedRent": "Clúdaithe ag cíos",

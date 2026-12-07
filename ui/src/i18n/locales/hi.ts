@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "किराया",
   "budget.monthBudget.mortgageLabel": "गृह ऋण",
   "budget.monthBudget.rentReceived": "प्राप्त किराया",
+  "budget.monthBudget.expectedRent": "अपेक्षित किराया",
   "budget.monthBudget.mortgageDebits": "गृह ऋण भुगतान",
   "budget.monthBudget.mortgageRefunds": "गृह ऋण की किस्तों की धन-वापसी",
   "budget.monthBudget.matchedRent": "किराए से पूरा",

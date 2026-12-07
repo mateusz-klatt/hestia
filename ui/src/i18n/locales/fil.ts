@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Upa",
   "budget.monthBudget.mortgageLabel": "Pautang sa bahay",
   "budget.monthBudget.rentReceived": "Natanggap na upa",
+  "budget.monthBudget.expectedRent": "Inaasahang upa",
   "budget.monthBudget.mortgageDebits": "Mga bayad sa pautang sa bahay",
   "budget.monthBudget.mortgageRefunds": "Mga refund ng hulog",
   "budget.monthBudget.matchedRent": "Sakop ng upa",

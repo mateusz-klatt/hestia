@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Bérleti díj",
   "budget.monthBudget.mortgageLabel": "Jelzáloghitel",
   "budget.monthBudget.rentReceived": "Beérkezett bérleti díj",
+  "budget.monthBudget.expectedRent": "Várható bérleti díj",
   "budget.monthBudget.mortgageDebits": "Jelzáloghitel-törlesztések",
   "budget.monthBudget.mortgageRefunds": "Jelzáloghitel-visszatérítések",
   "budget.monthBudget.matchedRent": "Bérleti díjból fedezve",

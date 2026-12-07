@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Аренда",
   "budget.monthBudget.mortgageLabel": "Ипотека",
   "budget.monthBudget.rentReceived": "Полученная арендная плата",
+  "budget.monthBudget.expectedRent": "Ожидаемая арендная плата",
   "budget.monthBudget.mortgageDebits": "Ипотечные платежи",
   "budget.monthBudget.mortgageRefunds": "Возвраты по ипотеке",
   "budget.monthBudget.matchedRent": "Покрыто арендой",

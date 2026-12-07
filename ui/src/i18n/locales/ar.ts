@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "الإيجار",
   "budget.monthBudget.mortgageLabel": "قرض عقاري",
   "budget.monthBudget.rentReceived": "الإيجار المستلم",
+  "budget.monthBudget.expectedRent": "الإيجار المتوقع",
   "budget.monthBudget.mortgageDebits": "دفعات القرض العقاري",
   "budget.monthBudget.mortgageRefunds": "مبالغ القرض العقاري المستردة",
   "budget.monthBudget.matchedRent": "مغطى بالإيجار",

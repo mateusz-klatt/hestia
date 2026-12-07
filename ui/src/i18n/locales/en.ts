@@ -1487,6 +1487,7 @@ const en = {
   "budget.monthBudget.rentLabel": "Rent",
   "budget.monthBudget.mortgageLabel": "Mortgage",
   "budget.monthBudget.rentReceived": "Rent received",
+  "budget.monthBudget.expectedRent": "Expected rent",
   "budget.monthBudget.mortgageDebits": "Mortgage payments",
   "budget.monthBudget.mortgageRefunds": "Mortgage refunds",
   "budget.monthBudget.matchedRent": "Covered by rent",

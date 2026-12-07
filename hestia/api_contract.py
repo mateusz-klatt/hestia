@@ -158,7 +158,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.87.0: delegated full budget reads and receipt matching (#413): negotiated delegated_budget capability,
 #         budget_delegated_read feature and device-list actor; delegated status reads omit request_limits,
 #         unnegotiated delegated_receipts and device exchange keep their pre-0.87.0 projection; no migration.
-CONTRACT_VERSION = "0.88.0"
+# 0.88.0: auto_paid_months on mortgage schedules from linked bank evidence.
+# 0.89.0: expected previous-month rent covers mortgage pass-through until actual rent is booked.
+CONTRACT_VERSION = "0.89.0"
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -3216,6 +3218,11 @@ class BudgetAnalyticsMonthlyBudgetPassThrough(BaseModel):
     mortgage_debit_keys: Annotated[list[_BudgetAnalyticsDebitEvidenceKey], Field(
         max_length=200, json_schema_extra=_OMIT,
         description="Recurring debit evidence included in the month’s mortgage pass-through, available from 0.80.0.",
+    )] = None
+    expected_rent: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Previous month's rent used to cover mortgage pass-through before actual rent is booked, "
+                    "available from 0.89.0.",
     )] = None
 
 
@@ -6298,7 +6305,9 @@ def _analytics_paths():
     }
     month_pace_contract_version = {
         **tx_contract_version,
-        "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0.",
+        "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0."
+                       " From 0.89.0, expected rent from the previous month covers mortgage pass-through"
+                       " until actual rent is booked.",
     }
     reads = (
         ("overview", "getBudgetAnalyticsOverview", "BudgetAnalyticsOverview", [period, currency]),

@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "임대료",
   "budget.monthBudget.mortgageLabel": "주택담보대출",
   "budget.monthBudget.rentReceived": "받은 임대료",
+  "budget.monthBudget.expectedRent": "예상 임대료",
   "budget.monthBudget.mortgageDebits": "주택담보대출 상환",
   "budget.monthBudget.mortgageRefunds": "주택담보대출 납입금 환급",
   "budget.monthBudget.matchedRent": "임대료로 충당",

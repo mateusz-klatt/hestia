@@ -1443,6 +1443,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Hyra",
   "budget.monthBudget.mortgageLabel": "Bolån",
   "budget.monthBudget.rentReceived": "Mottagen hyra",
+  "budget.monthBudget.expectedRent": "Förväntad hyra",
   "budget.monthBudget.mortgageDebits": "Bolånebetalningar",
   "budget.monthBudget.mortgageRefunds": "Återbetalningar för bolån",
   "budget.monthBudget.matchedRent": "Täckt av hyra",

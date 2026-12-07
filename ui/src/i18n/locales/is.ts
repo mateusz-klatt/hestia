@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Leiga",
   "budget.monthBudget.mortgageLabel": "Íbúðalán",
   "budget.monthBudget.rentReceived": "Móttekin leiga",
+  "budget.monthBudget.expectedRent": "Áætluð leiga",
   "budget.monthBudget.mortgageDebits": "Greiðslur íbúðalána",
   "budget.monthBudget.mortgageRefunds": "Endurgreiðslur íbúðalána",
   "budget.monthBudget.matchedRent": "Greitt af leigutekjum",

@@ -4182,6 +4182,11 @@ export interface components {
         };
         /** BudgetAnalyticsMonthlyBudgetPassThrough */
         BudgetAnalyticsMonthlyBudgetPassThrough: {
+            /**
+             * Expected Rent
+             * @description Previous month's rent used to cover mortgage pass-through before actual rent is booked, available from 0.89.0.
+             */
+            expected_rent?: string | null;
             /** Matched */
             matched: string;
             /** Mortgage Category Id */
@@ -11778,7 +11783,7 @@ export interface operations {
                 currency?: string;
             };
             header?: {
-                /** @description Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. */
+                /** @description Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. From 0.89.0, expected rent from the previous month covers mortgage pass-through until actual rent is booked. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -11880,7 +11885,7 @@ export interface operations {
                 history?: "6" | "12";
             };
             header?: {
-                /** @description Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. */
+                /** @description Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. From 0.89.0, expected rent from the previous month covers mortgage pass-through until actual rent is booked. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

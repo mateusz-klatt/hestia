@@ -2183,6 +2183,30 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
                     budget = self.store.monthly_budget("owner", include_pass_through_evidence=True)
                 self.assertIsNone(budget["pass_through"])
 
+    def test_expected_rent_pass_through_is_opt_in_for_current_month(self):
+        rent, mortgage = [self.store.create_category("owner", name)["id"] for name in (
+            "Synthetic rent", "Synthetic mortgage",
+        )]
+        cfg = json.dumps({"owner": {"income_category_ids": [], "pass_through": {
+            "rent_category_id": rent, "mortgage_category_id": mortgage,
+        }}})
+        self.add_transaction("a", "oct-rent", amount="2000", booking_date="2026-10-15",
+                             credit_debit_indicator="CRDT")
+        self.annotation(account="a", reference="oct-rent", category_id=rent, kind="income")
+        self.add_transaction("a", "nov-mort", amount="2000", booking_date="2026-11-05", transaction_date="2026-11-05")
+        self.annotation(account="a", reference="nov-mort", category_id=mortgage, kind="expense")
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}):
+            legacy = self.store.monthly_budget("owner")
+            current = self.store.monthly_budget("owner", include_expected_rent_pass_through=True)
+            charts = self.store.monthly_budget_charts("owner", include_expected_rent_pass_through=True)
+        self.assertNotIn("expected_rent", legacy["pass_through"])
+        self.assertEqual(legacy["pass_through"]["uncovered_mortgage"], "2000")
+        self.assertEqual(current["pass_through"]["expected_rent"], "2000")
+        self.assertEqual(current["pass_through"]["uncovered_mortgage"], "0")
+        self.assertEqual(current["expected_income"]["items"][0]["category_id"], rent)
+        self.assertEqual(charts["budget"], current)
+        api_contract.BudgetAnalyticsMonthlyBudget.model_validate(current)
+
     def test_monthly_budget_reuses_projection_cache_and_reads_one_sqlite_snapshot(self):
         salary = self.store.create_category("owner", "Wynagrodzenie")
         food = self.store.create_category("owner", "Zakupy")

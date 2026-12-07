@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Kodi",
   "budget.monthBudget.mortgageLabel": "Mkopo wa nyumba",
   "budget.monthBudget.rentReceived": "Kodi iliyopokelewa",
+  "budget.monthBudget.expectedRent": "Kodi inayotarajiwa",
   "budget.monthBudget.mortgageDebits": "Malipo ya mkopo wa nyumba",
   "budget.monthBudget.mortgageRefunds": "Fedha za awamu zilizorudishwa",
   "budget.monthBudget.matchedRent": "Imelipiwa kwa kodi",

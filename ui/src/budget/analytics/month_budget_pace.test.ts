@@ -393,6 +393,26 @@ describe("buildMonthPaceProjection", () => {
     expect(projection?.projectedMonthSpend).toEqual({ numerator: "15000", denominator: 15 });
   });
 
+  it("counts expected rent once when spent already excludes the covered mortgage", () => {
+    const projection = buildMonthPaceProjection(
+      budget({
+        cutoff: "2026-11-15", evaluation_date: "2026-11-15",
+        summary: { start_budget: "10000", spent: "300", remaining: "9700" },
+        pace: monthlyBudgetPace({
+          basis: "received", budget: "10000", status: "within_budget",
+          daily_rate: { numerator: "300", denominator: 15 },
+          projected_month_spend: { numerator: "9000", denominator: 15 },
+          exhaustion_day: null,
+        }),
+        pass_through: monthlyBudgetPassThrough({
+          rent_received: "0", mortgage_debits: "2000", matched: "2000",
+          unapplied_rent: "0", uncovered_mortgage: "0",
+        }),
+      }),
+    );
+    expect(projection?.projectedRemaining).toEqual({ numerator: "141000", denominator: 15 });
+  });
+
   it("uses the distinct actual mortgage debits as a floor across rent coverage", () => {
     const principal = recurringHint({
       label: "Synthetic Primary Mortgage", amount: "2000", last_evidence_key: "a".repeat(64),

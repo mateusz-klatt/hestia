@@ -100,6 +100,7 @@ def _eval(
     one_off_secret: bytes | None = ONE_OFF_TEST_SECRET,
     include_series: bool = False,
     mortgage_debit_evidence: dict[tuple[str, str], str] | None = None,
+    include_expected_rent_pass_through: bool = False,
 ) -> dict:
     if evaluated_at is None:
         evaluated_at = _utc_ts("2026-11-22T12:00:00Z")
@@ -137,6 +138,7 @@ def _eval(
         one_off_secret=one_off_secret,
         include_series=include_series,
         mortgage_debit_evidence=mortgage_debit_evidence,
+        include_expected_rent_pass_through=include_expected_rent_pass_through,
     )
 
 
@@ -173,6 +175,7 @@ def _eval_charts(*, history: int = 6, one_off_secret: bytes | None = ONE_OFF_TES
         account_balance_timestamps=kwargs.get("account_balance_timestamps"),
         one_off_secret=one_off_secret,
         mortgage_debit_evidence=kwargs.get("mortgage_debit_evidence"),
+        include_expected_rent_pass_through=kwargs.get("include_expected_rent_pass_through", False),
     )
 
 
@@ -2114,3 +2117,182 @@ class CardExposureTests(unittest.TestCase):
         )
         self.assertEqual(manual_res["summary"]["spent"], "400")
         self.assertFalse(manual_res["coverage"]["provisional"])
+
+
+class MonthlyBudgetExpectedRentPassThroughTests(unittest.TestCase):
+    SETTINGS = month_budget.MonthBudgetSettings(
+        income_category_ids=("cat-salary",),
+        pass_through=month_budget.PassThroughSettings("cat-rent", "cat-mortgage"),
+    )
+
+    def _rent_month_txs(self, *, oct_rent="2000", nov_rent=None, mortgage="2000", food="300", salary="10000"):
+        rows = [
+            _tx("acc-a", "oct-sal", amount=salary, direction="CRDT", booking_date="2026-10-01",
+                kind="income", category_id="cat-salary", source="manual", metadata={"debtor_name": "Employer"}),
+            _tx("acc-a", "sal", amount=salary, direction="CRDT", booking_date="2026-11-01",
+                kind="income", category_id="cat-salary", source="manual", metadata={"debtor_name": "Employer"}),
+            _tx("acc-a", "oct-rent", amount=oct_rent, direction="CRDT", booking_date="2026-10-15",
+                kind="income", category_id="cat-rent", source="manual"),
+            _tx("acc-a", "m1", amount=mortgage, booking_date="2026-11-05", transaction_date="2026-11-05",
+                kind="expense", category_id="cat-mortgage", source="manual"),
+            _tx("acc-a", "food", amount=food, booking_date="2026-11-12", transaction_date="2026-11-12",
+                kind="expense", category_id="cat-food", source="manual"),
+        ]
+        if nov_rent is not None:
+            rows.append(_tx("acc-a", "nov-rent", amount=nov_rent, direction="CRDT", booking_date="2026-11-10",
+                            kind="income", category_id="cat-rent", source="manual"))
+        return rows
+
+    def test_expected_rent_covers_mortgage_and_pace_counts_it_once_before_actual_rent(self):
+        txs = self._rent_month_txs()
+        off = _eval(transactions=txs, settings=self.SETTINGS)
+        on = _eval(transactions=txs, settings=self.SETTINGS, include_expected_rent_pass_through=True)
+        self.assertNotIn("expected_rent", off["pass_through"])
+        self.assertEqual(off["pass_through"]["uncovered_mortgage"], "2000")
+        self.assertEqual(off["summary"]["spent"], "2300")
+        self.assertEqual(on["expected_income"], {
+            "status": "estimated", "total": "2000",
+            "items": [{"category_id": "cat-rent", "amount": "2000", "expected_date": "2026-11-15",
+                       "source": "previous_month"}],
+        })
+        self.assertEqual(on["pass_through"]["rent_received"], "0")
+        self.assertEqual(on["pass_through"]["expected_rent"], "2000")
+        self.assertEqual(on["pass_through"]["matched"], "2000")
+        self.assertEqual(on["pass_through"]["unapplied_rent"], "0")
+        self.assertEqual(on["pass_through"]["uncovered_mortgage"], "0")
+        self.assertEqual(on["summary"], {"start_budget": "10000", "spent": "300", "remaining": "9700"})
+        self.assertEqual(on["pace"]["basis"], "received")
+        self.assertEqual(on["pace"]["budget"], "10000")
+        by_cat = {row["category_id"]: row for row in on["category_spend"]}
+        self.assertEqual(by_cat["cat-mortgage"]["net_spending"], "0")
+        api_contract.BudgetAnalyticsMonthlyBudget.model_validate(on)
+
+        leftover = _eval(
+            transactions=self._rent_month_txs(oct_rent="2500"), settings=self.SETTINGS,
+            include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(leftover["pass_through"]["matched"], "2000")
+        self.assertEqual(leftover["pass_through"]["unapplied_rent"], "500")
+        self.assertEqual(leftover["pass_through"]["uncovered_mortgage"], "0")
+        self.assertEqual(leftover["summary"]["spent"], "300")
+        self.assertEqual(leftover["pace"]["basis"], "received_plus_expected")
+        self.assertEqual(leftover["pace"]["budget"], "10500")
+
+        charts = _eval_charts(
+            transactions=txs, settings=self.SETTINGS, include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(charts["budget"], on)
+        self.assertEqual(charts["series"]["daily"][-1]["cumulative_spent"], on["summary"]["spent"])
+
+    def test_actual_rent_replaces_expected_and_applies_the_booked_amount(self):
+        same = _eval(
+            transactions=self._rent_month_txs(nov_rent="2000"), settings=self.SETTINGS,
+            include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(same["expected_income"], {"status": "none", "total": "0", "items": []})
+        self.assertNotIn("expected_rent", same["pass_through"])
+        self.assertEqual(same["pass_through"]["rent_received"], "2000")
+        self.assertEqual(same["pass_through"]["matched"], "2000")
+        self.assertEqual(same["pass_through"]["uncovered_mortgage"], "0")
+        self.assertEqual(same["summary"]["spent"], "300")
+        self.assertEqual(same["pace"]["budget"], "10000")
+
+        different = _eval(
+            transactions=self._rent_month_txs(nov_rent="1800"), settings=self.SETTINGS,
+            include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(different["expected_income"]["items"], [])
+        self.assertNotIn("expected_rent", different["pass_through"])
+        self.assertEqual(different["pass_through"]["rent_received"], "1800")
+        self.assertEqual(different["pass_through"]["matched"], "1800")
+        self.assertEqual(different["pass_through"]["uncovered_mortgage"], "200")
+        self.assertEqual(different["summary"]["spent"], "500")
+        self.assertEqual(
+            different["pass_through"],
+            _eval(transactions=self._rent_month_txs(nov_rent="1800"), settings=self.SETTINGS)["pass_through"],
+        )
+
+    def test_no_previous_rent_is_unchanged_and_gating_keeps_legacy_bytes(self):
+        txs = [
+            _tx("acc-a", "sal", amount="10000", direction="CRDT", booking_date="2026-11-01",
+                kind="income", category_id="cat-salary", source="manual"),
+            _tx("acc-a", "m1", amount="2000", booking_date="2026-11-05", transaction_date="2026-11-05",
+                kind="expense", category_id="cat-mortgage", source="manual"),
+        ]
+        off = _eval(transactions=txs, settings=DEFAULT_SETTINGS)
+        on = _eval(transactions=txs, settings=DEFAULT_SETTINGS, include_expected_rent_pass_through=True)
+        self.assertEqual(on, off)
+        self.assertEqual(on["pass_through"]["uncovered_mortgage"], "2000")
+        self.assertEqual(on["expected_income"]["items"], [])
+
+        with_oct = self._rent_month_txs()
+        gated_off = _eval(transactions=with_oct, settings=DEFAULT_SETTINGS)
+        implicit = _eval(transactions=with_oct, settings=DEFAULT_SETTINGS, include_expected_rent_pass_through=False)
+        self.assertEqual(implicit, gated_off)
+        self.assertNotIn("expected_rent", gated_off["pass_through"])
+
+    def test_expected_rent_merges_into_income_statuses_and_clamps_dates(self):
+        oct_rent = _tx("acc-a", "oct-rent", amount="2000", direction="CRDT", booking_date="2026-10-31",
+                       kind="income", category_id="cat-rent", source="manual")
+        mortgage = _tx("acc-a", "m1", amount="500", booking_date="2026-11-05", transaction_date="2026-11-05",
+                       kind="expense", category_id="cat-mortgage", source="manual")
+        none_cfg = month_budget.MonthBudgetSettings(
+            income_category_ids=(),
+            pass_through=month_budget.PassThroughSettings("cat-rent", "cat-mortgage"),
+        )
+        none_res = _eval(transactions=[oct_rent, mortgage], settings=none_cfg, include_expected_rent_pass_through=True)
+        self.assertEqual(none_res["expected_income"]["status"], "estimated")
+        self.assertEqual(none_res["expected_income"]["items"][0]["expected_date"], "2026-11-30")
+        self.assertEqual(none_res["pass_through"]["uncovered_mortgage"], "0")
+        self.assertEqual(none_res["pace"]["basis"], "received_plus_expected")
+        self.assertEqual(none_res["pace"]["budget"], "1500")
+
+        unavail = _eval(
+            transactions=[oct_rent, mortgage],
+            settings=self.SETTINGS, include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(unavail["expected_income"]["status"], "partial")
+        self.assertEqual(unavail["expected_income"]["total"], "2000")
+
+        oct_salary = _tx("acc-a", "oct-sal", amount="4000", direction="CRDT", booking_date="2026-10-10",
+                         kind="income", category_id="cat-salary", source="manual", metadata={"debtor_name": "Acme"})
+        estimated = _eval(
+            transactions=[oct_salary, oct_rent, mortgage], settings=self.SETTINGS,
+            include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(estimated["expected_income"]["status"], "estimated")
+        self.assertEqual(estimated["expected_income"]["total"], "6000")
+        self.assertEqual(estimated["pace"]["budget"], "5500")
+        self.assertEqual([item["category_id"] for item in estimated["expected_income"]["items"]],
+                         ["cat-rent", "cat-salary"])
+
+        unnamed = _tx("acc-a", "oct-unnamed", amount="100", direction="CRDT", booking_date="2026-10-06",
+                      kind="income", category_id="cat-salary", source="manual")
+        current_unnamed = _tx("acc-a", "nov-unnamed", amount="50", direction="CRDT", booking_date="2026-11-05",
+                              kind="income", category_id="cat-salary", source="manual")
+        partial_empty = _eval(
+            transactions=[unnamed, current_unnamed, oct_rent, mortgage], settings=self.SETTINGS,
+            include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(partial_empty["expected_income"]["status"], "partial")
+        self.assertEqual(partial_empty["expected_income"]["total"], "2000")
+        self.assertEqual(partial_empty["expected_income"]["items"][0]["category_id"], "cat-rent")
+
+        split_days = [
+            _tx("acc-a", "oct-r1", amount="1200", direction="CRDT", booking_date="2026-10-05",
+                kind="income", category_id="cat-rent", source="manual"),
+            _tx("acc-a", "oct-r2", amount="800", direction="CRDT", booking_date="2026-10-20",
+                kind="income", category_id="cat-rent", source="manual"),
+            mortgage,
+        ]
+        split = _eval(transactions=split_days, settings=none_cfg, include_expected_rent_pass_through=True)
+        self.assertEqual(split["expected_income"]["items"][0]["amount"], "2000")
+        self.assertIsNone(split["expected_income"]["items"][0]["expected_date"])
+
+        closed = _eval(
+            period="2026-10", evaluated_at=_utc_ts("2026-11-22T12:00:00Z"),
+            transactions=[oct_rent, mortgage], settings=none_cfg, include_expected_rent_pass_through=True,
+        )
+        self.assertEqual(closed["expected_income"]["status"], "historical")
+        self.assertNotIn("expected_rent", closed["pass_through"] or {})
+

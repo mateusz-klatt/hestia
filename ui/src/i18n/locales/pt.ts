@@ -1443,6 +1443,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Aluguel",
   "budget.monthBudget.mortgageLabel": "Financiamento imobiliário",
   "budget.monthBudget.rentReceived": "Aluguel recebido",
+  "budget.monthBudget.expectedRent": "Aluguel esperado",
   "budget.monthBudget.mortgageDebits": "Parcelas do financiamento imobiliário",
   "budget.monthBudget.mortgageRefunds": "Reembolsos do financiamento imobiliário",
   "budget.monthBudget.matchedRent": "Coberto pelo aluguel",

@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Nuoma",
   "budget.monthBudget.mortgageLabel": "Būsto paskola",
   "budget.monthBudget.rentReceived": "Gautos nuomos pajamos",
+  "budget.monthBudget.expectedRent": "Numatomos nuomos pajamos",
   "budget.monthBudget.mortgageDebits": "Būsto paskolos įmokos",
   "budget.monthBudget.mortgageRefunds": "Būsto paskolos grąžinimai",
   "budget.monthBudget.matchedRent": "Padengta nuomos pajamomis",

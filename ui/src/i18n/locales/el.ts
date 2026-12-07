@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Ενοίκιο",
   "budget.monthBudget.mortgageLabel": "Στεγαστικό δάνειο",
   "budget.monthBudget.rentReceived": "Εισπραχθέν ενοίκιο",
+  "budget.monthBudget.expectedRent": "Αναμενόμενο ενοίκιο",
   "budget.monthBudget.mortgageDebits": "Πληρωμές στεγαστικού δανείου",
   "budget.monthBudget.mortgageRefunds": "Επιστροφές στεγαστικού δανείου",
   "budget.monthBudget.matchedRent": "Καλύπτεται από ενοίκιο",

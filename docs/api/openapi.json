@@ -4119,6 +4119,19 @@
       },
       "BudgetAnalyticsMonthlyBudgetPassThrough": {
         "properties": {
+          "expected_rent": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Previous month's rent used to cover mortgage pass-through before actual rent is booked, available from 0.89.0.",
+            "title": "Expected Rent"
+          },
           "matched": {
             "maxLength": 192,
             "title": "Matched",
@@ -20801,7 +20814,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.88.0"
+    "version": "0.89.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -23193,7 +23206,7 @@
             }
           },
           {
-            "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0.",
+            "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. From 0.89.0, expected rent from the previous month covers mortgage pass-through until actual rent is booked.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -23341,7 +23354,7 @@
             }
           },
           {
-            "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0.",
+            "description": "Opt in to recurring debit evidence in mortgage pass-through from 0.80.0. From 0.89.0, expected rent from the previous month covers mortgage pass-through until actual rent is booked.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

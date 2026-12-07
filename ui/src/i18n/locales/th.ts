@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "ค่าเช่า",
   "budget.monthBudget.mortgageLabel": "สินเชื่อบ้าน",
   "budget.monthBudget.rentReceived": "ค่าเช่าที่ได้รับ",
+  "budget.monthBudget.expectedRent": "ค่าเช่าที่คาดว่าจะได้รับ",
   "budget.monthBudget.mortgageDebits": "ชำระสินเชื่อบ้าน",
   "budget.monthBudget.mortgageRefunds": "เงินคืนจากค่างวดสินเชื่อบ้าน",
   "budget.monthBudget.matchedRent": "ครอบคลุมด้วยค่าเช่า",

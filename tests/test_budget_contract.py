@@ -638,7 +638,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                          "Configuration": {"income_window"},
                          "Coverage": {"pending_row_keys", "pending_row_keys_truncated"},
                          "CategorySpend": {"one_off", "one_off_key", "display_name", "display_label", "color_hue"},
-                         "PassThrough": {"mortgage_debit_keys"},
+                         "PassThrough": {"mortgage_debit_keys", "expected_rent"},
                          "CardDebt": {"accounts"}}
         for suffix, keys in {
             "": {"period", "start", "end", "cutoff", "current_month", "evaluated_at", "evaluation_date",
@@ -660,7 +660,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "one_off", "one_off_key"},
             "PassThrough": {"rent_category_id", "mortgage_category_id", "rent_received", "mortgage_debits",
                             "mortgage_refunds", "unapplied_mortgage_refunds", "matched", "unapplied_rent",
-                            "uncovered_mortgage", "mortgage_debit_keys"},
+                            "uncovered_mortgage", "mortgage_debit_keys", "expected_rent"},
             "CardExposure": {"status", "amount", "as_of_date"},
             "CardDebt": {"status", "amount", "currency", "as_of_date", "accounts"},
             "CardDebtAccount": {"account_id", "debt", "limit", "available", "currency", "as_of"},
