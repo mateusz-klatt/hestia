@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Paged alarm events, newest first
-         * @description Requires alarm.view. Available from 0.89.0.
+         * @description Requires alarm.view. Available from 0.90.0.
          */
         get: operations["listAlarmEvents"];
         put?: never;
@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * Acknowledge a fired alarm event
-         * @description Requires alarm.control. Available from 0.89.0.
+         * @description Requires alarm.control. Available from 0.90.0.
          */
         post: operations["ackAlarmEvent"];
         delete?: never;
@@ -54,7 +54,7 @@ export interface paths {
         get?: never;
         /**
          * Set auto, armed, or disarmed
-         * @description Requires alarm.control. Available from 0.89.0.
+         * @description Requires alarm.control. Available from 0.90.0.
          */
         put: operations["setAlarmMode"];
         post?: never;
@@ -75,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * Report this device home or away
-         * @description Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.89.0.
+         * @description Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.90.0.
          */
         post: operations["reportAlarmPresence"];
         delete?: never;
@@ -93,12 +93,12 @@ export interface paths {
         };
         /**
          * Entry delay, quiet hours, stale window, and watched sensors
-         * @description Requires the admin role. Manager-only. Available from 0.89.0.
+         * @description Requires the admin role. Manager-only. Available from 0.90.0.
          */
         get: operations["getAlarmSettings"];
         /**
          * Update alarm settings (partial)
-         * @description Requires the admin role. Manager-only. Available from 0.89.0.
+         * @description Requires the admin role. Manager-only. Available from 0.90.0.
          */
         put: operations["setAlarmSettings"];
         post?: never;
@@ -117,7 +117,7 @@ export interface paths {
         };
         /**
          * Arming mode, occupancy, and last event
-         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.89.0.
+         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.
          */
         get: operations["getAlarmStatus"];
         put?: never;
@@ -2971,7 +2971,7 @@ export interface components {
         };
         /**
          * AlarmLiveEvent
-         * @description SSE frame when a pending alarm fires (contract 0.89.0).
+         * @description SSE frame when a pending alarm fires (contract 0.90.0).
          */
         AlarmLiveEvent: {
             /** Id */

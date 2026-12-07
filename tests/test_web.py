@@ -2092,11 +2092,11 @@ class SSEHandlerTests(_WebTestBase):
                 s_old.close()
                 s_new.close()
 
-    def test_alarm_sse_omitted_below_0_89_and_included_at_0_89(self):
+    def test_alarm_sse_omitted_below_0_90_and_included_at_0_90(self):
         alarm_event = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
         activity = {"type": "activity", "node": 2, "ts": 1.0}
-        s_old = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.88.0")])
-        s_new = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.89.0")])
+        s_old = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.89.0")])
+        s_new = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.90.0")])
         try:
             b_old = _recv_until(s_old, b"\r\n\r\n").partition(b"\r\n\r\n")[2]
             b_new = _recv_until(s_new, b"\r\n\r\n").partition(b"\r\n\r\n")[2]

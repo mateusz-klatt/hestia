@@ -823,7 +823,7 @@ class KlimaEvent(BaseModel):
 
 
 class AlarmLiveEvent(BaseModel):
-    """SSE frame when a pending alarm fires (contract 0.89.0)."""
+    """SSE frame when a pending alarm fires (contract 0.90.0)."""
 
     model_config = _READ
     type: Literal["alarm"]
@@ -5235,7 +5235,7 @@ def build_openapi() -> dict:
                     "operationId": "reportAlarmPresence",
                     "summary": "Report this device home or away",
                     "description": "Requires presence.report. Device tokens (hdt1.) identify the device. "
-                    "Coordinates are rejected. Available from 0.89.0.",
+                    "Coordinates are rejected. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmPresenceRequest")}}},
                     "responses": {
@@ -5250,7 +5250,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "getAlarmStatus",
                     "summary": "Arming mode, occupancy, and last event",
-                    "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.89.0.",
+                    "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.",
                     "responses": {
                         "200": {"description": "current alarm status",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmStatus")}}},
@@ -5261,7 +5261,7 @@ def build_openapi() -> dict:
                 "put": {
                     "operationId": "setAlarmMode",
                     "summary": "Set auto, armed, or disarmed",
-                    "description": "Requires alarm.control. Available from 0.89.0.",
+                    "description": "Requires alarm.control. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmModeRequest")}}},
                     "responses": {
@@ -5276,7 +5276,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "getAlarmSettings",
                     "summary": "Entry delay, quiet hours, stale window, and watched sensors",
-                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.89.0.",
+                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0.",
                     "responses": {
                         "200": {"description": "alarm settings",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettings")}}},
@@ -5285,7 +5285,7 @@ def build_openapi() -> dict:
                 "put": {
                     "operationId": "setAlarmSettings",
                     "summary": "Update alarm settings (partial)",
-                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.89.0.",
+                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmSettingsRequest")}}},
                     "responses": {
@@ -5299,7 +5299,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "listAlarmEvents",
                     "summary": "Paged alarm events, newest first",
-                    "description": "Requires alarm.view. Available from 0.89.0.",
+                    "description": "Requires alarm.view. Available from 0.90.0.",
                     "parameters": [
                         {"name": "limit", "in": "query", "required": False,
                          "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
@@ -5317,7 +5317,7 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "ackAlarmEvent",
                     "summary": "Acknowledge a fired alarm event",
-                    "description": "Requires alarm.control. Available from 0.89.0.",
+                    "description": "Requires alarm.control. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmAckRequest")}}},
                     "responses": {

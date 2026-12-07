@@ -193,7 +193,7 @@
         "type": "object"
       },
       "AlarmLiveEvent": {
-        "description": "SSE frame when a pending alarm fires (contract 0.89.0).",
+        "description": "SSE frame when a pending alarm fires (contract 0.90.0).",
         "properties": {
           "id": {
             "title": "Id",
@@ -21353,13 +21353,13 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.89.0"
+    "version": "0.90.0"
   },
   "openapi": "3.1.0",
   "paths": {
     "/api/alarm/events": {
       "get": {
-        "description": "Requires alarm.view. Available from 0.89.0.",
+        "description": "Requires alarm.view. Available from 0.90.0.",
         "operationId": "listAlarmEvents",
         "parameters": [
           {
@@ -21411,7 +21411,7 @@
     },
     "/api/alarm/events/ack": {
       "post": {
-        "description": "Requires alarm.control. Available from 0.89.0.",
+        "description": "Requires alarm.control. Available from 0.90.0.",
         "operationId": "ackAlarmEvent",
         "requestBody": {
           "content": {
@@ -21472,7 +21472,7 @@
     },
     "/api/alarm/mode": {
       "put": {
-        "description": "Requires alarm.control. Available from 0.89.0.",
+        "description": "Requires alarm.control. Available from 0.90.0.",
         "operationId": "setAlarmMode",
         "requestBody": {
           "content": {
@@ -21532,7 +21532,7 @@
     },
     "/api/alarm/presence": {
       "post": {
-        "description": "Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.89.0.",
+        "description": "Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.90.0.",
         "operationId": "reportAlarmPresence",
         "requestBody": {
           "content": {
@@ -21592,7 +21592,7 @@
     },
     "/api/alarm/settings": {
       "get": {
-        "description": "Requires the admin role. Manager-only. Available from 0.89.0.",
+        "description": "Requires the admin role. Manager-only. Available from 0.90.0.",
         "operationId": "getAlarmSettings",
         "responses": {
           "200": {
@@ -21611,7 +21611,7 @@
         "x-required-role": "admin"
       },
       "put": {
-        "description": "Requires the admin role. Manager-only. Available from 0.89.0.",
+        "description": "Requires the admin role. Manager-only. Available from 0.90.0.",
         "operationId": "setAlarmSettings",
         "requestBody": {
           "content": {
@@ -21652,7 +21652,7 @@
     },
     "/api/alarm/status": {
       "get": {
-        "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.89.0.",
+        "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.",
         "operationId": "getAlarmStatus",
         "responses": {
           "200": {
