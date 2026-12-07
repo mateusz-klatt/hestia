@@ -1588,12 +1588,12 @@ class ForecastProjectionTests(ProjectionCase):
             self.metadata("b", f"paired-credit-{month}", {"creditor_name": owner_name, "debtor_name": owner_name})
 
         candidates = self.store.mortgage_reference_candidates("owner")["candidates"]
-        self.assertCountEqual([item["last4"] for item in candidates], ["0001", "0002", "0003"])
+        self.assertCountEqual([item["last4"] for item in candidates], ["0001", "0002", "0003", "0004"])
         self.assertTrue(all("TESTLN" not in json.dumps(item) for item in candidates))
         own_candidate = next(item for item in candidates if item["last4"] == "0003")
         hints = {hint["label"]: hint for hint in self.store.recurring("owner")["hints"]}
         self.assertEqual(hints["RATA KREDYTU NR TESTLN0003 Zlec na ra. synt"]["label_source"], "description")
-        self.assertNotIn("RATA KREDYTU NR TESTODD0004 Zlec na ra. synt", hints)
+        self.assertIn("RATA KREDYTU NR TESTODD0004 Zlec na ra. synt", hints)
         self.assertNotIn("Synthetic own-account move", hints)
         self.assertNotIn("Synthetic pocket transfer", hints)
         self.assertEqual(self.output("own-loan-11")["effective"]["kind"], "expense")
@@ -1614,6 +1614,12 @@ class ForecastProjectionTests(ProjectionCase):
             self.decide(debit=("a", f"plain-pair-{month}"), credit=("b", f"plain-pair-credit-{month}"))
         self.assertEqual(self.output("paired-11")["effective"]["kind"], "transfer")
         self.assertEqual(self.output("plain-pair-11")["effective"]["kind"], "transfer")
+        self.assertCountEqual(
+            [item["last4"] for item in self.store.mortgage_reference_candidates("owner")["candidates"]],
+            ["0001", "0002", "0003"],
+        )
+        self.assertNotIn("RATA KREDYTU NR TESTODD0004 Zlec na ra. synt",
+                         {hint["label"] for hint in self.store.recurring("owner")["hints"]})
         cfg = json.dumps({"owner": {"income_category_ids": []}})
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}):
             budget = self.store.monthly_budget("owner", period="2026-11", include_pass_through_evidence=True)
@@ -1623,6 +1629,87 @@ class ForecastProjectionTests(ProjectionCase):
         self.assertEqual(sum_money([totals["expenses"], totals["transfer_debits"]]), totals["gross_debits"])
         self.assertEqual(budget["summary"]["spent"], "770")
         self.assertIsNone(budget["pass_through"])
+
+    def test_snapshot_recurring_omits_rule_excluded_bank_loan_series_that_forecast_still_dedups(self):
+        schedule = self.add_schedule("Rata + ubezpieczenie", amount="100", due_day=15, start_date="2026-08-01")
+        self.rule(value="RATA KREDYTU", kind="excluded")
+        self.rule(value="BEZP KREDYT", kind="excluded")
+        for month in (8, 9, 10):
+            installment = f"installment-{month}"
+            insurance = f"insurance-{month}"
+            self.add_transaction("a", installment, amount="80", booking_date=f"2026-{month:02d}-15",
+                                 remittance_information=["RATA KREDYTU NR TESTEX0001"])
+            self.add_transaction("a", insurance, amount="20", booking_date=f"2026-{month:02d}-16",
+                                 remittance_information=["SKŁADKA MIESIĘCZNA BEZP KREDYT TESTEX0001"])
+            self.metadata("a", installment, {"creditor_name": "Synthetic Bank"})
+            self.metadata("a", insurance, {"creditor_name": "Synthetic Bank"})
+        self.assertEqual(self.output("installment-10")["effective"]["kind"], "excluded")
+        self.assertEqual(self.output("insurance-10")["effective"]["kind"], "excluded")
+        labels = [hint["label"] for hint in self.store.recurring("owner")["hints"]]
+        self.assertFalse(any("RATA KREDYTU" in label or "BEZP KREDYT" in label for label in labels))
+        self.assertEqual(self.store.mortgage_reference_candidates("owner")["candidates"], [])
+        projected = self.store.forecast("owner", months="1")
+        self.assertCountEqual(
+            [(row["schedule_id"], row["recurring_label"]) for row in projected["deduplications"]],
+            [(schedule["id"], "RATA KREDYTU NR ••••0001"),
+             (schedule["id"], "SKŁADKA MIESIĘCZNA BEZP KREDYT ••••0001")],
+        )
+        self.assertEqual([row["source"] for row in projected["months"][0]["items"]], ["mortgage"])
+
+    def test_instalment_hints_survive_heuristic_boundary_and_review_pairs(self):
+        self.identities("c", [identity("XX00SYNTHETICSAV00000000C")])
+        self.identities("d", [identity("XX00SYNTHETICSAV00000000D")])
+        for month in (9, 10, 11):
+            self.add_transaction("a", f"heuristic-{month}", amount="90", booking_date=f"2026-{month:02d}-05",
+                                 remittance_information=["RATA KREDYTU NR TESTFP0005"])
+            self.metadata("a", f"heuristic-{month}", {"creditor_name": "SYNTHETIC OWNER"})
+            self.add_transaction("b", f"heuristic-credit-{month}", amount="90", credit_debit_indicator="CRDT",
+                                 booking_date=f"2026-{month:02d}-06")
+            self.add_transaction("a", f"boundary-{month}", amount="70", booking_date=f"2026-{month:02d}-08",
+                                 remittance_information=["RATA KREDYTU NR TESTBD0006"])
+            self.metadata("a", f"boundary-{month}", {
+                "creditor_name": "SYNTHETIC OWNER",
+                "creditor_accounts": [identity("XX00SYNTHETICSAV00000000C")],
+            })
+            self.add_transaction("c", f"boundary-credit-{month}", amount="70", credit_debit_indicator="CRDT",
+                                 booking_date=f"2026-{month:02d}-08")
+            self.add_transaction("a", f"review-{month}", amount="60", booking_date=f"2026-{month:02d}-12",
+                                 remittance_information=["RATA KREDYTU NR TESTRV0007"])
+            self.metadata("a", f"review-{month}", {
+                "creditor_name": "SYNTHETIC OWNER",
+                "creditor_accounts": [identity("XX00SYNTHETICSAV00000000D")],
+            })
+            self.add_transaction("d", f"review-credit-{month}", amount="60", credit_debit_indicator="CRDT",
+                                 booking_date=f"2026-{month:02d}-12")
+
+        heuristic = next(row for row in self.store.transfers("owner", "2026-11")["transfers"]
+                         if row["debit"]["entry_reference"] == "heuristic-11")
+        self.assertEqual((heuristic["source"], heuristic["status"]), ("heuristic", "suggested"))
+        self.assertEqual(self.output("heuristic-11")["effective"]["kind"], "expense")
+        self.assertCountEqual(
+            [item["last4"] for item in self.store.mortgage_reference_candidates("owner")["candidates"]],
+            ["0005", "0006", "0007"],
+        )
+
+        for month in (9, 10, 11):
+            self.decide(debit=("a", f"boundary-{month}"), credit=("c", f"boundary-credit-{month}"))
+            saved = self.decide(debit=("a", f"review-{month}"), credit=("d", f"review-credit-{month}"))
+            with self.sessions.begin() as session:
+                decision = session.get(db.BudgetTransferDecision, saved["id"])
+                decision.status, decision.version, decision.updated_at = "review", decision.version + 1, self.now
+        self.select_account("c", False)
+        self.assertEqual(self.output("boundary-11")["transfer"]["status"], "boundary")
+        self.assertEqual(self.output("boundary-11")["effective"]["kind"], "expense")
+        self.assertEqual(self.output("review-11")["transfer"]["status"], "review")
+        self.assertEqual(self.output("review-11")["effective"]["kind"], "expense")
+        hints = {hint["label"] for hint in self.store.recurring("owner")["hints"]}
+        self.assertIn("RATA KREDYTU NR TESTFP0005", hints)
+        self.assertIn("RATA KREDYTU NR TESTBD0006", hints)
+        self.assertIn("RATA KREDYTU NR TESTRV0007", hints)
+        self.assertCountEqual(
+            [item["last4"] for item in self.store.mortgage_reference_candidates("owner")["candidates"]],
+            ["0005", "0006", "0007"],
+        )
 
     def test_forecast_dedupes_three_variable_loans_with_separate_insurance_before_and_after_rules_disabled(self):
         expected_audits = []
@@ -1666,6 +1753,9 @@ class ForecastProjectionTests(ProjectionCase):
         self.assertEqual(self.output("installment-1-19")["effective"],
                          {"kind": "expense", "category_id": category, "source": "rule", "rule_id": specific})
         self.assertEqual(self.output("insurance-1-19")["effective"]["kind"], "excluded")
+        snapshot_labels = [hint["label"] for hint in self.store.recurring("owner")["hints"]]
+        self.assertTrue(any("RATA KREDYTU" in label for label in snapshot_labels))
+        self.assertFalse(any("BEZP KREDYT" in label for label in snapshot_labels))
         categorized = self.store.forecast("owner", months="2", include_schedule_links=True)
         with mock.patch.object(views, "_recurring_hints", side_effect=AssertionError("forecast loan cache missed")):
             self.assertEqual(self.store.forecast("owner", months="2", include_schedule_links=True), categorized)
