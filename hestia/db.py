@@ -1588,6 +1588,127 @@ class AppointmentsPollerState(Base):
     updated_at: Mapped[float]
 
 
+class AlarmPresence(Base):
+    """Latest home/away report for one enrolled device. No coordinates; no history."""
+
+    __tablename__ = "alarm_presence"
+    __table_args__ = (
+        Index("ix_alarm_presence_username", "username"),
+        CheckConstraint(
+            "typeof(device_id) = 'text' AND length(device_id) BETWEEN 1 AND 128 "
+            "AND instr(device_id, char(0)) = 0",
+            name="ck_alarm_presence_device_id",
+        ),
+        CheckConstraint(
+            "typeof(username) = 'text' AND length(username) > 0 AND instr(username, char(0)) = 0",
+            name="ck_alarm_presence_username",
+        ),
+        CheckConstraint("state IN ('home', 'away')", name="ck_alarm_presence_state"),
+        CheckConstraint(
+            "typeof(reported_at) = 'real' AND reported_at >= 0",
+            name="ck_alarm_presence_reported_at",
+        ),
+    )
+    device_id: Mapped[str] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(ForeignKey("users.username", name="fk_alarm_presence_username"))
+    state: Mapped[str]
+    reported_at: Mapped[float]
+
+
+class AlarmMode(Base):
+    """Singleton arming mode: auto, armed, or disarmed."""
+
+    __tablename__ = "alarm_mode"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_alarm_mode_singleton"),
+        CheckConstraint("mode IN ('auto', 'armed', 'disarmed')", name="ck_alarm_mode_mode"),
+        CheckConstraint(
+            "set_by IS NULL OR (typeof(set_by) = 'text' AND length(set_by) > 0 "
+            "AND instr(set_by, char(0)) = 0)",
+            name="ck_alarm_mode_set_by",
+        ),
+        CheckConstraint("typeof(set_at) = 'real' AND set_at >= 0", name="ck_alarm_mode_set_at"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    mode: Mapped[str] = mapped_column(server_default=text("'auto'"))
+    set_by: Mapped[str | None]
+    set_at: Mapped[float]
+
+
+class AlarmSettings(Base):
+    """Singleton alarm settings. Sensor node ids are configured, never hard-coded."""
+
+    __tablename__ = "alarm_settings"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_alarm_settings_singleton"),
+        CheckConstraint(
+            "typeof(entry_delay_s) = 'integer' AND entry_delay_s >= 0 AND entry_delay_s <= 600",
+            name="ck_alarm_settings_entry_delay",
+        ),
+        CheckConstraint(
+            "typeof(quiet_start) = 'text' AND (quiet_start GLOB '[0-1][0-9]:[0-5][0-9]' "
+            "OR quiet_start GLOB '2[0-3]:[0-5][0-9]')",
+            name="ck_alarm_settings_quiet_start",
+        ),
+        CheckConstraint(
+            "typeof(quiet_end) = 'text' AND (quiet_end GLOB '[0-1][0-9]:[0-5][0-9]' "
+            "OR quiet_end GLOB '2[0-3]:[0-5][0-9]')",
+            name="ck_alarm_settings_quiet_end",
+        ),
+        CheckConstraint(
+            "typeof(presence_stale_s) = 'integer' AND presence_stale_s >= 60 "
+            "AND presence_stale_s <= 604800",
+            name="ck_alarm_settings_stale",
+        ),
+        CheckConstraint(
+            "typeof(enabled_sensors) = 'text' AND instr(enabled_sensors, char(0)) = 0",
+            name="ck_alarm_settings_sensors",
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entry_delay_s: Mapped[int] = mapped_column(server_default=text("30"))
+    quiet_start: Mapped[str] = mapped_column(server_default=text("'23:00'"))
+    quiet_end: Mapped[str] = mapped_column(server_default=text("'06:00'"))
+    presence_stale_s: Mapped[int] = mapped_column(server_default=text("86400"))
+    enabled_sensors: Mapped[str] = mapped_column(Text, server_default=text("'[]'"))
+
+
+class AlarmEventRow(Base):
+    """One door or PIR trigger: pending until entry delay elapses, then fired or cancelled."""
+
+    __tablename__ = "alarm_events"
+    __table_args__ = (
+        Index("ix_alarm_events_occurred_at", "occurred_at"),
+        CheckConstraint(
+            "typeof(id) = 'text' AND length(id) BETWEEN 1 AND 64 AND instr(id, char(0)) = 0",
+            name="ck_alarm_events_id",
+        ),
+        CheckConstraint("typeof(node) = 'integer' AND node >= 0 AND node <= 255", name="ck_alarm_events_node"),
+        CheckConstraint("kind IN ('door', 'motion')", name="ck_alarm_events_kind"),
+        CheckConstraint(
+            "typeof(occurred_at) = 'real' AND occurred_at >= 0",
+            name="ck_alarm_events_occurred_at",
+        ),
+        CheckConstraint("state IN ('pending', 'fired', 'cancelled')", name="ck_alarm_events_state"),
+        CheckConstraint(
+            "acked_by IS NULL OR (typeof(acked_by) = 'text' AND length(acked_by) > 0 "
+            "AND instr(acked_by, char(0)) = 0)",
+            name="ck_alarm_events_acked_by",
+        ),
+        CheckConstraint(
+            "acked_at IS NULL OR (typeof(acked_at) = 'real' AND acked_at >= 0)",
+            name="ck_alarm_events_acked_at",
+        ),
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    node: Mapped[int]
+    kind: Mapped[str]
+    occurred_at: Mapped[float]
+    state: Mapped[str]
+    acked_by: Mapped[str | None]
+    acked_at: Mapped[float | None]
+
+
 metadata = Base.metadata
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

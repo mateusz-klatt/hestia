@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from .. import auth, authz, store_sql
+from .. import alarm, auth, authz, store_sql
 from ..db import BudgetAnalyticsAudit, BudgetConnection
 from ..db import BudgetReceiptDeviceToken as DeviceToken
 from ..db import BudgetReceiptPairCode as PairCode
@@ -489,7 +489,10 @@ def decide(method, path, headers, cookies, secret, moment):
     modern = _modern_bearer(token) is not None
     route = method, path
     native_receipt_read = route in NATIVE_RECEIPT_READ_ALLOWED
-    allow = route in ALLOWED or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read))
+    allow = (
+        route in ALLOWED or route in alarm.DEVICE_TOKEN_ROUTES
+        or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read))
+    )
     if not modern and _bearer_token(token) is None:
         if route in ALLOWED or native_receipt_read:
             return {"action": "response", "status": 401, "code": "device_token_invalid"}

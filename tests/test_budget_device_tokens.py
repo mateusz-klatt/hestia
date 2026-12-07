@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 from yarl import URL
 
-from hestia import api_contract, auth, auth_qr, db, store_sql, web
+from hestia import alarm, api_contract, auth, auth_qr, db, store_sql, web
 from hestia.budget import (analytics_api, api, consent_api, consent_context, device_token, household, household_api,
                            receipt_api)
 from hestia.budget.config import BudgetConfigError
@@ -1434,8 +1434,9 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
         allowed |= {("GET", receipt_api.PREFIX + "/" + operation) for operation in ("detail", "image")}
         self.assertEqual(device_token.ALLOWED, allowed)
         self.assertLessEqual(allowed, routes)
+        self.assertLessEqual(alarm.DEVICE_TOKEN_ROUTES, routes)
         with mock.patch.object(device_token, "open_store") as open_store:
-            for method, path in sorted(routes - allowed):
+            for method, path in sorted(routes - allowed - alarm.DEVICE_TOKEN_ROUTES):
                 response = await self.client.request(method, path, headers=self._auth(device), allow_redirects=False)
                 expected = (200 if path == "/api/auth/features" else 400
                             if path in (device_token.LOGIN_PATH, auth_qr.REDEEM_PATH) else 403)

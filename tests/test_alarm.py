@@ -1,0 +1,397 @@
+"""Occupancy, arming, quiet hours, debounce, entry delay, and notifier hook."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+from hestia import alarm, db, proxy, store_sql
+from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
+
+
+class _Clock:
+    def __init__(self, value=1_700_000_000.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class _Registry:
+    def __init__(self, nodes):
+        self.nodes = nodes
+
+
+class HelperTests(unittest.TestCase):
+    def test_quiet_hours_same_day_wrap_and_invalid(self):
+        zone = ZoneInfo("Europe/Warsaw")
+        from datetime import datetime
+        winter_late = datetime(2026, 1, 15, 23, 30, tzinfo=zone).timestamp()
+        winter_early = datetime(2026, 1, 16, 5, 30, tzinfo=zone).timestamp()
+        winter_day = datetime(2026, 1, 16, 12, 0, tzinfo=zone).timestamp()
+        self.assertTrue(alarm.in_quiet_hours(winter_late, "23:00", "06:00", zone=zone))
+        self.assertTrue(alarm.in_quiet_hours(winter_early, "23:00", "06:00", zone=zone))
+        self.assertFalse(alarm.in_quiet_hours(winter_day, "23:00", "06:00", zone=zone))
+        self.assertTrue(alarm.in_quiet_hours(winter_day, "10:00", "18:00", zone=zone))
+        self.assertFalse(alarm.in_quiet_hours(winter_day, "23:00", "23:00", zone=zone))
+        self.assertFalse(alarm.in_quiet_hours(winter_day, "nope", "06:00", zone=zone))
+        self.assertIsNone(alarm.parse_hhmm("24:00"))
+        self.assertIsNone(alarm.parse_hhmm(None))
+        with mock.patch.object(alarm, "configured_zone", return_value=zone):
+            self.assertTrue(alarm.in_quiet_hours(winter_late, "23:00", "06:00"))
+
+    def test_configured_zone_fallback(self):
+        self.assertEqual(str(alarm.configured_zone("Europe/Warsaw")), "Europe/Warsaw")
+        self.assertEqual(str(alarm.configured_zone("Not/A_Zone")), "Europe/Warsaw")
+        self.assertEqual(str(alarm.configured_zone("")), "Europe/Warsaw")
+        with mock.patch.dict(os.environ, {"HESTIA_TZ": "Not/A_Zone"}):
+            self.assertEqual(str(alarm.configured_zone()), "Europe/Warsaw")
+
+    def test_sensors_from_registry_and_parse(self):
+        registry = _Registry({
+            "18": {"type": "door", "name": "Front"},
+            "15": {"type": "motion"},
+            "5": {"type": "light"},
+            "bad": {"type": "door"},
+            "300": {"type": "door"},
+            "018": {"type": "door"},
+            16: "not-a-dict",
+        })
+        sensors = alarm.sensors_from_registry(registry)
+        self.assertEqual(sensors, [{"node": 15, "kind": "motion"}, {"node": 18, "kind": "door"}])
+        self.assertEqual(alarm.sensors_from_registry(SimpleNamespace()), [])
+        self.assertEqual(alarm.parse_sensors("not-json"), [])
+        self.assertEqual(alarm.parse_sensors('[{"node": 1, "kind": "door"}]'), [{"node": 1, "kind": "door"}])
+        self.assertEqual(alarm.parse_sensors({"node": 1}), [])
+        self.assertEqual(alarm.parse_sensors([None, {"node": True, "kind": "door"}, {"node": 1, "kind": "door"},
+                                              {"node": 1, "kind": "door"}]),
+                         [{"node": 1, "kind": "door"}])
+
+    def test_coordinates_and_quota(self):
+        self.assertTrue(alarm.forbidden_coordinates({"state": "home", "lat": 1}))
+        self.assertFalse(alarm.forbidden_coordinates({"state": "home"}))
+        self.assertFalse(alarm.forbidden_coordinates("x"))
+        alarm.reset_limits()
+        self.assertIsNone(alarm.take_quota(("t", "a"), 2, 60.0, 10.0))
+        self.assertIsNone(alarm.take_quota(("t", "a"), 2, 60.0, 11.0))
+        self.assertEqual(alarm.take_quota(("t", "a"), 2, 60.0, 12.0), 58)
+        alarm.reset_limits()
+        self.assertIsNone(alarm.take_quota(("old",), 1, 60.0, 10.0))
+        self.assertIsNone(alarm.take_quota(("old",), 1, 60.0, 80.0))
+        alarm.reset_limits()
+        with mock.patch.object(alarm, "_MAX_BUCKETS", 0):
+            self.assertEqual(alarm.take_quota(("new",), 1, 60.0, 1.0), 60)
+
+    def test_noop_notifier_and_effective_armed(self):
+        NoOpAlarmNotifier().notify_fired({"id": "x"})
+        self.assertFalse(alarm.effective_armed("disarmed", "empty"))
+        self.assertTrue(alarm.effective_armed("armed", "occupied"))
+        self.assertTrue(alarm.effective_armed("auto", "empty"))
+        self.assertFalse(alarm.effective_armed("auto", "unknown"))
+        self.assertFalse(alarm.effective_armed("auto", "occupied"))
+
+    def test_occupancy_quorum_per_person(self):
+        now = 1000.0
+        stale = 100
+        owner_home = SimpleNamespace(username="owner", state="home", reported_at=now)
+        owner_away = SimpleNamespace(username="owner", state="away", reported_at=now)
+        spouse_away = SimpleNamespace(username="spouse", state="away", reported_at=now)
+        # owner iPhone home + owner Android away = owner away; spouse away → empty.
+        occ = alarm.occupancy_from_rows([owner_home, owner_away, spouse_away], now=now, stale_s=stale)
+        self.assertEqual(occ["household"], "empty")
+        self.assertEqual({row["username"]: row["presence"] for row in occ["members"]},
+                         {"owner": "away", "spouse": "away"})
+        stale_row = SimpleNamespace(username="owner", state="home", reported_at=now - 200)
+        occ = alarm.occupancy_from_rows([stale_row], now=now, stale_s=stale)
+        self.assertEqual(occ["household"], "unknown")
+        self.assertEqual(occ["members"][0]["presence"], "unknown")
+        occ = alarm.occupancy_from_rows([owner_home, spouse_away], now=now, stale_s=stale)
+        self.assertEqual(occ["household"], "occupied")
+        self.assertEqual(alarm.occupancy_from_rows([], now=now, stale_s=stale)["household"], "empty")
+        self.assertEqual(alarm._person_presence([("maybe", now)], now=now, stale_s=stale), "unknown")
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        self.path = Path(directory.name) / "alarm.db"
+        os.environ["HESTIA_DB"] = str(self.path)
+        self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
+        self.engine_db, self.sessions = db.init_db(self.path)
+        store_sql.cutover_users(self.engine_db, {"owner": "h", "spouse": "h"})
+        self.clock = _Clock()
+        self.audit = []
+        self.bus = proxy.EventBus()
+        self.fired = []
+        self.engine = AlarmEngine(
+            sessions=self.sessions, event_bus=self.bus, clock=self.clock,
+            audit=lambda actor, action, **kw: self.audit.append((actor, action, kw)),
+            notifier=SimpleNamespace(notify_fired=self.fired.append),
+            registry=_Registry({"18": {"type": "door"}, "16": {"type": "motion"}}),
+            zone=ZoneInfo("Europe/Warsaw"),
+        )
+
+    def _arm_sensors(self):
+        self.engine.put_settings({
+            "entry_delay_s": 0,
+            "enabled_sensors": [{"node": 18, "kind": "door"}, {"node": 16, "kind": "motion"}],
+            "quiet_hours": {"start": "23:00", "end": "06:00"},
+        }, "owner")
+        self.engine.set_mode("armed", "owner")
+
+    def test_status_defaults_and_settings_seed_from_registry(self):
+        status = self.engine.status()
+        self.assertEqual(status["mode"], "auto")
+        self.assertFalse(status["effective_armed"] is None)
+        self.assertIsNone(status["last_event"])
+        settings = self.engine.get_settings()
+        self.assertEqual(settings["entry_delay_s"], 30)
+        self.assertEqual(settings["enabled_sensors"],
+                         [{"node": 16, "kind": "motion"}, {"node": 18, "kind": "door"}])
+
+    def test_presence_quorum_auto_arm_and_unknown_blocks(self):
+        self.engine.report_presence("iphone", "owner", "home")
+        self.engine.report_presence("android", "owner", "away")
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        status = self.engine.status()
+        self.assertEqual(status["household"], "empty")
+        self.assertTrue(status["effective_armed"])
+        self.clock.advance(90_000)
+        status = self.engine.status()
+        self.assertEqual(status["household"], "unknown")
+        self.assertFalse(status["effective_armed"])
+
+    def test_presence_rejects_bad_state_device_and_user(self):
+        with self.assertRaises(ValueError):
+            self.engine.report_presence("iphone", "owner", "orbit")
+        with self.assertRaises(ValueError):
+            self.engine.report_presence("", "owner", "home")
+        with self.assertRaises(ValueError):
+            self.engine.report_presence("iphone", "ghost", "home")
+        self.engine.report_presence("iphone", "owner", "home")
+        self.engine.report_presence("iphone", "owner", "away")
+        with self.assertRaises(ValueError):
+            self.engine.report_presence("iphone", "spouse", "away")
+
+    def test_manual_override_and_invalid_mode(self):
+        self.engine.report_presence("iphone", "owner", "home")
+        self.engine.set_mode("armed", "owner")
+        self.assertTrue(self.engine.status()["effective_armed"])
+        self.engine.set_mode("disarmed", "owner")
+        self.assertFalse(self.engine.status()["effective_armed"])
+        self.engine.set_mode("auto", "owner")
+        self.assertFalse(self.engine.status()["effective_armed"])
+        with self.assertRaises(ValueError):
+            self.engine.set_mode("panic", "owner")
+
+    def test_settings_validation_and_list_ack(self):
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"entry_delay_s": -1}, "owner")
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"entry_delay_s": True}, "owner")
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"quiet_hours": "night"}, "owner")
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"quiet_hours": {"start": "25:00", "end": "06:00"}}, "owner")
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"presence_stale_s": 1}, "owner")
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"presence_stale_s": True}, "owner")
+        with self.assertRaises(ValueError):
+            self.engine.put_settings({"enabled_sensors": [{"node": 1, "kind": "smoke"}]}, "owner")
+        self.engine.put_settings({}, "owner")
+        self.engine.put_settings({"quiet_hours": {"end": "07:00"}}, "owner")
+        self.assertEqual(self.engine.get_settings()["quiet_hours"]["end"], "07:00")
+        with self.assertRaises(ValueError):
+            self.engine.list_events(limit=0)
+        with self.assertRaises(ValueError):
+            self.engine.list_events(cursor="nocolon")
+        with self.assertRaises(ValueError):
+            self.engine.list_events(cursor="x:id")
+        with self.assertRaises(KeyError):
+            self.engine.ack_event("missing", "owner")
+        self._arm_sensors()
+        event_id = self.engine.consider_trigger(18, "door")
+        row = self.engine.ack_event(event_id, "owner")
+        self.assertEqual(row["acked_by"], "owner")
+        again = self.engine.ack_event(event_id, "spouse")
+        self.assertEqual(again["acked_by"], "owner")
+        self.assertIsNone(self.engine.consider_trigger(18, "door"))
+        self.clock.advance(61)
+        second = self.engine.consider_trigger(18, "door")
+        self.assertEqual(self.engine.ack_event(second, "owner")["id"], second)
+        page = self.engine.list_events(limit=1)
+        self.assertEqual(len(page["events"]), 1)
+        self.assertIsNotNone(page["next_cursor"])
+        page2 = self.engine.list_events(limit=1, cursor=page["next_cursor"])
+        self.assertEqual(len(page2["events"]), 1)
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(id="tie-b", node=1, kind="door", occurred_at=5.0, state="fired"))
+            session.add(db.AlarmEventRow(id="tie-a", node=1, kind="door", occurred_at=5.0, state="fired"))
+        tied = self.engine.list_events(limit=1, cursor="5.0:tie-b")
+        self.assertEqual(tied["events"][0]["id"], "tie-a")
+
+    def test_triggers_quiet_hours_unwatched_and_handle_state(self):
+        self._arm_sensors()
+        from datetime import datetime
+        zone = ZoneInfo("Europe/Warsaw")
+        self.clock.value = datetime(2026, 1, 15, 23, 30, tzinfo=zone).timestamp()
+        self.assertIsNone(self.engine.consider_trigger(16, "motion"))
+        door = self.engine.consider_trigger(18, "door")
+        self.assertIsNotNone(door)
+        self.assertEqual(self.fired[-1]["id"], door)
+        self.assertIsNone(self.engine.consider_trigger(99, "door"))
+        self.assertIsNone(self.engine.handle_state(18, {"door": "closed"}))
+        self.assertIsNone(self.engine.handle_state(16, {"motion": False}))
+        self.clock.advance(61)
+        self.clock.value = datetime(2026, 1, 16, 12, 0, tzinfo=zone).timestamp()
+        self.assertIsNotNone(self.engine.handle_state(16, {"motion": True}))
+        self.clock.advance(61)
+        self.assertIsNotNone(self.engine.handle_state(18, {"door": "open"}))
+        self.engine.set_mode("disarmed", "owner")
+        self.clock.advance(61)
+        self.assertIsNone(self.engine.consider_trigger(18, "door"))
+
+    def test_load_missing_singletons_and_prune(self):
+        with self.sessions.begin() as session:
+            session.get(db.AlarmMode, 1).mode = "auto"
+            session.delete(session.get(db.AlarmSettings, 1))
+            session.delete(session.get(db.AlarmMode, 1))
+        self.engine.registry = None
+        settings = self.engine.get_settings()
+        self.assertEqual(settings["enabled_sensors"], [])
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AlarmSettings, 1))
+        self.engine.registry = _Registry({"5": {"type": "light"}})
+        self.assertEqual(self.engine.get_settings()["enabled_sensors"], [])
+        status = self.engine.status()
+        self.assertEqual(status["mode"], "auto")
+        self._arm_sensors()
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="old", node=1, kind="door", occurred_at=self.clock.value - 91 * 86400, state="fired",
+            ))
+        self.clock.advance(61)
+        self.engine.consider_trigger(18, "door")
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmEventRow, "old"))
+
+    def test_proxy_hook_swallows_engine_errors(self):
+        rt = SimpleNamespace(event_bus=proxy.EventBus(), alarm_engine=SimpleNamespace(
+            handle_state=mock.Mock(side_effect=RuntimeError("db")),
+        ))
+        with mock.patch.object(proxy, "_feed_discovery", return_value=False):
+            proxy._publish_proxy_events(rt, SimpleNamespace(), b"\x12", {"door": "open"}, None)
+            rt.alarm_engine.handle_state.assert_called_once()
+            rt.alarm_engine = None
+            proxy._publish_proxy_events(rt, SimpleNamespace(), b"\x12", {"door": "open"}, None)
+        self._arm_sensors()
+        live = SimpleNamespace(event_bus=proxy.EventBus(), alarm_engine=self.engine)
+        with mock.patch.object(proxy, "_feed_discovery", return_value=False):
+            proxy._publish_proxy_events(live, SimpleNamespace(), b"\x12", {"door": "open"}, None)
+
+    def test_sync_delay_without_running_loop_fires(self):
+        self.engine.put_settings({
+            "entry_delay_s": 5,
+            "enabled_sensors": [{"node": 18, "kind": "door"}],
+        }, "owner")
+        self.engine.set_mode("armed", "owner")
+        event_id = self.engine.consider_trigger(18, "door")
+        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+        self.engine._complete("missing", "fired")
+        self.engine._complete(event_id, "fired")
+        AlarmEngine(sessions=self.sessions, clock=self.clock).status()
+        self.engine._factory()  # cached
+        bare = AlarmEngine(sessions=self.sessions, clock=self.clock)
+        self.assertIsNone(bare.handle_state(1, {"level": 1}))
+        with mock.patch.object(alarm, "init_db", return_value=(None, self.sessions)):
+            AlarmEngine(clock=self.clock)._factory()
+        with self.sessions.begin() as session:
+            self.assertIn(self.engine.occupancy(session)["household"], {"empty", "occupied", "unknown"})
+        silent = AlarmEngine(sessions=self.sessions, clock=self.clock)
+        silent.put_settings({"entry_delay_s": 0, "enabled_sensors": [{"node": 18, "kind": "door"}]}, "owner")
+        silent.set_mode("armed", "owner")
+        self.clock.advance(61)
+        self.assertIsNotNone(silent.consider_trigger(18, "door"))
+
+
+class DelayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        self.path = Path(directory.name) / "alarm-async.db"
+        os.environ["HESTIA_DB"] = str(self.path)
+        self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
+        self.engine_db, self.sessions = db.init_db(self.path)
+        store_sql.cutover_users(self.engine_db, {"owner": "h"})
+        self.hold = asyncio.Event()
+        self.engine = AlarmEngine(
+            sessions=self.sessions, event_bus=proxy.EventBus(),
+            sleeper=self._sleep, clock=_Clock(),
+        )
+        self.engine.put_settings({
+            "entry_delay_s": 30,
+            "enabled_sensors": [{"node": 18, "kind": "door"}],
+        }, "owner")
+        self.engine.set_mode("armed", "owner")
+
+    async def _sleep(self, _seconds):
+        await self.hold.wait()
+
+    async def test_entry_delay_cancel_on_disarm(self):
+        event_id = self.engine.consider_trigger(18, "door")
+        self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
+        with self.assertRaises(ValueError):
+            self.engine.ack_event(event_id, "owner")
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="orphan", node=18, kind="door", occurred_at=1.0, state="pending",
+            ))
+        self.engine.set_mode("disarmed", "owner")
+        self.hold.set()
+        await asyncio.sleep(0)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
+        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
+
+    async def test_entry_delay_fires_when_still_armed(self):
+        self.hold.set()
+        event_id = self.engine.consider_trigger(18, "door")
+        await asyncio.sleep(0)
+        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+
+    async def test_entry_delay_converts_when_mode_disarmed_in_db(self):
+        event_id = self.engine.consider_trigger(18, "door")
+        with self.sessions.begin() as session:
+            session.get(db.AlarmMode, 1).mode = "disarmed"
+        self.hold.set()
+        await asyncio.sleep(0)
+        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
+
+    async def test_presence_home_cancels_pending_auto_arm(self):
+        self.engine.set_mode("auto", "owner")
+        event_id = self.engine.consider_trigger(18, "door")
+        self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
+        self.engine.report_presence("iphone", "owner", "home")
+        self.hold.set()
+        await asyncio.sleep(0)
+        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
+
+
+if __name__ == "__main__":
+    unittest.main()

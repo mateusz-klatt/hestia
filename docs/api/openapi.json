@@ -64,6 +64,541 @@
         "title": "AddUserRequest",
         "type": "object"
       },
+      "AlarmAckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "AlarmAckRequest",
+        "type": "object"
+      },
+      "AlarmAckResult": {
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/AlarmEventRecord"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "event"
+        ],
+        "title": "AlarmAckResult",
+        "type": "object"
+      },
+      "AlarmEventRecord": {
+        "properties": {
+          "acked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acked At"
+          },
+          "acked_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acked By"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "door",
+              "motion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "node": {
+            "title": "Node",
+            "type": "integer"
+          },
+          "occurred_at": {
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "fired",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "node",
+          "kind",
+          "occurred_at",
+          "state",
+          "acked_by",
+          "acked_at"
+        ],
+        "title": "AlarmEventRecord",
+        "type": "object"
+      },
+      "AlarmEventsPage": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmEventRecord"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor"
+        ],
+        "title": "AlarmEventsPage",
+        "type": "object"
+      },
+      "AlarmLiveEvent": {
+        "description": "SSE frame when a pending alarm fires (contract 0.89.0).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "door",
+              "motion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "node": {
+            "title": "Node",
+            "type": "integer"
+          },
+          "state": {
+            "const": "fired",
+            "title": "State",
+            "type": "string"
+          },
+          "ts": {
+            "title": "Ts",
+            "type": "number"
+          },
+          "type": {
+            "const": "alarm",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "id",
+          "kind",
+          "node",
+          "ts",
+          "state"
+        ],
+        "title": "AlarmLiveEvent",
+        "type": "object"
+      },
+      "AlarmMemberPresence": {
+        "properties": {
+          "presence": {
+            "enum": [
+              "home",
+              "away",
+              "unknown"
+            ],
+            "title": "Presence",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "presence"
+        ],
+        "title": "AlarmMemberPresence",
+        "type": "object"
+      },
+      "AlarmModeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "auto",
+              "armed",
+              "disarmed"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "AlarmModeRequest",
+        "type": "object"
+      },
+      "AlarmModeResult": {
+        "properties": {
+          "effective_armed": {
+            "title": "Effective Armed",
+            "type": "boolean"
+          },
+          "household": {
+            "enum": [
+              "empty",
+              "occupied",
+              "unknown"
+            ],
+            "title": "Household",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "auto",
+              "armed",
+              "disarmed"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "mode",
+          "effective_armed",
+          "household"
+        ],
+        "title": "AlarmModeResult",
+        "type": "object"
+      },
+      "AlarmOk": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "AlarmOk",
+        "type": "object"
+      },
+      "AlarmPresenceRequest": {
+        "additionalProperties": false,
+        "description": "POST /api/alarm/presence. Coordinates are forbidden.",
+        "properties": {
+          "state": {
+            "enum": [
+              "home",
+              "away"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "AlarmPresenceRequest",
+        "type": "object"
+      },
+      "AlarmPresenceResult": {
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "effective_armed": {
+            "title": "Effective Armed",
+            "type": "boolean"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "reported_at": {
+            "title": "Reported At",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "home",
+              "away"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "device_id",
+          "state",
+          "reported_at",
+          "effective_armed"
+        ],
+        "title": "AlarmPresenceResult",
+        "type": "object"
+      },
+      "AlarmQuietHours": {
+        "properties": {
+          "end": {
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "AlarmQuietHours",
+        "type": "object"
+      },
+      "AlarmSensor": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "door",
+              "motion"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "node": {
+            "description": "device node id",
+            "maximum": 255,
+            "minimum": 0,
+            "title": "Node",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "node",
+          "kind"
+        ],
+        "title": "AlarmSensor",
+        "type": "object"
+      },
+      "AlarmSettings": {
+        "properties": {
+          "enabled_sensors": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmSensor"
+            },
+            "title": "Enabled Sensors",
+            "type": "array"
+          },
+          "entry_delay_s": {
+            "title": "Entry Delay S",
+            "type": "integer"
+          },
+          "presence_stale_s": {
+            "title": "Presence Stale S",
+            "type": "integer"
+          },
+          "quiet_hours": {
+            "$ref": "#/components/schemas/AlarmQuietHours"
+          }
+        },
+        "required": [
+          "entry_delay_s",
+          "quiet_hours",
+          "presence_stale_s",
+          "enabled_sensors"
+        ],
+        "title": "AlarmSettings",
+        "type": "object"
+      },
+      "AlarmSettingsRequest": {
+        "additionalProperties": false,
+        "description": "PUT /api/alarm/settings \u2014 partial; omitted keys are left unchanged.",
+        "properties": {
+          "enabled_sensors": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmSensor"
+            },
+            "title": "Enabled Sensors",
+            "type": "array"
+          },
+          "entry_delay_s": {
+            "maximum": 600,
+            "minimum": 0,
+            "title": "Entry Delay S",
+            "type": "integer"
+          },
+          "presence_stale_s": {
+            "maximum": 604800,
+            "minimum": 60,
+            "title": "Presence Stale S",
+            "type": "integer"
+          },
+          "quiet_hours": {
+            "$ref": "#/components/schemas/AlarmQuietHours"
+          }
+        },
+        "title": "AlarmSettingsRequest",
+        "type": "object"
+      },
+      "AlarmSettingsResult": {
+        "properties": {
+          "enabled_sensors": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmSensor"
+            },
+            "title": "Enabled Sensors",
+            "type": "array"
+          },
+          "entry_delay_s": {
+            "title": "Entry Delay S",
+            "type": "integer"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "presence_stale_s": {
+            "title": "Presence Stale S",
+            "type": "integer"
+          },
+          "quiet_hours": {
+            "$ref": "#/components/schemas/AlarmQuietHours"
+          }
+        },
+        "required": [
+          "ok",
+          "entry_delay_s",
+          "quiet_hours",
+          "presence_stale_s",
+          "enabled_sensors"
+        ],
+        "title": "AlarmSettingsResult",
+        "type": "object"
+      },
+      "AlarmStatus": {
+        "properties": {
+          "effective_armed": {
+            "title": "Effective Armed",
+            "type": "boolean"
+          },
+          "household": {
+            "enum": [
+              "empty",
+              "occupied",
+              "unknown"
+            ],
+            "title": "Household",
+            "type": "string"
+          },
+          "last_event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlarmEventRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmMemberPresence"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "auto",
+              "armed",
+              "disarmed"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "mode_set_at": {
+            "title": "Mode Set At",
+            "type": "number"
+          },
+          "mode_set_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode Set By"
+          }
+        },
+        "required": [
+          "mode",
+          "mode_set_by",
+          "mode_set_at",
+          "effective_armed",
+          "household",
+          "members",
+          "last_event"
+        ],
+        "title": "AlarmStatus",
+        "type": "object"
+      },
       "AuditEvent": {
         "description": "One audit-log row (store_sql.recent_audit). id/ts are non-null; the five string fields are\nnullable at the DB layer (model defensively as str|null), null when the action has no such field.",
         "properties": {
@@ -19115,6 +19650,7 @@
         "discriminator": {
           "mapping": {
             "activity": "#/components/schemas/ActivityEvent",
+            "alarm": "#/components/schemas/AlarmLiveEvent",
             "discovery_changed": "#/components/schemas/DiscoveryChangedEvent",
             "globals": "#/components/schemas/GlobalsEvent",
             "klima": "#/components/schemas/KlimaEvent",
@@ -19137,6 +19673,9 @@
           },
           {
             "$ref": "#/components/schemas/KlimaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AlarmLiveEvent"
           }
         ]
       },
@@ -20818,6 +21357,320 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/alarm/events": {
+      "get": {
+        "description": "Requires alarm.view. Available from 0.89.0.",
+        "operationId": "listAlarmEvents",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmEventsPage"
+                }
+              }
+            },
+            "description": "event page"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid page"
+          }
+        },
+        "summary": "Paged alarm events, newest first",
+        "x-required-permission": "alarm.view",
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/alarm/events/ack": {
+      "post": {
+        "description": "Requires alarm.control. Available from 0.89.0.",
+        "operationId": "ackAlarmEvent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmAckResult"
+                }
+              }
+            },
+            "description": "acked"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "unknown event"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "event is not fired"
+          }
+        },
+        "summary": "Acknowledge a fired alarm event",
+        "x-required-permission": "alarm.control",
+        "x-required-role": "operator"
+      }
+    },
+    "/api/alarm/mode": {
+      "put": {
+        "description": "Requires alarm.control. Available from 0.89.0.",
+        "operationId": "setAlarmMode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmModeResult"
+                }
+              }
+            },
+            "description": "mode saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid mode"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another password attempt is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Set auto, armed, or disarmed",
+        "x-required-permission": "alarm.control",
+        "x-required-role": "operator"
+      }
+    },
+    "/api/alarm/presence": {
+      "post": {
+        "description": "Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.89.0.",
+        "operationId": "reportAlarmPresence",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmPresenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmPresenceResult"
+                }
+              }
+            },
+            "description": "recorded"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid body or coordinates"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another password attempt is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Report this device home or away",
+        "x-required-permission": "presence.report",
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/alarm/settings": {
+      "get": {
+        "description": "Requires the admin role. Manager-only. Available from 0.89.0.",
+        "operationId": "getAlarmSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmSettings"
+                }
+              }
+            },
+            "description": "alarm settings"
+          }
+        },
+        "summary": "Entry delay, quiet hours, stale window, and watched sensors",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
+      },
+      "put": {
+        "description": "Requires the admin role. Manager-only. Available from 0.89.0.",
+        "operationId": "setAlarmSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmSettingsResult"
+                }
+              }
+            },
+            "description": "saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid settings"
+          }
+        },
+        "summary": "Update alarm settings (partial)",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/alarm/status": {
+      "get": {
+        "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.89.0.",
+        "operationId": "getAlarmStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmStatus"
+                }
+              }
+            },
+            "description": "current alarm status"
+          }
+        },
+        "summary": "Arming mode, occupancy, and last event",
+        "x-required-permission": "alarm.view",
+        "x-required-role": "viewer"
+      }
+    },
     "/api/audit": {
       "get": {
         "description": "Requires the viewer role.",

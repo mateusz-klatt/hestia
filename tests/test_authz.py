@@ -35,7 +35,7 @@ def _add_grant(session: Session, username: str, permission_id: str, target_owner
 
 class CatalogValidationTests(unittest.TestCase):
 
-    def test_builtin_catalog_matches_expected_14_entries_and_rules(self):
+    def test_builtin_catalog_matches_expected_entries_and_rules(self):
         self.assertEqual(
             set(authz.CATALOG),
             {
@@ -53,6 +53,9 @@ class CatalogValidationTests(unittest.TestCase):
                 "budget.receipts.edit",
                 "budget.receipts.match",
                 "household.view",
+                "presence.report",
+                "alarm.view",
+                "alarm.control",
             },
         )
         self.assertEqual(
@@ -63,6 +66,9 @@ class CatalogValidationTests(unittest.TestCase):
                 "budget.receipts.view",
                 "budget.receipts.edit",
                 "budget.receipts.match",
+                "presence.report",
+                "alarm.view",
+                "alarm.control",
             },
         )
         self.assertTrue(authz.CATALOG["system.manage_users"].protected)

@@ -661,8 +661,14 @@ def _log_state_changes(node_b: bytes, changed: dict) -> None:
 def _publish_proxy_events(rt, frame: Frame, node_b: "bytes | None", changed: dict, scene) -> None:
     if _feed_discovery(rt, frame):          # identity changed → full refetch
         rt.event_bus.publish({"type": "discovery_changed"})
-    elif changed and node_b:                # live value(s) → cheap cell patch
+    elif changed and node_b:               # live value(s) → cheap cell patch
         rt.event_bus.publish({"type": "state", "node": node_b[0], "fields": changed})
+        engine = getattr(rt, "alarm_engine", None)
+        if engine is not None:
+            try:
+                engine.handle_state(node_b[0], changed)
+            except Exception:
+                log.exception("alarm trigger failed")
     if node_b:
         event = {"type": "activity", "node": node_b[0], "ts": time.time()}
         if scene:                           # function-button scene rides the flash

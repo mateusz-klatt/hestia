@@ -47,6 +47,12 @@ from .budget import consent_api, consent_context, device_token, ingress_credenti
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
+from .alarm import PATH_ACK as _PATH_ALARM_ACK
+from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
+from .alarm import PATH_MODE as _PATH_ALARM_MODE
+from .alarm import PATH_PRESENCE as _PATH_ALARM_PRESENCE
+from .alarm import PATH_SETTINGS as _PATH_ALARM_SETTINGS
+from .alarm import PATH_STATUS as _PATH_ALARM_STATUS
 from .classifier import DeviceType
 from .db import AppMeta
 from .automations import rule_vocab
@@ -99,6 +105,7 @@ _CONTRACT_HEADER = "X-Hestia-Contract-Version"
 _CONTRACT_QUERY = "contract_version"
 _CONTRACT_VERSION_RE = re.compile(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\Z")
 _CRIB_HUMIDITY_VERSION = (0, 62, 0)
+_ALARM_SSE_VERSION = (0, 89, 0)
 _CURRENT_CONTRACT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _CONTRACT_VERSION_ERROR = "contract_version_invalid"
 _CRIB_BATTERY_FIELDS = ("crib_battery_ok",)
@@ -323,6 +330,13 @@ _ROUTE_MIN_ROLE = {
     ("GET", "/api/calendars/instances"): _VIEWER,
     ("POST", "/api/calendars/events"): _OPERATOR,
     ("POST", "/api/calendars/events/delete"): _OPERATOR,
+    ("POST", _PATH_ALARM_PRESENCE): _VIEWER,
+    ("GET", _PATH_ALARM_STATUS): _VIEWER,
+    ("PUT", _PATH_ALARM_MODE): _OPERATOR,
+    ("GET", _PATH_ALARM_SETTINGS): _ADMIN,
+    ("PUT", _PATH_ALARM_SETTINGS): _ADMIN,
+    ("GET", _PATH_ALARM_EVENTS): _VIEWER,
+    ("POST", _PATH_ALARM_ACK): _OPERATOR,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -454,6 +468,12 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "calendar.view"
     if path in ("/api/calendars/events", "/api/calendars/events/delete"):
         return "calendar.edit"
+    if path == _PATH_ALARM_PRESENCE:
+        return "presence.report"
+    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS):
+        return "alarm.view"
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK):
+        return "alarm.control"
     return {_VIEWER: "ioc.view", _OPERATOR: "ioc.control", _ADMIN: "ioc.configure"}[floor]
 
 
@@ -1930,7 +1950,12 @@ def _contract_version(request, *, allow_query: bool = False):
     return header_version or query_version or (0, 0, 0)
 
 
-def _filter_sse_event(event, *, include_crib_extras: bool, include_crib_battery: bool):
+def _filter_sse_event(
+    event, *, include_crib_extras: bool, include_crib_battery: bool,
+    include_alarm: bool = False, allow_alarm: bool = False,
+):
+    if event.get("type") == "alarm":
+        return event if include_alarm and allow_alarm else None
     if event.get("type") != "globals":
         return event
     if include_crib_extras and include_crib_battery:
@@ -1942,11 +1967,28 @@ def _filter_sse_event(event, *, include_crib_extras: bool, include_crib_battery:
     return {**event, "fields": fields}
 
 
-def _sse_payload(event, *, include_crib_extras: bool, include_crib_battery: bool) -> "bytes | None":
+def _sse_allow_alarm(request) -> bool:
+    actor = request.get(_USER_KEY)
+    if actor is None:
+        return True
+    ctx = request.get(_SESSION_CONTEXT_KEY)
+    try:
+        if ctx is not None and ctx.policy_phase == authz.POLICY_PHASE_LEGACY:
+            return _role_allows(ctx.role, _VIEWER)
+        return _catalog_request_allowed(actor, "GET", _PATH_ALARM_STATUS)
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return False
+
+
+def _sse_payload(
+    event, *, include_crib_extras: bool, include_crib_battery: bool,
+    include_alarm: bool = False, allow_alarm: bool = False,
+) -> "bytes | None":
     if event is None:
         return b":keepalive\n\n"
     filtered = _filter_sse_event(
         event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
+        include_alarm=include_alarm, allow_alarm=allow_alarm,
     )
     if filtered is None:
         return None
@@ -1982,6 +2024,8 @@ async def _events(request):
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
     include_crib_extras = version >= _CRIB_HUMIDITY_VERSION
     include_crib_battery = include_crib_extras and _battery_warn_enabled()
+    include_alarm = version >= _ALARM_SSE_VERSION
+    allow_alarm = _sse_allow_alarm(request)
     sub = await _rt(request).event_bus.try_subscribe()
     if sub is None:                            # cap reached or bus closing
         return _empty(HTTPStatus.TOO_MANY_REQUESTS)
@@ -2007,10 +2051,12 @@ async def _events(request):
                 if not current:
                     break
                 next_authz_check = _clock() + SSE_IDLE_TIMEOUT
+                allow_alarm = _sse_allow_alarm(request)
             if event is _CLOSED_SENTINEL:
                 break                          # graceful shutdown
             payload = _sse_payload(
                 event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
+                include_alarm=include_alarm, allow_alarm=allow_alarm,
             )
             if payload is None:
                 continue
@@ -2327,6 +2373,9 @@ def make_app(rt):
                     session_secret=lambda: _SESSION_SECRET, secure_cookie=lambda: _COOKIE_SECURE,
                     login_limiter=app[_LOGIN_LIMITER_KEY])
     register_appointments(app, session_secret=lambda: _SESSION_SECRET)
+    from .alarm_api import attach_engine, register as register_alarm
+    attach_engine(rt)
+    register_alarm(app, _read_json_body)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /

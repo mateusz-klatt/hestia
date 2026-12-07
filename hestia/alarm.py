@@ -1,0 +1,589 @@
+"""Away-alarm occupancy, arming, door/PIR triggers, quiet hours, and entry delay.
+
+H1 persists presence and events and publishes SSE + audit. Push fan-out is an
+``AlarmNotifier`` hook; the default is a no-op so H2 can plug in APNs/FCM.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Callable, Mapping, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import delete, select
+
+from .db import AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, User, init_db
+
+log = logging.getLogger("hestia.alarm")
+
+MODE_AUTO = "auto"
+MODE_ARMED = "armed"
+MODE_DISARMED = "disarmed"
+MODES = frozenset({MODE_AUTO, MODE_ARMED, MODE_DISARMED})
+STATE_HOME = "home"
+STATE_AWAY = "away"
+PERSON_UNKNOWN = "unknown"
+KIND_DOOR = "door"
+KIND_MOTION = "motion"
+EVENT_PENDING = "pending"
+EVENT_FIRED = "fired"
+EVENT_CANCELLED = "cancelled"
+HOUSEHOLD_EMPTY = "empty"
+HOUSEHOLD_OCCUPIED = "occupied"
+HOUSEHOLD_UNKNOWN = "unknown"
+DEFAULT_TZ = "Europe/Warsaw"
+DEFAULT_ENTRY_DELAY_S = 30
+DEFAULT_STALE_S = 86400
+DEFAULT_QUIET_START = "23:00"
+DEFAULT_QUIET_END = "06:00"
+DEBOUNCE_S = 60.0
+EVENT_RETENTION_S = 90 * 86400.0
+SENSOR_KINDS = frozenset({KIND_DOOR, KIND_MOTION})
+_HHMM = re.compile(r"\A(?:[01]\d|2[0-3]):[0-5]\d\Z")
+PATH_PRESENCE = "/api/alarm/presence"
+PATH_STATUS = "/api/alarm/status"
+PATH_MODE = "/api/alarm/mode"
+PATH_SETTINGS = "/api/alarm/settings"
+PATH_EVENTS = "/api/alarm/events"
+PATH_ACK = "/api/alarm/events/ack"
+DEVICE_TOKEN_ROUTES = frozenset({
+    ("POST", PATH_PRESENCE),
+    ("GET", PATH_STATUS),
+    ("PUT", PATH_MODE),
+    ("GET", PATH_SETTINGS),
+    ("PUT", PATH_SETTINGS),
+    ("GET", PATH_EVENTS),
+    ("POST", PATH_ACK),
+})
+_COORDINATE_KEYS = frozenset({
+    "lat", "lon", "latitude", "longitude", "accuracy", "coords", "geohash",
+    "altitude", "ssid", "bssid", "cell_id",
+})
+_MAX_BUCKETS = 4096
+_buckets: dict[tuple, list[float]] = {}
+_bucket_lock = threading.Lock()
+
+
+class AlarmNotifier(Protocol):
+    """Fan-out after an event fires. H2 implements APNs/FCM; H1 uses a no-op."""
+
+    def notify_fired(self, event: Mapping[str, object]) -> None:  # pragma: no cover
+        ...
+
+
+class NoOpAlarmNotifier:
+    """Default notifier: in-app SSE/journal only until H2 wires push."""
+
+    def notify_fired(self, event: Mapping[str, object]) -> None:
+        _ = event
+        return None
+
+
+def reset_limits() -> None:
+    with _bucket_lock:
+        _buckets.clear()
+
+
+def take_quota(key: tuple, limit: int, window: float, moment: float) -> "int | None":
+    """Charge one quota bucket. Return Retry-After seconds, or None if allowed."""
+    with _bucket_lock:
+        stale_after = window
+        for existing, stamps in tuple(_buckets.items()):
+            if moment - stamps[-1] >= stale_after:
+                del _buckets[existing]
+        stamps = [stamp for stamp in _buckets.get(key, ()) if moment - stamp < window]
+        if key not in _buckets and len(_buckets) >= _MAX_BUCKETS and not stamps:
+            return max(1, int(math.ceil(window)))
+        if len(stamps) >= limit:
+            return max(1, int(math.ceil(window - (moment - stamps[0]))))
+        _buckets[key] = [*stamps, moment]
+        return None
+
+
+def forbidden_coordinates(payload) -> bool:
+    return isinstance(payload, dict) and any(key in payload for key in _COORDINATE_KEYS)
+
+
+def configured_zone(name: "str | None" = None) -> ZoneInfo:
+    raw = (name if name is not None else os.environ.get("HESTIA_TZ", DEFAULT_TZ)) or DEFAULT_TZ
+    try:
+        return ZoneInfo(raw)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo(DEFAULT_TZ)
+
+
+def parse_hhmm(value: str) -> "int | None":
+    if not isinstance(value, str) or not _HHMM.fullmatch(value):
+        return None
+    hours, minutes = value.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def in_quiet_hours(moment: float, start: str, end: str, *, zone: "ZoneInfo | None" = None) -> bool:
+    """True when local ``moment`` is inside ``start``–``end``, including a window that wraps midnight."""
+    start_m = parse_hhmm(start)
+    end_m = parse_hhmm(end)
+    if start_m is None or end_m is None or start_m == end_m:
+        return False
+    local = datetime.fromtimestamp(moment, timezone.utc).astimezone(zone or configured_zone())
+    current = local.hour * 60 + local.minute
+    if start_m < end_m:
+        return start_m <= current < end_m
+    return current >= start_m or current < end_m
+
+
+def sensors_from_registry(registry) -> list[dict[str, object]]:
+    """Default watched sensors: registry nodes typed door or motion. Never hard-codes node ids."""
+    nodes = getattr(registry, "nodes", None) or {}
+    out: list[dict[str, object]] = []
+    seen: set[tuple[int, str]] = set()
+    for key, entry in nodes.items():
+        kind = entry.get("type") if isinstance(entry, dict) else None
+        if kind not in SENSOR_KINDS:
+            continue
+        try:
+            node = int(key)
+        except (TypeError, ValueError):
+            continue
+        if not 0 <= node <= 255 or (node, kind) in seen:
+            continue
+        seen.add((node, kind))
+        out.append({"node": node, "kind": kind})
+    out.sort(key=lambda row: (int(row["node"]), str(row["kind"])))
+    return out
+
+
+def parse_sensors(raw) -> list[dict[str, object]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, object]] = []
+    seen: set[tuple[int, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        node = item.get("node")
+        if kind not in SENSOR_KINDS or type(node) is not int or not 0 <= node <= 255:
+            continue
+        if (node, kind) in seen:
+            continue
+        seen.add((node, kind))
+        out.append({"node": node, "kind": kind})
+    return out
+
+
+def _person_presence(reports: list[tuple[str, float]], *, now: float, stale_s: int) -> str:
+    fresh_away = False
+    fresh_home = False
+    for state, reported_at in reports:
+        if now - reported_at > stale_s:
+            continue
+        if state == STATE_AWAY:
+            fresh_away = True
+        elif state == STATE_HOME:
+            fresh_home = True
+    if fresh_away:
+        return STATE_AWAY
+    if fresh_home:
+        return STATE_HOME
+    return PERSON_UNKNOWN
+
+
+def occupancy_from_rows(rows, *, now: float, stale_s: int) -> dict:
+    """Per-person occupancy. A person with no enrolled device is omitted (not in the quorum)."""
+    by_user: dict[str, list[tuple[str, float]]] = {}
+    for row in rows:
+        by_user.setdefault(row.username, []).append((row.state, row.reported_at))
+    members = [
+        {"username": username, "presence": _person_presence(reports, now=now, stale_s=stale_s)}
+        for username, reports in sorted(by_user.items())
+    ]
+    if not members:
+        household = HOUSEHOLD_EMPTY
+    elif any(member["presence"] == PERSON_UNKNOWN for member in members):
+        household = HOUSEHOLD_UNKNOWN
+    elif all(member["presence"] == STATE_AWAY for member in members):
+        household = HOUSEHOLD_EMPTY
+    else:
+        household = HOUSEHOLD_OCCUPIED
+    return {"members": members, "household": household}
+
+
+def effective_armed(mode: str, household: str) -> bool:
+    if mode == MODE_DISARMED:
+        return False
+    if mode == MODE_ARMED:
+        return True
+    return household == HOUSEHOLD_EMPTY
+
+
+def event_payload(row: AlarmEventRow) -> dict:
+    return {
+        "id": row.id,
+        "node": row.node,
+        "kind": row.kind,
+        "occurred_at": row.occurred_at,
+        "state": row.state,
+        "acked_by": row.acked_by,
+        "acked_at": row.acked_at,
+    }
+
+
+def settings_payload(row: AlarmSettings, sensors: list[dict[str, object]]) -> dict:
+    return {
+        "entry_delay_s": row.entry_delay_s,
+        "quiet_hours": {"start": row.quiet_start, "end": row.quiet_end},
+        "presence_stale_s": row.presence_stale_s,
+        "enabled_sensors": sensors,
+    }
+
+
+class AlarmEngine:
+    """Occupancy, arming, sensor triggers, debounce, entry delay, SSE, audit, notifier."""
+
+    def __init__(
+        self,
+        *,
+        sessions=None,
+        event_bus=None,
+        notifier: "AlarmNotifier | None" = None,
+        audit: "Callable[..., object] | None" = None,
+        registry=None,
+        clock: Callable[[], float] = time.time,
+        sleeper: Callable[[float], object] = asyncio.sleep,
+        zone: "ZoneInfo | None" = None,
+    ) -> None:
+        self._sessions = sessions
+        self.event_bus = event_bus
+        self.notifier: AlarmNotifier = notifier or NoOpAlarmNotifier()
+        self._audit = audit
+        self.registry = registry
+        self._clock = clock
+        self._sleep = sleeper
+        self._zone = zone
+        self._pending: dict[str, asyncio.Task] = {}
+        self._debounce: dict[tuple[int, str], float] = {}
+        self._last_effective: "bool | None" = None
+
+    def _factory(self):
+        if self._sessions is not None:
+            return self._sessions
+        _, sessions = init_db()
+        self._sessions = sessions
+        return sessions
+
+    def _zone_info(self) -> ZoneInfo:
+        return self._zone if self._zone is not None else configured_zone()
+
+    def _write_audit(self, actor: str, action: str, *, target=None, detail=None, result=None) -> None:
+        if self._audit is None:
+            return
+        self._audit(actor, action, target=target, detail=detail, result=result)
+
+    def _publish(self, event: dict) -> None:
+        bus = self.event_bus
+        if bus is not None:
+            bus.publish(event)
+
+    def load_settings(self, session, *, seed_registry: bool = True) -> tuple[AlarmSettings, list[dict[str, object]]]:
+        row = session.get(AlarmSettings, 1)
+        if row is None:
+            row = AlarmSettings(
+                id=1, entry_delay_s=DEFAULT_ENTRY_DELAY_S, quiet_start=DEFAULT_QUIET_START,
+                quiet_end=DEFAULT_QUIET_END, presence_stale_s=DEFAULT_STALE_S, enabled_sensors="[]",
+            )
+            session.add(row)
+            session.flush()
+        sensors = parse_sensors(row.enabled_sensors)
+        if seed_registry and not sensors and self.registry is not None:
+            sensors = sensors_from_registry(self.registry)
+            if sensors:
+                row.enabled_sensors = json.dumps(sensors)
+        return row, sensors
+
+    def load_mode(self, session) -> AlarmMode:
+        row = session.get(AlarmMode, 1)
+        if row is None:
+            row = AlarmMode(id=1, mode=MODE_AUTO, set_by=None, set_at=0.0)
+            session.add(row)
+            session.flush()
+        return row
+
+    def occupancy(self, session, *, now: "float | None" = None, stale_s: "int | None" = None) -> dict:
+        settings, _sensors = self.load_settings(session, seed_registry=False)
+        stale = settings.presence_stale_s if stale_s is None else stale_s
+        rows = session.execute(select(AlarmPresence)).scalars().all()
+        return occupancy_from_rows(rows, now=self._clock() if now is None else now, stale_s=stale)
+
+    def status(self) -> dict:
+        with self._factory().begin() as session:
+            mode_row = self.load_mode(session)
+            settings, _sensors = self.load_settings(session)
+            occ = occupancy_from_rows(
+                session.execute(select(AlarmPresence)).scalars().all(),
+                now=self._clock(), stale_s=settings.presence_stale_s,
+            )
+            last = session.execute(
+                select(AlarmEventRow).order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
+            ).scalar_one_or_none()
+            armed = effective_armed(mode_row.mode, occ["household"])
+            return {
+                "mode": mode_row.mode,
+                "mode_set_by": mode_row.set_by,
+                "mode_set_at": mode_row.set_at,
+                "effective_armed": armed,
+                "household": occ["household"],
+                "members": occ["members"],
+                "last_event": None if last is None else event_payload(last),
+            }
+
+    def set_mode(self, mode: str, actor: str) -> dict:
+        if mode not in MODES:
+            raise ValueError("alarm_mode_invalid")
+        now = self._clock()
+        with self._factory().begin() as session:
+            row = self.load_mode(session)
+            previous = row.mode
+            row.mode = mode
+            row.set_by = actor
+            row.set_at = now
+            settings, _sensors = self.load_settings(session, seed_registry=False)
+            occ = occupancy_from_rows(
+                session.execute(select(AlarmPresence)).scalars().all(),
+                now=now, stale_s=settings.presence_stale_s,
+            )
+            armed = effective_armed(mode, occ["household"])
+            if mode == MODE_DISARMED:
+                self._cancel_pending_locked(session, actor)
+        action = {MODE_ARMED: "alarm_armed", MODE_DISARMED: "alarm_disarmed", MODE_AUTO: "alarm_auto"}[mode]
+        self._write_audit(actor, action, detail=previous, result=mode)
+        self._note_effective(armed, actor)
+        return {"mode": mode, "effective_armed": armed, "household": occ["household"]}
+
+    def report_presence(self, device_id: str, username: str, state: str) -> dict:
+        if state not in {STATE_HOME, STATE_AWAY}:
+            raise ValueError("alarm_presence_invalid")
+        if not isinstance(device_id, str) or not 1 <= len(device_id) <= 128 or "\x00" in device_id:
+            raise ValueError("alarm_device_invalid")
+        now = self._clock()
+        with self._factory().begin() as session:
+            if session.get(User, username) is None:
+                raise ValueError("alarm_user_invalid")
+            row = session.get(AlarmPresence, device_id)
+            if row is None:
+                session.add(AlarmPresence(device_id=device_id, username=username, state=state, reported_at=now))
+            else:
+                if row.username != username:
+                    raise ValueError("alarm_device_forbidden")
+                row.state = state
+                row.reported_at = now
+            settings, _sensors = self.load_settings(session, seed_registry=False)
+            mode_row = self.load_mode(session)
+            occ = occupancy_from_rows(
+                session.execute(select(AlarmPresence)).scalars().all(),
+                now=now, stale_s=settings.presence_stale_s,
+            )
+            armed = effective_armed(mode_row.mode, occ["household"])
+        self._write_audit(username, "alarm_presence", target=device_id, detail=state)
+        self._note_effective(armed, username)
+        return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
+
+    def get_settings(self) -> dict:
+        with self._factory().begin() as session:
+            row, sensors = self.load_settings(session)
+            return settings_payload(row, sensors)
+
+    def put_settings(self, body: dict, actor: str) -> dict:
+        with self._factory().begin() as session:
+            row, sensors = self.load_settings(session)
+            if "entry_delay_s" in body:
+                delay = body["entry_delay_s"]
+                if type(delay) is not int or isinstance(delay, bool) or not 0 <= delay <= 600:
+                    raise ValueError("alarm_settings_invalid")
+                row.entry_delay_s = delay
+            quiet = body.get("quiet_hours")
+            if quiet is not None:
+                if not isinstance(quiet, dict):
+                    raise ValueError("alarm_settings_invalid")
+                start = quiet.get("start", row.quiet_start)
+                end = quiet.get("end", row.quiet_end)
+                if parse_hhmm(start) is None or parse_hhmm(end) is None:
+                    raise ValueError("alarm_settings_invalid")
+                row.quiet_start, row.quiet_end = start, end
+            if "presence_stale_s" in body:
+                stale = body["presence_stale_s"]
+                if type(stale) is not int or isinstance(stale, bool) or not 60 <= stale <= 604800:
+                    raise ValueError("alarm_settings_invalid")
+                row.presence_stale_s = stale
+            if "enabled_sensors" in body:
+                parsed = parse_sensors(body["enabled_sensors"])
+                if not isinstance(body["enabled_sensors"], list) or len(parsed) != len(body["enabled_sensors"]):
+                    raise ValueError("alarm_settings_invalid")
+                sensors = parsed
+                row.enabled_sensors = json.dumps(sensors)
+            payload = settings_payload(row, sensors)
+        self._write_audit(actor, "alarm_settings", result="ok")
+        return payload
+
+    def list_events(self, *, limit: int = 50, cursor: "str | None" = None) -> dict:
+        if not 1 <= limit <= 100:
+            raise ValueError("alarm_page_invalid")
+        with self._factory().begin() as session:
+            query = select(AlarmEventRow).order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc())
+            if cursor:
+                stamp, sep, event_id = cursor.partition(":")
+                if not sep:
+                    raise ValueError("alarm_page_invalid")
+                try:
+                    occurred = float(stamp)
+                except ValueError as exc:
+                    raise ValueError("alarm_page_invalid") from exc
+                query = query.where(
+                    (AlarmEventRow.occurred_at < occurred)
+                    | ((AlarmEventRow.occurred_at == occurred) & (AlarmEventRow.id < event_id))
+                )
+            rows = session.execute(query.limit(limit + 1)).scalars().all()
+            page, extra = rows[:limit], rows[limit:]
+            next_cursor = None
+            if extra and page:
+                last = page[-1]
+                next_cursor = f"{last.occurred_at}:{last.id}"
+            events = [event_payload(row) for row in page]
+        return {"events": events, "next_cursor": next_cursor}
+
+    def ack_event(self, event_id: str, actor: str) -> dict:
+        now = self._clock()
+        with self._factory().begin() as session:
+            row = session.get(AlarmEventRow, event_id)
+            if row is None:
+                raise KeyError("alarm_event_missing")
+            if row.state != EVENT_FIRED:
+                raise ValueError("alarm_event_not_fired")
+            if row.acked_at is None:
+                row.acked_by = actor
+                row.acked_at = now
+            payload = event_payload(row)
+        self._write_audit(actor, "alarm_acked", target=event_id)
+        return payload
+
+    def handle_state(self, node: int, fields: Mapping[str, object]) -> "str | None":
+        if fields.get("door") == "open":
+            return self.consider_trigger(node, KIND_DOOR)
+        if fields.get("motion") is True:
+            return self.consider_trigger(node, KIND_MOTION)
+        return None
+
+    def consider_trigger(self, node: int, kind: str) -> "str | None":
+        now = self._clock()
+        with self._factory().begin() as session:
+            settings, sensors = self.load_settings(session)
+            if not any(item["node"] == node and item["kind"] == kind for item in sensors):
+                return None
+            mode_row = self.load_mode(session)
+            occ = occupancy_from_rows(
+                session.execute(select(AlarmPresence)).scalars().all(),
+                now=now, stale_s=settings.presence_stale_s,
+            )
+            if not effective_armed(mode_row.mode, occ["household"]):
+                return None
+            if kind == KIND_MOTION and in_quiet_hours(
+                now, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),
+            ):
+                return None
+            last = self._debounce.get((node, kind))
+            if last is not None and now - last < DEBOUNCE_S:
+                return None
+            self._debounce[(node, kind)] = now
+            event_id = uuid.uuid4().hex
+            session.add(AlarmEventRow(
+                id=event_id, node=node, kind=kind, occurred_at=now, state=EVENT_PENDING,
+            ))
+            self._prune_events(session, now)
+            delay = settings.entry_delay_s
+        self._write_audit("system", "alarm_pending", target=str(node), detail=kind)
+        self._schedule_fire(event_id, delay)
+        return event_id
+
+    def _schedule_fire(self, event_id: str, delay: int) -> None:
+        if delay <= 0:
+            self._complete(event_id, EVENT_FIRED)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._complete(event_id, EVENT_FIRED)
+            return
+        task = loop.create_task(self._finish_after_delay(event_id, delay))
+        self._pending[event_id] = task
+        task.add_done_callback(lambda done: self._pending.pop(event_id, None) if not done.cancelled() else None)
+
+    async def _finish_after_delay(self, event_id: str, delay: int) -> None:
+        try:
+            await self._sleep(delay)
+        except asyncio.CancelledError:
+            return
+        self._complete(event_id, EVENT_FIRED)
+
+    def _complete(self, event_id: str, state: str) -> None:
+        payload = None
+        with self._factory().begin() as session:
+            row = session.get(AlarmEventRow, event_id)
+            if row is None or row.state != EVENT_PENDING:
+                return
+            mode_row = self.load_mode(session)
+            settings, _sensors = self.load_settings(session, seed_registry=False)
+            occ = occupancy_from_rows(
+                session.execute(select(AlarmPresence)).scalars().all(),
+                now=self._clock(), stale_s=settings.presence_stale_s,
+            )
+            if state == EVENT_FIRED and not effective_armed(mode_row.mode, occ["household"]):
+                state = EVENT_CANCELLED
+            row.state = state
+            payload = event_payload(row)
+        action = "alarm_triggered" if state == EVENT_FIRED else "alarm_cancelled"
+        self._write_audit("system", action, target=str(payload["node"]), detail=payload["kind"])
+        if state == EVENT_FIRED:
+            self._publish({
+                "type": "alarm",
+                "id": payload["id"],
+                "kind": payload["kind"],
+                "node": payload["node"],
+                "ts": payload["occurred_at"],
+                "state": EVENT_FIRED,
+            })
+            self.notifier.notify_fired(payload)
+
+    def _cancel_pending_locked(self, session, actor: str) -> None:
+        rows = session.execute(select(AlarmEventRow).where(AlarmEventRow.state == EVENT_PENDING)).scalars().all()
+        for row in rows:
+            row.state = EVENT_CANCELLED
+            task = self._pending.pop(row.id, None)
+            if task is not None:
+                task.cancel()
+            self._write_audit(actor, "alarm_cancelled", target=str(row.node), detail=row.kind)
+
+    def _prune_events(self, session, now: float) -> None:
+        session.execute(delete(AlarmEventRow).where(AlarmEventRow.occurred_at < now - EVENT_RETENTION_S))
+
+    def _note_effective(self, armed: bool, actor: str) -> None:
+        previous = self._last_effective
+        self._last_effective = armed
+        if previous is None or previous == armed:
+            return
+        self._write_audit(actor, "alarm_effective", detail="armed" if armed else "idle")
+        if not armed:
+            with self._factory().begin() as session:
+                self._cancel_pending_locked(session, actor)
