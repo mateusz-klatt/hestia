@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Merkitse {month} maksetuksi",
   "budget.mortgages.paidMonths": "Maksetut erät ({count})",
   "budget.mortgages.noPaidMonths": "Yhtään erää ei ole vielä merkitty maksetuksi.",
+  "budget.mortgages.paidAuto": "Maksettu (tilisiirto havaittu)",
   "budget.mortgages.unmark": "Poista merkintä",
   "budget.mortgages.monthInput": "Kuukausi (YYYY-MM)",
   "budget.mortgages.markPaid": "Merkitse maksetuksi",

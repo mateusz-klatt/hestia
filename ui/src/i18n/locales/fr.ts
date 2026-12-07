@@ -1272,6 +1272,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Marquer {month} comme payé",
   "budget.mortgages.paidMonths": "Mensualités payées ({count})",
   "budget.mortgages.noPaidMonths": "Aucune mensualité marquée comme payée pour le moment.",
+  "budget.mortgages.paidAuto": "Payé (virement détecté)",
   "budget.mortgages.unmark": "Retirer la marque",
   "budget.mortgages.monthInput": "Mois (YYYY-MM)",
   "budget.mortgages.markPaid": "Marquer comme payé",

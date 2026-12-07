@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Marcáil {month} mar íoctha",
   "budget.mortgages.paidMonths": "Tráthchodanna íoctha ({count})",
   "budget.mortgages.noPaidMonths": "Níl aon tráthchuid marcáilte mar íoctha fós.",
+  "budget.mortgages.paidAuto": "Íoctha (aistriú aimsithe)",
   "budget.mortgages.unmark": "Bain an marc",
   "budget.mortgages.monthInput": "Mí (YYYY-MM)",
   "budget.mortgages.markPaid": "Marcáil mar íoctha",

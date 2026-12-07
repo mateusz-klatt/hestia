@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "علامت پرداخت {month}",
   "budget.mortgages.paidMonths": "اقساط پرداخت‌شده ({count})",
   "budget.mortgages.noPaidMonths": "هنوز قسطی پرداخت‌شده علامت نخورده است.",
+  "budget.mortgages.paidAuto": "پرداخت‌شده (انتقال شناسایی شد)",
   "budget.mortgages.unmark": "برداشتن علامت",
   "budget.mortgages.monthInput": "ماه (YYYY-MM)",
   "budget.mortgages.markPaid": "علامت پرداخت‌شده",

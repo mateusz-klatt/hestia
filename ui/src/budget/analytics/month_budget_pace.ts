@@ -46,14 +46,16 @@ function isLinkedScheduleDeduplication(
   scheduleId: string,
   due: string,
   deduplications: readonly AnalyticsForecastDeduplication[],
+  markedPaid: boolean,
 ): boolean {
   return deduplications.some((dedup) => {
     if (dedup.schedule_id !== scheduleId || dedup.match_type !== "linked"
       || dedup.matched_due_date !== due || dedup.currency !== hint.currency) return false;
+    if (!markedPaid && dedup.account_stale) return false;
     const hintKey = hint.last_evidence_key;
     const dedupKey = dedup.matched_evidence_key;
     if (hintKey !== undefined || dedupKey !== undefined) return hintKey !== undefined && hintKey === dedupKey;
-    return dedup.recurring_label === hint.label && dedup.last_observed_date === hint.last_date
+    return markedPaid && dedup.recurring_label === hint.label && dedup.last_observed_date === hint.last_date
       && sameAmount(dedup.amount, hint.amount);
   });
 }
@@ -142,7 +144,7 @@ function paidScheduledAmounts(budget: AnalyticsMonthlyBudget, data?: MonthPaceSc
     const hintKey = `${hint.label}|${hint.label_source}|${hint.first_date}|${hint.last_date}`;
     for (const { schedule, due } of schedules) {
       const markedPaid = paidScheduleIds.has(schedule.id);
-      const linked = markedPaid && isLinkedScheduleDeduplication(hint, schedule.id, due, data.forecast.deduplications);
+      const linked = isLinkedScheduleDeduplication(hint, schedule.id, due, data.forecast.deduplications, markedPaid);
       const sameLegacyAmount = legacy && sameAmount(hint.amount, schedule.amount);
       if (!linked && !sameLegacyAmount) continue;
       const edge = { distance: daysBetween(hint.last_date, due), due, hintIndex, scheduleId: schedule.id, hintKey };

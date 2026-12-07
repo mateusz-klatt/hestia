@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Pažymėti {month} kaip sumokėtą",
   "budget.mortgages.paidMonths": "Sumokėtos įmokos ({count})",
   "budget.mortgages.noPaidMonths": "Dar nėra įmokų, pažymėtų kaip sumokėtos.",
+  "budget.mortgages.paidAuto": "Sumokėta (aptiktas pavedimas)",
   "budget.mortgages.unmark": "Atžymėti",
   "budget.mortgages.monthInput": "Mėnuo (YYYY-MM)",
   "budget.mortgages.markPaid": "Pažymėti kaip sumokėtą",

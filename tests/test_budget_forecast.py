@@ -408,9 +408,99 @@ class BudgetForecastTests(unittest.TestCase):
                 self.assertEqual([(row["match_type"], row["amount"], row["amount_delta"]) for row in result["deduplications"]],
                                  [("linked", amount, delta)])
                 self.assertEqual([[(item["source"], item["amount"]) for item in row["items"]] for row in result["months"]],
-                                 [[("mortgage", "200")], [("mortgage", "200")]])
+                                 [[], [("mortgage", "200")]])
                 self.assertNotIn(reference, json.dumps(result))
                 self.assertIn("1234", result["deduplications"][0]["recurring_label"])
+
+    def test_linked_non_stale_evidence_marks_month_paid_without_manual_mark(self):
+        ref_a, ref_b, ref_c = "TESTLN1111", "TESTLN2222", "TESTLN3333"
+        schedules = [
+            _schedule("mtg-a", start_date="2026-09-01", due_day=5, amount="2400",
+                      match_references=[_match_reference(ref_a)]),
+            _schedule("mtg-b", start_date="2026-09-01", due_day=5, amount="3100",
+                      match_references=[_match_reference(ref_b)]),
+            _schedule("mtg-c", start_date="2026-09-01", due_day=5, amount="1800",
+                      match_references=[_match_reference(ref_c)]),
+        ]
+        days = ("2026-09-05", "2026-10-05", "2026-11-05")
+        hints = [
+            *_observed_hints(days, description=f"RATA KREDYTU NR {ref_a}", amount="2405", entry_prefix="a-"),
+            *_observed_hints(days, description=f"RATA KREDYTU NR {ref_b}", amount="3100", entry_prefix="b-"),
+            *_observed_hints(days, description=f"RATA KREDYTU NR {ref_c}", amount="1790", entry_prefix="c-"),
+            *_observed_hints(days, label="Synthetic Housing Cooperative Fee", amount="850", entry_prefix="fee-"),
+        ]
+        fresh_ts = {"source": (_stamp("2026-11-07"), None)}
+        result = _forecast(evaluation_date="2026-11-07", months=2, schedules=schedules, hints=hints,
+                           account_timestamps=fresh_ts, include_late_paid_links=True)
+        self.assertEqual(result["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(result["months"][0]["month"], "2026-11")
+        self.assertEqual(result["months"][0]["items"], [])
+        self.assertEqual(
+            [(item["source"], item["schedule_id"], item["label"]) for item in result["months"][1]["items"]],
+            [
+                ("mortgage", "mtg-a", "mtg-a"),
+                ("mortgage", "mtg-b", "mtg-b"),
+                ("mortgage", "mtg-c", "mtg-c"),
+                ("recurring", None, "Synthetic Housing Cooperative Fee"),
+            ],
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=fresh_ts,
+                schedules=schedules, hints=hints, reference_secret=_REFERENCE_SECRET,
+            ),
+            {
+                "mtg-a": frozenset({"2026-09", "2026-10", "2026-11"}),
+                "mtg-b": frozenset({"2026-09", "2026-10", "2026-11"}),
+                "mtg-c": frozenset({"2026-09", "2026-10", "2026-11"}),
+            },
+        )
+
+        # Evidence on a stale account does not auto-mark paid; manual paid_months still works.
+        stale_ts = {"source": (None, None)}
+        stale_result = _forecast(evaluation_date="2026-11-07", months=1, schedules=schedules, hints=hints,
+                                 account_timestamps=stale_ts, include_late_paid_links=True)
+        self.assertEqual(stale_result["summary"]["overdue_mortgage_schedule_count"], 3)
+        self.assertEqual(
+            [(item["schedule_id"], item["past_due"]) for item in stale_result["months"][0]["items"]],
+            [("mtg-a", True), ("mtg-b", True), ("mtg-c", True)],
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=stale_ts,
+                schedules=schedules, hints=hints, reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        manually_paid = [replace(schedules[0], paid_months=frozenset({"2026-09", "2026-10", "2026-11"}))]
+        manual_stale = _forecast(evaluation_date="2026-11-07", months=1, schedules=manually_paid, hints=hints[:1],
+                                 account_timestamps=stale_ts)
+        self.assertEqual(manual_stale["summary"]["overdue_mortgage_schedule_count"], 0)
+        self.assertEqual(manual_stale["months"][0]["items"], [])
+
+        # Unlinked / inferred-only / exact-only / keyless calls leave schedule items unpaid.
+        inferred_schedule = _schedule("mtg-inferred", start_date="2026-09-01", due_day=5, amount="2400")
+        inferred_hint, = _observed_hints(days, description="RATA KREDYTU HIPOTECZNEGO", amount="2400", entry_prefix="inf-")
+        inferred_result = _forecast(evaluation_date="2026-11-07", months=1, schedules=[inferred_schedule],
+                                    hints=[inferred_hint], account_timestamps=fresh_ts)
+        self.assertEqual(inferred_result["deduplications"][0]["match_type"], "inferred")
+        self.assertEqual(inferred_result["summary"]["overdue_mortgage_schedule_count"], 1)
+        self.assertEqual([(item["schedule_id"], item["past_due"]) for item in inferred_result["months"][0]["items"]],
+                         [("mtg-inferred", True)])
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=fresh_ts,
+                schedules=[inferred_schedule], hints=[inferred_hint], reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-11-07", account_timestamps=fresh_ts,
+                schedules=schedules, hints=hints, reference_secret=None,
+            ),
+            {},
+        )
 
     def test_links_keep_same_day_loans_separate_and_also_cover_insurance(self):
         first, second, insurance = "TESTLN1234", "TESTLN5678", "INSURANCE3456"

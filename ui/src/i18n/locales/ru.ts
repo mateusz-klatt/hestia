@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Отметить {month} оплаченным",
   "budget.mortgages.paidMonths": "Оплаченные платежи ({count})",
   "budget.mortgages.noPaidMonths": "Платежей, отмеченных оплаченными, пока нет.",
+  "budget.mortgages.paidAuto": "Оплачено (обнаружен перевод)",
   "budget.mortgages.unmark": "Снять отметку",
   "budget.mortgages.monthInput": "Месяц (YYYY-MM)",
   "budget.mortgages.markPaid": "Отметить оплаченным",

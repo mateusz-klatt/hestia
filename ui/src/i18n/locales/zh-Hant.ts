@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "將 {month} 標為已繳",
   "budget.mortgages.paidMonths": "已繳期款（{count}）",
   "budget.mortgages.noPaidMonths": "尚無期款標為已繳。",
+  "budget.mortgages.paidAuto": "已繳（偵測到轉帳）",
   "budget.mortgages.unmark": "取消標記",
   "budget.mortgages.monthInput": "月份（YYYY-MM）",
   "budget.mortgages.markPaid": "標為已繳",

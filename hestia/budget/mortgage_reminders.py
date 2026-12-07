@@ -65,6 +65,7 @@ class MortgageSchedule:
     paid_months: frozenset[str] = frozenset()
     enabled: bool = True
     match_references: list[dict[str, str]] | None = None
+    auto_paid_months: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, repr=False)
@@ -217,7 +218,7 @@ def _validate_schedule(owner, item, seen):
     if end is not None and end < start:
         raise MortgageInputError()
     target = None if item.destination_target is None else _text(item.destination_target, MAX_LABEL)
-    paid = _parse_paid_months(item.paid_months)
+    paid = _parse_paid_months(item.paid_months) | _parse_paid_months(item.auto_paid_months)
     if not item.enabled:
         return None
     return (schedule_id, label, amount, currency, item.due_day, start, end,

@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Merk {month} som betalt",
   "budget.mortgages.paidMonths": "Betalte terminer ({count})",
   "budget.mortgages.noPaidMonths": "Ingen terminer er merket som betalt ennå.",
+  "budget.mortgages.paidAuto": "Betalt (overføring oppdaget)",
   "budget.mortgages.unmark": "Fjern merking",
   "budget.mortgages.monthInput": "Måned (YYYY-MM)",
   "budget.mortgages.markPaid": "Merk som betalt",

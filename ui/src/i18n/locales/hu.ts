@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} megjelölése fizetettként",
   "budget.mortgages.paidMonths": "Fizetett törlesztőrészletek ({count})",
   "budget.mortgages.noPaidMonths": "Még nincs fizetettként jelölt törlesztőrészlet.",
+  "budget.mortgages.paidAuto": "Fizetve (átutalás észlelve)",
   "budget.mortgages.unmark": "Jelölés törlése",
   "budget.mortgages.monthInput": "Hónap (YYYY-MM)",
   "budget.mortgages.markPaid": "Megjelölés fizetettként",

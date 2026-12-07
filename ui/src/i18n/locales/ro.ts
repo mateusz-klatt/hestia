@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Marchează {month} ca plătită",
   "budget.mortgages.paidMonths": "Rate plătite ({count})",
   "budget.mortgages.noPaidMonths": "Nu există încă rate marcate ca plătite.",
+  "budget.mortgages.paidAuto": "Plătită (transfer detectat)",
   "budget.mortgages.unmark": "Elimină marcajul",
   "budget.mortgages.monthInput": "Lună (YYYY-MM)",
   "budget.mortgages.markPaid": "Marchează ca plătită",

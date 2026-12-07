@@ -1273,6 +1273,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} ayını ödendi işaretle",
   "budget.mortgages.paidMonths": "Ödenen taksitler ({count})",
   "budget.mortgages.noPaidMonths": "Henüz ödendi olarak işaretlenen taksit yok.",
+  "budget.mortgages.paidAuto": "Ödendi (havale algılandı)",
   "budget.mortgages.unmark": "İşareti kaldır",
   "budget.mortgages.monthInput": "Ay (YYYY-MM)",
   "budget.mortgages.markPaid": "Ödendi işaretle",

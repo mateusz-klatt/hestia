@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month} चुकाया हुआ चिह्नित करें",
   "budget.mortgages.paidMonths": "चुकाई गई किस्तें ({count})",
   "budget.mortgages.noPaidMonths": "अभी कोई किस्त चुकाई गई चिह्नित नहीं है।",
+  "budget.mortgages.paidAuto": "चुकाया गया (ट्रांसफ़र पहचाना गया)",
   "budget.mortgages.unmark": "चिह्न हटाएँ",
   "budget.mortgages.monthInput": "महीना (YYYY-MM)",
   "budget.mortgages.markPaid": "चुकाया हुआ चिह्नित करें",

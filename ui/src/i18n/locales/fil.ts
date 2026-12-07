@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Markahang bayad ang {month}",
   "budget.mortgages.paidMonths": "Mga bayad na hulog ({count})",
   "budget.mortgages.noPaidMonths": "Wala pang hulog na namarkahang bayad.",
+  "budget.mortgages.paidAuto": "Bayad (natukoy ang paglipat)",
   "budget.mortgages.unmark": "Alisin ang marka",
   "budget.mortgages.monthInput": "Buwan (YYYY-MM)",
   "budget.mortgages.markPaid": "Markahang bayad",

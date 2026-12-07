@@ -4412,6 +4412,11 @@ export interface components {
         BudgetAnalyticsMortgageSchedule: {
             /** Amount */
             amount: string;
+            /**
+             * Auto Paid Months
+             * @description Available from 0.88.0. Scheduled YYYY-MM months satisfied by non-stale linked bank evidence.
+             */
+            auto_paid_months?: string[];
             /** Created At */
             created_at: number;
             /** Currency */
@@ -4460,6 +4465,11 @@ export interface components {
         BudgetAnalyticsMortgageScheduleSaved: {
             /** Amount */
             amount: string;
+            /**
+             * Auto Paid Months
+             * @description Available from 0.88.0. Scheduled YYYY-MM months satisfied by non-stale linked bank evidence.
+             */
+            auto_paid_months?: string[];
             /** Changed */
             changed: boolean;
             /** Created At */
@@ -12255,7 +12265,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. */
+                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. From 0.88.0, schedules include auto_paid_months derived from non-stale linked bank evidence. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

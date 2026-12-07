@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Shëno {month} si të paguar",
   "budget.mortgages.paidMonths": "Këste të paguara ({count})",
   "budget.mortgages.noPaidMonths": "Ende nuk ka këste të shënuara si të paguara.",
+  "budget.mortgages.paidAuto": "E paguar (u zbulua transfertë)",
   "budget.mortgages.unmark": "Hiq shënimin",
   "budget.mortgages.monthInput": "Muaji (YYYY-MM)",
   "budget.mortgages.markPaid": "Shëno si të paguar",

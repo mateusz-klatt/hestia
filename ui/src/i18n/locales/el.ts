@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "Σήμανση {month} ως πληρωμένου",
   "budget.mortgages.paidMonths": "Πληρωμένες δόσεις ({count})",
   "budget.mortgages.noPaidMonths": "Δεν έχουν σημειωθεί πληρωμένες δόσεις ακόμη.",
+  "budget.mortgages.paidAuto": "Πληρώθηκε (εντοπίστηκε μεταφορά)",
   "budget.mortgages.unmark": "Αφαίρεση σήμανσης",
   "budget.mortgages.monthInput": "Μήνας (YYYY-MM)",
   "budget.mortgages.markPaid": "Σήμανση ως πληρωμένου",

@@ -1274,6 +1274,7 @@ const messages: Partial<Messages> = {
   "budget.mortgages.markMonthPaid": "{month}-ը նշել որպես վճարված",
   "budget.mortgages.paidMonths": "Վճարված վճարամասեր ({count})",
   "budget.mortgages.noPaidMonths": "Որևէ վճարամաս դեռ նշված չէ որպես վճարված։",
+  "budget.mortgages.paidAuto": "Վճարված է (փոխանցումը հայտնաբերվել է)",
   "budget.mortgages.unmark": "Հեռացնել նշումը",
   "budget.mortgages.monthInput": "Ամիս (YYYY-MM)",
   "budget.mortgages.markPaid": "Նշել որպես վճարված",
