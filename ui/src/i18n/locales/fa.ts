@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "اجاره",
   "budget.monthBudget.mortgageLabel": "وام مسکن",
   "budget.monthBudget.rentReceived": "اجارهٔ دریافتی",
+  "budget.monthBudget.expectedRent": "اجارهٔ مورد انتظار",
   "budget.monthBudget.mortgageDebits": "پرداخت‌های وام مسکن",
   "budget.monthBudget.mortgageRefunds": "مبالغ برگشتی وام مسکن",
   "budget.monthBudget.matchedRent": "پوشش‌یافته با اجاره",

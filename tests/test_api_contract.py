@@ -60,6 +60,24 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
+        self.assertEqual(document["info"]["version"], "0.89.0")
+        pass_through = schemas["BudgetAnalyticsMonthlyBudgetPassThrough"]
+        self.assertNotIn("expected_rent", pass_through["required"])
+        expected_rent = pass_through["properties"].pop("expected_rent")
+        self.assertNotIn("default", expected_rent)
+        self.assertIn("0.89.0", expected_rent["description"])
+        month_headers = [
+            next(parameter for parameter in paths[f"/api/budget/analytics/{endpoint}"]["get"]["parameters"]
+                 if parameter["name"] == "X-Hestia-Contract-Version")
+            for endpoint in ("monthly-budget", "monthly-budget/charts")
+        ]
+        self.assertIs(month_headers[0], month_headers[1])
+        self.assertIn("0.89.0", month_headers[0]["description"])
+        month_headers[0]["description"] = month_headers[0]["description"].removesuffix(
+            " From 0.89.0, expected rent from the previous month covers mortgage pass-through"
+            " until actual rent is booked."
+        )
+        document["info"]["version"] = "0.88.0"
         self.assertEqual(document["info"]["version"], "0.88.0")
         for schema_name in ("BudgetAnalyticsMortgageSchedule", "BudgetAnalyticsMortgageScheduleSaved"):
             self.assertNotIn("auto_paid_months", schemas[schema_name]["required"])

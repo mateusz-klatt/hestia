@@ -1382,6 +1382,7 @@ describe("MonthBudgetView", () => {
     api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
       pass_through: monthlyBudgetPassThrough({
         rent_received: "2500",
+        expected_rent: "400",
         mortgage_debits: "3200",
         mortgage_refunds: "150",
         unapplied_mortgage_refunds: "50",
@@ -1468,6 +1469,8 @@ describe("MonthBudgetView", () => {
     const passThroughPl = host.querySelector('[aria-label="Najem i rata"]');
     expect(passThroughPl?.textContent).toContain("Synthetic Rent → Synthetic Mortgage");
     expect(passThroughPl?.textContent).toContain("2\u00a0500,00 PLN");
+    expect(passThroughPl?.textContent).toContain("Oczekiwane wpływy z najmu");
+    expect(passThroughPl?.textContent).toContain("400,00 PLN");
     expect(passThroughPl?.textContent).toContain("3\u00a0200,00 PLN");
     expect(passThroughPl?.textContent).toContain("150,00 PLN");
     expect(passThroughPl?.textContent).toContain("50,00 PLN");

@@ -224,6 +224,7 @@ function PassThroughCard({ passThrough, currency, categoryMap, locale }: {
   const rentName = categoryMap.get(passThrough.rent_category_id) ?? t("budget.monthBudget.rentLabel");
   const mortgageName = categoryMap.get(passThrough.mortgage_category_id) ?? t("budget.monthBudget.mortgageLabel");
   const title = t("budget.monthBudget.passThroughTitle");
+  const expectedRent = passThrough.expected_rent;
 
   return (
     <article className="budget-total" aria-label={title}>
@@ -232,6 +233,12 @@ function PassThroughCard({ passThrough, currency, categoryMap, locale }: {
       <dl>
         <dt>{t("budget.monthBudget.rentReceived")}</dt>
         <dd>{money(passThrough.rent_received)}</dd>
+        {expectedRent == null || isZero(expectedRent) ? null : (
+          <>
+            <dt>{t("budget.monthBudget.expectedRent")}</dt>
+            <dd>{money(expectedRent)}</dd>
+          </>
+        )}
         <dt>{t("budget.monthBudget.mortgageDebits")}</dt>
         <dd>{money(passThrough.mortgage_debits)}</dd>
         {isZero(passThrough.mortgage_refunds) ? null : (

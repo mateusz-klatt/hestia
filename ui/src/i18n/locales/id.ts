@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Sewa",
   "budget.monthBudget.mortgageLabel": "Kredit rumah",
   "budget.monthBudget.rentReceived": "Sewa diterima",
+  "budget.monthBudget.expectedRent": "Sewa yang diharapkan",
   "budget.monthBudget.mortgageDebits": "Pembayaran kredit rumah",
   "budget.monthBudget.mortgageRefunds": "Pengembalian dana angsuran",
   "budget.monthBudget.matchedRent": "Ditutup oleh sewa",

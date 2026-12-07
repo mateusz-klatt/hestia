@@ -1469,6 +1469,7 @@ const pl: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Najem",
   "budget.monthBudget.mortgageLabel": "Rata hipoteczna",
   "budget.monthBudget.rentReceived": "Wpływy z najmu",
+  "budget.monthBudget.expectedRent": "Oczekiwane wpływy z najmu",
   "budget.monthBudget.mortgageDebits": "Płatności raty",
   "budget.monthBudget.mortgageRefunds": "Zwroty raty",
   "budget.monthBudget.matchedRent": "Pokryte najmem",

@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "שכירות",
   "budget.monthBudget.mortgageLabel": "משכנתה",
   "budget.monthBudget.rentReceived": "שכירות שהתקבלה",
+  "budget.monthBudget.expectedRent": "שכירות צפויה",
   "budget.monthBudget.mortgageDebits": "תשלומי משכנתה",
   "budget.monthBudget.mortgageRefunds": "החזרי משכנתה",
   "budget.monthBudget.matchedRent": "מכוסה על ידי שכירות",

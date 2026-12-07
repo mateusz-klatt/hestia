@@ -1443,6 +1443,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Loyer",
   "budget.monthBudget.mortgageLabel": "Prêt immobilier",
   "budget.monthBudget.rentReceived": "Loyer reçu",
+  "budget.monthBudget.expectedRent": "Loyer attendu",
   "budget.monthBudget.mortgageDebits": "Remboursements de prêt immobilier",
   "budget.monthBudget.mortgageRefunds": "Restitutions de prêt immobilier",
   "budget.monthBudget.matchedRent": "Couvert par le loyer",

@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Īre",
   "budget.monthBudget.mortgageLabel": "Hipotekārais kredīts",
   "budget.monthBudget.rentReceived": "Saņemtā īres maksa",
+  "budget.monthBudget.expectedRent": "Gaidāmā īres maksa",
   "budget.monthBudget.mortgageDebits": "Hipotekārā kredīta maksājumi",
   "budget.monthBudget.mortgageRefunds": "Hipotekārā kredīta atmaksas",
   "budget.monthBudget.matchedRent": "Segts no īres ienākumiem",

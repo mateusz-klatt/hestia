@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Tiền thuê",
   "budget.monthBudget.mortgageLabel": "Khoản vay mua nhà",
   "budget.monthBudget.rentReceived": "Tiền thuê đã nhận",
+  "budget.monthBudget.expectedRent": "Tiền thuê dự kiến",
   "budget.monthBudget.mortgageDebits": "Thanh toán vay mua nhà",
   "budget.monthBudget.mortgageRefunds": "Hoàn tiền trả góp vay mua nhà",
   "budget.monthBudget.matchedRent": "Được tiền thuê bù đắp",

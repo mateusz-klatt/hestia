@@ -299,7 +299,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.80.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.89.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -318,7 +318,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget\/charts$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.80.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.89.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -328,6 +328,23 @@ describe("budget api", () => {
     });
     await budgetApi.monthlyBudgetCharts(undefined, "PLN", 6);
     expect(Object.fromEntries(sent(fetchMock, 2).url.searchParams)).toEqual({ currency: "PLN", history: "6" });
+  });
+
+  it("retries monthly budget reads from 0.89.0 through 0.80.0 on older servers", async () => {
+    const contractHeader = "X-Hestia-Contract-Version";
+    const rejectVersion = () => Promise.resolve(
+      new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
+    );
+    const fetchMock = respond(200, {});
+    fetchMock.mockImplementationOnce(rejectVersion);
+    expect(await budgetApi.monthlyBudget()).toEqual({ ok: true, data: {} });
+    expect([0, 1].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.89.0", "0.80.0"]);
+
+    fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
+    expect(await budgetApi.monthlyBudgetCharts()).toEqual({ ok: true, data: {} });
+    expect([2, 3, 4].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.89.0", "0.80.0", null]);
   });
 
   it("sends every control with the entity's current version", async () => {

@@ -60,6 +60,7 @@ const MORTGAGE_REFERENCES_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.64.
 const MORTGAGE_AUTO_PAID_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.88.0" } as const;
 const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } as const;
 const MONTH_PACE_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.80.0" } as const;
+const EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.89.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
 const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
@@ -427,11 +428,13 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
-      url("analytics/monthly-budget", { period, currency }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS),
+      url("analytics/monthly-budget", { period, currency }), EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS,
+      undefined, MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard and chart series evaluated from one snapshot. */
   monthlyBudgetCharts: (period?: string, currency?: string, history?: 6 | 12) =>
     readVersionedAnalytics<AnalyticsMonthlyBudgetCharts>(
-      url("analytics/monthly-budget/charts", { period, currency, history }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS),
+      url("analytics/monthly-budget/charts", { period, currency, history }), EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS,
+      undefined, MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Creates (schedule_id=null, expected_version=0) or updates one private mortgage schedule. */
   saveMortgage: (request: MortgageSaveRequest) =>
     post<{ schedule: MortgageScheduleSaved }>("analytics/mortgage-save", request,

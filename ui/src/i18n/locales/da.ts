@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Husleje",
   "budget.monthBudget.mortgageLabel": "Boliglån",
   "budget.monthBudget.rentReceived": "Modtaget husleje",
+  "budget.monthBudget.expectedRent": "Forventet husleje",
   "budget.monthBudget.mortgageDebits": "Ydelser på boliglån",
   "budget.monthBudget.mortgageRefunds": "Tilbagebetalinger på boliglån",
   "budget.monthBudget.matchedRent": "Dækket af husleje",

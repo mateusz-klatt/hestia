@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Վարձավճար",
   "budget.monthBudget.mortgageLabel": "Հիպոթեքային վարկ",
   "budget.monthBudget.rentReceived": "Ստացված վարձավճար",
+  "budget.monthBudget.expectedRent": "Սպասվող վարձավճար",
   "budget.monthBudget.mortgageDebits": "Հիպոթեքային վճարումներ",
   "budget.monthBudget.mortgageRefunds": "Հիպոթեքային վերադարձներ",
   "budget.monthBudget.matchedRent": "Ծածկված է վարձավճարով",

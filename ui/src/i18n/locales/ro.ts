@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Chirie",
   "budget.monthBudget.mortgageLabel": "Credit ipotecar",
   "budget.monthBudget.rentReceived": "Chirie încasată",
+  "budget.monthBudget.expectedRent": "Chirie așteptată",
   "budget.monthBudget.mortgageDebits": "Plăți ipotecare",
   "budget.monthBudget.mortgageRefunds": "Restituiri aferente creditului ipotecar",
   "budget.monthBudget.matchedRent": "Acoperit din chirie",

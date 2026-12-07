@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "家賃",
   "budget.monthBudget.mortgageLabel": "住宅ローン",
   "budget.monthBudget.rentReceived": "受取家賃",
+  "budget.monthBudget.expectedRent": "見込み家賃",
   "budget.monthBudget.mortgageDebits": "住宅ローン返済",
   "budget.monthBudget.mortgageRefunds": "住宅ローン返済分の返金",
   "budget.monthBudget.matchedRent": "家賃で充当済み",

@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Qiraja",
   "budget.monthBudget.mortgageLabel": "Kredi hipotekare",
   "budget.monthBudget.rentReceived": "Qiraja e arkëtuar",
+  "budget.monthBudget.expectedRent": "Qiraja e pritshme",
   "budget.monthBudget.mortgageDebits": "Pagesat e kredisë hipotekare",
   "budget.monthBudget.mortgageRefunds": "Rimbursimet e kredisë hipotekare",
   "budget.monthBudget.matchedRent": "Mbuluar nga qiraja",

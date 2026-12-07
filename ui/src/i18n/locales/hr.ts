@@ -1447,6 +1447,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Najamnina",
   "budget.monthBudget.mortgageLabel": "Hipotekarni kredit",
   "budget.monthBudget.rentReceived": "Primljena najamnina",
+  "budget.monthBudget.expectedRent": "Očekivana najamnina",
   "budget.monthBudget.mortgageDebits": "Uplate hipotekarnog kredita",
   "budget.monthBudget.mortgageRefunds": "Povrati hipotekarnog kredita",
   "budget.monthBudget.matchedRent": "Pokriveno najamninom",

@@ -1444,6 +1444,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "Vuokra",
   "budget.monthBudget.mortgageLabel": "Asuntolaina",
   "budget.monthBudget.rentReceived": "Saatu vuokra",
+  "budget.monthBudget.expectedRent": "Odotettu vuokra",
   "budget.monthBudget.mortgageDebits": "Asuntolainan maksut",
   "budget.monthBudget.mortgageRefunds": "Asuntolainan palautukset",
   "budget.monthBudget.matchedRent": "Vuokralla katettu",

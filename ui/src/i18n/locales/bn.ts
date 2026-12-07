@@ -1445,6 +1445,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.rentLabel": "ভাড়া",
   "budget.monthBudget.mortgageLabel": "গৃহঋণ",
   "budget.monthBudget.rentReceived": "প্রাপ্ত ভাড়া",
+  "budget.monthBudget.expectedRent": "প্রত্যাশিত ভাড়া",
   "budget.monthBudget.mortgageDebits": "গৃহঋণের পেমেন্ট",
   "budget.monthBudget.mortgageRefunds": "গৃহঋণের কিস্তির ফেরত",
   "budget.monthBudget.matchedRent": "ভাড়া দিয়ে মেটানো",
