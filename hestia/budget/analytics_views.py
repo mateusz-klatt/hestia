@@ -542,7 +542,7 @@ def _merge_receipt_hints(bank_hints, invoice_hints, invoice_entries):
     return tuple(sorted(result, key=_hint_sort_key))
 
 
-def _recurring_hints(snapshot, loan_rows=None):
+def _recurring_hints(snapshot, loan_rows=None, *, revive_rules=False):
     from .recurring import RecurringEntry, RecurringInputError, _clean_label, detect_recurring_charges
 
     entries = []
@@ -562,9 +562,10 @@ def _recurring_hints(snapshot, loan_rows=None):
         prefer_remittance = loan_rows.get(key)
         if prefer_remittance is not None:
             if prefer_remittance:
-                # The bank title distinguishes contracts even when the creditor is the same bank.
+                # Title distinguishes contracts when the creditor is the same bank or the owner.
                 creditor = None
-            if row["effective"]["source"] == "rule":
+            # Snapshot callers never revive: excluded series must not leak into recurring, the picker, or pace.
+            if revive_rules and row["effective"]["source"] == "rule":
                 if kind != "expense":
                     revived.add(key)
                 kind = row["_default_kind"]
@@ -606,7 +607,8 @@ def _recurring_hints(snapshot, loan_rows=None):
 def _snapshot_recurring(snapshot):
     hints = snapshot.get("_recurring")
     if hints is None:
-        hints = _recurring_hints(snapshot)
+        remittance = {key: True for key, prefer in _loan_row_preferences(snapshot).items() if prefer}
+        hints = _recurring_hints(snapshot, remittance, revive_rules=False)
         snapshot["_recurring"] = hints
     return hints
 
@@ -625,12 +627,16 @@ def _mortgage_debit_evidence(session, owner, snapshot, currency):
     }
 
 
+def _debit_title(row):
+    return normalized_loan_label(" ".join(row["_match_texts"]["description"].split()))
+
+
 def _loan_remittance_preference(row):
     creditor = ((row["metadata"] or {}).get("creditor_name") or "").strip()
     from_rule = row["effective"]["source"] == "rule"
     if not creditor and not from_rule:
         return None
-    title = normalized_loan_label(" ".join(row["_match_texts"]["description"].split()))
+    title = _debit_title(row)
     if bank_loan_debit_kind(title):
         return True
     if from_rule and loan_debit_kind(normalized_loan_label(creditor) if creditor else title) in ("instalment", "insurance"):
@@ -638,20 +644,24 @@ def _loan_remittance_preference(row):
     return None
 
 
+def _loan_row_preferences(snapshot):
+    rows = snapshot.get("_forecast_loan_rows")
+    if rows is None:
+        rows = snapshot["_forecast_loan_rows"] = {
+            (row["account_id"], row["entry_reference"]): preference
+            for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
+        }
+    return rows
+
+
 def _forecast_recurring(snapshot):
     hints = snapshot.get("_forecast_recurring")
     if hints is not None:
         return hints
-    loan_rows = snapshot.get("_forecast_loan_rows")
-    if loan_rows is None:
-        loan_rows = snapshot["_forecast_loan_rows"] = {
-            (row["account_id"], row["entry_reference"]): preference
-            for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
-        }
+    loan_rows = _loan_row_preferences(snapshot)
     if not loan_rows:
-        # Without loan rows the forecast reuses the snapshot's own cached recurring hints.
         return _snapshot_recurring(snapshot)
-    hints = _recurring_hints(snapshot, loan_rows)
+    hints = _recurring_hints(snapshot, loan_rows, revive_rules=True)
     snapshot["_forecast_recurring"] = hints
     return hints
 
