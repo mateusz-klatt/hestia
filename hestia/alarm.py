@@ -21,7 +21,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, select, text
 
 from . import authz
-from .db import AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, PermissionGrant, User, db_path, init_db
+from .db import (
+    AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, BudgetReceiptDeviceToken, PermissionGrant, User,
+    db_path, init_db,
+)
 
 log = logging.getLogger("hestia.alarm")
 
@@ -43,6 +46,8 @@ HOUSEHOLD_UNKNOWN = "unknown"
 DEFAULT_TZ = "Europe/Warsaw"
 DEFAULT_ENTRY_DELAY_S = 30
 DEFAULT_STALE_S = 86400
+# A live device silent this long (no report since enrollment or its last report) leaves the quorum.
+INACTIVE_AFTER_S = 7 * 86400
 DEFAULT_QUIET_START = "23:00"
 DEFAULT_QUIET_END = "06:00"
 DEFAULT_QUIET_START_MIN = 23 * 60
@@ -216,8 +221,12 @@ def _person_presence(reports: list[tuple["str | None", "float | None"]], *, now:
     return PERSON_UNKNOWN
 
 
-def occupancy_from_rows(rows, *, now: float, stale_s: int) -> dict:
-    """Per-person occupancy. A person with no enrolled device is omitted (not in the quorum)."""
+def occupancy_from_rows(rows, *, now: float, stale_s: int, inactive: bool = False) -> dict:
+    """Per-person occupancy. A person with no active enrolled device is omitted (not in the quorum).
+
+    ``inactive`` says some eligible enrolled device was left out as long silent; if that leaves
+    nobody in the quorum, the household is unknown rather than empty, so it never auto-arms.
+    """
     by_user: dict[str, list[tuple[str, float]]] = {}
     for row in rows:
         by_user.setdefault(row.username, []).append((row.state, row.reported_at))
@@ -226,7 +235,7 @@ def occupancy_from_rows(rows, *, now: float, stale_s: int) -> dict:
         for username, reports in sorted(by_user.items())
     ]
     if not members:
-        household = HOUSEHOLD_EMPTY
+        household = HOUSEHOLD_UNKNOWN if inactive else HOUSEHOLD_EMPTY
     elif any(member["presence"] == PERSON_UNKNOWN for member in members):
         household = HOUSEHOLD_UNKNOWN
     elif all(member["presence"] == STATE_AWAY for member in members):
@@ -254,6 +263,18 @@ def unenroll_device(session, device_id: str) -> None:
     row = session.get(AlarmPresence, device_id)
     if row is not None:
         session.delete(row)
+
+
+def device_token_live(token, now: float) -> bool:
+    """Whether the hdt1 credential behind an enrollment can still report: present, unrevoked, unexpired."""
+    return (token is not None and token.revoked_at is None
+            and token.expires_at > now and token.hard_expires_at > now)
+
+
+def device_inactive(row, token, now: float) -> bool:
+    """A live device that has not reported for INACTIVE_AFTER_S since its last report or its issuance."""
+    last = row.reported_at if row.reported_at is not None else token.created_at
+    return now - last > INACTIVE_AFTER_S
 
 
 def household_member_clause(phase: str):
@@ -378,15 +399,20 @@ class AlarmEngine:
             settings, _sensors = self.load_settings(session, seed_registry=False)
             stale_s = settings.presence_stale_s
         phase = authz.require_supported_policy_phase(session)
-        rows = []
-        for row, eligible in session.execute(
-            select(AlarmPresence, household_member_clause(phase)).join(User, User.username == AlarmPresence.username)
+        now = self._clock() if now is None else now
+        rows, inactive = [], False
+        for row, eligible, token in session.execute(
+            select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
+            .join(User, User.username == AlarmPresence.username)
+            .outerjoin(BudgetReceiptDeviceToken, BudgetReceiptDeviceToken.id == AlarmPresence.device_id)
         ):
-            if eligible:
-                rows.append(row)
-            else:
+            if not eligible or not device_token_live(token, now):
                 unenroll_device(session, row.device_id)
-        return occupancy_from_rows(rows, now=self._clock() if now is None else now, stale_s=stale_s)
+            elif device_inactive(row, token, now):
+                inactive = True
+            else:
+                rows.append(row)
+        return occupancy_from_rows(rows, now=now, stale_s=stale_s, inactive=inactive)
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)
@@ -460,8 +486,10 @@ class AlarmEngine:
                 raise ValueError("alarm_device_forbidden")
             if row.username != username:
                 raise ValueError("alarm_device_forbidden")
-            armed_before, occ, _settings, _mode = self._arming(session, now)
-            enrolled = username in {member["username"] for member in occ["members"]}
+            armed_before, _occ, _settings, _mode = self._arming(session, now)
+            # Evaluation drops ineligible or dead enrollments; a long-silent live device stays
+            # enrolled, so its report brings it back into the quorum.
+            enrolled = row not in session.deleted
             if enrolled:
                 row.state = state
                 row.reported_at = now
