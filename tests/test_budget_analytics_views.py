@@ -1661,6 +1661,35 @@ class ForecastProjectionTests(ProjectionCase):
         last4s = [item["last4"] for item in self.store.mortgage_reference_candidates("owner")["candidates"]]
         self.assertIn(acct_c[-4:], last4s)
 
+    def test_cadence_regime_change_keeps_the_recent_instalment_hint_and_picker_last4(self):
+        self.now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc).timestamp()
+        account = "11112222333344445555666677"
+        title = f"RATA KREDYTU NR  {account} Zlec na ra.  50/{account}/000/00"
+        older_days = {(2025, 8): 18, (2026, 3): 25}
+        year, month = 2025, 4
+        for index in range(14):
+            day = older_days.get((year, month), 15)
+            self.add_transaction("a", f"old-{year}-{month:02d}", amount=f"{2500 + (index % 5) * 3.11:.2f}",
+                                 booking_date=f"{year}-{month:02d}-{day:02d}", remittance_information=[title])
+            month += 1
+            if month == 13:
+                year, month = year + 1, 1
+        recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+        for month, amount in zip(range(6, 13), recent_amounts):
+            self.add_transaction("a", f"new-{month}", amount=amount, booking_date=f"2026-{month:02d}-05",
+                                 remittance_information=[title])
+        self.add_transaction("a", "refund", amount="2250.00", credit_debit_indicator="CRDT",
+                             booking_date="2026-09-20", remittance_information=[title])
+        hints = self.store.recurring("owner")["hints"]
+        recent = next(hint for hint in hints if hint["last_date"] == "2026-12-05")
+        self.assertEqual(recent["label_source"], "description")
+        self.assertIn(account, recent["label"])
+        self.assertEqual((recent["occurrence_count"], recent["amount"], recent["first_date"]),
+                         (7, "2254.62", "2026-06-05"))
+        candidates = self.store.mortgage_reference_candidates("owner")["candidates"]
+        self.assertIn(account[-4:], [item["last4"] for item in candidates])
+        self.assertTrue(all(account not in json.dumps(item) for item in candidates))
+
     def test_snapshot_recurring_omits_rule_excluded_bank_loan_series_that_forecast_still_dedups(self):
         schedule = self.add_schedule("Rata + ubezpieczenie", amount="100", due_day=15, start_date="2026-08-01")
         self.rule(value="RATA KREDYTU", kind="excluded")
