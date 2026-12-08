@@ -117,6 +117,13 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): 
   return node;
 }
 
+function statusRegion(): HTMLSpanElement {
+  const region = el("span", "status");
+  region.setAttribute("role", "status");
+  region.setAttribute("aria-live", "polite");
+  return region;
+}
+
 function discoverySensors(devices: Record<string, DeviceInfo>): AlarmSensor[] {
   const sensors: AlarmSensor[] = [];
   for (const [id, info] of Object.entries(devices)) {
@@ -216,6 +223,16 @@ class AlarmActivity {
     return this.acknowledgements.get(event.id) ?? event;
   }
 
+  confirmRemoteAcks(events: AlarmEventRecord[]): AlarmEventRecord[] {
+    return events
+      .filter((event) => event.acked_at !== null && this.fired.has(event.id))
+      .map((event) => this.confirmAck(event));
+  }
+
+  hasFiresOlderThan(event: AlarmEventRecord): boolean {
+    return [...this.fired.values()].some((fire) => newestFirst(fire, event) > 0);
+  }
+
   private isCleared(event: Pick<AlarmEventRecord, "id" | "occurred_at">): boolean {
     return this.clearedIds.has(event.id) || this.acknowledgements.has(event.id)
       || event.occurred_at <= this.disarmedAt;
@@ -227,6 +244,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let devices: Record<string, DeviceInfo> = {};
   let nextCursor: string | null = null;
   let olderEventsLoading = false;
+  let checkingRemoteAcks = false;
   let lastSettings: AlarmSettings | null = null;
   let settingsDirty = false;
   let settingsSaving = false;
@@ -253,7 +271,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   modeGroup.setAttribute("role", "group");
   modeGroup.setAttribute("aria-label", t("alarm.mode.label"));
   const modeBtns = new Map<AlarmMode, HTMLButtonElement>();
-  const modeStatus = el("span", "status");
+  const modeStatus = statusRegion();
   for (const mode of ["auto", "armed", "disarmed"] as const) {
     const btn = el("button", "alarm-mode-btn");
     btn.type = "button";
@@ -303,7 +321,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   retryBtn.type = "button";
   retryBtn.textContent = t("alarm.settings.retry");
   retryBtn.hidden = true;
-  const formStatus = el("span", "status");
+  const formStatus = statusRegion();
   const fields: { caption: MessageKey; input: HTMLInputElement }[] = [
     { caption: "alarm.settings.entryDelay", input: delay },
     { caption: "alarm.settings.quietStart", input: quietStart },
@@ -330,8 +348,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   const eventsEmpty = el("p", "alarm-events-empty");
   eventsEmpty.textContent = t("alarm.events.empty");
   eventsEmpty.hidden = true;
-  const eventsStatus = el("span", "status");
-  const eventAckStatus = el("span", "status");
+  const eventsStatus = statusRegion();
+  const eventAckStatus = statusRegion();
   const loadMore = el("button");
   loadMore.type = "button";
   loadMore.textContent = t("alarm.events.loadMore");
@@ -383,7 +401,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     if (pollTimer !== null) clearTimeout(pollTimer);
     pollTimer = setTimeout(() => {
       armPoll();
-      void refreshStatus();
+      void pollActivity();
     }, activity.mode === "disarmed" ? ALARM_POLL_SLOW_MS : ALARM_POLL_FAST_MS);
   }
 
@@ -632,6 +650,34 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     } finally {
       if (append) olderEventsLoading = false;
     }
+  }
+
+  async function pollActivity(): Promise<void> {
+    await refreshStatus();
+    if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
+    checkingRemoteAcks = true;
+    try {
+      await refreshRemoteAcks();
+    } finally {
+      checkingRemoteAcks = false;
+    }
+  }
+
+  async function refreshRemoteAcks(): Promise<void> {
+    let cursor: string | undefined;
+    do {
+      const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
+      if (stopped || page === null) return;
+      const acked = activity.confirmRemoteAcks(page.events);
+      if (acked.length > 0) {
+        for (const event of acked) eventsById.set(event.id, event);
+        paintBanner();
+        paintEventsList();
+      }
+      const oldest = page.events.at(-1);
+      if (oldest === undefined || !activity.hasFiresOlderThan(oldest)) return;
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor !== undefined);
   }
 
   async function refresh(): Promise<void> {

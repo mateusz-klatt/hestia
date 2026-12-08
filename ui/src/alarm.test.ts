@@ -537,20 +537,34 @@ describe("mountAlarm", () => {
     expect(els.banner.querySelector("button")).toBe(ack);
   });
 
-  it("shows localized errors for failed mode, ack, and event page loads", async () => {
+  it("announces localized mode, settings, history, and history Ack errors in polite status regions", async () => {
     const els = harness();
     mounted(els, api({
       fetchStatus: () => Promise.resolve(status({ last_event: record() })),
       setMode: () => Promise.resolve(null),
+      saveSettings: () => Promise.resolve(null),
       ackEvent: () => Promise.resolve(null),
       fetchEvents: vi.fn()
         .mockResolvedValueOnce({ events: [record()], next_cursor: "c1" })
         .mockResolvedValue(null),
     }), true);
     await flush();
+    const feedback = [
+      ...els.home.querySelectorAll(".status"),
+      ...els.panel.querySelectorAll(".status"),
+    ];
+    expect(feedback).toHaveLength(4);
+    for (const region of feedback) {
+      expect.soft(region.getAttribute("role")).toBe("status");
+      expect.soft(region.getAttribute("aria-live")).toBe("polite");
+    }
     [...els.home.querySelectorAll("button")].find((btn) => btn.dataset.mode === "armed")?.click();
+    els.panel.querySelector("form")?.requestSubmit();
+    els.panel.querySelector<HTMLButtonElement>(".alarm-event-ack")?.click();
     await flush();
     expect(els.home.textContent).toContain("Couldn’t change alarm mode — try again");
+    expect(els.panel.querySelector("form .status")?.textContent).toContain("Couldn’t save — try again");
+    expect(els.panel.textContent).toContain("Couldn’t acknowledge — try again");
     els.banner.querySelector("button")?.click();
     await flush();
     expect(els.banner.textContent).toContain("Couldn’t acknowledge — try again");
@@ -599,6 +613,62 @@ describe("mountAlarm", () => {
     await flush();
     expect(ackEvent).toHaveBeenCalledWith("evt-1");
     expect(els.banner.classList.contains("pending")).toBe(true);
+  });
+
+  it("polls for remote acks of active fires even when status shows a newer pending event", async () => {
+    vi.useFakeTimers();
+    const fired = record();
+    const pending = record({ id: "evt-2", node: 16, kind: "motion", state: "pending", occurred_at: 1_800_000_001 });
+    const fetchStatus = vi.fn().mockResolvedValue(status({ mode: "armed", effective_armed: true }));
+    const fetchEvents = vi.fn().mockResolvedValue({ events: [], next_cursor: null });
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
+    await flush();
+    fetchEvents.mockResolvedValue({ events: [fired], next_cursor: null });
+    fire(handle, fired);
+    await flush();
+    expect(els.banner.classList.contains("fired")).toBe(true);
+    const rowAck = els.panel.querySelector<HTMLButtonElement>(".alarm-event-ack");
+    rowAck?.focus();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect.soft(fetchEvents).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(rowAck);
+
+    fetchStatus.mockResolvedValue(status({ mode: "armed", effective_armed: true, last_event: pending }));
+    fetchEvents.mockResolvedValue({
+      events: [pending, record({ acked_by: "partner", acked_at: 1_800_000_002 })],
+      next_cursor: null,
+    });
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect.soft(els.banner.classList.contains("pending")).toBe(true);
+    expect.soft(els.banner.querySelector(".alarm-banner-ack")).toBeNull();
+    expect.soft(els.panel.querySelector('[data-id="evt-1"] .alarm-event-ack')).toBeNull();
+    expect.soft(els.panel.querySelector('[data-id="evt-1"] .alarm-event-acked')?.textContent ?? "").toContain("partner");
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents).toHaveBeenCalledTimes(4);
+  });
+
+  it("finds remote acks for fires older than the first history page", async () => {
+    vi.useFakeTimers();
+    const pending = record({ id: "evt-2", state: "pending", occurred_at: 1_800_000_001 });
+    const fetchStatus = vi.fn().mockResolvedValue(status({ last_event: pending }));
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>()
+      .mockResolvedValueOnce({ events: [], next_cursor: null })
+      .mockResolvedValueOnce({ events: [record()], next_cursor: null })
+      .mockResolvedValueOnce({ events: [pending], next_cursor: "older" })
+      .mockResolvedValueOnce({
+        events: [record({ acked_by: "partner", acked_at: 1_800_000_002 })],
+        next_cursor: null,
+      });
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
+    await flush();
+    fire(handle);
+    await flush();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents).toHaveBeenCalledWith(20, "older");
+    expect(els.banner.classList.contains("pending")).toBe(true);
+    expect(els.panel.querySelector(".alarm-event-ack")).toBeNull();
   });
 
   it("keeps a confirmed ack through delayed pre-ack status and history responses and a replayed frame", async () => {
