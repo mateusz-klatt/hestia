@@ -60,6 +60,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
+        self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        group_schema = schemas["BudgetReceiptGroupDetailResult"]
+        self.assertNotIn("payment_summary", group_schema["required"])
+        payment_summary = group_schema["properties"].pop("payment_summary")
+        self.assertNotIn("default", payment_summary)
+        self.assertIn(api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL, payment_summary["description"])
+        group_detail = paths["/api/budget/receipts/group/detail"]["get"]
+        self.assertTrue(group_detail["description"].endswith(api_contract._GROUP_PAYMENT_SUMMARY_NOTE))
+        group_detail["description"] = group_detail["description"].removesuffix(
+            api_contract._GROUP_PAYMENT_SUMMARY_NOTE,
+        )
+        document["info"]["version"] = "0.91.0"
         self.assertEqual(document["info"]["version"], "0.91.0")
         push = paths.pop("/api/alarm/push-token")
         self.assertEqual(set(push), {"post", "delete"})

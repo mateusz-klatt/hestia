@@ -162,7 +162,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.89.0: expected previous-month rent covers mortgage pass-through until actual rent is booked.
 # 0.90.0: away-alarm backend — presence, mode, settings, events/ack, SSE type=alarm (migration 0044).
 # 0.91.0: alarm push registration and removal (migration 0045).
-CONTRACT_VERSION = "0.91.0"
+# 0.92.0: opt-in masked payment_summary on browser receipt group detail when budget.view and
+#         budget.receipts.match hold. Device group detail keeps linked_transaction and re-checks
+#         the bound device credential. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -171,6 +173,13 @@ RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 RECEIPT_DEVICE_GROUP_DETAIL_VERSION = (0, 81, 0)
+GROUP_PAYMENT_SUMMARY_VERSION_LABEL = "0.92.0"
+GROUP_PAYMENT_SUMMARY_VERSION = tuple(int(part) for part in GROUP_PAYMENT_SUMMARY_VERSION_LABEL.split("."))
+_GROUP_PAYMENT_SUMMARY_NOTE = (
+    f" From {GROUP_PAYMENT_SUMMARY_VERSION_LABEL}, payment_summary is the masked booked payment "
+    "when budget.view and budget.receipts.match still hold."
+)
+CONTRACT_VERSION = GROUP_PAYMENT_SUMMARY_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -4084,6 +4093,16 @@ class BudgetReceiptGroupDetailResult(BaseModel):
     evidence: BudgetReceiptSummary | None
     linked_account_id: str | None
     linked_entry_ref: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None
+    payment_summary: Annotated[
+        BudgetReceiptLinkedTransaction | None,
+        Field(
+            default=None, json_schema_extra=_OMIT,
+            description="Masked booked payment (account label, date, amount and currency). "
+                        f"Omitted before {GROUP_PAYMENT_SUMMARY_VERSION_LABEL}. "
+                        "Null when the group is incomplete, the booked payment no longer matches, "
+                        "or the caller lacks budget.view or budget.receipts.match.",
+        ),
+    ] = None
 
 
 class BudgetReceiptDeviceGroupMember(BaseModel):
@@ -6204,7 +6223,8 @@ def _receipt_paths():
         "operationId": "getBudgetReceiptGroupDetail",
         "summary": "Read an owned receipt link group, its member receipts and optional gateway evidence.",
         "description": "Browser session and budget.receipts.view required. Transaction account and reference digest "
-                       "also require budget.receipts.match. Requires contract version 0.59.0 or later.",
+                       "also require budget.receipts.match. Requires contract version 0.59.0 or later."
+                       + _GROUP_PAYMENT_SUMMARY_NOTE,
         "parameters": [
             group_query,
             {**contract_version, "required": True, "description": "Receipt group detail is available from 0.59.0."},

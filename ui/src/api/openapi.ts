@@ -2181,7 +2181,7 @@ export interface paths {
         };
         /**
          * Read an owned receipt link group, its member receipts and optional gateway evidence.
-         * @description Browser session and budget.receipts.view required. Transaction account and reference digest also require budget.receipts.match. Requires contract version 0.59.0 or later.
+         * @description Browser session and budget.receipts.view required. Transaction account and reference digest also require budget.receipts.match. Requires contract version 0.59.0 or later. From 0.92.0, payment_summary is the masked booked payment when budget.view and budget.receipts.match still hold.
          */
         get: operations["getBudgetReceiptGroupDetail"];
         put?: never;
@@ -8129,6 +8129,8 @@ export interface components {
             linked_entry_ref: string | null;
             /** Members */
             members: components["schemas"]["BudgetReceiptSummary"][];
+            /** @description Masked booked payment (account label, date, amount and currency). Omitted before 0.92.0. Null when the group is incomplete, the booked payment no longer matches, or the caller lacks budget.view or budget.receipts.match. */
+            payment_summary?: components["schemas"]["BudgetReceiptLinkedTransaction"] | null;
         };
         /** BudgetReceiptGroupLinkRequest */
         BudgetReceiptGroupLinkRequest: {

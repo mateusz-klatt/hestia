@@ -15433,6 +15433,17 @@
             },
             "title": "Members",
             "type": "array"
+          },
+          "payment_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetReceiptLinkedTransaction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Masked booked payment (account label, date, amount and currency). Omitted before 0.92.0. Null when the group is incomplete, the booked payment no longer matches, or the caller lacks budget.view or budget.receipts.match."
           }
         },
         "required": [
@@ -21456,7 +21467,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.91.0"
+    "version": "0.92.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -34264,7 +34275,7 @@
     },
     "/api/budget/receipts/group/detail": {
       "get": {
-        "description": "Browser session and budget.receipts.view required. Transaction account and reference digest also require budget.receipts.match. Requires contract version 0.59.0 or later.",
+        "description": "Browser session and budget.receipts.view required. Transaction account and reference digest also require budget.receipts.match. Requires contract version 0.59.0 or later. From 0.92.0, payment_summary is the masked booked payment when budget.view and budget.receipts.match still hold.",
         "operationId": "getBudgetReceiptGroupDetail",
         "parameters": [
           {
