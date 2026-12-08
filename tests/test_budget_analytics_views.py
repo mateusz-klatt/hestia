@@ -1759,6 +1759,37 @@ class ForecastProjectionTests(ProjectionCase):
         reminder = next(row for row in mortgages["reminders"] if row["schedule_id"] == schedule["id"])
         self.assertEqual((reminder["due_date"], reminder["status"]), ("2026-03-10", "overdue"))
 
+    def test_isolated_march_debit_does_not_clear_the_overdue_mortgage_reminder(self):
+        self.now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc).timestamp()
+        account = "11112222333344445555666677"
+        title = f"RATA KREDYTU NR  {account} Zlec na ra.  50/{account}/000/00"
+        older_days = {(2025, 8): 18, (2026, 3): 25}
+        year, month = 2025, 4
+        for index in range(14):
+            day = older_days.get((year, month), 15)
+            self.add_transaction("a", f"old-{year}-{month:02d}", amount=f"{2500 + (index % 5) * 3.11:.2f}",
+                                 booking_date=f"{year}-{month:02d}-{day:02d}", remittance_information=[title])
+            month += 1
+            if month == 13:
+                year, month = year + 1, 1
+        recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+        for month, amount in zip(range(6, 13), recent_amounts):
+            self.add_transaction("a", f"new-{month}", amount=amount, booking_date=f"2026-{month:02d}-05",
+                                 remittance_information=[title])
+        self.add_transaction("a", "isolated-mar", amount="2250.00", booking_date="2026-03-05",
+                             remittance_information=[title])
+        bank_reference = next(item for item in self.store.mortgage_reference_candidates("owner")["candidates"]
+                              if item["last4"] == account[-4:])
+        schedule = self.add_schedule("Synthetic instalment", amount="2254.62", due_day=10,
+                                     start_date="2026-02-01",
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        mortgages = self.store.mortgages("owner", include_match_references=True, include_auto_paid_months=True)
+        linked = next(row for row in mortgages["schedules"] if row["id"] == schedule["id"])
+        self.assertIn("2026-02", linked["auto_paid_months"])
+        self.assertNotIn("2026-03", linked["auto_paid_months"])
+        reminder = next(row for row in mortgages["reminders"] if row["schedule_id"] == schedule["id"])
+        self.assertEqual((reminder["due_date"], reminder["status"]), ("2026-03-10", "overdue"))
+
     def test_snapshot_recurring_omits_rule_excluded_bank_loan_series_that_forecast_still_dedups(self):
         schedule = self.add_schedule("Rata + ubezpieczenie", amount="100", due_day=15, start_date="2026-08-01")
         self.rule(value="RATA KREDYTU", kind="excluded")

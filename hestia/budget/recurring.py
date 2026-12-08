@@ -364,7 +364,7 @@ def _build_hint(currency, cluster, match_evidence=()):
         evidence=tuple(item.occurrence for item in cluster),
         observed_amounts=tuple(item.amount for item in cluster),
         receipt_label=latest.receipt_merchant,
-        match_evidence=tuple(match_evidence),
+        match_evidence=_selected_match_evidence(cluster, match_evidence),
     )
 
 
@@ -549,6 +549,23 @@ def _cadence_regime_segments(items):
     return segments
 
 
+def _lane_references(lane):
+    refs = set(lane[0].references)
+    for item in lane[1:]:
+        refs.intersection_update(item.references)
+    return frozenset(refs)
+
+
+def _selected_match_evidence(cluster, extras):
+    """Keep extras whose recovered-run contract ids still match this cluster."""
+    if not extras:
+        return ()
+    refs = _lane_references(cluster)
+    if not refs:
+        return tuple(occ for occ, source in extras if not source)
+    return tuple(occ for occ, source in extras if source.intersection(refs))
+
+
 def _label_lanes(items):
     lanes = list(_monthly_lanes(items))
     if lanes:
@@ -569,20 +586,29 @@ def _label_lanes(items):
 
     # A day-of-month shift can make cadence uniqueness fail for the whole group.
     # Recover each contiguous monthly run of at least three occurrences, then keep
-    # only the latest regime as the projecting hint. Earlier due-day history stays
-    # attached as matching evidence for schedule payment detection.
+    # only the latest regime as the projecting hint. Earlier recovered runs of the
+    # same contract stay attached as matching evidence for schedule payment detection.
     recovered = [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
     if not recovered:
         return recovered
     latest_day = max(item.day for lane in recovered for item in lane)
     latest = [lane for lane in recovered if any(item.day == latest_day for item in lane)]
     used = {item.occurrence for lane in latest for item in lane}
-    match_evidence = tuple(
-        item.occurrence
-        for item in sorted(items, key=lambda item: (item.day, item.occurrence.account_id, item.occurrence.entry_reference))
-        if item.occurrence not in used
-    )
-    return [(lane, match_evidence) for lane in latest]
+    older = [lane for lane in recovered if all(item.occurrence not in used for item in lane)]
+    result = []
+    for lane in latest:
+        refs = _lane_references(lane)
+        extra = []
+        for older_lane in older:
+            if _lane_references(older_lane) != refs:
+                continue
+            extra.extend(
+                (item.occurrence, refs)
+                for item in sorted(older_lane, key=lambda item: (item.day, item.occurrence.account_id,
+                                                                item.occurrence.entry_reference))
+            )
+        result.append((lane, tuple(extra)))
+    return result
 
 
 def _conflicting_references(lanes, candidates):
@@ -706,8 +732,9 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     otherwise retain independently monthly fixed-amount histories. When a label
     group still has no lane, a day-of-month regime change splits it into
     contiguous monthly segments of at least three occurrences and emits only
-    the latest regime as a projecting hint. Earlier regimes remain matching
-    evidence for schedule payment detection. A reference can connect established
+    the latest regime as a projecting hint. Earlier recovered runs of the same
+    contract remain matching evidence for schedule payment detection. A reference
+    can connect established
     runs with different labels, the same account, currency and cadence, and
     amount drift within ten percent at the bridge. Cadence-incompatible
     histories do not count as competing bridges, but they still bound a walk.
