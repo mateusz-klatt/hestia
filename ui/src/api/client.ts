@@ -488,15 +488,13 @@ async function alarmMutate<T>(path: string, method: "PUT" | "POST", body: unknow
       headers: ALARM_JSON_HEADERS,
       body: JSON.stringify(body),
     });
-    throwIfAlarmDenied(response);
     return response.ok ? ((await response.json()) as T) : null;
-  } catch (err) {
-    if (err instanceof AlarmAccessError) throw err;
+  } catch {
     return null;
   }
 }
 
-/** GET `/api/alarm/status` — occupancy, mode, last event. Null on any failure. */
+/** GET `/api/alarm/status` — occupancy, mode, last event. */
 export function fetchAlarmStatus(): Promise<AlarmStatus | null> {
   return alarmGet<AlarmStatus>("alarm/status");
 }

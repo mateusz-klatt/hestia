@@ -661,10 +661,11 @@ describe("alarm API", () => {
     expect(await ackAlarmEvent("e1")).toBeNull();
   });
 
-  it("throws AlarmAccessError on 401 and 403", async () => {
+  it("throws AlarmAccessError on read denial and returns null for a rejected write", async () => {
     vi.stubGlobal("fetch", () => Promise.resolve({ ok: false, status: 401 }));
     await expect(fetchAlarmStatus()).rejects.toBeInstanceOf(AlarmAccessError);
     vi.stubGlobal("fetch", () => Promise.resolve({ ok: false, status: 403 }));
-    await expect(ackAlarmEvent("e1")).rejects.toBeInstanceOf(AlarmAccessError);
+    await expect(fetchAlarmStatus()).rejects.toBeInstanceOf(AlarmAccessError);
+    await expect(ackAlarmEvent("e1")).resolves.toBeNull();
   });
 });
