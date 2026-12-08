@@ -289,20 +289,9 @@ def _remittance_contract_ids(description):
     return frozenset(token for _, token in _loan_reference_spans(description))
 
 
-def _regime_forms(ids):
-    forms = set(ids)
-    for token in ids:
-        if len(token) == 26 and token.isdigit():
-            forms.update((token[-4:], token[-10:]))
-    return frozenset(forms)
-
-
-def _identifies_contract(debit_ids, latest_ids):
-    return bool(debit_ids & _regime_forms(latest_ids))
-
-
 def _qualifies_debit(debit_ids, latest_ids):
-    return bool(debit_ids) and debit_ids <= _regime_forms(latest_ids)
+    """Exact identifier-set equality: no suffix forms, no missing or extra identifiers."""
+    return bool(latest_ids) and debit_ids == latest_ids
 
 
 def _scope(owner, selected_accounts, max_entries):
@@ -391,7 +380,7 @@ def _build_hint(currency, cluster, match_evidence=()):
         evidence=tuple(item.occurrence for item in cluster),
         observed_amounts=tuple(item.amount for item in cluster),
         receipt_label=latest.receipt_merchant,
-        match_evidence=_selected_match_evidence(cluster, match_evidence),
+        match_evidence=match_evidence,
     )
 
 
@@ -583,14 +572,6 @@ def _lane_contract_ids(lane):
     return frozenset(ids)
 
 
-def _selected_match_evidence(cluster, extras):
-    """Keep extras whose remittance still names this cluster's contract."""
-    if not extras:
-        return ()
-    latest_ids = _lane_contract_ids(cluster)
-    return tuple(occ for occ, debit_ids in extras if _identifies_contract(debit_ids, latest_ids))
-
-
 def _label_lanes(items):
     lanes = list(_monthly_lanes(items))
     if lanes:
@@ -612,8 +593,8 @@ def _label_lanes(items):
     # A day-of-month shift can make cadence uniqueness fail for the whole group.
     # Recover each contiguous monthly run of at least three occurrences, then keep
     # only the latest regime as the projecting hint. Earlier recovered debits stay
-    # matching evidence only when their own remittance names this regime's contract
-    # and names no conflicting loan, contract or account identifier.
+    # matching evidence only when their own remittance carries exactly this regime's
+    # loan, contract and account identifiers (no suffixes, no extra or missing ids).
     recovered = [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
     if not recovered:
         return recovered
@@ -627,7 +608,7 @@ def _label_lanes(items):
         extra = []
         for older_lane in older:
             extra.extend(
-                (item.occurrence, item.contract_ids)
+                item.occurrence
                 for item in sorted(older_lane, key=lambda item: (item.day, item.occurrence.account_id,
                                                                 item.occurrence.entry_reference))
                 if _qualifies_debit(item.contract_ids, latest_ids)
@@ -758,8 +739,9 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     group still has no lane, a day-of-month regime change splits it into
     contiguous monthly segments of at least three occurrences and emits only
     the latest regime as a projecting hint. A recovered historical debit remains
-    matching evidence only when its remittance names that regime's contract
-    identifier and names no conflicting loan, contract or account identifier.
+    matching evidence only when its remittance carries exactly the same set of
+    loan, contract and account identifiers as that regime; bridged hints carry
+    no historical matching evidence.
     A reference can connect established
     runs with different labels, the same account, currency and cadence, and
     amount drift within ten percent at the bridge. Cadence-incompatible
@@ -776,8 +758,8 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     extras = [extra for _key, _lane, extra in prepared]
     hints, used = [], set()
     for indices, currency, lane in _reference_bridges(lanes):
-        extra = tuple(item for index in indices for item in extras[index])
-        hints.append(_build_hint(currency, lane, extra))
+        # A bridge joins different labels, so no older-regime debit may vouch for it.
+        hints.append(_build_hint(currency, lane))
         used.update(indices)
     hints.extend(_build_hint(key[1], lane, extras[index])
                  for index, (key, lane) in enumerate(lanes) if index not in used)

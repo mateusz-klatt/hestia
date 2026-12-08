@@ -1231,7 +1231,19 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         self.assertEqual(hint.match_evidence, ())
         self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
 
-    def test_match_evidence_keeps_same_contract_history_across_a_title_bridge(self):
+    def test_february_debit_naming_only_a_shared_account_suffix_is_not_match_evidence(self):
+        account = "11112222333344445555666677"
+        current = _rata(account)
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description=current,
+            february_description=f"RATA KREDYTU NR {account[-10:]}",
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        dates = [item.date for item in hint.match_evidence]
+        self.assertNotIn("2026-02-15", dates)
+        self.assertIn("2026-01-15", dates)
+
+    def test_bridged_title_history_is_not_match_evidence(self):
         _account, title, instalment, _recent = _regime_instalment_entries()
         recovered_title = f"{title} POL-123456"
         recovered = [
@@ -1248,8 +1260,7 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         (hint,) = hints
         self.assertEqual((hint.occurrence_count, hint.first_date, hint.last_date),
                          (10, "2026-06-05", "2027-03-05"))
-        self.assertIn("2026-02-15", [item.date for item in hint.match_evidence])
-        self.assertNotIn("2026-03-25", [item.date for item in hint.match_evidence])
+        self.assertEqual(hint.match_evidence, ())
         shuffled = list(recovered + rename)
         random.Random(20261208).shuffle(shuffled)
         self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
