@@ -1045,6 +1045,91 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                                  (0, None, False))
                 self.assertNotIn(component["state"], ("deferred", "blocked"))
 
+    async def _assert_recorded_error_hidden(self, issued, code, retry_at, hidden, *, consent):
+        """Owner sees ``code``; cookie and device delegates see null on the routes they can read."""
+        owner_headers = self.cookie("owner")
+        owner = (await (await self.get(api.PREFIX + "/status", owner_headers)).json())["status"][0]
+        self.assertEqual(owner["last_error"], code)
+        self.assertGreaterEqual(owner["next_attempt"], retry_at)
+        self.assertGreaterEqual(owner["request_limits"]["retry_at"], retry_at)
+        account = owner["accounts"][0]
+        self.assertEqual(account["last_error"], "transactions_rate_limit")
+        self.assertEqual(account["components"]["transactions"]["last_error"], "rate_limit")
+        owner_connections = await (await self.get(api.PREFIX + "/connections", owner_headers)).json()
+        listed = owner_connections["connections"][0]
+        self.assertEqual(listed["last_error"], code)
+        self.assertEqual(listed["attention"], code if consent else None)
+        if consent:
+            self.assertEqual(account["components"]["transactions"]["state"], "blocked")
+            owner_balances = await (await self.get(api.PREFIX + "/balances", owner_headers,
+                                                   {"account_id": self.owner_account})).json()
+            self.assertEqual(owner_balances["freshness"]["state"], "blocked")
+
+        cases = (("browser", self.cookie("member"), True), ("device", self.bearer(issued), False))
+        for name, headers, browser in cases:
+            with self.subTest(code=code, caller=name):
+                status = await (await self.get(api.PREFIX + "/status", headers)).json()
+                api_contract.BudgetStatus.model_validate(status)
+                connection = status["status"][0]
+                self.assertIsNone(connection["last_error"])
+                self.assertEqual(connection["next_attempt"], 0)
+                self.assertNotIn("request_limits", connection)
+                account = connection["accounts"][0]
+                self.assertIsNone(account["last_error"])
+                for component in account["components"].values():
+                    self.assertIsNone(component["last_error"])
+                    self.assertNotIn(component["state"], ("deferred", "blocked"))
+                    self.assertEqual((component["next_attempt"], component["retry_at"], component["suspended"]),
+                                     (0, None, False))
+                overview = await (await self.get(analytics_api.PREFIX + "/overview", headers,
+                                                 {"period": PERIOD})).json()
+                api_contract.BudgetAnalyticsOverview.model_validate(overview)
+                bodies = [status, overview]
+                if browser:
+                    accounts = await (await self.get(api.PREFIX + "/accounts", headers)).json()
+                    api_contract.BudgetAccounts.model_validate(accounts)
+                    for component in accounts["accounts"][0]["components"].values():
+                        self.assertIsNone(component["last_error"])
+                    balances = await (await self.get(api.PREFIX + "/balances", headers,
+                                                     {"account_id": self.owner_account})).json()
+                    api_contract.BudgetBalances.model_validate(balances)
+                    self.assertIsNone(balances["freshness"]["last_error"])
+                    self.assertNotEqual(balances["freshness"]["state"], "blocked")
+                    connections = await (await self.get(api.PREFIX + "/connections", headers)).json()
+                    api_contract.BudgetConnections.model_validate(connections)
+                    listed = connections["connections"][0]
+                    self.assertIsNone(listed["last_error"])
+                    self.assertIsNone(listed["attention"])
+                    bodies.extend((accounts, balances, connections))
+                rendered = json.dumps(bodies)
+                for token in hidden:
+                    self.assertNotIn(token, rendered, token)
+
+    async def test_delegated_reads_hide_rate_limit_and_consent_error_codes(self):
+        self.grant(*FULL)
+        store = BudgetStore(self.sessions)
+        retry_at = web._now() + 7200
+        BudgetScheduler(store).record_rate_limit(
+            self.config.connections[0], primary=None, operation="transactions",
+            error=SimpleNamespace(status=429, retry_at=retry_at))
+        with self.sessions.begin() as session:
+            session.get(db.BudgetComponent, (self.owner_account, "transactions")).attempt_id = "rate-limited-round"
+            session.get(db.BudgetAccount, self.owner_account).last_error = "transactions_rate_limit"
+            balances = session.get(db.BudgetComponent, (self.owner_account, "balances"))
+            balances.attempt_id, balances.lease_until = "expired-round", web._now() - 1
+        issued = await self.exchange()
+        hidden = ("expired_session", "rate_limit", "interrupted", str(int(retry_at)))
+        # Read after each recorded failure. The consent error overwrites the connection 429 code.
+        store.record_failure("bank", "rate_limit", attempt_id="rate-limited-round")
+        await self._assert_recorded_error_hidden(issued, "rate_limit", retry_at, hidden, consent=False)
+        store.record_failure("bank", "expired_session")
+        await self._assert_recorded_error_hidden(issued, "expired_session", retry_at, hidden, consent=True)
+        with self.sessions() as session:
+            row = session.get(db.BudgetConnection, "bank")
+            self.assertEqual((row.last_error, row.attention), ("expired_session", "expired_session"))
+            self.assertEqual(session.get(db.BudgetComponent, (self.owner_account, "transactions")).last_error,
+                             "rate_limit")
+
     async def test_device_token_expiring_between_read_and_audit_is_refused(self):
         self.grant(*FULL)
         issued = await self.exchange()
