@@ -4,7 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
-    branches: [master]
+    branches: [master, feat/away-alarm-h1]
 
 # Cancel superseded runs on the same ref.
 concurrency:
