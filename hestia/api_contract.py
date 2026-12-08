@@ -162,7 +162,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.89.0: expected previous-month rent covers mortgage pass-through until actual rent is booked.
 # 0.90.0: away-alarm backend — presence, mode, settings, events/ack, SSE type=alarm (migration 0044).
 # 0.91.0: alarm push registration and removal (migration 0045).
-CONTRACT_VERSION = "0.91.0"
+# 0.92.0: opt-in masked payment_summary on browser receipt group detail when budget.view and
+#         budget.receipts.match hold. Device group detail keeps linked_transaction and re-checks
+#         the bound device credential. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -171,13 +173,13 @@ RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
 RECEIPT_DEVICE_GROUP_DETAIL_VERSION = (0, 81, 0)
-# Placeholder until merge. Other open PRs hold 0.90–0.92; renumber this one constant.
-GROUP_PAYMENT_SUMMARY_VERSION_LABEL = "0.93.0"
+GROUP_PAYMENT_SUMMARY_VERSION_LABEL = "0.92.0"
 GROUP_PAYMENT_SUMMARY_VERSION = tuple(int(part) for part in GROUP_PAYMENT_SUMMARY_VERSION_LABEL.split("."))
 _GROUP_PAYMENT_SUMMARY_NOTE = (
     f" From {GROUP_PAYMENT_SUMMARY_VERSION_LABEL}, payment_summary is the masked booked payment "
     "when budget.view and budget.receipts.match still hold."
 )
+CONTRACT_VERSION = GROUP_PAYMENT_SUMMARY_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
