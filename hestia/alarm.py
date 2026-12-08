@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, select, text
 
-from .db import AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, User, db_path, init_db
+from . import authz
+from .db import AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, PermissionGrant, User, db_path, init_db
 
 log = logging.getLogger("hestia.alarm")
 
@@ -255,6 +256,20 @@ def unenroll_device(session, device_id: str) -> None:
         session.delete(row)
 
 
+def household_member_clause(phase: str):
+    """Match enabled users eligible for the alarm household under the current policy."""
+    clause = User.disabled.is_(False)
+    if phase != authz.POLICY_PHASE_CUSTOM:
+        clause &= User.role.in_(("admin", "operator"))
+    if phase != authz.POLICY_PHASE_LEGACY:
+        clause &= select(PermissionGrant.id).where(
+            PermissionGrant.username == User.username,
+            PermissionGrant.permission_id == PERMISSION_REPORT,
+            PermissionGrant.target_owner.is_(None),
+        ).exists()
+    return clause
+
+
 def effective_armed(mode: str, household: str) -> bool:
     if mode == MODE_DISARMED:
         return False
@@ -358,18 +373,25 @@ class AlarmEngine:
         return row
 
     def occupancy(self, session, *, now: "float | None" = None, stale_s: "int | None" = None) -> dict:
-        settings, _sensors = self.load_settings(session, seed_registry=False)
-        stale = settings.presence_stale_s if stale_s is None else stale_s
-        rows = session.execute(select(AlarmPresence)).scalars().all()
-        return occupancy_from_rows(rows, now=self._clock() if now is None else now, stale_s=stale)
+        """Evaluate the current quorum and remove ineligible enrollments in the caller's transaction."""
+        if stale_s is None:
+            settings, _sensors = self.load_settings(session, seed_registry=False)
+            stale_s = settings.presence_stale_s
+        phase = authz.require_supported_policy_phase(session)
+        rows = []
+        for row, eligible in session.execute(
+            select(AlarmPresence, household_member_clause(phase)).join(User, User.username == AlarmPresence.username)
+        ):
+            if eligible:
+                rows.append(row)
+            else:
+                unenroll_device(session, row.device_id)
+        return occupancy_from_rows(rows, now=self._clock() if now is None else now, stale_s=stale_s)
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)
         mode_row = self.load_mode(session)
-        occ = occupancy_from_rows(
-            session.execute(select(AlarmPresence)).scalars().all(),
-            now=now, stale_s=settings.presence_stale_s,
-        )
+        occ = self.occupancy(session, now=now, stale_s=settings.presence_stale_s)
         return effective_armed(mode_row.mode, occ["household"]), occ, settings, mode_row
 
     def enroll(self, device_id: str, username: str) -> None:
@@ -386,10 +408,7 @@ class AlarmEngine:
             self._prune_events(session, now)
             settings, _sensors = self.load_settings(session)
             mode_row = self.load_mode(session)
-            occ = occupancy_from_rows(
-                session.execute(select(AlarmPresence)).scalars().all(),
-                now=now, stale_s=settings.presence_stale_s,
-            )
+            occ = self.occupancy(session, now=now, stale_s=settings.presence_stale_s)
             armed = effective_armed(mode_row.mode, occ["household"])
             cancelled = self._cancel_pending_locked(session, armed=armed)
             last = session.execute(
@@ -441,11 +460,15 @@ class AlarmEngine:
                 raise ValueError("alarm_device_forbidden")
             if row.username != username:
                 raise ValueError("alarm_device_forbidden")
-            armed_before, _occ, _settings, _mode = self._arming(session, now)
-            row.state = state
-            row.reported_at = now
-            armed, _occ, _settings, _mode = self._arming(session, now)
-            cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
+            armed_before, occ, _settings, _mode = self._arming(session, now)
+            enrolled = username in {member["username"] for member in occ["members"]}
+            if enrolled:
+                row.state = state
+                row.reported_at = now
+                armed, _occ, _settings, _mode = self._arming(session, now)
+                cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
+        if not enrolled:
+            raise ValueError("alarm_device_forbidden")
         self._finish_arming_change(armed_before, armed, cancelled, username)
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
@@ -566,11 +589,16 @@ class AlarmEngine:
             event_id, delay, armed, cancelled = await asyncio.to_thread(self._record_trigger, node, kind)
             if armed != self._last_effective:
                 # A mode or presence update can commit while the worker is returning.
-                with self._factory()() as session:
-                    armed, _occ, _settings, _mode = self._arming(session, self._clock())
+                armed = await asyncio.to_thread(self._current_armed)
             self._dispatch_recorded_trigger(node, kind, event_id, delay, armed, cancelled)
         except Exception:
             log.exception("alarm trigger failed")
+
+    def _current_armed(self) -> bool:
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            armed, _occ, _settings, _mode = self._arming(session, self._clock())
+            return armed
 
     def consider_trigger(self, node: int, kind: str) -> "str | None":
         event_id, delay, armed, cancelled = self._record_trigger(node, kind)

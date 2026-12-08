@@ -12,9 +12,9 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import exc as db_error
+from sqlalchemy import delete, exc as db_error
 
-from hestia import alarm, alarm_api, db, proxy, server, store_sql, web
+from hestia import alarm, alarm_api, authz, db, proxy, server, store_sql, web
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
 
 
@@ -216,6 +216,65 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             self.engine.report_presence("unenrolled", "owner", "away")
         self.assertEqual(str(caught.exception), "alarm_device_forbidden")
+
+    def test_viewer_home_or_stale_does_not_block_auto_arm(self):
+        store_sql.set_user_role("spouse", "operator", path=self.path)
+        store_sql.add_user("observer", "synthetic", "viewer", path=self.path)
+        store_sql.activate_catalog_compat(path=self.path)
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="observer", permission_id=alarm.PERMISSION_REPORT))
+        self._enroll("operator-phone", "spouse")
+        for state, age in (("home", 0), ("away", alarm.DEFAULT_STALE_S + 1)):
+            with self.subTest(state=state, age=age):
+                with self.sessions.begin() as session:
+                    session.merge(db.AlarmPresence(
+                        device_id="observer-phone", username="observer",
+                        state=state, reported_at=self.clock() - age,
+                    ))
+                report = self.engine.report_presence("operator-phone", "spouse", "away")
+                self.assertTrue(report["effective_armed"])
+                status = self.engine.status()
+                self.assertTrue(status["effective_armed"])
+                self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
+                with self.sessions() as session:
+                    self.assertIsNone(session.get(db.AlarmPresence, "observer-phone"))
+        self.engine.report_presence("operator-phone", "spouse", "home")
+        self.assertFalse(self.engine.status()["effective_armed"])
+
+    def test_compat_projects_presence_only_for_household_roles(self):
+        store_sql.add_user("observer", "synthetic", "viewer", path=self.path)
+        store_sql.set_user_role("spouse", "operator", path=self.path)
+        store_sql.activate_catalog_compat(path=self.path)
+        for username, allowed in (("owner", True), ("spouse", True), ("observer", False)):
+            with self.subTest(username=username), self.sessions() as session:
+                self.assertEqual(authz.authorize(session, username, alarm.PERMISSION_REPORT), allowed)
+        store_sql.set_user_role("spouse", "viewer", path=self.path)
+        with self.sessions() as session:
+            self.assertFalse(authz.authorize(session, "spouse", alarm.PERMISSION_REPORT))
+
+    def test_custom_quorum_rechecks_grants_and_unenrolls_revoked_devices(self):
+        store_sql.add_user("observer", "synthetic", "viewer", path=self.path)
+        self._enroll("owner-phone")
+        self._enroll("observer-phone", "observer")
+        self._enroll("observer-tablet", "observer")
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_CUSTOM))
+            session.add_all(db.PermissionGrant(username=username, permission_id=alarm.PERMISSION_REPORT)
+                            for username in ("owner", "observer"))
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self.engine.report_presence("observer-phone", "observer", "home")
+        self.assertEqual(self.engine.status()["household"], "occupied")
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(
+                db.PermissionGrant.username == "observer",
+                db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+            ))
+        with self.assertRaisesRegex(ValueError, "alarm_device_forbidden"):
+            self.engine.report_presence("observer-phone", "observer", "home")
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, "observer-phone"))
+            self.assertIsNone(session.get(db.AlarmPresence, "observer-tablet"))
+        self.assertTrue(self.engine.status()["effective_armed"])
 
     def test_presence_rejects_bad_state_device_and_user(self):
         with self.assertRaises(ValueError):

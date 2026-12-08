@@ -15,7 +15,7 @@ from unittest import mock
 from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from sqlalchemy import select
-from hestia import api_contract, auth, authz, db, proxy, store_sql, web
+from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
 from hestia.budget import device_token, household
 
 
@@ -59,10 +59,13 @@ class RouteMatrixTests(unittest.TestCase):
                         )
                         if public:
                             continue
-                        legacy = web._role_allows(role, web._required_role(method, path))
-                        compat = web._catalog_allows(
-                            session, role, web._required_permission(method, path),
-                        )
+                        permission = web._required_permission(method, path)
+                        if permission == alarm.PERMISSION_REPORT:
+                            # Presence uses the device handler's role grants.
+                            legacy = permission in alarm_api._LEGACY_GRANTS[role]
+                        else:
+                            legacy = web._role_allows(role, web._required_role(method, path))
+                        compat = web._catalog_allows(session, role, permission)
                         if path.startswith("/api/budget/household/"):
                             legacy = legacy and role in {"viewer", "operator"}
                             compat = compat and authz.authorize(
