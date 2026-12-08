@@ -137,6 +137,28 @@ def _shared_creditor_two_loan_regime():
     return current, entries, recent_amounts
 
 
+def _omitted_reference_regime(*, current_label, latest_description, older_description, february_description):
+    older_days = {(2025, 8): 18, (2026, 3): 25}
+    entries = []
+    year, month = 2025, 4
+    for index in range(14):
+        day = older_days.get((year, month), 15)
+        amount = f"{2500 + (index % 5) * 3.11:.2f}"
+        description = february_description if (year, month) == (2026, 2) else older_description
+        entries.append(_entry(f"old-{year}-{month:02d}", f"{year}-{month:02d}-{day:02d}",
+                              amount=amount, counterparty_name=current_label, description=description))
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+    entries.extend(
+        _entry(f"new-{month}", f"2026-{month:02d}-05", amount=amount,
+               counterparty_name=current_label, description=latest_description)
+        for month, amount in zip(range(6, 13), recent_amounts)
+    )
+    return entries, recent_amounts
+
+
 class RecurringChargeDetectionTests(unittest.TestCase):
     def test_requires_at_least_three_monthly_occurrences_and_returns_exact_evidence(self):
         two = [_entry("r1", "2026-01-15"), _entry("r2", "2026-02-15")]
@@ -1177,6 +1199,37 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         self.assertEqual([item.date for item in hint.evidence],
                          [f"2026-{month:02d}-05" for month in range(6, 13)])
         self.assertEqual(hint.match_evidence, ())
+
+    def test_february_debit_naming_the_other_loan_is_not_match_evidence(self):
+        current = "RATA KREDYTU NR TESTLN0001"
+        entries, recent_amounts = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description="RATA KREDYTU NR TESTLN0002",
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual((hint.label, hint.occurrence_count, hint.amount), (current, 7, recent_amounts[-1]))
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("old-2026-02", [item.entry_reference for item in hint.match_evidence])
+
+    def test_february_debit_naming_the_other_loan_account_is_not_match_evidence(self):
+        current = _rata("11112222333344445555666677")
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description=_rata("22223333444455556666777788"),
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("old-2026-02", [item.entry_reference for item in hint.match_evidence])
+
+    def test_historical_debit_without_a_remittance_reference_is_not_match_evidence(self):
+        current = "RATA KREDYTU NR TESTLN0001"
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description="RATA KREDYTU",
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual(hint.match_evidence, ())
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
 
     def test_match_evidence_keeps_same_contract_history_across_a_title_bridge(self):
         _account, title, instalment, _recent = _regime_instalment_entries()

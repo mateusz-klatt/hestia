@@ -33,6 +33,8 @@ from itertools import groupby
 import re
 import unicodedata
 
+from .loan_references import _reference_tokens as _loan_reference_spans
+
 RULE_VERSION = 7
 MIN_OCCURRENCES = 3
 MIN_GAP_DAYS = 23
@@ -146,6 +148,7 @@ class _Charge:
     amount: str
     references: dict[str, bool]  # Whether each token is structured or explicitly contract-marked.
     receipt_merchant: bool
+    contract_ids: frozenset[str]  # Remittance loan/contract/account ids, including 26-digit NRBs.
 
 
 def _text(value, maximum=MAX_TEXT):
@@ -279,6 +282,29 @@ def _reference_tokens(amount, *values):
     return references
 
 
+def _remittance_contract_ids(description):
+    """Loan, contract and account identifiers from remittance text, including 26-digit NRBs."""
+    if not description:
+        return frozenset()
+    return frozenset(token for _, token in _loan_reference_spans(description))
+
+
+def _regime_forms(ids):
+    forms = set(ids)
+    for token in ids:
+        if len(token) == 26 and token.isdigit():
+            forms.update((token[-4:], token[-10:]))
+    return frozenset(forms)
+
+
+def _identifies_contract(debit_ids, latest_ids):
+    return bool(debit_ids & _regime_forms(latest_ids))
+
+
+def _qualifies_debit(debit_ids, latest_ids):
+    return bool(debit_ids) and debit_ids <= _regime_forms(latest_ids)
+
+
 def _scope(owner, selected_accounts, max_entries):
     owner = _text(owner)
     if not isinstance(selected_accounts, (set, frozenset)):
@@ -315,7 +341,8 @@ def _validated_charge(owner, entry, accounts, seen):
     references = _reference_tokens(amount, *reference_texts)
     return (
         (entry.account_id, entry.currency, source, normalized),
-        _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references, entry.receipt_merchant),
+        _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references,
+                entry.receipt_merchant, _remittance_contract_ids(entry.description)),
     )
 
 
@@ -549,21 +576,19 @@ def _cadence_regime_segments(items):
     return segments
 
 
-def _lane_references(lane):
-    refs = set(lane[0].references)
+def _lane_contract_ids(lane):
+    ids = set(lane[0].contract_ids)
     for item in lane[1:]:
-        refs.intersection_update(item.references)
-    return frozenset(refs)
+        ids.intersection_update(item.contract_ids)
+    return frozenset(ids)
 
 
 def _selected_match_evidence(cluster, extras):
-    """Keep extras whose recovered-run contract ids still match this cluster."""
+    """Keep extras whose remittance still names this cluster's contract."""
     if not extras:
         return ()
-    refs = _lane_references(cluster)
-    if not refs:
-        return tuple(occ for occ, source in extras if not source)
-    return tuple(occ for occ, source in extras if source.intersection(refs))
+    latest_ids = _lane_contract_ids(cluster)
+    return tuple(occ for occ, debit_ids in extras if _identifies_contract(debit_ids, latest_ids))
 
 
 def _label_lanes(items):
@@ -586,8 +611,9 @@ def _label_lanes(items):
 
     # A day-of-month shift can make cadence uniqueness fail for the whole group.
     # Recover each contiguous monthly run of at least three occurrences, then keep
-    # only the latest regime as the projecting hint. Earlier recovered runs of the
-    # same contract stay attached as matching evidence for schedule payment detection.
+    # only the latest regime as the projecting hint. Earlier recovered debits stay
+    # matching evidence only when their own remittance names this regime's contract
+    # and names no conflicting loan, contract or account identifier.
     recovered = [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
     if not recovered:
         return recovered
@@ -597,15 +623,14 @@ def _label_lanes(items):
     older = [lane for lane in recovered if all(item.occurrence not in used for item in lane)]
     result = []
     for lane in latest:
-        refs = _lane_references(lane)
+        latest_ids = _lane_contract_ids(lane)
         extra = []
         for older_lane in older:
-            if _lane_references(older_lane) != refs:
-                continue
             extra.extend(
-                (item.occurrence, refs)
+                (item.occurrence, item.contract_ids)
                 for item in sorted(older_lane, key=lambda item: (item.day, item.occurrence.account_id,
                                                                 item.occurrence.entry_reference))
+                if _qualifies_debit(item.contract_ids, latest_ids)
             )
         result.append((lane, tuple(extra)))
     return result
@@ -732,9 +757,10 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     otherwise retain independently monthly fixed-amount histories. When a label
     group still has no lane, a day-of-month regime change splits it into
     contiguous monthly segments of at least three occurrences and emits only
-    the latest regime as a projecting hint. Earlier recovered runs of the same
-    contract remain matching evidence for schedule payment detection. A reference
-    can connect established
+    the latest regime as a projecting hint. A recovered historical debit remains
+    matching evidence only when its remittance names that regime's contract
+    identifier and names no conflicting loan, contract or account identifier.
+    A reference can connect established
     runs with different labels, the same account, currency and cadence, and
     amount drift within ten percent at the bridge. Cadence-incompatible
     histories do not count as competing bridges, but they still bound a walk.
