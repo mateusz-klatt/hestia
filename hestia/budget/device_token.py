@@ -190,6 +190,13 @@ def _issued_mask(row):
     return frozenset(values)
 
 
+def _live_device_mask(issued: frozenset[str], owner_live: frozenset[str], installation_live: frozenset[str]) -> frozenset[str]:
+    """Keep budget-eligible owner perms plus installation presence.report when issued and live."""
+    return (issued & owner_live & authz.DEVICE_ELIGIBLE_PERMISSIONS) | (
+        issued & installation_live & frozenset({alarm.PERMISSION_REPORT})
+    )
+
+
 def _legacy_bearer_allowed(session, row):
     return (
         row.actor in (None, row.owner)
@@ -204,8 +211,12 @@ def live_permissions(session, row):
         legacy = (authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
                   or _legacy_bearer_allowed(session, row))
         return authz.LEGACY_RECEIPT_PERMISSIONS if legacy else frozenset()
-    live = (_issued_mask(row) & authz.DEVICE_ELIGIBLE_PERMISSIONS
-            & authz.effective_permissions(session, row.actor or row.owner, owner=row.owner))
+    actor = row.actor or row.owner
+    live = _live_device_mask(
+        _issued_mask(row),
+        authz.effective_permissions(session, actor, owner=row.owner),
+        authz.effective_permissions(session, actor),
+    )
     if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
         return live | authz.LEGACY_RECEIPT_PERMISSIONS
     return live
@@ -495,7 +506,8 @@ def decide(method, path, headers, cookies, secret, moment):
     route = method, path
     native_receipt_read = route in NATIVE_RECEIPT_READ_ALLOWED
     allow = (
-        route in ALLOWED or route in alarm.DEVICE_TOKEN_ROUTES
+        route in ALLOWED
+        or (modern and route in alarm.DEVICE_TOKEN_ROUTES)
         or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read))
     )
     if not modern and _bearer_token(token) is None:
@@ -526,6 +538,8 @@ def decide(method, path, headers, cookies, secret, moment):
     if found.get("status") not in ("ok", "revoked") or not found.get("owner") or not found.get("token_id"):
         return {"action": "response", "status": 401, "code": "device_token_invalid"}
     if (method, path) in NATIVE_READ_ALLOWED and "budget.view" not in found.get("permissions", ()):
+        return {"action": "response", "status": 403, "code": "budget_forbidden"}
+    if route in alarm.DEVICE_TOKEN_ROUTES and alarm.PERMISSION_REPORT not in found.get("permissions", ()):
         return {"action": "response", "status": 403, "code": "budget_forbidden"}
     return {
         "action": "accept", "owner": found["owner"], "actor": found["actor"],
@@ -721,7 +735,6 @@ class DeviceTokenStore:
         write_device_audit(session, owner, row.id, NEW_DEVICE_LOGIN, moment)
         if rotated:
             write_device_audit(session, owner, row.id, DEVICE_ROTATE, moment)
-        alarm.enroll_device(session, row.actor or row.owner, row.id)
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
@@ -753,7 +766,12 @@ class DeviceTokenStore:
             if owner is None:
                 raise DeviceTokenError(403, "budget_forbidden")
             live = authz.effective_permissions(session, actor, owner=owner, self_only=self_only)
+            installation = authz.effective_permissions(session, actor)
             issued = live & authz.DEVICE_ELIGIBLE_PERMISSIONS
+            # Presence is installation-scoped. Unnegotiated receipts projections must not
+            # grow an unknown permission (older clients require issued ⊆ capabilities).
+            if alarm.PERMISSION_REPORT in installation and (delegated or actor == owner):
+                issued |= frozenset({alarm.PERMISSION_REPORT})
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")
             previous = None
@@ -816,7 +834,8 @@ class DeviceTokenStore:
                 write_device_audit(
                     session, owner, row.id, NEW_DEVICE_LOGIN, moment, actor=actor, device_name=name,
                 )
-            alarm.enroll_device(session, row.actor or row.owner, row.id)
+            if alarm.PERMISSION_REPORT in issued:
+                alarm.enroll_device(session, row.actor or row.owner, row.id)
             expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
             return {
                 "token": token, "token_id": row.id,
@@ -872,8 +891,9 @@ class DeviceTokenStore:
         permissions = _issued_mask(row)
         needs_narrow = False
         if require_profile and modern:
-            allowed = permissions & authz.effective_permissions(session, actor, owner=row.owner)
-            allowed &= authz.DEVICE_ELIGIBLE_PERMISSIONS
+            live = authz.effective_permissions(session, actor, owner=row.owner)
+            installation = authz.effective_permissions(session, actor)
+            allowed = _live_device_mask(permissions, live, installation)
             if not allowed:
                 if write:
                     row.revoked_at = moment
@@ -883,6 +903,8 @@ class DeviceTokenStore:
                 }, not write
             if allowed != permissions:
                 needs_narrow = True
+                if write and alarm.PERMISSION_REPORT in permissions and alarm.PERMISSION_REPORT not in allowed:
+                    alarm.unenroll_device(session, row.id)
                 permissions = allowed
                 if write:
                     row.issued_permissions = json.dumps(sorted(permissions))

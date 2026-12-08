@@ -41,12 +41,13 @@ def _log_state_changes(node_b: bytes, changed: dict) -> None:
         log.info("  ~ [%#04x] %s = %s", node_b[0], key, value)
 
 
-def _publish_observed_events(rt, frame: Frame, node_b: "bytes | None", changed: dict, scene) -> None:
+def _publish_observed_events(rt, frame: Frame, node_b: "bytes | None", changed: dict, scene, *, alarm=True) -> None:
     if _feed_discovery(rt, frame):          # identity changed → full refetch
         rt.event_bus.publish({"type": "discovery_changed"})
     elif changed and node_b:                # live value(s) → cheap cell patch
         rt.event_bus.publish({"type": "state", "node": node_b[0], "fields": changed})
-    dispatch_alarm_state(rt, node_b, changed)
+    if alarm:
+        dispatch_alarm_state(rt, node_b, changed)
     if node_b:
         event = {"type": "activity", "node": node_b[0], "ts": time.time()}
         if scene:                           # function-button scene rides the flash
@@ -140,6 +141,7 @@ class StandaloneSession:
         inject back to the device — namely a **scene replay**: with no cloud to run
         the scene, a learned function-button batch (§5.7a) is re-emitted here. Returns
         ``[]`` for every non-replaying frame."""
+        self._pending_alarm = None
         if len(frame.body) < 4:
             return []
         if (frame.type, frame.cmd) not in _NOISE:
@@ -153,7 +155,9 @@ class StandaloneSession:
         if node_b:                                   # changed is only ever non-empty here
             _log_state_changes(node_b, changed)
         scene = changed.pop("scene", None)           # a button press: an event, not state
-        _publish_observed_events(self.rt, frame, node_b, changed, scene)
+        alarm_fields = dict(changed)
+        _publish_observed_events(self.rt, frame, node_b, changed, scene, alarm=False)
+        self._pending_alarm = (node_b, alarm_fields) if node_b and alarm_fields else None
         replay = _scene_replay(self.rt, node_b, scene)
         return _append_automation_replay(self.rt, replay, node_b, changed, scene)
 
@@ -207,8 +211,15 @@ class StandaloneSession:
                         return
                     # ACK the event first (the cloud's observed order), then the replayed scene batch /
                     # automation command frames (paced) — so the device never sees an unsolicited command
-                    # ahead of its event's acknowledgement.
+                    # ahead of its event's acknowledgement. Alarm SQLite work runs after drain so a
+                    # blocked store cannot stall the gateway ACK.
                     await self._write_replies(self.react(frame), replay)
+                    pending = getattr(self, "_pending_alarm", None)
+                    self._pending_alarm = None
+                    if pending is not None:
+                        self._alarm_dispatch_task = asyncio.create_task(
+                            asyncio.to_thread(dispatch_alarm_state, self.rt, pending[0], pending[1])
+                        )
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:

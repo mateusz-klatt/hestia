@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from hestia import alarm, db, proxy, server, store_sql
+from hestia import alarm, alarm_api, db, proxy, server, store_sql
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
 
 
@@ -297,6 +298,13 @@ class EngineTests(unittest.TestCase):
             session.add(db.AlarmEventRow(id="tie-a", node=1, kind="door", occurred_at=stamp, state="fired"))
         tied = self.engine.list_events(limit=1, cursor=f"{stamp}:tie-b")
         self.assertEqual(tied["events"][0]["id"], "tie-a")
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="expired-ack", node=1, kind="door",
+                occurred_at=self.clock.value - 91 * 86400, state="fired",
+            ))
+        with self.assertRaises(KeyError):
+            self.engine.ack_event("expired-ack", "owner")
 
     def test_triggers_quiet_hours_unwatched_and_handle_state(self):
         self._arm_sensors()
@@ -358,6 +366,27 @@ class EngineTests(unittest.TestCase):
         self.engine.recover()
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmEventRow, "stale-recover"))
+
+    def test_json_persist_attach_recovers_due_pending(self):
+        self._arm_sensors()
+        due_at = time.time() - 1
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="json-due", node=18, kind="door", occurred_at=due_at,
+                state="pending", fire_at=due_at,
+            ))
+        rt = SimpleNamespace()
+        with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}):
+            attached = alarm_api.attach_engine(rt)
+        self.assertEqual(attached.status()["last_event"]["id"], "json-due")
+        self.assertEqual(attached.status()["last_event"]["state"], "fired")
+
+    def test_recover_skips_when_sqlite_parent_is_unwritable(self):
+        engine = AlarmEngine()
+        os.environ.pop("HESTIA_DB", None)
+        with mock.patch("os.access", return_value=False):
+            engine.recover()
+        self.assertFalse(engine._recovered)
 
     def test_recover_fires_due_pending_and_cancels_when_idle(self):
         self._arm_sensors()
@@ -520,6 +549,36 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.hold.set()
         await asyncio.sleep(0)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+
+    async def test_stale_away_during_delay_does_not_fire_on_refresh(self):
+        self.engine.put_settings({"presence_stale_s": 60, "entry_delay_s": 30}, "owner")
+        self.engine.set_mode("auto", "owner")
+        self.engine.enroll("iphone", "owner")
+        self.engine.report_presence("iphone", "owner", "away")
+        event_id = self.engine.consider_trigger(18, "door")
+        self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
+        self.engine._clock.advance(90)
+        self.engine.report_presence("iphone", "owner", "away")
+        self.hold.set()
+        await asyncio.sleep(0)
+        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
+
+    async def test_periodic_prune_deletes_expired_events(self):
+        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
+            self.engine.recover()
+            self.engine.recover()
+            with self.sessions.begin() as session:
+                session.add(db.AlarmEventRow(
+                    id="idle-old", node=1, kind="door", occurred_at=1.0, state="fired",
+                ))
+            with self.assertLogs("hestia.alarm", level="ERROR"):
+                with mock.patch.object(self.engine, "_prune_events", side_effect=RuntimeError("x")):
+                    await asyncio.sleep(0.04)
+            await asyncio.sleep(0.04)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmEventRow, "idle-old"))
+        await self.engine.shutdown()
 
 
 if __name__ == "__main__":

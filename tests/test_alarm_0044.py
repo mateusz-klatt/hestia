@@ -124,6 +124,31 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
                 )
             }
             self.assertEqual(grants, {("boss", "alarm.view"), ("boss", "alarm.control")})
+            reporting = {
+                row.username
+                for row in conn.exec_driver_sql(
+                    "SELECT username FROM permission_grants WHERE permission_id = 'presence.report'"
+                )
+            }
+            self.assertEqual(reporting, {"boss", "viewer"})
+            leftover = conn.exec_driver_sql(
+                "SELECT permission_id FROM permission_grants WHERE username = 'boss' AND permission_id = 'ioc.view'"
+            ).scalar_one()
+            self.assertEqual(leftover, "ioc.view")
+        engine.dispose()
+        db.reset_engine_cache()
+        db.downgrade_db(path, "0043")
+        prior = db.make_engine(path)
+        self.addCleanup(prior.dispose)
+        with prior.connect() as conn:
+            leftover = {
+                (row.username, row.permission_id)
+                for row in conn.exec_driver_sql(
+                    "SELECT username, permission_id FROM permission_grants "
+                    "WHERE permission_id IN ('alarm.view', 'alarm.control', 'presence.report', 'ioc.view')"
+                )
+            }
+            self.assertEqual(leftover, {("boss", "ioc.view")})
 
 
 if __name__ == "__main__":

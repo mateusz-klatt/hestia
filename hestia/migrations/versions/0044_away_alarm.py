@@ -147,9 +147,22 @@ def upgrade() -> None:
         "SELECT 1 FROM permission_grants g WHERE g.username = u.username "
         "AND g.permission_id = p.permission_id AND g.target_owner IS NULL)"
     )
+    op.execute(
+        "INSERT INTO permission_grants (username, permission_id, target_owner) "
+        "SELECT u.username, 'presence.report', NULL FROM users u "
+        "WHERE EXISTS (SELECT 1 FROM app_meta WHERE key = 'authz_policy_phase' "
+        "AND value = 'catalog_compat') "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM permission_grants g WHERE g.username = u.username "
+        "AND g.permission_id = 'presence.report' AND g.target_owner IS NULL)"
+    )
 
 
 def downgrade() -> None:
+    op.execute(
+        "DELETE FROM permission_grants WHERE permission_id IN "
+        "('alarm.view', 'alarm.control', 'presence.report')"
+    )
     op.drop_index("ix_alarm_events_occurred_at", table_name=_EVENTS)
     op.drop_table(_EVENTS)
     op.drop_table(_SETTINGS)

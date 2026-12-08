@@ -47,6 +47,7 @@ from .budget import consent_api, consent_context, device_token, ingress_credenti
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
+from . import alarm
 from .alarm import PATH_ACK as _PATH_ALARM_ACK
 from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
 from .alarm import PATH_MODE as _PATH_ALARM_MODE
@@ -668,6 +669,11 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         # A delegate reads its sole target ledger; self-only permissions still need target == actor (#413).
         target = authz.resolve_budget_target(session, actor)
         return target is not None and authz.authorize(session, actor, requirement, owner=target)
+    if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL):
+        return (
+            authz.authorize(session, actor, requirement)
+            and authz.authorize(session, actor, "system.manage_users")
+        )
     return authz.authorize(session, actor, requirement)
 
 
@@ -886,6 +892,12 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
+    elif carrier == "cookie" and route in {
+        ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
+    }:
+        origin_err = _check_core_origin(request)
+        if origin_err is not None:
+            return origin_err
     if request.path.startswith(ingress_credential.BUDGET_PREFIX):
         # Budget stores re-check this credential inside their locked transaction (#410).
         credential = ingress_credential.from_session_context(session_context, binding["owner"])
@@ -1985,10 +1997,9 @@ def _sse_allow_alarm(request) -> bool:
     actor = request.get(_USER_KEY)
     if actor is None:
         return False
-    ctx = request.get(_SESSION_CONTEXT_KEY)
     try:
-        if ctx is not None and ctx.policy_phase == authz.POLICY_PHASE_LEGACY:
-            state = store_sql.load_auth_state(actor)
+        state = store_sql.load_auth_state(actor)
+        if state.policy_phase == authz.POLICY_PHASE_LEGACY:
             return _role_allows(state.role, _ADMIN)
         return _catalog_request_allowed(actor, "GET", _PATH_ALARM_STATUS)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):

@@ -1,7 +1,6 @@
 """HTTP routes for the away-alarm surface under ``/api/alarm``."""
 from __future__ import annotations
 
-import os
 import time
 from http import HTTPStatus
 
@@ -62,9 +61,12 @@ def _require_permission(request, permission_id: str) -> "web.Response | None":
     if not webmod._AUTH_ENABLED:
         return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
     token_id = request.get(device_token.REQUEST_KEY)
-    if permission_id == "presence.report":
+    if permission_id == alarm_mod.PERMISSION_REPORT:
         if not token_id:
             return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
+        scoped = request.get(device_token.PERMISSIONS_REQUEST_KEY) or frozenset()
+        if permission_id not in scoped:
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
         actor = _actor(request)
     else:
         if token_id:
@@ -79,6 +81,8 @@ def _require_permission(request, permission_id: str) -> "web.Response | None":
                 allowed = permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
             else:
                 allowed = authz.authorize(session, actor, permission_id)
+                if allowed and permission_id in (alarm_mod.PERMISSION_VIEW, alarm_mod.PERMISSION_CONTROL):
+                    allowed = authz.authorize(session, actor, "system.manage_users")
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
     if allowed:
@@ -103,8 +107,7 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
             registry=getattr(rt, "registry", None),
         )
         rt.alarm_engine = engine
-        if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite":
-            engine.recover()
+        engine.recover()
         return engine
     if engine.event_bus is None:
         engine.event_bus = getattr(rt, "event_bus", None)
@@ -112,7 +115,7 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
         engine.registry = getattr(rt, "registry", None)
     if engine._audit is None and getattr(rt, "audit_engine", None) is not None:
         engine._audit = _rt_audit(rt)
-    if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite" and not engine._recovered:
+    if not engine._recovered:
         engine.recover()
     return engine
 

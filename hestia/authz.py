@@ -184,6 +184,8 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         delegation=None,
         requires=(),
         device_eligible=False,
+        # Off DEVICE_ELIGIBLE: hdt1 exchange unions it so a receipts-only
+        # grant withdrawal still revokes budget tokens.
         label="Report device home/away presence",
     ),
     PermissionSpec(

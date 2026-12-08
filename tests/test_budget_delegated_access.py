@@ -954,7 +954,10 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                 # An older client requires every issued permission in its unversioned capabilities.
                 self.assertLessEqual(set(issued["issued_permissions"]), set(unversioned))
         negotiated = await self.exchange()
-        self.assertEqual((negotiated["scope"], negotiated["issued_permissions"]), ("device", sorted(FULL)))
+        self.assertEqual(
+            (negotiated["scope"], negotiated["issued_permissions"]),
+            ("device", sorted((*FULL, "presence.report"))),
+        )
         narrowed = await self.exchange(prior=negotiated["token"], version=None)  # rotation without negotiation
         self.assertEqual((narrowed["token_id"], narrowed["issued_permissions"]), (negotiated["token_id"], legacy))
         kept = await self.exchange(prior=narrowed["token"])  # negotiated rotation never widens

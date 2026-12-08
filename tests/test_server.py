@@ -3,11 +3,17 @@ mode dispatch (hestia.__main__)."""
 from __future__ import annotations
 
 import asyncio
+import os
+import sqlite3
+import threading
+import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 from hestia import __main__ as entry
-from hestia import proxy, server
+from hestia import alarm, db, proxy, server
 from hestia.automations import Rule
 from hestia.protocol import Deframer, Frame, build_frame, iter_frames, tlv
 from hestia.proxy import ProxyConfig, ProxyRuntime
@@ -380,6 +386,42 @@ class StandaloneActivityHookTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ack_not_blocked_by_alarm_store(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        path = Path(directory.name) / "ack-alarm.db"
+        os.environ["HESTIA_DB"] = str(path)
+        self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
+        db.init_db(path)
+        rt = ProxyRuntime()
+        rt.alarm_engine = alarm.AlarmEngine()
+        held = threading.Event()
+        release = threading.Event()
+
+        def lock_db():
+            conn = sqlite3.connect(str(path), timeout=0.1)
+            conn.execute("BEGIN IMMEDIATE")
+            held.set()
+            release.wait(6)
+            conn.rollback()
+            conn.close()
+
+        locker = threading.Thread(target=lock_db)
+        locker.start()
+        self.addCleanup(lambda: release.set() or locker.join(6))
+        self.assertTrue(held.wait(2))
+        sess = make_session(rt, chunks=[DOOR_EVENT])
+        started = time.monotonic()
+        await asyncio.wait_for(sess.run(), 1.0)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertTrue(sess.writer.buf)
+        release.set()
+        task = getattr(sess, "_alarm_dispatch_task", None)
+        if task is not None:
+            await asyncio.wait_for(task, 6.0)
+        locker.join(6)
+
     async def test_processes_frames_and_cleans_up(self):
         rt = ProxyRuntime()
         sess = make_session(rt, chunks=[HELLO, TICK, DOOR_EVENT])

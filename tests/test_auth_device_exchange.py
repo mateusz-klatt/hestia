@@ -124,7 +124,6 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         with self.sessions.begin() as session:
             session.execute(db.PermissionGrant.__table__.delete().where(
                 db.PermissionGrant.username == "other",
-                db.PermissionGrant.target_owner == "other",
             ))
         denied = self.store.identify(depleted["token"], slide=False)
         self.assertEqual(denied["status"], "forbidden")
@@ -185,7 +184,7 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             ))
         view_only = self.exchange("other", "View only", view_only_legacy)
         self.assertEqual(view_only["scope"], "device")
-        self.assertEqual(view_only["issued_permissions"], ["budget.view"])
+        self.assertEqual(view_only["issued_permissions"], ["budget.view", "presence.report"])
         native = self.exchange(name="Native")
         with self.sessions.begin() as session:
             session.get(db.BudgetReceiptDeviceToken, native["token_id"]).issued_permissions = "[]"
@@ -236,7 +235,7 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         exchanged = self.exchange(prior=legacy["token"])
         self.assertEqual(exchanged["token_id"], legacy["token_id"])
         self.assertEqual(exchanged["scope"], "device")
-        self.assertEqual(exchanged["issued_permissions"], ["budget.view"])
+        self.assertEqual(exchanged["issued_permissions"], ["budget.view", "presence.report"])
 
     def test_exchange_validation_actor_state_and_session_generation(self):
         for name in (None, "", "x" * 65, "bad\n"):

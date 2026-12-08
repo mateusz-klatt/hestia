@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, select
 
-from .db import AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, User, init_db
+from .db import AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, User, db_path, init_db
 
 log = logging.getLogger("hestia.alarm")
 
@@ -48,6 +48,10 @@ DEFAULT_QUIET_START_MIN = 23 * 60
 DEFAULT_QUIET_END_MIN = 6 * 60
 DEBOUNCE_S = 60.0
 EVENT_RETENTION_S = 90 * 86400.0
+PRUNE_INTERVAL_S = 86400.0
+PERMISSION_REPORT = "presence.report"
+PERMISSION_VIEW = "alarm.view"
+PERMISSION_CONTROL = "alarm.control"
 SENSOR_KINDS = frozenset({KIND_DOOR, KIND_MOTION})
 _HHMM = re.compile(r"\A(?:[01]\d|2[0-3]):[0-5]\d\Z")
 PATH_PRESENCE = "/api/alarm/presence"
@@ -307,6 +311,7 @@ class AlarmEngine:
         self._debounce: dict[tuple[int, str], float] = {}
         self._last_effective: "bool | None" = None
         self._recovered = False
+        self._prune_task: "asyncio.Task | None" = None
 
     def _factory(self):
         if self._sessions is not None:
@@ -433,9 +438,11 @@ class AlarmEngine:
                 raise ValueError("alarm_device_forbidden")
             if row.username != username:
                 raise ValueError("alarm_device_forbidden")
+            armed_before, _occ, _settings, _mode = self._arming(session, now)
             row.state = state
             row.reported_at = now
             armed, _occ, _settings, _mode = self._arming(session, now)
+        self._note_effective(armed_before, username)
         self._note_effective(armed, username)
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
@@ -515,7 +522,7 @@ class AlarmEngine:
         now = self._clock()
         with self._factory().begin() as session:
             row = session.get(AlarmEventRow, event_id)
-            if row is None:
+            if row is None or row.occurred_at < now - EVENT_RETENTION_S:
                 raise KeyError("alarm_event_missing")
             if row.state != EVENT_FIRED:
                 raise ValueError("alarm_event_not_fired")
@@ -536,7 +543,6 @@ class AlarmEngine:
     def consider_trigger(self, node: int, kind: str) -> "str | None":
         now = self._clock()
         with self._factory().begin() as session:
-            self._prune_events(session, now)
             settings, sensors = self.load_settings(session)
             if not any(item["node"] == node and item["kind"] == kind for item in sensors):
                 armed, _occ, _settings, _mode = self._arming(session, now)
@@ -558,6 +564,7 @@ class AlarmEngine:
                         event_id = None
                         delay = 0
                     else:
+                        self._prune_events(session, now)
                         self._debounce[(node, kind)] = now
                         event_id = uuid.uuid4().hex
                         delay = settings.entry_delay_s
@@ -614,6 +621,8 @@ class AlarmEngine:
             self.notifier.notify_fired(payload)
 
     def recover(self) -> None:
+        if self._sessions is None and not os.access(db_path().parent, os.W_OK):
+            return
         now = self._clock()
         due: list[str] = []
         later: list[tuple[str, float]] = []
@@ -634,14 +643,43 @@ class AlarmEngine:
                 else:
                     later.append((row.id, fire_at - now))
         self._recovered = True
+        self._ensure_prune_task()
         for event_id in due:
             self._complete(event_id, EVENT_FIRED)
         for event_id, delay in later:
             if event_id not in self._pending:
                 self._schedule_fire(event_id, delay)
 
+    def _ensure_prune_task(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = self._prune_task
+        if task is not None and not task.done():
+            return
+        self._prune_task = loop.create_task(self._prune_loop(), name="hestia-alarm-prune")
+
+    async def _prune_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(PRUNE_INTERVAL_S)
+                try:
+                    now = self._clock()
+                    with self._factory().begin() as session:
+                        self._prune_events(session, now)
+                except Exception:
+                    log.exception("alarm prune failed")
+        except asyncio.CancelledError:
+            raise
+
     async def shutdown(self) -> None:
+        prune = self._prune_task
+        self._prune_task = None
         tasks = list(self._pending.values())
+        if prune is not None:
+            prune.cancel()
+            tasks.append(prune)
         for task in tasks:
             task.cancel()
         if tasks:
