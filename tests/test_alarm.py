@@ -232,15 +232,15 @@ class EngineTests(unittest.TestCase):
             self.engine.report_presence("unenrolled", "owner", "away")
         self.assertEqual(str(caught.exception), "alarm_device_forbidden")
 
-    def test_dead_device_tokens_leave_the_quorum_and_are_unenrolled(self):
+    def test_withdrawn_device_tokens_are_unenrolled_and_expired_ones_leave_the_quorum(self):
         now = self.clock()
         self._enroll("spouse-phone", "spouse")
         self.engine.report_presence("spouse-phone", "spouse", "away")
-        for name, fields in (
-            ("revoked", {"revoked_at": now - 1}),
-            ("expired", {"expires_at": now - 1}),
-            ("hard-expired", {"expires_at": now - 2, "hard_expires_at": now - 1}),
-            ("missing", None),
+        for name, fields, kept in (
+            ("revoked", {"revoked_at": now - 1}, False),
+            ("missing", None, False),
+            ("expired", {"expires_at": now - 1}, True),
+            ("hard-expired", {"expires_at": now - 2, "hard_expires_at": now - 1}, True),
         ):
             with self.subTest(token=name):
                 self._enroll("owner-phone")
@@ -257,9 +257,28 @@ class EngineTests(unittest.TestCase):
                 self.assertTrue(status["effective_armed"])
                 self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
                 with self.sessions() as session:
-                    self.assertIsNone(session.get(db.AlarmPresence, "owner-phone"))
+                    self.assertEqual(session.get(db.AlarmPresence, "owner-phone") is not None, kept)
                 with self.assertRaises(ValueError):
                     self.engine.report_presence("owner-phone", "owner", "home")
+                with self.sessions.begin() as session:
+                    alarm.unenroll_device(session, "owner-phone")
+
+    def test_an_only_phone_expiring_keeps_the_household_unknown(self):
+        self._enroll("owner-phone")
+        self.engine.report_presence("owner-phone", "owner", "home")
+        with self.sessions.begin() as session:
+            token = session.get(db.BudgetReceiptDeviceToken, "owner-phone")
+            token.expires_at = token.hard_expires_at = self.clock() - 1
+        for _ in range(2):
+            status = self.engine.status()
+            self.assertEqual((status["household"], status["members"], status["effective_armed"]),
+                             ("unknown", [], False))
+        self._enroll("owner-new-phone")
+        self.engine.report_presence("owner-new-phone", "owner", "away")
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, "owner-phone"))
 
     def test_long_silent_device_leaves_the_quorum_until_it_reports(self):
         self._enroll("spouse-phone", "spouse")

@@ -224,7 +224,7 @@ def _person_presence(reports: list[tuple["str | None", "float | None"]], *, now:
 def occupancy_from_rows(rows, *, now: float, stale_s: int, inactive: bool = False) -> dict:
     """Per-person occupancy. A person with no active enrolled device is omitted (not in the quorum).
 
-    ``inactive`` says some eligible enrolled device was left out as long silent; if that leaves
+    ``inactive`` says some eligible enrolled device was left out as expired or long silent; if that leaves
     nobody in the quorum, the household is unknown rather than empty, so it never auto-arms.
     """
     by_user: dict[str, list[tuple[str, float]]] = {}
@@ -265,9 +265,14 @@ def unenroll_device(session, device_id: str) -> None:
         session.delete(row)
 
 
+def device_token_withdrawn(token) -> bool:
+    """The credential behind an enrollment is gone or explicitly revoked (logout, rotation, revoke)."""
+    return token is None or token.revoked_at is not None
+
+
 def device_token_live(token, now: float) -> bool:
     """Whether the hdt1 credential behind an enrollment can still report: present, unrevoked, unexpired."""
-    return (token is not None and token.revoked_at is None
+    return (not device_token_withdrawn(token)
             and token.expires_at > now and token.hard_expires_at > now)
 
 
@@ -400,18 +405,27 @@ class AlarmEngine:
             stale_s = settings.presence_stale_s
         phase = authz.require_supported_policy_phase(session)
         now = self._clock() if now is None else now
-        rows, inactive = [], False
+        rows, dormant = [], []
         for row, eligible, token in session.execute(
             select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
             .join(User, User.username == AlarmPresence.username)
             .outerjoin(BudgetReceiptDeviceToken, BudgetReceiptDeviceToken.id == AlarmPresence.device_id)
         ):
-            if not eligible or not device_token_live(token, now):
+            if not eligible or device_token_withdrawn(token):
                 unenroll_device(session, row.device_id)
-            elif device_inactive(row, token, now):
-                inactive = True
+            elif not device_token_live(token, now) or device_inactive(row, token, now):
+                # Passively expired or long silent: out of the quorum, but still evidence that a
+                # household member may be home until that member has another active device.
+                dormant.append((row, device_token_live(token, now)))
             else:
                 rows.append(row)
+        active_users = {row.username for row in rows}
+        inactive = False
+        for row, live in dormant:
+            if not live and row.username in active_users:
+                unenroll_device(session, row.device_id)
+            else:
+                inactive = True
         return occupancy_from_rows(rows, now=now, stale_s=stale_s, inactive=inactive)
 
     def _arming(self, session, now: float):
@@ -487,9 +501,10 @@ class AlarmEngine:
             if row.username != username:
                 raise ValueError("alarm_device_forbidden")
             armed_before, _occ, _settings, _mode = self._arming(session, now)
-            # Evaluation drops ineligible or dead enrollments; a long-silent live device stays
-            # enrolled, so its report brings it back into the quorum.
-            enrolled = row not in session.deleted
+            # Evaluation drops ineligible or withdrawn enrollments; a long-silent device with a live
+            # token stays enrolled, so its report brings it back into the quorum.
+            enrolled = row not in session.deleted and device_token_live(
+                session.get(BudgetReceiptDeviceToken, device_id), now)
             if enrolled:
                 row.state = state
                 row.reported_at = now
