@@ -385,10 +385,15 @@ class EngineTests(unittest.TestCase):
 
     def test_json_startup_survives_unavailable_alarm_database(self):
         rt = SimpleNamespace()
+
+        async def start_and_stop():
+            handle = await web.start_web(rt, "127.0.0.1", 0)
+            await web.stop_web(handle)
+
         # A directory is a writable parent with an unusable database path.
         with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json", "HESTIA_DB": str(self.path.parent)}):
             with self.assertLogs("hestia.alarm_api", level="WARNING"):
-                web.make_app(rt)
+                asyncio.run(start_and_stop())
             self.assertFalse(rt.alarm_engine._recovered)
         with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "sqlite", "HESTIA_DB": str(self.path.parent)}):
             with self.assertRaises(db_error.OperationalError):
