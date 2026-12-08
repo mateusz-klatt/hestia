@@ -7,7 +7,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from sqlalchemy import delete, event, update
+from sqlalchemy import delete, event, select, update
 
 from hestia import api_contract, authz, db, store_sql
 from hestia.budget import device_token, receipt_api
@@ -478,3 +478,201 @@ class ReceiptGroupHTTPReadsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(row["linked_entry_ref"], reference_digest(_BANK_REFERENCE))
                     self.assertEqual("link_group" in row, version == _VERSION)
                 self.assertFalse(body.get("candidates"))
+
+    def grant(self, username, *permissions, target="alice"):
+        with self.sessions.begin() as session:
+            session.add_all(db.PermissionGrant(username=username, permission_id=permission, target_owner=target)
+                            for permission in permissions)
+
+    def show_card(self):
+        with self.sessions.begin() as session:
+            session.add(db.BudgetAccountDisplay(
+                account_id=self.alice_id, product="Synthetic card", currency="PLN", masked_suffix="2468",
+                observed_at=1.0, imported_at=1.0, digest="2" * 64,
+            ))
+
+    def _ceiling(self, version):
+        requested = tuple(int(part) for part in version.split("."))
+        return max(receipt_api._CURRENT_VERSION, requested)
+
+    async def negotiated_group(self, user="alice", *, version, group_id=_GROUP):
+        headers = self.headers(user)
+        headers[_HEADER] = version
+        with mock.patch.object(receipt_api, "_CURRENT_VERSION", self._ceiling(version)):
+            return await self.client.get(_GROUP_PATH, params={"group_id": group_id}, headers=headers)
+
+    async def negotiated_device_group(self, bearer, *, version, group_id=_GROUP):
+        headers = {"Authorization": "Bearer " + bearer, _HEADER: version}
+        with mock.patch.object(receipt_api, "_CURRENT_VERSION", self._ceiling(version)):
+            return await self.client.get(
+                device_token.GROUP_DETAIL_PATH, params={"group_id": group_id}, headers=headers,
+            )
+
+    def expected_payment(self):
+        bank = self.config.connections[0].bank_name
+        return {
+            "account_label": f"{bank} · Synthetic card ••2468",
+            "booking_date": "2026-11-17", "amount": "100", "currency": "PLN",
+        }
+
+    async def test_group_payment_summary_is_opt_in_and_older_bodies_stay_identical(self):
+        self.show_card()
+        payment_version = api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL
+        previous = {}
+        for version in ("0.59.0", "0.81.0", "0.89.0"):
+            response = await self.negotiated_group(version=version)
+            self.assertEqual(response.status, 200, await response.text())
+            raw = await response.text()
+            self.assertNotIn("payment_summary", raw)
+            previous[version] = raw
+        self.assertEqual(previous["0.59.0"], previous["0.81.0"])
+        self.assertEqual(previous["0.81.0"], previous["0.89.0"])
+        response = await self.negotiated_group(version=payment_version)
+        self.assertEqual(response.status, 200, await response.text())
+        raw = await response.text()
+        body = json.loads(raw)
+        api_contract.BudgetReceiptGroupDetailResult.model_validate(body)
+        summary = body.pop("payment_summary")
+        self.assertEqual(summary, self.expected_payment())
+        self.assertEqual(json.dumps(body, sort_keys=True), json.dumps(json.loads(previous["0.89.0"]), sort_keys=True))
+        for confidential in (_BANK_REFERENCE, _BANK_EVIDENCE, _BANK_DESCRIPTION, self.alice_id):
+            self.assertNotIn(confidential, json.dumps(summary))
+        device = await self.negotiated_device_group(self.device_bearer(), version="0.81.0")
+        self.assertEqual(device.status, 200, await device.text())
+        device_before = await device.text()
+        device_after = await self.negotiated_device_group(self.device_bearer(), version=payment_version)
+        self.assertEqual(device_after.status, 200, await device_after.text())
+        self.assertEqual(await device_after.text(), device_before)
+
+    async def test_group_payment_summary_follows_match_and_ledger_view(self):
+        self.show_card()
+        version = api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL
+        response = await self.negotiated_group("viewer", version=version)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        self.assertIsNone(body["payment_summary"])
+        self.assertIsNone(body["linked_account_id"])
+        self.grant("viewer", "budget.receipts.match")
+        response = await self.negotiated_group("viewer", version=version)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        self.assertIsNone(body["payment_summary"])
+        self.assertEqual(body["linked_account_id"], self.alice_id)
+        self.grant("viewer", "budget.view")
+        response = await self.negotiated_group("viewer", version=version)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        api_contract.BudgetReceiptGroupDetailResult.model_validate(body)
+        self.assertEqual(body["payment_summary"], self.expected_payment())
+        self.assertEqual((await self.negotiated_group("operator", version=version)).status, 403)
+
+    async def test_group_payment_summary_is_null_when_the_group_or_payment_is_incomplete(self):
+        self.show_card()
+        version = api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL
+        with self.sessions.begin() as session:
+            transaction = session.get(db.BudgetTransaction, (self.alice_id, _BANK_REFERENCE))
+            transaction.payload_json = json.dumps({**json.loads(transaction.payload_json), "amount": "101"})
+        response = await self.negotiated_group(version=version)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertIsNone((await response.json())["payment_summary"])
+        with self.sessions.begin() as session:
+            session.execute(delete(db.BudgetReceiptLinkMember).where(db.BudgetReceiptLinkMember.group_id == _GROUP))
+        response = await self.negotiated_group(version=version)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        self.assertEqual(body["members"], [])
+        self.assertIsNone(body["payment_summary"])
+
+    async def test_group_payment_summary_hides_a_partial_membership(self):
+        self.show_card()
+        with self.sessions.kw["bind"].connect() as connection:
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            try:
+                connection.execute(update(db.BudgetReceipt).where(db.BudgetReceipt.id == _MEMBER_B).values(owner="bob"))
+                connection.commit()
+            finally:
+                connection.rollback()
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+        response = await self.negotiated_group(version=api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        self.assertEqual([row["receipt_id"] for row in body["members"]], [_MEMBER_A])
+        self.assertIsNone(body["payment_summary"])
+
+    async def test_delegate_device_sees_the_payment_only_with_match_and_ledger_view(self):
+        self.show_card()
+        issued = _DEVICE_PERMISSIONS
+        hidden = self.device_bearer(actor="viewer", permissions=issued)
+        response = await self.device_group(hidden)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertIsNone((await response.json())["linked_transaction"])
+        self.grant("viewer", "budget.view", "budget.receipts.match")
+        visible = self.device_bearer(actor="viewer", permissions=issued)
+        response = await self.device_group(visible)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        self.assertEqual(body["linked_transaction"], self.expected_payment())
+        for confidential in (_BANK_REFERENCE, _BANK_EVIDENCE, _BANK_DESCRIPTION, self.alice_id):
+            self.assertNotIn(confidential, json.dumps(body["linked_transaction"]))
+        narrowed = self.device_bearer(actor="viewer", permissions=issued - {"budget.receipts.match"})
+        response = await self.device_group(narrowed)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertIsNone((await response.json())["linked_transaction"])
+
+    async def test_device_group_detail_rechecks_a_rotated_revoked_or_expired_token(self):
+        real = receipt_api._run_read
+        changes = {
+            "rotated": ({"token_hmac": "f" * 64}, 401, "device_token_invalid"),
+            "revoked": ({"revoked_at": time.time()}, 401, "device_token_revoked"),
+            "expired": ({"expires_at": time.time() - 1}, 401, "device_token_expired"),
+            "view withdrawn": ({"issued_permissions": json.dumps(["budget.receipts.add"])}, 403, "budget_forbidden"),
+        }
+
+        def change_then_read(token_id, values):
+            def run(*args, **kwargs):
+                with self.sessions.begin() as session:
+                    session.execute(update(db.BudgetReceiptDeviceToken).where(
+                        db.BudgetReceiptDeviceToken.id == token_id,
+                    ).values(**values))
+                return real(*args, **kwargs)
+            return run
+
+        for name, (values, status, code) in changes.items():
+            bearer = self.device_bearer()
+            with self.sessions() as session:
+                token_id = session.scalar(select(db.BudgetReceiptDeviceToken.id).where(
+                    db.BudgetReceiptDeviceToken.token_hmac == device_token._session_mac(
+                        fixture.SECRET, device_token._DEVICE_TOKEN_DOMAIN, bearer,
+                    ),
+                ))
+            with self.subTest(name=name), mock.patch.object(
+                receipt_api, "_run_read", change_then_read(token_id, values),
+            ):
+                response = await self.device_group(bearer)
+                raw = await response.text()
+                self.assertEqual(response.status, status, raw)
+                self.assertEqual(json.loads(raw)["error"], code)
+                self.assertNotIn(_BANK_REFERENCE, raw)
+                self.assertNotIn("linked_transaction", raw)
+
+    async def test_withdrawn_match_drops_the_payment_summary_without_hiding_the_group(self):
+        self.show_card()
+        version = api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL
+        real = receipt_api._run_read
+
+        def drop_match(*args, **kwargs):
+            with self.sessions.begin() as session:
+                session.execute(delete(db.PermissionGrant).where(
+                    db.PermissionGrant.username == "alice",
+                    db.PermissionGrant.permission_id == "budget.receipts.match",
+                ))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(receipt_api, "_run_read", drop_match):
+            response = await self.negotiated_group(version=version)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        self.assertIsNone(body["payment_summary"])
+        self.assertIsNone(body["linked_account_id"])
+        self.assertEqual(body["group"]["group_id"], _GROUP)
+        self.assertNotIn(_BANK_DESCRIPTION, await response.text())
