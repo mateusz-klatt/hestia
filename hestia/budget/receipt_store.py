@@ -2849,7 +2849,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         ))
         if not members or memberships != len(members):
             return None
-        if not _GROUP_PAYMENT_PERMISSIONS <= self._permissions:
+        # Legacy receipt permissions omit budget.view. Eligibility follows the phase-aware
+        # summary flag; the binding check still requires view, match and ledger view here.
+        if not self._tx_summary_allowed:
             return None
         verify_request_binding(session, owner, _GROUP_PAYMENT_PERMISSIONS)
         return _device_group_transaction(session, owner, group)

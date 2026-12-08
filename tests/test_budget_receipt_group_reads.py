@@ -491,23 +491,6 @@ class ReceiptGroupHTTPReadsTests(unittest.IsolatedAsyncioTestCase):
                 observed_at=1.0, imported_at=1.0, digest="2" * 64,
             ))
 
-    def _ceiling(self, version):
-        requested = tuple(int(part) for part in version.split("."))
-        return max(receipt_api._CURRENT_VERSION, requested)
-
-    async def negotiated_group(self, user="alice", *, version, group_id=_GROUP):
-        headers = self.headers(user)
-        headers[_HEADER] = version
-        with mock.patch.object(receipt_api, "_CURRENT_VERSION", self._ceiling(version)):
-            return await self.client.get(_GROUP_PATH, params={"group_id": group_id}, headers=headers)
-
-    async def negotiated_device_group(self, bearer, *, version, group_id=_GROUP):
-        headers = {"Authorization": "Bearer " + bearer, _HEADER: version}
-        with mock.patch.object(receipt_api, "_CURRENT_VERSION", self._ceiling(version)):
-            return await self.client.get(
-                device_token.GROUP_DETAIL_PATH, params={"group_id": group_id}, headers=headers,
-            )
-
     def expected_payment(self):
         bank = self.config.connections[0].bank_name
         return {
@@ -518,53 +501,69 @@ class ReceiptGroupHTTPReadsTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_payment_summary_is_opt_in_and_older_bodies_stay_identical(self):
         self.show_card()
         payment_version = api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL
-        previous = {}
-        for version in ("0.59.0", "0.81.0", "0.89.0"):
-            response = await self.negotiated_group(version=version)
-            self.assertEqual(response.status, 200, await response.text())
-            raw = await response.text()
-            self.assertNotIn("payment_summary", raw)
-            previous[version] = raw
-        self.assertEqual(previous["0.59.0"], previous["0.81.0"])
-        self.assertEqual(previous["0.81.0"], previous["0.89.0"])
-        response = await self.negotiated_group(version=payment_version)
-        self.assertEqual(response.status, 200, await response.text())
-        raw = await response.text()
+        base = await self.group(version=_VERSION)
+        self.assertEqual(base.status, 200)
+        base_body = await base.read()
+        self.assertNotIn(b"payment_summary", base_body)
+        for version in ("0.81.0", "0.89.0"):
+            with self.subTest(version=version):
+                response = await self.group(version=version)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.read(), base_body)
+        previous_ceiling = await self.group(version="0.91.0")
+        self.assertEqual(previous_ceiling.status, 200)
+        self.assertEqual(await previous_ceiling.read(), base_body)
+        response = await self.group(version=payment_version)
+        self.assertEqual(response.status, 200)
+        raw = await response.read()
         body = json.loads(raw)
         api_contract.BudgetReceiptGroupDetailResult.model_validate(body)
         summary = body.pop("payment_summary")
         self.assertEqual(summary, self.expected_payment())
-        self.assertEqual(json.dumps(body, sort_keys=True), json.dumps(json.loads(previous["0.89.0"]), sort_keys=True))
+        self.assertEqual(
+            json.dumps(body, sort_keys=True).encode(),
+            json.dumps(json.loads(base_body), sort_keys=True).encode(),
+        )
         for confidential in (_BANK_REFERENCE, _BANK_EVIDENCE, _BANK_DESCRIPTION, self.alice_id):
             self.assertNotIn(confidential, json.dumps(summary))
-        device = await self.negotiated_device_group(self.device_bearer(), version="0.81.0")
-        self.assertEqual(device.status, 200, await device.text())
-        device_before = await device.text()
-        device_after = await self.negotiated_device_group(self.device_bearer(), version=payment_version)
-        self.assertEqual(device_after.status, 200, await device_after.text())
-        self.assertEqual(await device_after.text(), device_before)
+        device = await self.device_group(self.device_bearer(), version="0.81.0")
+        self.assertEqual(device.status, 200)
+        device_before = await device.read()
+        device_after = await self.device_group(self.device_bearer(), version=payment_version)
+        self.assertEqual(device_after.status, 200)
+        self.assertEqual(await device_after.read(), device_before)
+
+    async def test_legacy_policy_phase_owner_receives_the_group_payment_summary(self):
+        self.show_card()
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_LEGACY
+        response = await self.group(version=api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL)
+        self.assertEqual(response.status, 200, await response.text())
+        body = await response.json()
+        api_contract.BudgetReceiptGroupDetailResult.model_validate(body)
+        self.assertEqual(body["payment_summary"], self.expected_payment())
 
     async def test_group_payment_summary_follows_match_and_ledger_view(self):
         self.show_card()
         version = api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL
-        response = await self.negotiated_group("viewer", version=version)
+        response = await self.group("viewer", version=version)
         self.assertEqual(response.status, 200, await response.text())
         body = await response.json()
         self.assertIsNone(body["payment_summary"])
         self.assertIsNone(body["linked_account_id"])
         self.grant("viewer", "budget.receipts.match")
-        response = await self.negotiated_group("viewer", version=version)
+        response = await self.group("viewer", version=version)
         self.assertEqual(response.status, 200, await response.text())
         body = await response.json()
         self.assertIsNone(body["payment_summary"])
         self.assertEqual(body["linked_account_id"], self.alice_id)
         self.grant("viewer", "budget.view")
-        response = await self.negotiated_group("viewer", version=version)
+        response = await self.group("viewer", version=version)
         self.assertEqual(response.status, 200, await response.text())
         body = await response.json()
         api_contract.BudgetReceiptGroupDetailResult.model_validate(body)
         self.assertEqual(body["payment_summary"], self.expected_payment())
-        self.assertEqual((await self.negotiated_group("operator", version=version)).status, 403)
+        self.assertEqual((await self.group("operator", version=version)).status, 403)
 
     async def test_group_payment_summary_is_null_when_the_group_or_payment_is_incomplete(self):
         self.show_card()
@@ -572,12 +571,12 @@ class ReceiptGroupHTTPReadsTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:
             transaction = session.get(db.BudgetTransaction, (self.alice_id, _BANK_REFERENCE))
             transaction.payload_json = json.dumps({**json.loads(transaction.payload_json), "amount": "101"})
-        response = await self.negotiated_group(version=version)
+        response = await self.group(version=version)
         self.assertEqual(response.status, 200, await response.text())
         self.assertIsNone((await response.json())["payment_summary"])
         with self.sessions.begin() as session:
             session.execute(delete(db.BudgetReceiptLinkMember).where(db.BudgetReceiptLinkMember.group_id == _GROUP))
-        response = await self.negotiated_group(version=version)
+        response = await self.group(version=version)
         self.assertEqual(response.status, 200, await response.text())
         body = await response.json()
         self.assertEqual(body["members"], [])
@@ -593,7 +592,7 @@ class ReceiptGroupHTTPReadsTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 connection.rollback()
                 connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-        response = await self.negotiated_group(version=api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL)
+        response = await self.group(version=api_contract.GROUP_PAYMENT_SUMMARY_VERSION_LABEL)
         self.assertEqual(response.status, 200, await response.text())
         body = await response.json()
         self.assertEqual([row["receipt_id"] for row in body["members"]], [_MEMBER_A])
@@ -669,7 +668,7 @@ class ReceiptGroupHTTPReadsTests(unittest.IsolatedAsyncioTestCase):
             return real(*args, **kwargs)
 
         with mock.patch.object(receipt_api, "_run_read", drop_match):
-            response = await self.negotiated_group(version=version)
+            response = await self.group(version=version)
         self.assertEqual(response.status, 200, await response.text())
         body = await response.json()
         self.assertIsNone(body["payment_summary"])
