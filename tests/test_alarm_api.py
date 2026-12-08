@@ -533,12 +533,12 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         current = store_sql.get_user_grants("admin", actor="admin", path=self.path)
         stripped = [row for row in current["direct"] if row["permission_id"] != alarm.PERMISSION_REPORT]
         store_sql.replace_user_grants("admin", stripped, actor="admin", path=self.path)
-        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
         with self.sessions.begin() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, device["token_id"]))
             alarm.enroll_device(session, "admin", device["token_id"])
-        self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
         store_sql.set_user_password("admin", auth.hash_password("reset-admin-pw"), path=self.path)
-        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, device["token_id"]))
         with self.sessions.begin() as session:
             alarm.enroll_device(session, "operator", "op-phone")
         self.assertIn("operator", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
@@ -557,7 +557,8 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         found = store.identify(device["token"], slide=False)
         self.assertEqual(found["status"], "ok")
         self.assertNotIn(alarm.PERMISSION_REPORT, found["permissions"])
-        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, device["token_id"]))
 
     async def test_catalog_alarm_requires_manager(self):
         store_sql.activate_catalog_compat(path=self.path)

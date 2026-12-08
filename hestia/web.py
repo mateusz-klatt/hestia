@@ -2413,7 +2413,8 @@ def make_app(rt):
     from .alarm_push import push_context
     from .alarm_push_api import register as register_alarm_push
     alarm_engine = attach_engine(rt, recover=False)
-    app.cleanup_ctx.append(lambda _app: push_context(rt, alarm_engine))
+    # Recover the alarm before budget startup launches background SQLite writers.
+    app.cleanup_ctx.insert(0, lambda _app: push_context(rt, alarm_engine))
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)

@@ -114,9 +114,9 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
                 ))
         finally:
             prior.dispose()
-        db.reset_engine_cache()
-        engine, _ = db.init_db(path)
+        engine = db.make_engine(path)
         self.addCleanup(engine.dispose)
+        db._run_sqlite_migration(engine, lambda conn: command.upgrade(db._alembic_config(conn), "0044"))
         with engine.connect() as conn:
             grants = {
                 (row.username, row.permission_id)

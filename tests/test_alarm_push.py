@@ -11,9 +11,10 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from hestia import alarm, alarm_push as push, api_contract, authz, db, push_providers, web
+from hestia.budget import api as budget_api
 
 INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -34,7 +35,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         _, self.sessions = db.init_db()
         with self.sessions.begin() as session:
             session.add_all(db.User(username=username, password_hash="synthetic", role=role) for username, role in (
-                ("manager", "admin"), ("other-manager", "admin"), ("member", "viewer"),
+                ("manager", "admin"), ("other-manager", "admin"), ("member", "viewer"), ("operator", "operator"),
             ))
 
     def _active(self):
@@ -68,18 +69,35 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         push.register_token("manager", registration("manager-token"))
         push.register_token("other-manager", registration("other-manager-token"))
         push.register_token("member", registration("member-token"))
+        push.register_token("operator", registration("operator-token"))
         self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "other-manager-token"])
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
             session.merge(db.PermissionGrant(username="manager", permission_id="alarm.control"))
             session.merge(db.PermissionGrant(username="manager", permission_id="system.manage_users"))
+            session.merge(db.PermissionGrant(username="manager", permission_id=alarm.PERMISSION_REPORT))
             session.merge(db.PermissionGrant(username="other-manager", permission_id="alarm.view"))
             session.merge(db.PermissionGrant(username="other-manager", permission_id="system.manage_users"))
+            session.merge(db.PermissionGrant(username="other-manager", permission_id=alarm.PERMISSION_REPORT))
+            session.merge(db.PermissionGrant(username="operator", permission_id=alarm.PERMISSION_REPORT))
             session.merge(db.PermissionGrant(username="member", permission_id="alarm.view"))
+            session.merge(db.PermissionGrant(username="member", permission_id="system.manage_users"))
             session.get(db.User, "other-manager").disabled = True
         push.register_token("manager", registration("next-manager-token", install=OTHER))
         self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
         self.assertEqual(push._destinations(("apns",)), [])
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+        self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_REPORT))
+        self.assertEqual([d.token for d in push._destinations(("fcm",))],
+                         ["manager-token", "member-token", "next-manager-token"])
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(
+                db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+            ))
+        self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
 
     async def test_concurrent_registration_cannot_transfer_another_users_token(self):
         actors = ("manager", "other-manager")
@@ -160,8 +178,20 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         push.register_token("manager", registration("test-overdue-token"))
         provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(200)))
         rt = SimpleNamespace(audit_engine=None)
+        register_budget = budget_api.register
+
+        def register_with_startup_check(app, read_json_body, **kwargs):
+            async def check_recovery(_app):
+                with self.sessions() as session:
+                    self.assertEqual(session.get(db.AlarmEventRow, "test-overdue").state, alarm.EVENT_FIRED)
+                yield
+
+            app.cleanup_ctx.append(check_recovery)
+            register_budget(app, read_json_body, **kwargs)
+
         with (mock.patch.object(push_providers, "load_config", return_value=(None, object())),
-              mock.patch.object(push_providers, "FCM", return_value=provider)):
+              mock.patch.object(push_providers, "FCM", return_value=provider),
+              mock.patch.object(budget_api, "register", side_effect=register_with_startup_check)):
             handle = await web.start_web(rt, "127.0.0.1", 0)
             self.addAsyncCleanup(web.stop_web, handle)
         async with asyncio.timeout(3):

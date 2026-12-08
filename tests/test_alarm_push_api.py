@@ -176,12 +176,15 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:
             session.add(db.PermissionGrant(username="member", target_owner="manager", permission_id="budget.view"))
         unscoped = await self._exchange_device("manager", presence_opt_in=False)
+        viewer = await self._exchange_device("member", presence_opt_in=True)
+        self.assertNotIn(alarm.PERMISSION_REPORT, viewer["issued_permissions"])
+        self.assertEqual(store_sql.set_user_role("member", "operator", path=self.path), "ok")
         delegated = await self._exchange_device("member", presence_opt_in=True)
         self.assertNotIn(alarm.PERMISSION_REPORT, unscoped["issued_permissions"])
         self.assertIn(alarm.PERMISSION_REPORT, delegated["issued_permissions"])
         self.assertEqual((delegated["actor"], delegated["owner"]), ("member", "manager"))
         legacy = unscoped | {"token": unscoped["token"].removeprefix(device_token.DEVICE_TOKEN_PREFIX)}
-        for device in (unscoped, delegated, legacy):
+        for device in (unscoped, viewer, delegated, legacy):
             headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
             response = await self.client.post(PATH, json=REGISTRATION | {"device_install_id": device["token_id"]},
                                               headers=headers)

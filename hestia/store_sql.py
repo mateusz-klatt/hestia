@@ -56,10 +56,10 @@ SESSION_PHASE_LEGACY = "legacy"
 SESSION_PHASE_V2 = "v2"
 _SUPPORTED_SESSION_PHASES = frozenset({SESSION_PHASE_LEGACY, SESSION_PHASE_V2})
 _LEGACY_VIEWER_GRANTS = frozenset({
-    "ioc.view", "calendar.view", "system.audit.view", "presence.report",
+    "ioc.view", "calendar.view", "system.audit.view",
 })
 _LEGACY_OPERATOR_GRANTS = _LEGACY_VIEWER_GRANTS | frozenset({
-    "ioc.control", "calendar.edit",
+    "ioc.control", "calendar.edit", "presence.report",
 })
 _LEGACY_ADMIN_GRANTS = _LEGACY_OPERATOR_GRANTS | frozenset({
     "ioc.configure", "system.manage_users", "alarm.view", "alarm.control",
