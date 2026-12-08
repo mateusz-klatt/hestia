@@ -174,9 +174,10 @@ class BudgetHTTPStore(BudgetJobStore):
 
     def _connection_view(self, session, row):
         item = self._connection_dict(row)
-        # Same delegate gate as ``_shared_state``. This list does not otherwise carry it (#431).
+        # Same delegate gate as ``_shared_state``. A consent failure is stored in both
+        # ``last_error`` and ``attention``; a delegate sees neither code (#431).
         if self._shared_state(session, row) is NEUTRAL_SHARED:
-            return {**item, "last_error": None}
+            return {**item, "last_error": None, "attention": None}
         return item
 
     def connections(self, owner):

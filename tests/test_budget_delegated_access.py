@@ -1045,43 +1045,29 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                                  (0, None, False))
                 self.assertNotIn(component["state"], ("deferred", "blocked"))
 
-    async def test_delegated_reads_hide_rate_limit_and_consent_error_codes(self):
-        self.grant(*FULL)
-        store = BudgetStore(self.sessions)
-        retry_at = web._now() + 7200
-        BudgetScheduler(store).record_rate_limit(
-            self.config.connections[0], primary=None, operation="transactions",
-            error=SimpleNamespace(status=429, retry_at=retry_at))
-        with self.sessions.begin() as session:
-            session.get(db.BudgetComponent, (self.owner_account, "transactions")).attempt_id = "rate-limited-round"
-        # The 429 code lands on the component; the later consent failure is the connection code.
-        store.record_failure("bank", "rate_limit", attempt_id="rate-limited-round")
-        store.record_failure("bank", "expired_session")
-        with self.sessions.begin() as session:
-            session.get(db.BudgetAccount, self.owner_account).last_error = "transactions_rate_limit"
-            balances = session.get(db.BudgetComponent, (self.owner_account, "balances"))
-            balances.attempt_id, balances.lease_until = "expired-round", web._now() - 1
-
+    async def _assert_recorded_error_hidden(self, issued, code, retry_at, hidden, *, consent):
+        """Owner sees ``code``; cookie and device delegates see null on the routes they can read."""
         owner_headers = self.cookie("owner")
         owner = (await (await self.get(api.PREFIX + "/status", owner_headers)).json())["status"][0]
-        self.assertEqual(owner["last_error"], "expired_session")
+        self.assertEqual(owner["last_error"], code)
         self.assertGreaterEqual(owner["next_attempt"], retry_at)
         self.assertGreaterEqual(owner["request_limits"]["retry_at"], retry_at)
         account = owner["accounts"][0]
         self.assertEqual(account["last_error"], "transactions_rate_limit")
         self.assertEqual(account["components"]["transactions"]["last_error"], "rate_limit")
-        self.assertEqual(account["components"]["transactions"]["state"], "blocked")
         owner_connections = await (await self.get(api.PREFIX + "/connections", owner_headers)).json()
-        self.assertEqual(owner_connections["connections"][0]["last_error"], "expired_session")
-        owner_balances = await (await self.get(api.PREFIX + "/balances", owner_headers,
-                                               {"account_id": self.owner_account})).json()
-        self.assertEqual(owner_balances["freshness"]["state"], "blocked")
+        listed = owner_connections["connections"][0]
+        self.assertEqual(listed["last_error"], code)
+        self.assertEqual(listed["attention"], code if consent else None)
+        if consent:
+            self.assertEqual(account["components"]["transactions"]["state"], "blocked")
+            owner_balances = await (await self.get(api.PREFIX + "/balances", owner_headers,
+                                                   {"account_id": self.owner_account})).json()
+            self.assertEqual(owner_balances["freshness"]["state"], "blocked")
 
-        issued = await self.exchange()
-        hidden = ("expired_session", "rate_limit", "interrupted", str(int(retry_at)))
         cases = (("browser", self.cookie("member"), True), ("device", self.bearer(issued), False))
         for name, headers, browser in cases:
-            with self.subTest(caller=name):
+            with self.subTest(code=code, caller=name):
                 status = await (await self.get(api.PREFIX + "/status", headers)).json()
                 api_contract.BudgetStatus.model_validate(status)
                 connection = status["status"][0]
@@ -1113,11 +1099,31 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                     api_contract.BudgetConnections.model_validate(connections)
                     listed = connections["connections"][0]
                     self.assertIsNone(listed["last_error"])
-                    # ``attention`` is its own connections field; this issue masks ``last_error`` only.
-                    bodies.extend((accounts, balances, {**connections, "connections": [{**listed, "attention": None}]}))
+                    self.assertIsNone(listed["attention"])
+                    bodies.extend((accounts, balances, connections))
                 rendered = json.dumps(bodies)
                 for token in hidden:
                     self.assertNotIn(token, rendered, token)
+
+    async def test_delegated_reads_hide_rate_limit_and_consent_error_codes(self):
+        self.grant(*FULL)
+        store = BudgetStore(self.sessions)
+        retry_at = web._now() + 7200
+        BudgetScheduler(store).record_rate_limit(
+            self.config.connections[0], primary=None, operation="transactions",
+            error=SimpleNamespace(status=429, retry_at=retry_at))
+        with self.sessions.begin() as session:
+            session.get(db.BudgetComponent, (self.owner_account, "transactions")).attempt_id = "rate-limited-round"
+            session.get(db.BudgetAccount, self.owner_account).last_error = "transactions_rate_limit"
+            balances = session.get(db.BudgetComponent, (self.owner_account, "balances"))
+            balances.attempt_id, balances.lease_until = "expired-round", web._now() - 1
+        issued = await self.exchange()
+        hidden = ("expired_session", "rate_limit", "interrupted", str(int(retry_at)))
+        # Read after each recorded failure. The consent error overwrites the connection 429 code.
+        store.record_failure("bank", "rate_limit", attempt_id="rate-limited-round")
+        await self._assert_recorded_error_hidden(issued, "rate_limit", retry_at, hidden, consent=False)
+        store.record_failure("bank", "expired_session")
+        await self._assert_recorded_error_hidden(issued, "expired_session", retry_at, hidden, consent=True)
         with self.sessions() as session:
             row = session.get(db.BudgetConnection, "bank")
             self.assertEqual((row.last_error, row.attention), ("expired_session", "expired_session"))
