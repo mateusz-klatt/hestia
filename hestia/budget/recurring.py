@@ -132,6 +132,7 @@ class RecurringHint:
     observed_amounts: tuple[str, ...] = ()
     matching_only: bool = False
     receipt_label: bool = False
+    match_evidence: tuple[RecurringOccurrence, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -343,7 +344,7 @@ def _clusters(items):
     return clusters
 
 
-def _build_hint(currency, cluster):
+def _build_hint(currency, cluster, match_evidence=()):
     latest = cluster[-1]
     gaps = [right.day - left.day for left, right in zip(cluster, cluster[1:])]
     return RecurringHint(
@@ -363,6 +364,7 @@ def _build_hint(currency, cluster):
         evidence=tuple(item.occurrence for item in cluster),
         observed_amounts=tuple(item.amount for item in cluster),
         receipt_label=latest.receipt_merchant,
+        match_evidence=tuple(match_evidence),
     )
 
 
@@ -550,7 +552,7 @@ def _cadence_regime_segments(items):
 def _label_lanes(items):
     lanes = list(_monthly_lanes(items))
     if lanes:
-        return lanes
+        return [(lane, ()) for lane in lanes]
 
     # References can distinguish parallel contracts with identical label,
     # dates and amounts when the label alone offers no cadence lane.
@@ -563,16 +565,24 @@ def _label_lanes(items):
     matches = Counter(item.occurrence for lane in candidates for item in lane)
     referenced = [lane for lane in candidates if all(matches[item.occurrence] == 1 for item in lane)]
     if referenced or len(items) < 2 * MIN_OCCURRENCES:
-        return referenced
+        return [(lane, ()) for lane in referenced]
 
     # A day-of-month shift can make cadence uniqueness fail for the whole group.
     # Recover each contiguous monthly run of at least three occurrences, then keep
-    # only the latest regime so earlier due-day history cannot project or match.
+    # only the latest regime as the projecting hint. Earlier due-day history stays
+    # attached as matching evidence for schedule payment detection.
     recovered = [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
     if not recovered:
         return recovered
-    latest = max(item.day for lane in recovered for item in lane)
-    return [lane for lane in recovered if any(item.day == latest for item in lane)]
+    latest_day = max(item.day for lane in recovered for item in lane)
+    latest = [lane for lane in recovered if any(item.day == latest_day for item in lane)]
+    used = {item.occurrence for lane in latest for item in lane}
+    match_evidence = tuple(
+        item.occurrence
+        for item in sorted(items, key=lambda item: (item.day, item.occurrence.account_id, item.occurrence.entry_reference))
+        if item.occurrence not in used
+    )
+    return [(lane, match_evidence) for lane in latest]
 
 
 def _conflicting_references(lanes, candidates):
@@ -654,14 +664,15 @@ def _reference_bridges(lanes):
     if not candidates:
         return
     conflicts = _conflicting_references(lanes, candidates)
-    # Cadence-incompatible recovered history must not count as a competing bridge.
-    candidates = {key: _bridgeable_reference_indices(lanes, indices)
-                  for key, indices in candidates.items()}
-    candidates = {key: indices for key, indices in candidates.items()
-                  if len({lanes[index][0][3] for index in indices}) > 1}
-    matches = Counter(index for key, indices in candidates.items() if key not in conflicts for index in indices)
+    # Cadence-incompatible neighbours score as non-competing, but the walk still
+    # sees every original run so an intervening parallel lane can split chains.
+    scored = {key: _bridgeable_reference_indices(lanes, indices)
+              for key, indices in candidates.items()}
+    scored = {key: indices for key, indices in scored.items()
+              if len({lanes[index][0][3] for index in indices}) > 1}
+    matches = Counter(index for key, indices in scored.items() if key not in conflicts for index in indices)
     for key, indices in sorted(candidates.items()):
-        if key in conflicts or any(matches[index] != 1 for index in indices):
+        if key in conflicts or key not in scored or any(matches[index] != 1 for index in scored[key]):
             continue
         ordered = sorted(indices, key=lambda index: lanes[index][1][0].day)
         runs = [lanes[index] for index in ordered]
@@ -695,21 +706,27 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     otherwise retain independently monthly fixed-amount histories. When a label
     group still has no lane, a day-of-month regime change splits it into
     contiguous monthly segments of at least three occurrences and emits only
-    the latest regime as a hint. A reference can connect established runs with
-    different labels, the same account, currency and cadence, and amount drift
-    within ten percent at the bridge. Cadence-incompatible histories do not
-    count as competing bridges.
+    the latest regime as a projecting hint. Earlier regimes remain matching
+    evidence for schedule payment detection. A reference can connect established
+    runs with different labels, the same account, currency and cadence, and
+    amount drift within ten percent at the bridge. Cadence-incompatible
+    histories do not count as competing bridges, but they still bound a walk.
     A bare number without a contract marker requires insurance context on both
     labels. A rejected boundary leaves the established prefix joined and starts
     a fresh walk with its own initial amount.
     """
     owner, accounts = _scope(owner, selected_accounts, max_entries)
     groups = _groups(owner, entries, accounts, max_entries)
-    lanes = [(key, lane) for key, items in sorted(groups.items()) for lane in _label_lanes(items)]
+    prepared = [(key, lane, extra) for key, items in sorted(groups.items())
+                for lane, extra in _label_lanes(items)]
+    lanes = [(key, lane) for key, lane, extra in prepared]
+    extras = [extra for _key, _lane, extra in prepared]
     hints, used = [], set()
     for indices, currency, lane in _reference_bridges(lanes):
-        hints.append(_build_hint(currency, lane))
+        extra = tuple(item for index in indices for item in extras[index])
+        hints.append(_build_hint(currency, lane, extra))
         used.update(indices)
-    hints.extend(_build_hint(key[1], lane) for index, (key, lane) in enumerate(lanes) if index not in used)
+    hints.extend(_build_hint(key[1], lane, extras[index])
+                 for index, (key, lane) in enumerate(lanes) if index not in used)
     hints.sort(key=_hint_sort_key)
     return tuple(hints)

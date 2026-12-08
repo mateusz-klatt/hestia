@@ -1064,6 +1064,33 @@ class RecurringChargeDetectionTests(unittest.TestCase):
                          [f"2026-{month:02d}-05" for month in range(6, 13)])
         self.assertNotIn("refund", [item.entry_reference for hint in hints for item in hint.evidence])
         self.assertEqual([hint.last_date for hint in hints], ["2026-12-05"])
+        self.assertIn("2026-02-15", [item.date for item in recent.match_evidence])
+        self.assertNotIn("2026-02-15", [item.date for item in recent.evidence])
+        shuffled = list(entries)
+        random.Random(20261208).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+
+    def test_intervening_parallel_lane_keeps_two_title_change_chains_separate(self):
+        entries = []
+        for month in range(1, 4):
+            entries.append(_entry(f"orig-{month}", f"2026-{month:02d}-10", amount="100",
+                                  counterparty_name=None, description="Original POL-123456"))
+        for month in range(4, 7):
+            entries.append(_entry(f"renew-{month}", f"2026-{month:02d}-10", amount="105",
+                                  counterparty_name=None, description="Renewal POL-123456"))
+            entries.append(_entry(f"parallel-{month}", f"2026-{month:02d}-20", amount="200",
+                                  counterparty_name=None, description="Renewal POL-123456"))
+        for month in range(7, 10):
+            entries.append(_entry(f"follow-{month}", f"2026-{month:02d}-10", amount="106",
+                                  counterparty_name=None, description="Following POL-123456"))
+        for month in range(10, 13):
+            entries.append(_entry(f"next-{month}", f"2026-{month:02d}-10", amount="108",
+                                  counterparty_name=None, description="Next term POL-123456"))
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertCountEqual(
+            [(hint.amount, hint.occurrence_count, hint.last_date) for hint in hints],
+            [("105", 6, "2026-06-10"), ("200", 3, "2026-06-20"), ("108", 6, "2026-12-10")],
+        )
         shuffled = list(entries)
         random.Random(20261208).shuffle(shuffled)
         self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)

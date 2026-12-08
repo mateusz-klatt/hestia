@@ -972,7 +972,8 @@ def _matched_schedule_month(schedule, observed: date) -> str | None:
 
 
 def _linked_row_paid_months(schedule, active) -> set[str]:
-    dates = (_iso_day(item.date) for item in active.hint.evidence) if active.hint.evidence else (active.last_date,)
+    observed = (*active.hint.evidence, *active.hint.match_evidence)
+    dates = (_iso_day(item.date) for item in observed) if observed else (active.last_date,)
     months = set()
     for observed in dates:
         month = _matched_schedule_month(schedule, observed)

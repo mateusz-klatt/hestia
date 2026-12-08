@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from hestia.budget import forecast
 from hestia.budget.config import BudgetConfigError
-from hestia.budget.loan_references import keyed_reference_hash
+from hestia.budget.loan_references import keyed_reference_hash, loan_reference_candidates
 from hestia.budget.mortgage_reminders import MortgageSchedule, evaluate_mortgage_reminders
 from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
 from tests.test_budget_recurring import _regime_instalment_entries
@@ -92,6 +92,24 @@ class BudgetForecastTests(unittest.TestCase):
                     [(item["source"], item["expected_date"], item["amount"]) for item in result["months"][1]["items"]],
                     expected,
                 )
+
+    def test_cadence_regime_change_keeps_older_debits_as_schedule_match_evidence(self):
+        account, _title, entries, _recent = _regime_instalment_entries()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        (hint,) = hints
+        self.assertIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("2026-02-15", [item.date for item in hint.evidence])
+        candidates = loan_reference_candidates(hint.label, owner="test-owner", secret=_REFERENCE_SECRET)
+        schedule = _schedule("mtg", due_day=10, start_date="2026-02-01", amount="2254.62",
+                             match_references=[{key: candidates[0][key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-20",
+            account_timestamps={"acc-1": (_stamp("2026-12-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertIn("2026-02", paid["mtg"])
+        self.assertIn("2026-12", paid["mtg"])
+        self.assertNotIn("2026-03", paid["mtg"])
 
     def test_parallel_same_merchant_lanes_and_alternating_accounts_do_not_doublecount_or_fabricate_cycles(self):
         # Report (1): same-name lane day 10 changes 93->107, separate 50 PLN lane day 20 -> stale projects 157, not 250.
