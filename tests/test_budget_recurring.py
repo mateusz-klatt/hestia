@@ -1272,6 +1272,20 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         random.Random(20261208).shuffle(shuffled)
         self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
 
+    def test_recovered_regime_does_not_block_a_bridge_between_other_runs(self):
+        _hints, recovered, rename = _recovered_regime_with_renamed_other_loan()
+        retitle = [
+            _entry(f"retitle-{month}", f"2027-{month:02d}-05", amount="2254.62", counterparty_name=None,
+                   description="Rata pożyczki POL-123456 NR 22223333444455556666777788")
+            for month in (4, 5, 6)
+        ]
+        hints = detect_recurring_charges("owner", recovered + rename + retitle, {"acc-1"})
+        regime, bridged = sorted(hints, key=lambda hint: hint.first_date)
+        self.assertEqual((regime.first_date, regime.last_date), ("2026-06-05", "2026-12-05"))
+        self.assertEqual((bridged.occurrence_count, bridged.first_date, bridged.last_date),
+                         (6, "2027-01-05", "2027-06-05"))
+        self.assertEqual(bridged.match_evidence, ())
+
     def test_distinct_contract_references_keep_overlapping_amount_bands_separate(self):
         entries = []
         for policy, amounts in (

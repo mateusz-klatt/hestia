@@ -757,13 +757,13 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
                 for lane, extra, bridgeable in _label_lanes(items)]
     lanes = [(key, lane) for key, lane, _extra, _bridgeable in prepared]
     extras = [extra for _key, _lane, extra, _bridgeable in prepared]
+    # Runs recovered from a due-day regime change are invisible to bridging, so
+    # bridges between all other runs form exactly as they did before recovery.
+    bridgeable = [index for index, item in enumerate(prepared) if item[3]]
     hints, used = [], set()
-    for indices, currency, lane in _reference_bridges(lanes):
-        # A run recovered from a due-day regime change never joins a bridge: its
-        # members then stay separate hints, as they were before recovery existed.
-        if not all(prepared[index][3] for index in indices):
-            continue
-        # A bridge joins different labels, so no older-regime debit may vouch for it.
+    for positions, currency, lane in _reference_bridges([lanes[index] for index in bridgeable]):
+        indices = [bridgeable[position] for position in positions]
+        # Only recovered runs carry older-regime evidence, and they never bridge.
         hints.append(_build_hint(currency, lane))
         used.update(indices)
     hints.extend(_build_hint(key[1], lane, extras[index])
