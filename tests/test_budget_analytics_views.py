@@ -1690,6 +1690,46 @@ class ForecastProjectionTests(ProjectionCase):
         self.assertIn(account[-4:], [item["last4"] for item in candidates])
         self.assertTrue(all(account not in json.dumps(item) for item in candidates))
 
+        def january_items(result):
+            return [(item["source"], item["expected_date"], item["amount"])
+                    for item in result["months"][1]["items"]]
+
+        fresh = self.store.forecast("owner", months="2")
+        self.assertEqual(january_items(fresh), [("recurring", "2027-01-05", "2254.62")])
+        stale_at = self.now - 8 * 86400
+        with self.sessions.begin() as session:
+            session.query(db.BudgetTransaction).filter_by(account_id=self.accounts["a"]).update(
+                {"observed_at": stale_at})
+            component = session.get(db.BudgetComponent, (self.accounts["a"], "transactions"))
+            if component is not None:
+                component.last_success = stale_at
+        stale = self.store.forecast("owner", months="2")
+        self.assertEqual(january_items(stale), [("recurring", "2027-01-05", "2254.62")])
+        with self.sessions.begin() as session:
+            session.query(db.BudgetTransaction).filter_by(account_id=self.accounts["a"]).update(
+                {"observed_at": self.now})
+            component = session.get(db.BudgetComponent, (self.accounts["a"], "transactions"))
+            if component is not None:
+                component.last_success = self.now
+
+        bank_reference = next(item for item in candidates if item["last4"] == account[-4:])
+        schedule = self.add_schedule("Synthetic instalment", amount="2254.62", due_day=10,
+                                     start_date="2026-06-01",
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        mortgages = self.store.mortgages("owner", include_match_references=True, include_auto_paid_months=True)
+        linked = next(row for row in mortgages["schedules"] if row["id"] == schedule["id"])
+        self.assertIn("2026-12", linked["auto_paid_months"])
+        reminder = next(row for row in mortgages["reminders"] if row["schedule_id"] == schedule["id"])
+        self.assertEqual((reminder["due_date"], reminder["status"], reminder["reminder_active"]),
+                         ("2027-01-10", "upcoming", False))
+        linked_forecast = self.store.forecast("owner", months="2")
+        self.assertEqual(linked_forecast["months"][0]["items"], [])
+        self.assertEqual(
+            [(item["source"], item["schedule_id"], item["expected_date"])
+             for item in linked_forecast["months"][1]["items"]],
+            [("mortgage", schedule["id"], "2027-01-10")],
+        )
+
     def test_snapshot_recurring_omits_rule_excluded_bank_loan_series_that_forecast_still_dedups(self):
         schedule = self.add_schedule("Rata + ubezpieczenie", amount="100", due_day=15, start_date="2026-08-01")
         self.rule(value="RATA KREDYTU", kind="excluded")

@@ -14,6 +14,7 @@ from hestia.budget.config import BudgetConfigError
 from hestia.budget.loan_references import keyed_reference_hash
 from hestia.budget.mortgage_reminders import MortgageSchedule, evaluate_mortgage_reminders
 from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
+from tests.test_budget_recurring import _regime_instalment_entries
 
 
 def _stamp(value):
@@ -77,6 +78,20 @@ class BudgetForecastTests(unittest.TestCase):
                 self.assertEqual([len(month["items"]) for month in result["months"]], [1, 1])
                 self.assertEqual([month["items"][0]["amount"] for month in result["months"]],
                                  [expected_amount, expected_amount])
+
+    def test_cadence_regime_change_projects_only_the_latest_run_when_fresh_or_stale(self):
+        _account, _title, entries, recent_amounts = _regime_instalment_entries()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual([(hint.last_date, hint.occurrence_count) for hint in hints], [("2026-12-05", 7)])
+        expected = [("recurring", "2027-01-05", recent_amounts[-1])]
+        for timestamps in ({"acc-1": (_stamp("2026-12-20"), None)}, {"acc-1": (None, None)}):
+            with self.subTest(stale=timestamps["acc-1"][0] is None):
+                result = _forecast(owner="owner", evaluation_date="2026-12-20", months=2, hints=hints,
+                                   account_timestamps=timestamps)
+                self.assertEqual(
+                    [(item["source"], item["expected_date"], item["amount"]) for item in result["months"][1]["items"]],
+                    expected,
+                )
 
     def test_parallel_same_merchant_lanes_and_alternating_accounts_do_not_doublecount_or_fabricate_cycles(self):
         # Report (1): same-name lane day 10 changes 93->107, separate 50 PLN lane day 20 -> stale projects 157, not 250.

@@ -566,8 +566,13 @@ def _label_lanes(items):
         return referenced
 
     # A day-of-month shift can make cadence uniqueness fail for the whole group.
-    # Recover each contiguous monthly run of at least three occurrences.
-    return [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
+    # Recover each contiguous monthly run of at least three occurrences, then keep
+    # only the latest regime so earlier due-day history cannot project or match.
+    recovered = [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
+    if not recovered:
+        return recovered
+    latest = max(item.day for lane in recovered for item in lane)
+    return [lane for lane in recovered if any(item.day == latest for item in lane)]
 
 
 def _conflicting_references(lanes, candidates):
@@ -626,6 +631,17 @@ def _bridge_prefix_end(reference, runs, start):
     return len(runs)
 
 
+def _bridgeable_reference_indices(lanes, indices):
+    """Keep lanes that can form a consecutive monthly-cadence bridge for this reference."""
+    ordered = sorted(indices, key=lambda index: (lanes[index][1][0].day, index))
+    kept = set()
+    for left, right in zip(ordered, ordered[1:]):
+        if _same_monthly_cadence(lanes[left][1][-1], lanes[right][1][0]):
+            kept.add(left)
+            kept.add(right)
+    return [index for index in indices if index in kept]
+
+
 def _reference_bridges(lanes):
     by_reference = defaultdict(list)
     for index, ((account, currency, _, _), lane) in enumerate(lanes):
@@ -638,6 +654,11 @@ def _reference_bridges(lanes):
     if not candidates:
         return
     conflicts = _conflicting_references(lanes, candidates)
+    # Cadence-incompatible recovered history must not count as a competing bridge.
+    candidates = {key: _bridgeable_reference_indices(lanes, indices)
+                  for key, indices in candidates.items()}
+    candidates = {key: indices for key, indices in candidates.items()
+                  if len({lanes[index][0][3] for index in indices}) > 1}
     matches = Counter(index for key, indices in candidates.items() if key not in conflicts for index in indices)
     for key, indices in sorted(candidates.items()):
         if key in conflicts or any(matches[index] != 1 for index in indices):
@@ -673,9 +694,11 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     charges on the same account separate unambiguous cadence lanes first, and
     otherwise retain independently monthly fixed-amount histories. When a label
     group still has no lane, a day-of-month regime change splits it into
-    contiguous monthly segments of at least three occurrences. A reference
-    can connect established runs with different labels, the same account,
-    currency and cadence, and amount drift within ten percent at the bridge.
+    contiguous monthly segments of at least three occurrences and emits only
+    the latest regime as a hint. A reference can connect established runs with
+    different labels, the same account, currency and cadence, and amount drift
+    within ten percent at the bridge. Cadence-incompatible histories do not
+    count as competing bridges.
     A bare number without a contract marker requires insurance context on both
     labels. A rejected boundary leaves the established prefix joined and starts
     a fresh walk with its own initial amount.

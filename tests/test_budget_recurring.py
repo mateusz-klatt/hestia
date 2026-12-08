@@ -186,6 +186,8 @@ class RecurringChargeDetectionTests(unittest.TestCase):
 
     def test_rejects_weekly_biweekly_quarterly_and_noisy_frequent_purchases(self):
         weekly = [_entry(f"w{i}", f"2026-01-{1 + i * 7:02d}") for i in range(4)]
+        weekly_long = [_entry(f"wl{i}", stamp) for i, stamp in enumerate(
+            ("2026-01-01", "2026-01-08", "2026-01-15", "2026-01-22", "2026-01-29", "2026-02-05"))]
         biweekly = [_entry("bw1", "2026-01-01"), _entry("bw2", "2026-01-15"),
                     _entry("bw3", "2026-01-29"), _entry("bw4", "2026-02-12")]
         quarterly = [_entry("q1", "2026-01-15"), _entry("q2", "2026-04-15"), _entry("q3", "2026-07-15")]
@@ -193,7 +195,7 @@ class RecurringChargeDetectionTests(unittest.TestCase):
             _entry("n1", "2026-01-02"), _entry("n2", "2026-01-05"),
             _entry("n3", "2026-02-03"), _entry("n4", "2026-03-04"),
         ]
-        for case in (weekly, biweekly, quarterly, noisy):
+        for case in (weekly, weekly_long, biweekly, quarterly, noisy):
             self.assertEqual(detect_recurring_charges("owner", case, {"acc-1"}), ())
 
     def test_splits_paused_and_restarted_subscription_into_separate_runs(self):
@@ -1061,9 +1063,41 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         self.assertEqual([item.date for item in recent.evidence],
                          [f"2026-{month:02d}-05" for month in range(6, 13)])
         self.assertNotIn("refund", [item.entry_reference for hint in hints for item in hint.evidence])
-        lapsed = next(hint for hint in hints if hint.last_date == "2026-02-15")
-        self.assertEqual((lapsed.occurrence_count, lapsed.first_date), (11, "2025-04-15"))
+        self.assertEqual([hint.last_date for hint in hints], ["2026-12-05"])
         shuffled = list(entries)
+        random.Random(20261208).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+
+    def test_regime_recovery_does_not_split_a_cadence_compatible_title_change_in_another_group(self):
+        rename_old = [
+            _entry(f"rename-old-{month}", f"2024-{month:02d}-10", amount="100",
+                   counterparty_name=None, description="Rata kredytu POL-123456 REF-876543")
+            for month in (10, 11, 12)
+        ]
+        rename_new = [
+            _entry(f"rename-new-{month}", f"2025-{month:02d}-10", amount="105",
+                   counterparty_name=None, description="Spłata pożyczki POL-123456")
+            for month in (1, 2, 3)
+        ]
+        master = detect_recurring_charges("owner", rename_old + rename_new, {"acc-1"})
+        self.assertEqual([(hint.label, hint.occurrence_count, hint.first_date, hint.last_date) for hint in master],
+                         [("Spłata pożyczki POL-123456", 6, "2024-10-10", "2025-03-10")])
+
+        _account, title, instalment, _recent = _regime_instalment_entries()
+        recovered_title = f"{title} POL-123456 REF-876543"
+        recovered = [
+            _entry(item.entry_reference, item.date, amount=item.amount, direction=item.direction,
+                   effective_kind=item.effective_kind, counterparty_name=None, description=recovered_title)
+            for item in instalment
+        ]
+        hints = detect_recurring_charges("owner", rename_old + rename_new + recovered, {"acc-1"})
+        rename = next(hint for hint in hints if hint.last_date == "2025-03-10")
+        self.assertEqual((rename.label, rename.occurrence_count, rename.first_date, rename.amount),
+                         ("Spłata pożyczki POL-123456", 6, "2024-10-10", "105"))
+        recent = next(hint for hint in hints if hint.last_date == "2026-12-05")
+        self.assertEqual((recent.occurrence_count, recent.first_date), (7, "2026-06-05"))
+        self.assertEqual(len(hints), 2)
+        shuffled = list(rename_old + rename_new + recovered)
         random.Random(20261208).shuffle(shuffled)
         self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
 
