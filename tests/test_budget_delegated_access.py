@@ -975,6 +975,22 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             presence = session.get(db.AlarmPresence, issued["token_id"])
             self.assertEqual((presence.username, presence.state), ("member", "away"))
 
+    async def test_receipt_write_unenrolls_presence_withdrawn_after_ingress(self):
+        issued = await self._presence_scoped_device()
+        parse_text = receipt_store.BudgetReceiptStore.parse_text
+
+        def withdraw_then_parse(store, *args, **kwargs):
+            self.revoke(alarm.PERMISSION_REPORT)
+            return parse_text(store, *args, **kwargs)
+
+        with mock.patch.object(receipt_store.BudgetReceiptStore, "parse_text", withdraw_then_parse):
+            parsed = await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, self.bearer(issued))
+        self.assertEqual(parsed.status, 200, await parsed.text())
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+            self.assertEqual(json.loads(row.issued_permissions), sorted(FULL))
+            self.assertIsNone(session.get(db.AlarmPresence, row.id))
+
     async def test_unnegotiated_rotation_withdraws_scope_and_enrollment(self):
         issued = await self._presence_scoped_device()
         narrowed = await self.exchange(prior=issued["token"], version=None)
