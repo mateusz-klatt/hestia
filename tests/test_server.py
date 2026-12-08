@@ -443,13 +443,18 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
 class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
     async def test_heartbeat_emits_timestamp(self):
-        sess = make_session(ProxyRuntime(), heartbeat_secs=0.02)
+        sess = make_session(ProxyRuntime(), heartbeat_secs=0.01)
         task = asyncio.create_task(sess._heartbeat())
-        await asyncio.sleep(0.05)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        kinds = [(Frame(b).type, Frame(b).cmd) for b in iter_frames(bytes(sess.writer.buf))]
-        self.assertIn((0x64, 0x03), kinds)
+        try:
+            for _ in range(100):
+                kinds = [(Frame(b).type, Frame(b).cmd) for b in iter_frames(bytes(sess.writer.buf))]
+                if (0x64, 0x03) in kinds:
+                    return
+                await asyncio.sleep(0.01)
+            self.fail("heartbeat did not emit a timestamp")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class InjectTests(unittest.IsolatedAsyncioTestCase):
