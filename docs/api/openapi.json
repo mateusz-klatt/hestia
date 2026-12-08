@@ -704,6 +704,11 @@
             "title": "Device Name",
             "type": "string"
           },
+          "presence_opt_in": {
+            "description": "From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence.",
+            "title": "Presence Opt In",
+            "type": "boolean"
+          },
           "prior_token": {
             "anyOf": [
               {
@@ -21402,6 +21407,16 @@
               }
             },
             "description": "invalid page"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Paged alarm events, newest first",
@@ -21463,6 +21478,16 @@
               }
             },
             "description": "event is not fired"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Acknowledge a fired alarm event",
@@ -21523,6 +21548,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Set auto, armed, or disarmed",
@@ -21532,7 +21567,7 @@
     },
     "/api/alarm/presence": {
       "post": {
-        "description": "Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.90.0.",
+        "description": "Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.",
         "operationId": "reportAlarmPresence",
         "requestBody": {
           "content": {
@@ -21583,6 +21618,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Report this device home or away",
@@ -21604,6 +21649,16 @@
               }
             },
             "description": "alarm settings"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Entry delay, quiet hours, stale window, and watched sensors",
@@ -21643,6 +21698,16 @@
               }
             },
             "description": "invalid settings"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Update alarm settings (partial)",
@@ -21664,6 +21729,16 @@
               }
             },
             "description": "current alarm status"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
           }
         },
         "summary": "Arming mode, occupancy, and last event",

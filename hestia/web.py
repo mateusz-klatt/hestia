@@ -1301,20 +1301,28 @@ async def _device_exchange(request):
         return _auth_error(body.status, invalid_request)
     if not _session_credential_current(ctx):
         return _native_session_required()
-    if not isinstance(body, dict) or not set(body) <= {"device_name", "prior_token"} or "device_name" not in body:
+    if (
+        not isinstance(body, dict) or "device_name" not in body
+        or not set(body) <= {"device_name", "prior_token", "presence_opt_in"}
+    ):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     prior = body.get("prior_token")
     if prior is not None and (not isinstance(prior, str) or not prior):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
-        delegated = _contract_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
+        version = _contract_version(request)
     except ValueError:
-        delegated = False  # an invalid version gets the unversioned issuance, never a 400
+        version = (0, 0, 0)
+    if "presence_opt_in" in body and (
+        version < api_contract.ALARM_PRESENCE_VERSION or type(body["presence_opt_in"]) is not bool
+    ):
+        return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
         result = await asyncio.to_thread(
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
                 ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
-                delegated=delegated,
+                delegated=version >= api_contract.DELEGATED_BUDGET_VERSION,
+                presence_opt_in=body.get("presence_opt_in", False),
             ),
         )
     except device_token.DeviceTokenError as exc:

@@ -254,7 +254,7 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         store_sql.activate_catalog_compat(path=self.path)
         store_sql.activate_sessions_v2(path=self.path)
         store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
-        return store.exchange(actor, "Vesta", generation=0)
+        return store.exchange(actor, "Vesta", generation=0, presence_opt_in=True)
 
     def _auth_device(self, device):
         return {"Authorization": "Bearer " + device["token"]}
@@ -447,6 +447,21 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
                                side_effect=store_sql.SessionPhaseUnsupported("bridge")):
             unavailable = await self.client.get("/api/alarm/status", headers=self.headers("admin"))
             self.assertEqual(unavailable.status, 503)
+
+    async def test_alarm_returns_service_unavailable_after_json_recovery_failure(self):
+        engine = self.rt.alarm_engine
+        with (
+            mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}),
+            mock.patch.object(auth, "load_users", return_value={"admin": "synthetic"}),
+            mock.patch.object(engine, "_recovered", False),
+            mock.patch.object(engine, "recover", side_effect=OSError("test database failure")),
+            self.assertLogs("hestia.alarm_api", level="WARNING"),
+        ):
+            response = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"ok": False, "error": "alarm_unavailable"})
+        response = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
+        self.assertEqual(response.status, 200)
 
     async def test_no_login_hides_alarm_routes(self):
         with mock.patch.object(web, "_AUTH_ENABLED", False):

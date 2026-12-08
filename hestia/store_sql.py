@@ -1233,7 +1233,7 @@ def _apply_household_metadata(
 
 def _revoke_changed_grant_devices(session: Session, username: str) -> None:
     from . import alarm as alarm_mod
-    from .budget.device_token import _issued_mask, _live_device_mask
+    from .budget.device_token import _issued_mask, _live_device_mask, update_issued_permissions
 
     rows = session.scalars(select(BudgetReceiptDeviceToken).where(
         (BudgetReceiptDeviceToken.owner == username) | (BudgetReceiptDeviceToken.actor == username),
@@ -1249,9 +1249,7 @@ def _revoke_changed_grant_devices(session: Session, username: str) -> None:
             row.revoked_at = time.time()
             alarm_mod.unenroll_device(session, row.id)
         elif narrowed != issued:
-            row.issued_permissions = json.dumps(sorted(narrowed))
-            if alarm_mod.PERMISSION_REPORT in issued and alarm_mod.PERMISSION_REPORT not in narrowed:
-                alarm_mod.unenroll_device(session, row.id)
+            update_issued_permissions(session, row, narrowed)
 
 
 def _validate_custom_roster(session: Session) -> None:

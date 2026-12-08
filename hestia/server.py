@@ -217,9 +217,7 @@ class StandaloneSession:
                     pending = getattr(self, "_pending_alarm", None)
                     self._pending_alarm = None
                     if pending is not None:
-                        self._alarm_dispatch_task = asyncio.create_task(
-                            asyncio.to_thread(dispatch_alarm_state, self.rt, pending[0], pending[1])
-                        )
+                        self._alarm_dispatch_task = dispatch_alarm_state(self.rt, *pending, background=True)
         except (ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:

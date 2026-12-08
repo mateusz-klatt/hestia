@@ -1,4 +1,5 @@
 """Alembic 0044: away-alarm presence, mode, settings, and events."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +10,7 @@ from alembic.runtime.migration import MigrationContext
 from sqlalchemy.exc import IntegrityError
 
 from hestia import db
+from hestia.budget.device_token import _issued_mask
 from tests.migration_head import HEAD
 
 
@@ -149,6 +151,34 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
                 )
             }
             self.assertEqual(leftover, {("boss", "ioc.view")})
+
+    def test_downgrade_preserves_budget_scopes_on_enrolled_tokens(self):
+        budget = ["budget.receipts.view", "budget.view"]
+        masks = {
+            "mixed": json.dumps([*budget, "presence.report"]),
+            "presence-only": '["presence.report"]',
+            "budget-only": json.dumps(budget),
+            "legacy": None,
+            "malformed": '{"scope":"presence.report"}',
+            "truncated": '["presence.report"',
+        }
+        with self.sessions.begin() as session:
+            for index, (token_id, mask) in enumerate(masks.items()):
+                session.add(db.BudgetReceiptDeviceToken(
+                    id=token_id, owner="owner-a", actor="owner-a", device_name="Synthetic phone",
+                    token_hmac=f"{index:064x}", created_at=1, expires_at=2, hard_expires_at=3,
+                    sliding_written_at=1, issued_permissions=mask,
+                ))
+        db.downgrade_db(self.path, "0043")
+        prior = db.make_engine(self.path)
+        self.addCleanup(prior.dispose)
+        with db.Session(prior) as session:
+            mixed = session.get(db.BudgetReceiptDeviceToken, "mixed")
+            self.assertEqual(_issued_mask(mixed), frozenset(budget))
+            self.assertEqual(session.get(db.BudgetReceiptDeviceToken, "presence-only").issued_permissions, "[]")
+            for token_id in ("budget-only", "legacy", "malformed", "truncated"):
+                self.assertEqual(session.get(db.BudgetReceiptDeviceToken, token_id).issued_permissions,
+                                 masks[token_id])
 
 
 if __name__ == "__main__":

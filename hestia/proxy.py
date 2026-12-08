@@ -658,7 +658,7 @@ def _log_state_changes(node_b: bytes, changed: dict) -> None:
         log.info("  ~ [%#04x] %s = %s", node_b[0], key, value)
 
 
-def dispatch_alarm_state(rt, node_b: "bytes | None", changed: dict) -> None:
+def dispatch_alarm_state(rt, node_b: "bytes | None", changed: dict, *, background=False) -> "asyncio.Task | None":
     """Forward door/PIR fields to the alarm engine, including the first discovery frame."""
     if not changed or not node_b:
         return
@@ -666,6 +666,8 @@ def dispatch_alarm_state(rt, node_b: "bytes | None", changed: dict) -> None:
     if engine is None:
         return
     try:
+        if background:
+            return engine.queue_state(node_b[0], changed)
         engine.handle_state(node_b[0], changed)
     except Exception:
         log.exception("alarm trigger failed")

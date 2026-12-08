@@ -1,16 +1,22 @@
 """HTTP routes for the away-alarm surface under ``/api/alarm``."""
 from __future__ import annotations
 
+import logging
+import os
 import time
 from http import HTTPStatus
 
 from aiohttp import web
+from alembic.util import CommandError
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import alarm as alarm_mod
 from . import api_contract, authz, store_sql
 from .budget import device_token
 from .proxy import _audit
+
+log = logging.getLogger("hestia.alarm_api")
 
 _USER_KEY = "hestia_user"
 _RATE_PRESENCE_DEVICE = 60
@@ -107,8 +113,6 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
             registry=getattr(rt, "registry", None),
         )
         rt.alarm_engine = engine
-        engine.recover()
-        return engine
     if engine.event_bus is None:
         engine.event_bus = getattr(rt, "event_bus", None)
     if engine.registry is None:
@@ -116,12 +120,22 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
     if engine._audit is None and getattr(rt, "audit_engine", None) is not None:
         engine._audit = _rt_audit(rt)
     if not engine._recovered:
-        engine.recover()
+        try:
+            engine.recover()
+        except (OSError, SQLAlchemyError, CommandError):
+            if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite":
+                raise
+            log.warning("alarm database unavailable in JSON mode", exc_info=True)
     return engine
 
 
 def _engine(request) -> alarm_mod.AlarmEngine:
-    return attach_engine(_rt(request))
+    engine = attach_engine(_rt(request))
+    if not engine._recovered:
+        raise web.HTTPServiceUnavailable(
+            text='{"ok": false, "error": "alarm_unavailable"}', content_type="application/json",
+        )
+    return engine
 
 
 async def _body(request, read_json_body, model):

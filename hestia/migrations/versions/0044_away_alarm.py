@@ -160,6 +160,16 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute(
+        "UPDATE budget_receipt_device_tokens AS token SET issued_permissions = ("
+        "SELECT json_group_array(json(token.issued_permissions -> scope.fullkey)) "
+        "FROM json_each(token.issued_permissions) AS scope "
+        "WHERE scope.type != 'text' OR scope.value != 'presence.report') "
+        "WHERE CASE WHEN json_valid(token.issued_permissions) THEN "
+        "json_type(token.issued_permissions) = 'array' AND EXISTS ("
+        "SELECT 1 FROM json_each(token.issued_permissions) WHERE value = 'presence.report') "
+        "ELSE 0 END"
+    )
+    op.execute(
         "DELETE FROM permission_grants WHERE permission_id IN "
         "('alarm.view', 'alarm.control', 'presence.report')"
     )

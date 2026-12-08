@@ -79,6 +79,12 @@ class OpenApiArtifactTests(unittest.TestCase):
             "/api/alarm/settings", "/api/alarm/events", "/api/alarm/events/ack",
         ):
             self.assertIn("0.90.0", json.dumps(paths.pop(path)))
+        exchange = schemas["AuthDeviceTokenRequest"]
+        opt_in = exchange["properties"].pop("presence_opt_in")
+        self.assertNotIn("presence_opt_in", exchange["required"])
+        self.assertNotIn("default", opt_in)
+        self.assertEqual(opt_in["type"], "boolean")
+        self.assertIn("0.90.0", opt_in["description"])
         document["info"]["version"] = "0.89.0"
         self.assertEqual(document["info"]["version"], "0.89.0")
         pass_through = schemas["BudgetAnalyticsMonthlyBudgetPassThrough"]

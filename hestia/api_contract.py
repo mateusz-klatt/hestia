@@ -163,6 +163,7 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.90.0: away-alarm backend — presence, mode, settings, events/ack, SSE type=alarm (migration 0044).
 CONTRACT_VERSION = "0.90.0"
 ALARM_SSE_VERSION = (0, 90, 0)
+ALARM_PRESENCE_VERSION = (0, 90, 0)
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -1098,6 +1099,11 @@ class AuthDeviceTokenRequest(BaseModel):
     model_config = _STRICT
     device_name: Annotated[str, Field(min_length=1, max_length=64)]
     prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    presence_opt_in: Annotated[bool, Field(
+        description="From 0.90.0, request presence.report and enroll the device when true. "
+                    "Omit or send false to exchange without presence.",
+        json_schema_extra=_OMIT,
+    )] = False
 
 
 class AuthDeviceTokenResult(BaseModel):
@@ -5051,6 +5057,7 @@ def build_openapi() -> dict:
         "schema": contract_version_schema,
     }
     invalid_contract_err = {"description": "invalid contract version", **err}
+    alarm_unavailable = {"description": "alarm database or authorization unavailable", **err}
     doc = {
         "openapi": "3.1.0",
         "info": {
@@ -5234,7 +5241,7 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "reportAlarmPresence",
                     "summary": "Report this device home or away",
-                    "description": "Requires presence.report. Device tokens (hdt1.) identify the device. "
+                    "description": "Requires an opted-in device token (hdt1.) with presence.report. "
                     "Coordinates are rejected. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmPresenceRequest")}}},
@@ -5243,6 +5250,7 @@ def build_openapi() -> dict:
                                 "content": {_APP_JSON: {"schema": _ref("AlarmPresenceResult")}}},
                         "400": {"description": "invalid body or coordinates", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
                     },
                 },
             },
@@ -5254,6 +5262,7 @@ def build_openapi() -> dict:
                     "responses": {
                         "200": {"description": "current alarm status",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmStatus")}}},
+                        "503": alarm_unavailable,
                     },
                 },
             },
@@ -5269,6 +5278,7 @@ def build_openapi() -> dict:
                                 "content": {_APP_JSON: {"schema": _ref("AlarmModeResult")}}},
                         "400": {"description": "invalid mode", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
                     },
                 },
             },
@@ -5280,6 +5290,7 @@ def build_openapi() -> dict:
                     "responses": {
                         "200": {"description": "alarm settings",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettings")}}},
+                        "503": alarm_unavailable,
                     },
                 },
                 "put": {
@@ -5292,6 +5303,7 @@ def build_openapi() -> dict:
                         "200": {"description": "saved",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettingsResult")}}},
                         "400": {"description": "invalid settings", **err},
+                        "503": alarm_unavailable,
                     },
                 },
             },
@@ -5310,6 +5322,7 @@ def build_openapi() -> dict:
                         "200": {"description": "event page",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmEventsPage")}}},
                         "400": {"description": "invalid page", **err},
+                        "503": alarm_unavailable,
                     },
                 },
             },
@@ -5326,6 +5339,7 @@ def build_openapi() -> dict:
                         "400": {"description": "invalid request", **err},
                         "404": {"description": "unknown event", **err},
                         "409": {"description": "event is not fired", **err},
+                        "503": alarm_unavailable,
                     },
                 },
             },

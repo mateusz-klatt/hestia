@@ -197,6 +197,13 @@ def _live_device_mask(issued: frozenset[str], owner_live: frozenset[str], instal
     )
 
 
+def update_issued_permissions(session, row, permissions: frozenset[str]) -> None:
+    """Persist the scope and remove any enrollment the credential no longer authorizes."""
+    row.issued_permissions = json.dumps(sorted(permissions))
+    if alarm.PERMISSION_REPORT not in permissions:
+        alarm.unenroll_device(session, row.id)
+
+
 def _legacy_bearer_allowed(session, row):
     return (
         row.actor in (None, row.owner)
@@ -738,7 +745,7 @@ class DeviceTokenStore:
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
-    def exchange(self, actor, name, prior_token=None, *, generation, jti=None, delegated=False):
+    def exchange(self, actor, name, prior_token=None, *, generation, jti=None, delegated=False, presence_opt_in=False):
         """Issue or rotate a device token for a native session.
 
         ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
@@ -768,9 +775,7 @@ class DeviceTokenStore:
             live = authz.effective_permissions(session, actor, owner=owner, self_only=self_only)
             installation = authz.effective_permissions(session, actor)
             issued = live & authz.DEVICE_ELIGIBLE_PERMISSIONS
-            # Presence is installation-scoped. Unnegotiated receipts projections must not
-            # grow an unknown permission (older clients require issued ⊆ capabilities).
-            if alarm.PERMISSION_REPORT in installation and (delegated or actor == owner):
+            if presence_opt_in and alarm.PERMISSION_REPORT in installation:
                 issued |= frozenset({alarm.PERMISSION_REPORT})
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")
@@ -809,7 +814,7 @@ class DeviceTokenStore:
                 previous.actor = actor
                 previous.device_name = name
                 previous.token_hmac = digest
-                previous.issued_permissions = encoded_permissions
+                update_issued_permissions(session, previous, issued)
                 previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
                 previous.sliding_written_at = moment
                 previous.last_used_at = None
@@ -903,11 +908,9 @@ class DeviceTokenStore:
                 }, not write
             if allowed != permissions:
                 needs_narrow = True
-                if write and alarm.PERMISSION_REPORT in permissions and alarm.PERMISSION_REPORT not in allowed:
-                    alarm.unenroll_device(session, row.id)
                 permissions = allowed
                 if write:
-                    row.issued_permissions = json.dumps(sorted(permissions))
+                    update_issued_permissions(session, row, permissions)
         elif (require_profile and authz.policy_phase(session) != authz.POLICY_PHASE_LEGACY
                 and not _legacy_bearer_allowed(session, row)):
             return {

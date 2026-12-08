@@ -386,6 +386,62 @@ class StandaloneActivityHookTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_standalone_alarm_waits_and_fans_out_on_the_owning_loop(self):
+        with TemporaryDirectory() as directory:
+            self.addCleanup(db.reset_engine_cache)
+            _, sessions = db.init_db(Path(directory) / "standalone-alarm.db")
+            rt = ProxyRuntime()
+            hold = asyncio.Event()
+            sleeping = asyncio.Event()
+            audit = mock.Mock()
+            notifier = mock.Mock()
+            publish = mock.Mock(wraps=rt.event_bus.publish)
+            rt.event_bus.publish = publish
+            callback_threads = []
+            delay = []
+
+            async def sleep(seconds):
+                delay.append(seconds)
+                sleeping.set()
+                await hold.wait()
+
+            def on_loop(*_args, **_kwargs):
+                callback_threads.append(threading.get_ident())
+                return mock.DEFAULT
+
+            audit.side_effect = on_loop
+            notifier.notify_fired.side_effect = on_loop
+            publish.side_effect = on_loop
+            engine = rt.alarm_engine = alarm.AlarmEngine(
+                sessions=sessions, event_bus=rt.event_bus, audit=audit,
+                notifier=notifier, sleeper=sleep,
+            )
+            try:
+                engine.put_settings({"enabled_sensors": [{"node": 18, "kind": "door"}]}, "owner")
+                sess = make_session(rt, chunks=[DOOR_EVENT])
+                await sess.run()
+                await asyncio.wait_for(sess._alarm_dispatch_task, 2)
+                event = engine.status()["last_event"]
+                self.assertEqual(event["state"], "pending")
+                await asyncio.wait_for(sleeping.wait(), 2)
+                self.assertEqual(delay, [30])
+                notifier.notify_fired.assert_not_called()
+                self.assertFalse(any(call.args[0]["type"] == "alarm" for call in publish.call_args_list))
+                hold.set()
+                await asyncio.wait_for(engine._pending[event["id"]], 2)
+                fired = engine.status()["last_event"]
+                self.assertEqual(fired["state"], "fired")
+                self.assertEqual(publish.call_args.args[0]["id"], fired["id"])
+                notifier.notify_fired.assert_called_once_with(fired)
+                self.assertIn("alarm_triggered", [call.args[1] for call in audit.call_args_list])
+                self.assertEqual(set(callback_threads), {threading.get_ident()})
+                self.assertIsNone(engine.queue_state(18, {"door": "closed"}))
+                with mock.patch.object(engine, "_record_trigger", side_effect=OSError("test database failure")):
+                    with self.assertLogs("hestia.alarm", level="ERROR"):
+                        await engine.queue_state(18, {"door": "open"})
+            finally:
+                await engine.shutdown()
+
     async def test_ack_not_blocked_by_alarm_store(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -417,6 +473,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertTrue(sess.writer.buf)
         release.set()
+        await rt.alarm_engine.shutdown()
         task = getattr(sess, "_alarm_dispatch_task", None)
         if task is not None:
             await asyncio.wait_for(task, 6.0)

@@ -12,7 +12,9 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from hestia import alarm, alarm_api, db, proxy, server, store_sql
+from sqlalchemy import exc as db_error
+
+from hestia import alarm, alarm_api, db, proxy, server, store_sql, web
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
 
 
@@ -381,6 +383,24 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(attached.status()["last_event"]["id"], "json-due")
         self.assertEqual(attached.status()["last_event"]["state"], "fired")
 
+    def test_json_startup_survives_unavailable_alarm_database(self):
+        rt = SimpleNamespace()
+        # A directory is a writable parent with an unusable database path.
+        with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json", "HESTIA_DB": str(self.path.parent)}):
+            with self.assertLogs("hestia.alarm_api", level="WARNING"):
+                web.make_app(rt)
+            self.assertFalse(rt.alarm_engine._recovered)
+        with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "sqlite", "HESTIA_DB": str(self.path.parent)}):
+            with self.assertRaises(db_error.OperationalError):
+                alarm_api.attach_engine(SimpleNamespace())
+
+    def test_notifier_runs_if_live_publish_fails(self):
+        self._arm_sensors()
+        with mock.patch.object(self.bus, "publish", side_effect=RuntimeError("test publish failure")):
+            with self.assertLogs("hestia.alarm", level="ERROR"):
+                event_id = self.engine.consider_trigger(18, "door")
+        self.assertEqual(self.fired[0]["id"], event_id)
+
     def test_recover_skips_when_sqlite_parent_is_unwritable(self):
         engine = AlarmEngine()
         os.environ.pop("HESTIA_DB", None)
@@ -563,6 +583,28 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
         self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
+
+    async def test_stale_away_during_delay_does_not_fire_on_rearming(self):
+        for update in ("settings", "mode"):
+            with self.subTest(update=update):
+                self.hold.clear()
+                self.engine.put_settings({"presence_stale_s": 60}, "owner")
+                self.engine.set_mode("auto", "owner")
+                self.engine.enroll("phone", "owner")
+                self.engine.report_presence("phone", "owner", "away")
+                event_id = self.engine.consider_trigger(18, "door")
+                self.assertIsNotNone(event_id)
+                self.engine._clock.advance(61)
+                if update == "settings":
+                    self.engine.put_settings({"presence_stale_s": 120}, "owner")
+                else:
+                    self.engine.set_mode("armed", "owner")
+                self.hold.set()
+                await asyncio.sleep(0)
+                state = self.engine.status()
+                self.assertTrue(state["effective_armed"])
+                self.assertEqual(state["last_event"]["id"], event_id)
+                self.assertEqual(state["last_event"]["state"], "cancelled")
 
     async def test_periodic_prune_deletes_expired_events(self):
         with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):

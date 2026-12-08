@@ -75,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * Report this device home or away
-         * @description Requires presence.report. Device tokens (hdt1.) identify the device. Coordinates are rejected. Available from 0.90.0.
+         * @description Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.
          */
         post: operations["reportAlarmPresence"];
         delete?: never;
@@ -3185,6 +3185,11 @@ export interface components {
         AuthDeviceTokenRequest: {
             /** Device Name */
             device_name: string;
+            /**
+             * Presence Opt In
+             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence.
+             */
+            presence_opt_in?: boolean;
             /** Prior Token */
             prior_token?: string | null;
         };
@@ -10186,6 +10191,15 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
         };
     };
     ackAlarmEvent: {
@@ -10237,6 +10251,15 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
         };
     };
     setAlarmMode: {
@@ -10275,6 +10298,15 @@ export interface operations {
                 headers: {
                     /** @description Seconds until another password attempt is allowed. */
                     "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
@@ -10325,6 +10357,15 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
         };
     };
     getAlarmSettings: {
@@ -10343,6 +10384,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlarmSettings"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
                 };
             };
         };
@@ -10378,6 +10428,15 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
         };
     };
     getAlarmStatus: {
@@ -10396,6 +10455,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlarmStatus"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
                 };
             };
         };
