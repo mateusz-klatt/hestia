@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AlarmAccessError } from "../alarm";
 import {
   ackAlarmEvent,
   addUser,
@@ -654,9 +655,16 @@ describe("alarm API", () => {
   });
 
   it("returns null when an alarm request fails", async () => {
-    vi.stubGlobal("fetch", () => Promise.resolve({ ok: false }));
+    vi.stubGlobal("fetch", () => Promise.resolve({ ok: false, status: 500 }));
     expect(await fetchAlarmStatus()).toBeNull();
     vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
     expect(await ackAlarmEvent("e1")).toBeNull();
+  });
+
+  it("throws AlarmAccessError on 401 and 403", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve({ ok: false, status: 401 }));
+    await expect(fetchAlarmStatus()).rejects.toBeInstanceOf(AlarmAccessError);
+    vi.stubGlobal("fetch", () => Promise.resolve({ ok: false, status: 403 }));
+    await expect(ackAlarmEvent("e1")).rejects.toBeInstanceOf(AlarmAccessError);
   });
 });

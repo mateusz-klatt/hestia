@@ -352,6 +352,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
     live.setConnected(true);
     void live.refresh();
     void loadAutomations(); // re-sync the rule list on (re)connect
+    alarmHandle?.onReconnect();
   });
   events.addEventListener("error", () => {
     live.setConnected(false);
@@ -372,7 +373,6 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   // refresh() is coalesced + skips while the operator is interacting, so it's cheap and non-disruptive.
   setInterval(() => {
     void live.refresh();
-    void alarmHandle?.refresh();
   }, 45_000);
 
   void live.refresh();
@@ -426,8 +426,9 @@ void (async () => {
     : discovered.status === 404 && canControl);
   canManageUsers = authOff || (discovered.ok
     && discovered.data.installation_permissions.includes("system.manage_users"));
-  canViewAlarm = authOff || (discovered.ok && canShowAlarmUi(discovered.data.installation_permissions));
-  canControlAlarm = authOff || (discovered.ok && canControlAlarmUi(discovered.data.installation_permissions));
+  // Alarm is manager-only on H1 and 401s when auth is off — never treat loopback as full alarm access.
+  canViewAlarm = !authOff && discovered.ok && canShowAlarmUi(discovered.data.installation_permissions);
+  canControlAlarm = !authOff && discovered.ok && canControlAlarmUi(discovered.data.installation_permissions);
   // Own ledger or a read-only delegated ledger (#413); a server without delegated_budget keeps today's gate.
   canViewBudget = discovered.ok ? canOpenBudget(discovered.data) : discovered.status === 404;
   // Always render the user/settings chip; auth-off (me.user === null) shows a settings-only menu

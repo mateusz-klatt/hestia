@@ -144,3 +144,35 @@ it.each([
   expect(chip !== null).toBe(visible);
   expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(!visible);
 });
+
+it("does not show the alarm UI when auth is off", async () => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  vi.spyOn(window, "setInterval").mockReturnValue(0);
+  vi.stubGlobal("EventSource", EventTarget);
+  let markStarted = (): void => undefined;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  vi.stubGlobal("fetch", (url: URL) => {
+    if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: null, role: null }));
+    if (url.pathname.endsWith("/me/capabilities")) {
+      return Promise.resolve(Response.json({
+        user: null, actor_tag: null, installation_permissions: ["system.manage_users", "alarm.view", "alarm.control"],
+        own_budget: null, delegated_receipts: null, household_available: false,
+      }));
+    }
+    if (url.pathname.endsWith("/discovery")) markStarted();
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+
+  await act(async () => {
+    await import("./main");
+    await started;
+  });
+  expect(document.querySelector("#alarm-home .alarm-chip")).toBeNull();
+  expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(true);
+});

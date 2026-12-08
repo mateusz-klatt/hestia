@@ -1,20 +1,48 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  AlarmAccessError,
+  ALARM_POLL_FAST_MS,
+  ALARM_POLL_SLOW_MS,
   canControlAlarmUi,
   canShowAlarmUi,
   mountAlarm,
   occupancyChipKey,
   sensorLabel,
   type AlarmApi,
+  type AlarmHandle,
+  type AlarmMode,
 } from "./alarm";
-import type { AlarmEventRecord, AlarmSettings, AlarmSettingsRequest, AlarmStatus } from "./api/types";
+import type { AlarmEventRecord, AlarmModeResult, AlarmSettings, AlarmSettingsRequest, AlarmStatus } from "./api/types";
 import { device } from "./fixtures";
 
-const flush = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0); });
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+const handles: AlarmHandle[] = [];
+
+function mounted(
+  els: { banner: HTMLElement; home: HTMLElement; panel: HTMLElement },
+  alarmApi: AlarmApi,
+  canControl = true,
+): AlarmHandle {
+  const handle = mountAlarm(els, alarmApi, canControl);
+  handles.push(handle);
+  return handle;
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
 
 afterEach(() => {
+  for (const handle of handles) handle.dispose();
+  handles.length = 0;
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 function record(overrides: Partial<AlarmEventRecord> = {}): AlarmEventRecord {
@@ -109,7 +137,7 @@ describe("sensorLabel", () => {
 describe("mountAlarm", () => {
   it("renders Home / Away / Unknown / manual chips and usernames only", async () => {
     const els = harness();
-    mountAlarm(els, api({
+    mounted(els, api({
       fetchStatus: () => Promise.resolve(status({
         household: "empty",
         members: [{ username: "owner", presence: "away" }],
@@ -120,17 +148,17 @@ describe("mountAlarm", () => {
     expect(els.home.querySelector(".alarm-members")?.textContent).toBe("owner: away");
 
     const armed = harness();
-    mountAlarm(armed, api({ fetchStatus: () => Promise.resolve(status({ mode: "armed", household: "occupied" })) }), true);
+    mounted(armed, api({ fetchStatus: () => Promise.resolve(status({ mode: "armed", household: "occupied" })) }), true);
     await flush();
     expect(armed.home.querySelector(".alarm-chip")?.textContent).toBe("Armed (manual)");
 
     const idle = harness();
-    mountAlarm(idle, api({ fetchStatus: () => Promise.resolve(status({ mode: "disarmed" })) }), true);
+    mounted(idle, api({ fetchStatus: () => Promise.resolve(status({ mode: "disarmed" })) }), true);
     await flush();
     expect(idle.home.querySelector(".alarm-chip")?.textContent).toBe("Disarmed (manual)");
 
     const unknown = harness();
-    mountAlarm(unknown, api({
+    mounted(unknown, api({
       fetchStatus: () => Promise.resolve(status({
         household: "unknown",
         members: [{ username: "owner", presence: "unknown" }],
@@ -142,7 +170,7 @@ describe("mountAlarm", () => {
 
   it("shows a pending banner without Ack and a fired banner with Ack", async () => {
     const pending = harness();
-    const pendingHandle = mountAlarm(pending, api({
+    const pendingHandle = mounted(pending, api({
       fetchStatus: () => Promise.resolve(status({
         last_event: record({ state: "pending" }),
       })),
@@ -156,7 +184,7 @@ describe("mountAlarm", () => {
 
     const fired = harness();
     const devices = { "11": device({ type: "door", name: "Front door", room: "Hall" }) };
-    const handle = mountAlarm(fired, api({
+    const handle = mounted(fired, api({
       fetchStatus: () => Promise.resolve(status({ last_event: record() })),
     }), true);
     handle.setDevices(devices);
@@ -168,14 +196,14 @@ describe("mountAlarm", () => {
 
   it("hides the banner for cancelled or already-acked events", async () => {
     const cancelled = harness();
-    mountAlarm(cancelled, api({
+    mounted(cancelled, api({
       fetchStatus: () => Promise.resolve(status({ last_event: record({ state: "cancelled" }) })),
     }), true);
     await flush();
     expect(cancelled.banner.hidden).toBe(true);
 
     const acked = harness();
-    mountAlarm(acked, api({
+    mounted(acked, api({
       fetchStatus: () => Promise.resolve(status({
         last_event: record({ acked_by: "owner", acked_at: 1_800_000_050 }),
       })),
@@ -191,7 +219,7 @@ describe("mountAlarm", () => {
     }));
     let current = status();
     const els = harness();
-    const handle = mountAlarm(els, api({
+    const handle = mounted(els, api({
       fetchStatus: () => Promise.resolve(current),
       ackEvent,
     }), true);
@@ -212,7 +240,7 @@ describe("mountAlarm", () => {
 
   it("ignores malformed SSE payloads", async () => {
     const els = harness();
-    const handle = mountAlarm(els, api(), true);
+    const handle = mounted(els, api(), true);
     await flush();
     handle.handleMessage("not-json");
     handle.handleMessage(JSON.stringify({ type: "state", node: 1, fields: {} }));
@@ -223,7 +251,7 @@ describe("mountAlarm", () => {
     const setMode = vi.fn((mode: "auto" | "armed" | "disarmed") =>
       Promise.resolve({ ok: true as const, mode, effective_armed: true, household: "empty" as const }));
     const els = harness();
-    mountAlarm(els, api({ setMode }), true);
+    mounted(els, api({ setMode }), true);
     await flush();
     const armed = [...els.home.querySelectorAll("button")].find((btn) => btn.dataset.mode === "armed");
     armed?.click();
@@ -250,7 +278,7 @@ describe("mountAlarm", () => {
       return Promise.resolve({ events: [record()], next_cursor: "c1" });
     });
     const els = harness();
-    const handle = mountAlarm(els, api({ saveSettings, fetchEvents }), true);
+    const handle = mounted(els, api({ saveSettings, fetchEvents }), true);
     handle.setDevices({
       "11": device({ type: "door", name: "Front door", room: "Hall" }),
       "16": device({ type: "motion", name: "Hall PIR" }),
@@ -282,7 +310,7 @@ describe("mountAlarm", () => {
 
   it("hides Ack and mode when the viewer cannot control", async () => {
     const els = harness();
-    mountAlarm(els, api({
+    mounted(els, api({
       fetchStatus: () => Promise.resolve(status({ last_event: record() })),
       fetchEvents: () => Promise.resolve({ events: [record()], next_cursor: null }),
     }), false);
@@ -291,5 +319,238 @@ describe("mountAlarm", () => {
     expect([...els.home.querySelectorAll("button")].every((btn) => btn.disabled)).toBe(true);
     expect(els.panel.querySelector(".alarm-event-ack")).toBeNull();
     expect(els.panel.querySelector<HTMLButtonElement>("form button")?.disabled).toBe(true);
+  });
+
+  it("does not save sensors until settings have loaded and offers retry", async () => {
+    const saveSettings = vi.fn((body: AlarmSettingsRequest) =>
+      Promise.resolve({ ok: true as const, ...settings(), ...body }));
+    let settingsGate: (value: AlarmSettings | null) => void = () => undefined;
+    const fetchSettings = vi.fn(() => new Promise<AlarmSettings | null>((resolve) => {
+      settingsGate = resolve;
+    }));
+    const els = harness();
+    mounted(els, api({ fetchSettings, saveSettings }), true);
+    await flush();
+    const save = [...els.panel.querySelectorAll("button")].find((btn) => btn.textContent === "Save");
+    expect(save?.disabled).toBe(true);
+    els.panel.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(saveSettings).not.toHaveBeenCalled();
+    settingsGate(null);
+    await flush();
+    expect(els.panel.textContent).toContain("Couldn’t load alarm settings — try again");
+    const retry = [...els.panel.querySelectorAll("button")].find((btn) => btn.textContent === "Retry");
+    expect(retry?.hidden).toBe(false);
+    fetchSettings.mockResolvedValue(settings({ enabled_sensors: [{ node: 11, kind: "door" }] }));
+    retry?.click();
+    await flush();
+    expect(save?.disabled).toBe(false);
+    els.panel.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+    expect(saveSettings.mock.calls[0]?.[0].enabled_sensors).toEqual([{ node: 11, kind: "door" }]);
+  });
+
+  it("rejects a superseded status response that would hide a fired alarm", async () => {
+    const first = deferred<AlarmStatus | null>();
+    const second = deferred<AlarmStatus | null>();
+    let n = 0;
+    const setCalls: AlarmMode[] = [];
+    const firstMode = deferred<AlarmModeResult>();
+    const fetchStatus = vi.fn(() => {
+      n += 1;
+      if (n === 1) return first.promise;
+      if (n === 2) return second.promise;
+      return Promise.resolve(status({ mode: "armed", last_event: record() }));
+    });
+    const setMode = vi.fn((mode: AlarmMode) => {
+      setCalls.push(mode);
+      if (setCalls.length === 1) return firstMode.promise;
+      return Promise.resolve({
+        ok: true as const, mode, effective_armed: mode === "armed", household: "occupied" as const,
+      });
+    });
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, setMode }), true);
+    handle.handleMessage(JSON.stringify({
+      type: "alarm", id: "evt-1", kind: "door", node: 11, ts: 1_800_000_000, state: "fired",
+    }));
+    expect(els.banner.hidden).toBe(false);
+    second.resolve(status({ mode: "armed", last_event: record() }));
+    await flush();
+    expect(els.banner.hidden).toBe(false);
+    first.resolve(status({ last_event: null }));
+    await flush();
+    expect(els.banner.hidden).toBe(false);
+    expect(els.home.querySelector(".alarm-chip")?.textContent).toBe("Armed (manual)");
+
+    const armed = [...els.home.querySelectorAll("button")].find((btn) => btn.dataset.mode === "armed");
+    const disarmed = [...els.home.querySelectorAll("button")].find((btn) => btn.dataset.mode === "disarmed");
+    armed?.click();
+    disarmed?.click();
+    await flush();
+    expect(setCalls).toEqual(["armed"]);
+    firstMode.resolve({ ok: true, mode: "armed", effective_armed: true, household: "occupied" });
+    await flush();
+    expect(setCalls).toEqual(["armed", "disarmed"]);
+  });
+
+  it("clears the surface and stops polling after 401/403", async () => {
+    vi.useFakeTimers();
+    const fetchStatus = vi.fn()
+      .mockResolvedValueOnce(status({ last_event: record(), effective_armed: true }))
+      .mockRejectedValue(new AlarmAccessError(403));
+    const els = harness();
+    mounted(els, api({ fetchStatus }), true);
+    await flush();
+    expect(els.banner.hidden).toBe(false);
+    expect(els.home.hidden).toBe(false);
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    await flush();
+    expect(els.banner.hidden).toBe(true);
+    expect(els.home.hidden).toBe(true);
+    expect(els.panel.hidden).toBe(true);
+    const calls = fetchStatus.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS);
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(calls);
+  });
+
+  it("refreshes on reconnect and polls faster while armed or pending", async () => {
+    vi.useFakeTimers();
+    const fetchStatus = vi.fn()
+      .mockResolvedValueOnce(status({ effective_armed: true }))
+      .mockResolvedValue(status({ effective_armed: true }));
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus }), true);
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    handle.onReconnect();
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS - 1);
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(3);
+
+    fetchStatus.mockReset();
+    fetchStatus.mockResolvedValue(status({ effective_armed: false, last_event: null }));
+    handle.onReconnect();
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS - ALARM_POLL_FAST_MS);
+    await flush();
+    expect(fetchStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the banner on confirmed disarm and applies ack by event id", async () => {
+    const ackEvent = vi.fn((id: string) => Promise.resolve({
+      ok: true as const,
+      event: record({ id, acked_by: "owner", acked_at: 1_800_000_100 }),
+    }));
+    const fetchStatus = vi.fn()
+      .mockResolvedValueOnce(status({ mode: "armed", last_event: record() }))
+      .mockResolvedValue(status({ mode: "disarmed", last_event: record() }));
+    const setMode = vi.fn((mode: AlarmMode) => Promise.resolve({
+      ok: true as const, mode, effective_armed: false, household: "occupied" as const,
+    }));
+    const disarmed = harness();
+    mounted(disarmed, api({ fetchStatus, setMode }), true);
+    await flush();
+    expect(disarmed.banner.hidden).toBe(false);
+    [...disarmed.home.querySelectorAll("button")].find((btn) => btn.dataset.mode === "disarmed")?.click();
+    await flush();
+    expect(setMode).toHaveBeenCalledWith("disarmed");
+    expect(disarmed.banner.hidden).toBe(true);
+
+    const acked = harness();
+    const ackStatus = vi.fn()
+      .mockResolvedValueOnce(status({ last_event: record() }))
+      .mockResolvedValue(null);
+    mounted(acked, api({ fetchStatus: ackStatus, ackEvent }), true);
+    await flush();
+    expect(acked.banner.hidden).toBe(false);
+    acked.banner.querySelector("button")?.click();
+    await flush();
+    expect(ackEvent).toHaveBeenCalledWith("evt-1");
+    expect(acked.banner.hidden).toBe(true);
+  });
+
+  it("keeps dirty settings and already-loaded event pages across refresh", async () => {
+    const fetchSettings = vi.fn()
+      .mockResolvedValueOnce(settings({ entry_delay_s: 30 }))
+      .mockResolvedValue(settings({ entry_delay_s: 15 }));
+    const fetchEvents = vi.fn()
+      .mockResolvedValueOnce({ events: [record()], next_cursor: "c1" })
+      .mockResolvedValueOnce({
+        events: [record({ id: "evt-2", node: 16, kind: "motion" as const })],
+        next_cursor: null,
+      })
+      .mockResolvedValue({ events: [record({ state: "cancelled" })], next_cursor: "c1" });
+    const els = harness();
+    const handle = mounted(els, api({ fetchSettings, fetchEvents }), true);
+    await flush();
+    const delay = els.panel.querySelector<HTMLInputElement>("input[type=number]");
+    expect(delay?.value).toBe("30");
+    if (delay !== null) {
+      delay.value = "45";
+      delay.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    els.panel.querySelectorAll("button").forEach((btn) => {
+      if (btn.textContent === "Load more") btn.click();
+    });
+    await flush();
+    expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
+    await handle.refresh();
+    expect(delay?.value).toBe("45");
+    expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
+    expect(els.panel.querySelector(".alarm-event-state")?.textContent).toBe("Cancelled");
+  });
+
+  it("keeps Ack button focus when the same alarm is re-rendered", async () => {
+    const els = harness();
+    const handle = mounted(els, api({
+      fetchStatus: () => Promise.resolve(status({ last_event: record() })),
+    }), true);
+    await flush();
+    const ack = els.banner.querySelector("button");
+    expect(ack).not.toBeNull();
+    ack?.focus();
+    expect(document.activeElement).toBe(ack);
+    handle.handleMessage(JSON.stringify({
+      type: "alarm", id: "evt-1", kind: "door", node: 11, ts: 1_800_000_000, state: "fired",
+    }));
+    await handle.refresh();
+    expect(document.activeElement).toBe(ack);
+    expect(els.banner.querySelector("button")).toBe(ack);
+  });
+
+  it("shows localized errors for failed mode, ack, and event page loads", async () => {
+    const els = harness();
+    mounted(els, api({
+      fetchStatus: () => Promise.resolve(status({ last_event: record() })),
+      setMode: () => Promise.resolve(null),
+      ackEvent: () => Promise.resolve(null),
+      fetchEvents: vi.fn()
+        .mockResolvedValueOnce({ events: [record()], next_cursor: "c1" })
+        .mockResolvedValue(null),
+    }), true);
+    await flush();
+    [...els.home.querySelectorAll("button")].find((btn) => btn.dataset.mode === "armed")?.click();
+    await flush();
+    expect(els.home.textContent).toContain("Couldn’t change alarm mode — try again");
+    els.banner.querySelector("button")?.click();
+    await flush();
+    expect(els.banner.textContent).toContain("Couldn’t acknowledge — try again");
+    els.panel.querySelectorAll("button").forEach((btn) => {
+      if (btn.textContent === "Load more") btn.click();
+    });
+    await flush();
+    expect(els.panel.textContent).toContain("Couldn’t load alarm events — try again");
   });
 });

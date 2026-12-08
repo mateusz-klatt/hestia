@@ -1,3 +1,4 @@
+import { AlarmAccessError } from "../alarm";
 import type {
   AlarmAckResult,
   AlarmEventsPage,
@@ -463,11 +464,19 @@ const ALARM_JSON_HEADERS = {
   [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION,
 } as const;
 
+function throwIfAlarmDenied(response: Response): void {
+  if (response.status === 401 || response.status === 403) {
+    throw new AlarmAccessError(response.status);
+  }
+}
+
 async function alarmGet<T>(path: string): Promise<T | null> {
   try {
     const response = await fetch(apiUrl(path), { headers: { [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION } });
+    throwIfAlarmDenied(response);
     return response.ok ? ((await response.json()) as T) : null;
-  } catch {
+  } catch (err) {
+    if (err instanceof AlarmAccessError) throw err;
     return null;
   }
 }
@@ -479,8 +488,10 @@ async function alarmMutate<T>(path: string, method: "PUT" | "POST", body: unknow
       headers: ALARM_JSON_HEADERS,
       body: JSON.stringify(body),
     });
+    throwIfAlarmDenied(response);
     return response.ok ? ((await response.json()) as T) : null;
-  } catch {
+  } catch (err) {
+    if (err instanceof AlarmAccessError) throw err;
     return null;
   }
 }
@@ -512,8 +523,10 @@ export async function fetchAlarmEvents(limit = 20, cursor?: string): Promise<Ala
     target.searchParams.set("limit", String(limit));
     if (cursor !== undefined && cursor !== "") target.searchParams.set("cursor", cursor);
     const response = await fetch(target, { headers: { [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION } });
+    throwIfAlarmDenied(response);
     return response.ok ? ((await response.json()) as AlarmEventsPage) : null;
-  } catch {
+  } catch (err) {
+    if (err instanceof AlarmAccessError) throw err;
     return null;
   }
 }

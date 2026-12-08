@@ -295,6 +295,11 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "alarm.events.kind.motion": { value: "Motion", locales: alarmPlaceholderLocales },
   "alarm.events.ackedBy": { value: "Acked by {user}", locales: alarmPlaceholderLocales },
   "alarm.loadError": { value: "Could not load alarm status", locales: alarmPlaceholderLocales },
+  "alarm.mode.error": { value: "Couldn’t change alarm mode — try again", locales: alarmPlaceholderLocales },
+  "alarm.events.error": { value: "Couldn’t load alarm events — try again", locales: alarmPlaceholderLocales },
+  "alarm.events.ackError": { value: "Couldn’t acknowledge — try again", locales: alarmPlaceholderLocales },
+  "alarm.settings.loadError": { value: "Couldn’t load alarm settings — try again", locales: alarmPlaceholderLocales },
+  "alarm.settings.retry": { value: "Retry", locales: alarmPlaceholderLocales },
 };
 
 function placeholders(message: string): string[] {

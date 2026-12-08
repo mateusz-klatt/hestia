@@ -117,7 +117,18 @@ const alarmEvents = [
 ];
 
 const ROUTES: Record<string, () => Response> = {
-  whoami: () => jsonResponse({ user: null, role: null }), // auth-off → boots straight through, full access
+  whoami: () => jsonResponse({ user: "owner", role: "admin" }),
+  "me/capabilities": () => jsonResponse({
+    user: "owner",
+    actor_tag: "o".repeat(43),
+    installation_permissions: [
+      "system.manage_users", "alarm.view", "alarm.control",
+      "calendar.view", "calendar.edit", "ioc.view", "ioc.control",
+    ],
+    own_budget: null,
+    delegated_receipts: null,
+    household_available: false,
+  }),
   discovery: () => jsonResponse(RICH),
   calendars: () => jsonResponse({ enabled: true, groups: [{ id: "family" }], events: calendarEvents,
     status: { endpoints: [
