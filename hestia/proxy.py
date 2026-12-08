@@ -658,11 +658,27 @@ def _log_state_changes(node_b: bytes, changed: dict) -> None:
         log.info("  ~ [%#04x] %s = %s", node_b[0], key, value)
 
 
+def dispatch_alarm_state(rt, node_b: "bytes | None", changed: dict, *, background=False) -> "asyncio.Task | None":
+    """Forward door/PIR fields to the alarm engine, including the first discovery frame."""
+    if not changed or not node_b:
+        return
+    engine = getattr(rt, "alarm_engine", None)
+    if engine is None:
+        return
+    try:
+        if background:
+            return engine.queue_state(node_b[0], changed)
+        engine.handle_state(node_b[0], changed)
+    except Exception:
+        log.exception("alarm trigger failed")
+
+
 def _publish_proxy_events(rt, frame: Frame, node_b: "bytes | None", changed: dict, scene) -> None:
     if _feed_discovery(rt, frame):          # identity changed → full refetch
         rt.event_bus.publish({"type": "discovery_changed"})
-    elif changed and node_b:                # live value(s) → cheap cell patch
+    elif changed and node_b:               # live value(s) → cheap cell patch
         rt.event_bus.publish({"type": "state", "node": node_b[0], "fields": changed})
+    dispatch_alarm_state(rt, node_b, changed)
     if node_b:
         event = {"type": "activity", "node": node_b[0], "ts": time.time()}
         if scene:                           # function-button scene rides the flash

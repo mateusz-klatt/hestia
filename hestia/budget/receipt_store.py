@@ -33,7 +33,8 @@ from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as Acc
                   BudgetTransferLeg as Leg)
 from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
-from .device_token import DeviceTokenError, _issued_mask, _legacy_bearer_allowed, write_device_audit
+from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
+                           update_issued_permissions, write_device_audit)
 from .gmail_address import canonical_domain
 from .ingress_credential import verify_bound_credential, verify_request_binding
 from .gmail_config import normalize_card_accounts
@@ -1227,12 +1228,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
             live = authz.effective_permissions(session, actor, owner=target)
             permissions = live
             if token is not None:
-                permissions = _issued_mask(token) & live & authz.DEVICE_ELIGIBLE_PERMISSIONS
+                issued = _issued_mask(token)
+                allowed = _live_device_mask(issued, live, authz.effective_permissions(session, actor))
+                permissions = allowed & live
                 if not permissions:
-                    token.revoked_at = self._now()
                     raise DeviceTokenError(403, "budget_forbidden")
-                if permissions != _issued_mask(token):
-                    token.issued_permissions = json.dumps(sorted(permissions))
+                if allowed != issued:
+                    update_issued_permissions(session, token, allowed)
         if permission is not None and permission not in permissions:
             raise DeviceTokenError(403, "budget_forbidden")
         self._permissions = permissions

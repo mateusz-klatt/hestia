@@ -2092,6 +2092,27 @@ class SSEHandlerTests(_WebTestBase):
                 s_old.close()
                 s_new.close()
 
+    def test_alarm_sse_hidden_without_login_even_at_0_90(self):
+        alarm_event = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
+        activity = {"type": "activity", "node": 2, "ts": 1.0}
+        s_old = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.89.0")])
+        s_new = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.90.0")])
+        try:
+            b_old = _recv_until(s_old, b"\r\n\r\n").partition(b"\r\n\r\n")[2]
+            b_new = _recv_until(s_new, b"\r\n\r\n").partition(b"\r\n\r\n")[2]
+            self._wait_subscribed(n=2)
+            self.loop_thread.submit(self._publish_async(alarm_event))
+            self.loop_thread.submit(self._publish_async(activity))
+            p_old, _ = self._read_sse_json(s_old, b_old)
+            self.assertEqual(p_old, activity)
+            p_new, _ = self._read_sse_json(s_new, b_new)
+            self.assertEqual(p_new, activity)
+            self.loop_thread.submit(self._close_bus_async())
+            self._wait_unsubscribed()
+        finally:
+            s_old.close()
+            s_new.close()
+
     def test_events_rejects_invalid_future_or_mismatched_contract_version(self):
         cases = (
             ("/api/events", {"X-Hestia-Contract-Version": "invalid"}),
@@ -2218,6 +2239,13 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/api/db/stats"): 403,
     ("GET", "/api/discovery"): 200,
     ("GET", "/api/events"): 200,
+    ("GET", "/api/alarm/status"): 403,
+    ("GET", "/api/alarm/events"): 403,
+    ("GET", "/api/alarm/settings"): 403,
+    ("POST", "/api/alarm/presence"): 401,
+    ("PUT", "/api/alarm/mode"): 403,
+    ("PUT", "/api/alarm/settings"): 403,
+    ("POST", "/api/alarm/events/ack"): 403,
     ("GET", "/api/rf433"): 403,
     ("GET", "/api/rooms/icons"): 200,
     ("GET", "/api/settings"): 200,
@@ -2330,6 +2358,8 @@ OPERATOR_ROUTE_STATUS = SPOUSE_ROUTE_STATUS | {
     ("POST", "/api/control"): 503,
     ("POST", "/api/ir"): 503,
     ("POST", "/api/scene"): 200,
+    ("PUT", "/api/alarm/mode"): 403,
+    ("POST", "/api/alarm/events/ack"): 403,
 }
 
 

@@ -47,6 +47,13 @@ from .budget import consent_api, consent_context, device_token, ingress_credenti
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
+from . import alarm
+from .alarm import PATH_ACK as _PATH_ALARM_ACK
+from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
+from .alarm import PATH_MODE as _PATH_ALARM_MODE
+from .alarm import PATH_PRESENCE as _PATH_ALARM_PRESENCE
+from .alarm import PATH_SETTINGS as _PATH_ALARM_SETTINGS
+from .alarm import PATH_STATUS as _PATH_ALARM_STATUS
 from .classifier import DeviceType
 from .db import AppMeta
 from .automations import rule_vocab
@@ -99,6 +106,7 @@ _CONTRACT_HEADER = "X-Hestia-Contract-Version"
 _CONTRACT_QUERY = "contract_version"
 _CONTRACT_VERSION_RE = re.compile(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\Z")
 _CRIB_HUMIDITY_VERSION = (0, 62, 0)
+_ALARM_SSE_VERSION = api_contract.ALARM_SSE_VERSION
 _CURRENT_CONTRACT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _CONTRACT_VERSION_ERROR = "contract_version_invalid"
 _CRIB_BATTERY_FIELDS = ("crib_battery_ok",)
@@ -323,6 +331,13 @@ _ROUTE_MIN_ROLE = {
     ("GET", "/api/calendars/instances"): _VIEWER,
     ("POST", "/api/calendars/events"): _OPERATOR,
     ("POST", "/api/calendars/events/delete"): _OPERATOR,
+    ("POST", _PATH_ALARM_PRESENCE): _VIEWER,
+    ("GET", _PATH_ALARM_STATUS): _ADMIN,
+    ("PUT", _PATH_ALARM_MODE): _ADMIN,
+    ("GET", _PATH_ALARM_SETTINGS): _ADMIN,
+    ("PUT", _PATH_ALARM_SETTINGS): _ADMIN,
+    ("GET", _PATH_ALARM_EVENTS): _ADMIN,
+    ("POST", _PATH_ALARM_ACK): _ADMIN,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -454,6 +469,16 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "calendar.view"
     if path in ("/api/calendars/events", "/api/calendars/events/delete"):
         return "calendar.edit"
+    if path == _PATH_ALARM_PRESENCE:
+        return "presence.report"
+    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS) or (
+        path == _PATH_ALARM_SETTINGS and method == "GET"
+    ):
+        return "alarm.view"
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK) or (
+        path == _PATH_ALARM_SETTINGS and method == "PUT"
+    ):
+        return "alarm.control"
     return {_VIEWER: "ioc.view", _OPERATOR: "ioc.control", _ADMIN: "ioc.configure"}[floor]
 
 
@@ -484,6 +509,9 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", "/api/automations/delete"),
     ("POST", "/api/graduate"),
     ("POST", _PATH_ROOM_ICONS),
+    ("PUT", _PATH_ALARM_MODE),
+    ("PUT", _PATH_ALARM_SETTINGS),
+    ("POST", _PATH_ALARM_ACK),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
@@ -641,6 +669,11 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         # A delegate reads its sole target ledger; self-only permissions still need target == actor (#413).
         target = authz.resolve_budget_target(session, actor)
         return target is not None and authz.authorize(session, actor, requirement, owner=target)
+    if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL):
+        return (
+            authz.authorize(session, actor, requirement)
+            and authz.authorize(session, actor, "system.manage_users")
+        )
     return authz.authorize(session, actor, requirement)
 
 
@@ -859,6 +892,12 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
+    elif carrier == "cookie" and route in {
+        ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
+    }:
+        origin_err = _check_core_origin(request)
+        if origin_err is not None:
+            return origin_err
     if request.path.startswith(ingress_credential.BUDGET_PREFIX):
         # Budget stores re-check this credential inside their locked transaction (#410).
         credential = ingress_credential.from_session_context(session_context, binding["owner"])
@@ -1262,20 +1301,28 @@ async def _device_exchange(request):
         return _auth_error(body.status, invalid_request)
     if not _session_credential_current(ctx):
         return _native_session_required()
-    if not isinstance(body, dict) or not set(body) <= {"device_name", "prior_token"} or "device_name" not in body:
+    if (
+        not isinstance(body, dict) or "device_name" not in body
+        or not set(body) <= {"device_name", "prior_token", "presence_opt_in"}
+    ):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     prior = body.get("prior_token")
     if prior is not None and (not isinstance(prior, str) or not prior):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
-        delegated = _contract_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
+        version = _contract_version(request)
     except ValueError:
-        delegated = False  # an invalid version gets the unversioned issuance, never a 400
+        version = (0, 0, 0)
+    if "presence_opt_in" in body and (
+        version < api_contract.ALARM_PRESENCE_VERSION or type(body["presence_opt_in"]) is not bool
+    ):
+        return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
         result = await asyncio.to_thread(
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
                 ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
-                delegated=delegated,
+                delegated=version >= api_contract.DELEGATED_BUDGET_VERSION,
+                presence_opt_in=body.get("presence_opt_in", False),
             ),
         )
     except device_token.DeviceTokenError as exc:
@@ -1338,6 +1385,7 @@ async def _audit_feed(request):
     events = await asyncio.get_running_loop().run_in_executor(
         None, lambda: store_sql.recent_audit(rt.audit_engine))
     actor = request.get(_USER_KEY)
+    can_alarm = False
     if actor is not None:
         try:
             state = await asyncio.to_thread(store_sql.load_auth_state, actor)
@@ -1345,10 +1393,16 @@ async def _audit_feed(request):
                 state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
                 else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
             )
+            can_alarm = (
+                state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
+                else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_ALARM_STATUS)
+            )
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
         if not manager:
             events = [event for event in events if event["action"] != "user_grants"]
+    if not can_alarm:
+        events = [event for event in events if not str(event.get("action", "")).startswith("alarm_")]
     return _json(HTTPStatus.OK, {"events": events})
 
 
@@ -1930,7 +1984,12 @@ def _contract_version(request, *, allow_query: bool = False):
     return header_version or query_version or (0, 0, 0)
 
 
-def _filter_sse_event(event, *, include_crib_extras: bool, include_crib_battery: bool):
+def _filter_sse_event(
+    event, *, include_crib_extras: bool, include_crib_battery: bool,
+    include_alarm: bool = False, allow_alarm: bool = False,
+):
+    if event.get("type") == "alarm":
+        return event if include_alarm and allow_alarm else None
     if event.get("type") != "globals":
         return event
     if include_crib_extras and include_crib_battery:
@@ -1942,11 +2001,28 @@ def _filter_sse_event(event, *, include_crib_extras: bool, include_crib_battery:
     return {**event, "fields": fields}
 
 
-def _sse_payload(event, *, include_crib_extras: bool, include_crib_battery: bool) -> "bytes | None":
+def _sse_allow_alarm(request) -> bool:
+    actor = request.get(_USER_KEY)
+    if actor is None:
+        return False
+    try:
+        state = store_sql.load_auth_state(actor)
+        if state.policy_phase == authz.POLICY_PHASE_LEGACY:
+            return _role_allows(state.role, _ADMIN)
+        return _catalog_request_allowed(actor, "GET", _PATH_ALARM_STATUS)
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return False
+
+
+def _sse_payload(
+    event, *, include_crib_extras: bool, include_crib_battery: bool,
+    include_alarm: bool = False, allow_alarm: bool = False,
+) -> "bytes | None":
     if event is None:
         return b":keepalive\n\n"
     filtered = _filter_sse_event(
         event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
+        include_alarm=include_alarm, allow_alarm=allow_alarm,
     )
     if filtered is None:
         return None
@@ -1982,6 +2058,8 @@ async def _events(request):
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
     include_crib_extras = version >= _CRIB_HUMIDITY_VERSION
     include_crib_battery = include_crib_extras and _battery_warn_enabled()
+    include_alarm = version >= _ALARM_SSE_VERSION
+    allow_alarm = _sse_allow_alarm(request)
     sub = await _rt(request).event_bus.try_subscribe()
     if sub is None:                            # cap reached or bus closing
         return _empty(HTTPStatus.TOO_MANY_REQUESTS)
@@ -2007,10 +2085,12 @@ async def _events(request):
                 if not current:
                     break
                 next_authz_check = _clock() + SSE_IDLE_TIMEOUT
+                allow_alarm = _sse_allow_alarm(request)
             if event is _CLOSED_SENTINEL:
                 break                          # graceful shutdown
             payload = _sse_payload(
                 event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
+                include_alarm=include_alarm, allow_alarm=allow_alarm,
             )
             if payload is None:
                 continue
@@ -2327,6 +2407,9 @@ def make_app(rt):
                     session_secret=lambda: _SESSION_SECRET, secure_cookie=lambda: _COOKIE_SECURE,
                     login_limiter=app[_LOGIN_LIMITER_KEY])
     register_appointments(app, session_secret=lambda: _SESSION_SECRET)
+    from .alarm_api import attach_engine, register as register_alarm
+    attach_engine(rt)
+    register_alarm(app, _read_json_body)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /
@@ -2400,4 +2483,8 @@ async def start_web(rt, host: str = None, port: int = None):
 
 
 async def stop_web(handle: _WebHandle) -> None:
+    rt = handle.runner.app[_RT_KEY]
+    engine = getattr(rt, "alarm_engine", None)
+    if engine is not None:
+        await engine.shutdown()
     await handle.runner.cleanup()

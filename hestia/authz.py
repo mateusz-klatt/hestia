@@ -177,6 +177,35 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         device_eligible=False,
         label="View household budget summary",
     ),
+    PermissionSpec(
+        permission_id="presence.report",
+        domain="alarm",
+        storage_scope="installation",
+        delegation=None,
+        requires=(),
+        device_eligible=False,
+        # Off DEVICE_ELIGIBLE: hdt1 exchange unions it so a receipts-only
+        # grant withdrawal still revokes budget tokens.
+        label="Report device home/away presence",
+    ),
+    PermissionSpec(
+        permission_id="alarm.view",
+        domain="alarm",
+        storage_scope="installation",
+        delegation=None,
+        requires=(),
+        device_eligible=False,
+        label="View alarm status and events",
+    ),
+    PermissionSpec(
+        permission_id="alarm.control",
+        domain="alarm",
+        storage_scope="installation",
+        delegation=None,
+        requires=("alarm.view",),
+        device_eligible=False,
+        label="Arm, disarm, and acknowledge alarm events",
+    ),
 )
 
 

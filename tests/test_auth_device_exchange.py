@@ -124,7 +124,6 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         with self.sessions.begin() as session:
             session.execute(db.PermissionGrant.__table__.delete().where(
                 db.PermissionGrant.username == "other",
-                db.PermissionGrant.target_owner == "other",
             ))
         denied = self.store.identify(depleted["token"], slide=False)
         self.assertEqual(denied["status"], "forbidden")

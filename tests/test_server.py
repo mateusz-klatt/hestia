@@ -3,11 +3,17 @@ mode dispatch (hestia.__main__)."""
 from __future__ import annotations
 
 import asyncio
+import os
+import sqlite3
+import threading
+import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 from hestia import __main__ as entry
-from hestia import proxy, server
+from hestia import alarm, db, proxy, server
 from hestia.automations import Rule
 from hestia.protocol import Deframer, Frame, build_frame, iter_frames, tlv
 from hestia.proxy import ProxyConfig, ProxyRuntime
@@ -380,6 +386,99 @@ class StandaloneActivityHookTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_standalone_alarm_waits_and_fans_out_on_the_owning_loop(self):
+        with TemporaryDirectory() as directory:
+            self.addCleanup(db.reset_engine_cache)
+            _, sessions = db.init_db(Path(directory) / "standalone-alarm.db")
+            rt = ProxyRuntime()
+            hold = asyncio.Event()
+            sleeping = asyncio.Event()
+            audit = mock.Mock()
+            notifier = mock.Mock()
+            publish = mock.Mock(wraps=rt.event_bus.publish)
+            rt.event_bus.publish = publish
+            callback_threads = []
+            delay = []
+
+            async def sleep(seconds):
+                delay.append(seconds)
+                sleeping.set()
+                await hold.wait()
+
+            def on_loop(*_args, **_kwargs):
+                callback_threads.append(threading.get_ident())
+                return mock.DEFAULT
+
+            audit.side_effect = on_loop
+            notifier.notify_fired.side_effect = on_loop
+            publish.side_effect = on_loop
+            engine = rt.alarm_engine = alarm.AlarmEngine(
+                sessions=sessions, event_bus=rt.event_bus, audit=audit,
+                notifier=notifier, sleeper=sleep,
+            )
+            try:
+                engine.put_settings({"enabled_sensors": [{"node": 18, "kind": "door"}]}, "owner")
+                sess = make_session(rt, chunks=[DOOR_EVENT])
+                await sess.run()
+                await asyncio.wait_for(sess._alarm_dispatch_task, 2)
+                event = engine.status()["last_event"]
+                self.assertEqual(event["state"], "pending")
+                await asyncio.wait_for(sleeping.wait(), 2)
+                self.assertEqual(delay, [30])
+                notifier.notify_fired.assert_not_called()
+                self.assertFalse(any(call.args[0]["type"] == "alarm" for call in publish.call_args_list))
+                hold.set()
+                await asyncio.wait_for(engine._pending[event["id"]], 2)
+                fired = engine.status()["last_event"]
+                self.assertEqual(fired["state"], "fired")
+                self.assertEqual(publish.call_args.args[0]["id"], fired["id"])
+                notifier.notify_fired.assert_called_once_with(fired)
+                self.assertIn("alarm_triggered", [call.args[1] for call in audit.call_args_list])
+                self.assertEqual(set(callback_threads), {threading.get_ident()})
+                self.assertIsNone(engine.queue_state(18, {"door": "closed"}))
+                with mock.patch.object(engine, "_record_trigger", side_effect=OSError("test database failure")):
+                    with self.assertLogs("hestia.alarm", level="ERROR"):
+                        await engine.queue_state(18, {"door": "open"})
+            finally:
+                await engine.shutdown()
+
+    async def test_ack_not_blocked_by_alarm_store(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        path = Path(directory.name) / "ack-alarm.db"
+        os.environ["HESTIA_DB"] = str(path)
+        self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
+        db.init_db(path)
+        rt = ProxyRuntime()
+        rt.alarm_engine = alarm.AlarmEngine()
+        held = threading.Event()
+        release = threading.Event()
+
+        def lock_db():
+            conn = sqlite3.connect(str(path), timeout=0.1)
+            conn.execute("BEGIN IMMEDIATE")
+            held.set()
+            release.wait(6)
+            conn.rollback()
+            conn.close()
+
+        locker = threading.Thread(target=lock_db)
+        locker.start()
+        self.addCleanup(lambda: release.set() or locker.join(6))
+        self.assertTrue(held.wait(2))
+        sess = make_session(rt, chunks=[DOOR_EVENT])
+        started = time.monotonic()
+        await asyncio.wait_for(sess.run(), 1.0)
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertTrue(sess.writer.buf)
+        release.set()
+        await rt.alarm_engine.shutdown()
+        task = getattr(sess, "_alarm_dispatch_task", None)
+        if task is not None:
+            await asyncio.wait_for(task, 6.0)
+        locker.join(6)
+
     async def test_processes_frames_and_cleans_up(self):
         rt = ProxyRuntime()
         sess = make_session(rt, chunks=[HELLO, TICK, DOOR_EVENT])
@@ -401,13 +500,18 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
 class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
     async def test_heartbeat_emits_timestamp(self):
-        sess = make_session(ProxyRuntime(), heartbeat_secs=0.02)
+        sess = make_session(ProxyRuntime(), heartbeat_secs=0.01)
         task = asyncio.create_task(sess._heartbeat())
-        await asyncio.sleep(0.05)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        kinds = [(Frame(b).type, Frame(b).cmd) for b in iter_frames(bytes(sess.writer.buf))]
-        self.assertIn((0x64, 0x03), kinds)
+        try:
+            for _ in range(100):
+                kinds = [(Frame(b).type, Frame(b).cmd) for b in iter_frames(bytes(sess.writer.buf))]
+                if (0x64, 0x03) in kinds:
+                    return
+                await asyncio.sleep(0.01)
+            self.fail("heartbeat did not emit a timestamp")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class InjectTests(unittest.IsolatedAsyncioTestCase):

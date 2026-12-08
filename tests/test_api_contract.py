@@ -60,6 +60,32 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
+        self.assertEqual(document["info"]["version"], "0.90.0")
+        live = schemas["LiveEvent"]
+        self.assertEqual(live["discriminator"]["mapping"].pop("alarm"),
+                         "#/components/schemas/AlarmLiveEvent")
+        live["oneOf"] = [ref for ref in live["oneOf"]
+                         if ref.get("$ref") != "#/components/schemas/AlarmLiveEvent"]
+        schemas.pop("AlarmLiveEvent")
+        for name in (
+            "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSensor", "AlarmQuietHours",
+            "AlarmSettingsRequest", "AlarmAckRequest", "AlarmMemberPresence", "AlarmEventRecord",
+            "AlarmStatus", "AlarmSettings", "AlarmEventsPage", "AlarmOk",
+            "AlarmPresenceResult", "AlarmModeResult", "AlarmSettingsResult", "AlarmAckResult",
+        ):
+            schemas.pop(name)
+        for path in (
+            "/api/alarm/presence", "/api/alarm/status", "/api/alarm/mode",
+            "/api/alarm/settings", "/api/alarm/events", "/api/alarm/events/ack",
+        ):
+            self.assertIn("0.90.0", json.dumps(paths.pop(path)))
+        exchange = schemas["AuthDeviceTokenRequest"]
+        opt_in = exchange["properties"].pop("presence_opt_in")
+        self.assertNotIn("presence_opt_in", exchange["required"])
+        self.assertNotIn("default", opt_in)
+        self.assertEqual(opt_in["type"], "boolean")
+        self.assertIn("0.90.0", opt_in["description"])
+        document["info"]["version"] = "0.89.0"
         self.assertEqual(document["info"]["version"], "0.89.0")
         pass_through = schemas["BudgetAnalyticsMonthlyBudgetPassThrough"]
         self.assertNotIn("expected_rent", pass_through["required"])
@@ -1492,6 +1518,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "NameRequest", "ResetPasswordRequest", "RoomIconRequest", "RuleInput", "SceneRequest",
         "SetDisabledRequest", "SetRoleRequest", "SettingsUpdate", "WholeHomeRequest",
         "CalendarCreateRequest", "CalendarUpdateRequest", "CalendarDeleteRequest",
+        "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
         "BudgetConnectionStateRequest",
         "BudgetBackgroundSelectionRequest", "BudgetRefreshRequest", "BudgetConsentStartRequest", "BudgetConsentFlowRequest",
@@ -1625,6 +1652,7 @@ class AuditEventsContractTests(unittest.TestCase):
             {"type": "globals", "fields": {"crib_temp": 21.3, "crib_humidity": 48.0, "crib_battery_ok": True}},
             {"type": "globals", "fields": {"outdoor_temp": 14.0, "outdoor_humidity": 56}},  # 433 two-key
             {"type": "klima", "klima": {"power": True, "mode": "cool", "temp": 22}},
+            {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"},
         ):
             le.validate_python(ev)
         with self.assertRaises(ValueError):
@@ -1632,7 +1660,8 @@ class AuditEventsContractTests(unittest.TestCase):
 
     def test_live_event_discriminator_covers_the_five_published_types(self):
         mapping = api_contract.build_openapi()["components"]["schemas"]["LiveEvent"]["discriminator"]["mapping"]
-        self.assertEqual(set(mapping), {"discovery_changed", "state", "activity", "globals", "klima"})
+        self.assertEqual(set(mapping),
+                         {"discovery_changed", "state", "activity", "globals", "klima", "alarm"})
 
     def test_audit_and_events_paths_present(self):
         paths = api_contract.build_openapi()["paths"]

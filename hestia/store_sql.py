@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from . import auth, authz
 from .automations import AutomationStore, Rule
 from .budget.i18n import preferred_languages
-from .db import (AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
+from .db import (AlarmPresence, AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
                  BudgetReceiptDeviceToken, BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User,
                  UserSetting, db_path, init_db, make_engine, session_scope)
 from .registry import Registry
@@ -55,9 +55,15 @@ _SESSION_PHASE_KEY = "auth_session_phase"
 SESSION_PHASE_LEGACY = "legacy"
 SESSION_PHASE_V2 = "v2"
 _SUPPORTED_SESSION_PHASES = frozenset({SESSION_PHASE_LEGACY, SESSION_PHASE_V2})
-_LEGACY_VIEWER_GRANTS = frozenset({"ioc.view", "calendar.view", "system.audit.view"})
-_LEGACY_OPERATOR_GRANTS = _LEGACY_VIEWER_GRANTS | frozenset({"ioc.control", "calendar.edit"})
-_LEGACY_ADMIN_GRANTS = _LEGACY_OPERATOR_GRANTS | frozenset({"ioc.configure", "system.manage_users"})
+_LEGACY_VIEWER_GRANTS = frozenset({
+    "ioc.view", "calendar.view", "system.audit.view", "presence.report",
+})
+_LEGACY_OPERATOR_GRANTS = _LEGACY_VIEWER_GRANTS | frozenset({
+    "ioc.control", "calendar.edit",
+})
+_LEGACY_ADMIN_GRANTS = _LEGACY_OPERATOR_GRANTS | frozenset({
+    "ioc.configure", "system.manage_users", "alarm.view", "alarm.control",
+})
 _LEGACY_SELF_BUDGET_GRANTS = frozenset({
     "budget.view",
     "budget.edit",
@@ -572,7 +578,14 @@ def _other_enabled_admins(session, exclude_username: str) -> int:
 
 def _revoke_receipt_devices(session: Session, username: str) -> None:
     """Revoke receipts credentials (actor-bound or legacy null-actor self) and native codes."""
+    from . import alarm as alarm_mod
+
     when = time.time()
+    token_ids = list(session.scalars(select(BudgetReceiptDeviceToken.id).where(
+        (BudgetReceiptDeviceToken.actor == username)
+        | (BudgetReceiptDeviceToken.actor.is_(None) & (BudgetReceiptDeviceToken.owner == username)),
+        BudgetReceiptDeviceToken.revoked_at.is_(None),
+    )))
     session.execute(
         update(BudgetReceiptDeviceToken)
         .where(
@@ -582,6 +595,8 @@ def _revoke_receipt_devices(session: Session, username: str) -> None:
         )
         .values(revoked_at=when)
     )
+    for token_id in token_ids:
+        alarm_mod.unenroll_device(session, token_id)
     session.execute(
         update(BudgetReceiptPairCode)
         .where(BudgetReceiptPairCode.owner == username, BudgetReceiptPairCode.consumed_at.is_(None))
@@ -604,9 +619,15 @@ def _invalidate_account_credentials(
     """Bump ``credential_generation`` when v2 sessions are active and revoke credentials."""
     if s_phase == SESSION_PHASE_V2:
         user_row.credential_generation = int(user_row.credential_generation) + 1
+    from . import alarm as alarm_mod
+
     _revoke_receipt_devices(session, user_row.username)
     if include_owner_tokens:
         when = time.time()
+        extra_ids = list(session.scalars(select(BudgetReceiptDeviceToken.id).where(
+            BudgetReceiptDeviceToken.owner == user_row.username,
+            BudgetReceiptDeviceToken.revoked_at.is_(None),
+        )))
         session.execute(
             update(BudgetReceiptDeviceToken)
             .where(
@@ -615,6 +636,9 @@ def _invalidate_account_credentials(
             )
             .values(revoked_at=when)
         )
+        for token_id in extra_ids:
+            alarm_mod.unenroll_device(session, token_id)
+    session.execute(delete(AlarmPresence).where(AlarmPresence.username == user_row.username))
 
 
 def set_user_role(username: str, role: str, *, path=None) -> str:
@@ -1208,7 +1232,8 @@ def _apply_household_metadata(
 
 
 def _revoke_changed_grant_devices(session: Session, username: str) -> None:
-    from .budget.device_token import _issued_mask
+    from . import alarm as alarm_mod
+    from .budget.device_token import _issued_mask, _live_device_mask, update_issued_permissions
 
     rows = session.scalars(select(BudgetReceiptDeviceToken).where(
         (BudgetReceiptDeviceToken.owner == username) | (BudgetReceiptDeviceToken.actor == username),
@@ -1217,11 +1242,14 @@ def _revoke_changed_grant_devices(session: Session, username: str) -> None:
     for row in rows:
         actor = row.actor or row.owner
         live = authz.effective_permissions(session, actor, owner=row.owner)
-        narrowed = _issued_mask(row) & live & authz.DEVICE_ELIGIBLE_PERMISSIONS
+        installation = authz.effective_permissions(session, actor)
+        issued = _issued_mask(row)
+        narrowed = _live_device_mask(issued, live, installation)
         if not narrowed:
             row.revoked_at = time.time()
-        elif narrowed != _issued_mask(row):
-            row.issued_permissions = json.dumps(sorted(narrowed))
+            alarm_mod.unenroll_device(session, row.id)
+        elif narrowed != issued:
+            update_issued_permissions(session, row, narrowed)
 
 
 def _validate_custom_roster(session: Session) -> None:

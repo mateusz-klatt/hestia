@@ -17,7 +17,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, func, select
 
-from hestia import api_contract, auth, authz, db, store_sql, web
+from hestia import alarm, api_contract, auth, authz, db, store_sql, web
 from hestia.budget import (analytics_api, api, delegated_audit, device_token, ingress_credential, payslip_api,
                            receipt_api, receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search,
                            views)
@@ -124,8 +124,10 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             headers["X-Hestia-Contract-Version"] = version
         return headers
 
-    async def exchange(self, user="member", prior=None, status=200, version=NEW):
+    async def exchange(self, user="member", prior=None, status=200, version=NEW, presence_opt_in=None):
         body = {"device_name": "Vesta " + user} | ({} if prior is None else {"prior_token": prior})
+        if presence_opt_in is not None:
+            body["presence_opt_in"] = presence_opt_in
         headers = self.native(user) | ({} if version is None else {"X-Hestia-Contract-Version": version})
         response = await self.client.post(device_token.EXCHANGE_PATH, json=body, headers=headers)
         self.assertEqual(response.status, status, await response.text())
@@ -943,6 +945,84 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     # -- Codex r2 (#413) ----------------------------------------------------------------------
 
+    async def test_old_exchanges_do_not_enroll_for_presence(self):
+        self.grant(*FULL)
+        for actor, version in (("owner", None), ("member", NEW), ("member", api_contract.CONTRACT_VERSION)):
+            with self.subTest(actor=actor, version=version):
+                issued = await self.exchange(actor, version=version)
+                self.assertNotIn(alarm.PERMISSION_REPORT, issued["issued_permissions"])
+                with self.sessions() as session:
+                    self.assertIsNone(session.get(db.AlarmPresence, issued["token_id"]))
+
+    async def _presence_scoped_device(self):
+        self.grant(*FULL)
+        issued = await self.exchange()
+        # Seed an already enrolled credential, independent of how opt-in is negotiated.
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+            row.issued_permissions = json.dumps(sorted((*FULL, alarm.PERMISSION_REPORT)))
+            alarm.enroll_device(session, "member", row.id)
+        return issued
+
+    async def test_receipt_write_preserves_presence_scope(self):
+        issued = await self._presence_scoped_device()
+        device = self.bearer(issued, api_contract.CONTRACT_VERSION)
+        parsed = await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, device)
+        self.assertEqual(parsed.status, 200, await parsed.text())
+        reported = await self.post(alarm.PATH_PRESENCE, {"state": "away"}, device)
+        self.assertEqual(reported.status, 200, await reported.text())
+        with self.sessions() as session:
+            presence = session.get(db.AlarmPresence, issued["token_id"])
+            self.assertEqual((presence.username, presence.state), ("member", "away"))
+
+    async def test_receipt_write_unenrolls_presence_withdrawn_after_ingress(self):
+        issued = await self._presence_scoped_device()
+        parse_text = receipt_store.BudgetReceiptStore.parse_text
+
+        def withdraw_then_parse(store, *args, **kwargs):
+            self.revoke(alarm.PERMISSION_REPORT)
+            return parse_text(store, *args, **kwargs)
+
+        with mock.patch.object(receipt_store.BudgetReceiptStore, "parse_text", withdraw_then_parse):
+            parsed = await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, self.bearer(issued))
+        self.assertEqual(parsed.status, 200, await parsed.text())
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+            self.assertEqual(json.loads(row.issued_permissions), sorted(FULL))
+            self.assertIsNone(session.get(db.AlarmPresence, row.id))
+
+    async def test_unnegotiated_rotation_withdraws_scope_and_enrollment(self):
+        issued = await self._presence_scoped_device()
+        narrowed = await self.exchange(prior=issued["token"], version=None)
+        self.assertEqual(narrowed["token_id"], issued["token_id"])
+        self.assertNotIn(alarm.PERMISSION_REPORT, narrowed["issued_permissions"])
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, narrowed["token_id"]))
+
+    async def test_presence_exchange_requires_current_version_and_explicit_boolean(self):
+        self.grant(*FULL)
+        current = api_contract.CONTRACT_VERSION
+        await self.exchange(version=NEW, presence_opt_in=True, status=400)
+        await self.exchange(version=current, presence_opt_in=1, status=400)
+        issued = await self.exchange(version=current, presence_opt_in=True)
+        self.assertIn(alarm.PERMISSION_REPORT, issued["issued_permissions"])
+        with self.sessions() as session:
+            row = session.get(db.AlarmPresence, issued["token_id"])
+            self.assertEqual((row.username, row.state), ("member", None))
+        rotated = await self.exchange(prior=issued["token"], version=current, presence_opt_in=True)
+        self.assertEqual(rotated["token_id"], issued["token_id"])
+        self.assertIn(alarm.PERMISSION_REPORT, rotated["issued_permissions"])
+        report = await self.post(alarm.PATH_PRESENCE, {"state": "away"}, self.bearer(rotated))
+        self.assertEqual(report.status, 200, await report.text())
+        withdrawn = await self.exchange(prior=rotated["token"], version=current, presence_opt_in=False)
+        self.assertEqual(withdrawn["token_id"], issued["token_id"])
+        self.assertNotIn(alarm.PERMISSION_REPORT, withdrawn["issued_permissions"])
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, issued["token_id"]))
+        self.revoke(alarm.PERMISSION_REPORT)
+        ungranted = await self.exchange(version=current, presence_opt_in=True)
+        self.assertNotIn(alarm.PERMISSION_REPORT, ungranted["issued_permissions"])
+
     async def test_exchange_issues_delegated_permissions_only_when_negotiated(self):
         self.grant(*FULL)
         legacy = ["budget.receipts.add", "budget.receipts.edit", "budget.receipts.view"]
@@ -954,7 +1034,10 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                 # An older client requires every issued permission in its unversioned capabilities.
                 self.assertLessEqual(set(issued["issued_permissions"]), set(unversioned))
         negotiated = await self.exchange()
-        self.assertEqual((negotiated["scope"], negotiated["issued_permissions"]), ("device", sorted(FULL)))
+        self.assertEqual(
+            (negotiated["scope"], negotiated["issued_permissions"]),
+            ("device", sorted(FULL)),
+        )
         narrowed = await self.exchange(prior=negotiated["token"], version=None)  # rotation without negotiation
         self.assertEqual((narrowed["token_id"], narrowed["issued_permissions"]), (negotiated["token_id"], legacy))
         kept = await self.exchange(prior=narrowed["token"])  # negotiated rotation never widens

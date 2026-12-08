@@ -160,7 +160,10 @@ from .db import PAYSLIP_COMPONENT_CODES
 #         unnegotiated delegated_receipts and device exchange keep their pre-0.87.0 projection; no migration.
 # 0.88.0: auto_paid_months on mortgage schedules from linked bank evidence.
 # 0.89.0: expected previous-month rent covers mortgage pass-through until actual rent is booked.
-CONTRACT_VERSION = "0.89.0"
+# 0.90.0: away-alarm backend — presence, mode, settings, events/ack, SSE type=alarm (migration 0044).
+CONTRACT_VERSION = "0.90.0"
+ALARM_SSE_VERSION = (0, 90, 0)
+ALARM_PRESENCE_VERSION = (0, 90, 0)
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -180,6 +183,12 @@ _P_CALENDARS = "/api/calendars"
 _P_CALENDAR_INSTANCES = _P_CALENDARS + "/instances"
 _P_CALENDAR_EVENTS = _P_CALENDARS + "/events"
 _P_CALENDAR_DELETE = _P_CALENDAR_EVENTS + "/delete"
+_P_ALARM_PRESENCE = "/api/alarm/presence"
+_P_ALARM_STATUS = "/api/alarm/status"
+_P_ALARM_MODE = "/api/alarm/mode"
+_P_ALARM_SETTINGS = "/api/alarm/settings"
+_P_ALARM_EVENTS = "/api/alarm/events"
+_P_ALARM_ACK = "/api/alarm/events/ack"
 _P_BUDGET = "/api/budget/"
 _P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
@@ -733,7 +742,7 @@ class AuditFeed(BaseModel):
 
 
 # ---- live events (GET /api/events, Server-Sent Events) ----------------------
-# Each SSE `data:` frame is one LiveEvent, a discriminated union on `type` (5 variants). `state`/`globals`
+# Each SSE `data:` frame is one LiveEvent, a discriminated union on `type` (6 variants). `state`/`globals`
 # carry a PARTIAL of DeviceInfo / Globals (only the changed keys). `conn` is NOT a server event (it's a
 # UI-derived connection indicator). Keepalive `:` comment lines carry no data.
 class Scene(BaseModel):
@@ -814,13 +823,152 @@ class KlimaEvent(BaseModel):
     klima: KlimaState
 
 
+class AlarmLiveEvent(BaseModel):
+    """SSE frame when a pending alarm fires (contract 0.90.0)."""
+
+    model_config = _READ
+    type: Literal["alarm"]
+    id: str
+    kind: Literal["door", "motion"]
+    node: int
+    ts: float
+    state: Literal["fired"]
+
+
 LiveEvent = Annotated[
-    DiscoveryChangedEvent | StateEvent | ActivityEvent | GlobalsEvent | KlimaEvent,
+    DiscoveryChangedEvent | StateEvent | ActivityEvent | GlobalsEvent | KlimaEvent | AlarmLiveEvent,
     Field(discriminator="type"),
 ]
 
+
+class AlarmPresenceRequest(BaseModel):
+    """POST /api/alarm/presence. Coordinates are forbidden."""
+
+    model_config = _STRICT
+    state: Literal["home", "away"]
+
+
+class AlarmModeRequest(BaseModel):
+    model_config = _STRICT
+    mode: Literal["auto", "armed", "disarmed"]
+
+
+class AlarmSensor(BaseModel):
+    model_config = _STRICT
+    node: NodeId
+    kind: Literal["door", "motion"]
+
+
+class AlarmQuietHours(BaseModel):
+    model_config = _STRICT
+    start: Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
+    end: Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")]
+
+
+class AlarmSettingsRequest(BaseModel):
+    """PUT /api/alarm/settings — partial; omitted keys are left unchanged."""
+
+    model_config = _STRICT
+    entry_delay_s: Annotated[int, Field(default=None, ge=0, le=600, json_schema_extra=_OMIT)] = None
+    quiet_hours: Annotated[AlarmQuietHours, Field(default=None, json_schema_extra=_OMIT)] = None
+    presence_stale_s: Annotated[int, Field(default=None, ge=60, le=604800, json_schema_extra=_OMIT)] = None
+    enabled_sensors: Annotated[list[AlarmSensor], Field(default=None, json_schema_extra=_OMIT)] = None
+
+
+class AlarmAckRequest(BaseModel):
+    model_config = _STRICT
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class AlarmMemberPresence(BaseModel):
+    model_config = _READ
+    username: str
+    presence: Literal["home", "away", "unknown"]
+
+
+class AlarmEventRecord(BaseModel):
+    model_config = _READ
+    id: str
+    node: int
+    kind: Literal["door", "motion"]
+    occurred_at: float
+    state: Literal["pending", "fired", "cancelled"]
+    acked_by: str | None
+    acked_at: float | None
+
+
+class AlarmStatus(BaseModel):
+    model_config = _READ
+    mode: Literal["auto", "armed", "disarmed"]
+    mode_set_by: str | None
+    mode_set_at: float
+    effective_armed: bool
+    household: Literal["empty", "occupied", "unknown"]
+    members: list[AlarmMemberPresence]
+    last_event: AlarmEventRecord | None
+
+
+class AlarmSettings(BaseModel):
+    model_config = _READ
+    entry_delay_s: int
+    quiet_hours: AlarmQuietHours
+    presence_stale_s: int
+    enabled_sensors: list[AlarmSensor]
+
+
+class AlarmEventsPage(BaseModel):
+    model_config = _READ
+    events: list[AlarmEventRecord]
+    next_cursor: str | None
+
+
+class AlarmOk(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+
+
+class AlarmPresenceResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    device_id: str
+    state: Literal["home", "away"]
+    reported_at: float
+    effective_armed: bool
+
+
+class AlarmModeResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    mode: Literal["auto", "armed", "disarmed"]
+    effective_armed: bool
+    household: Literal["empty", "occupied", "unknown"]
+
+
+class AlarmSettingsResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    entry_delay_s: int
+    quiet_hours: AlarmQuietHours
+    presence_stale_s: int
+    enabled_sensors: list[AlarmSensor]
+
+
+class AlarmAckResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    event: AlarmEventRecord
+
+
+_ALARM_MODELS = (
+    AlarmPresenceRequest, AlarmModeRequest, AlarmSensor, AlarmQuietHours,
+    AlarmSettingsRequest, AlarmAckRequest, AlarmMemberPresence, AlarmEventRecord, AlarmStatus,
+    AlarmSettings, AlarmEventsPage, AlarmOk, AlarmPresenceResult, AlarmModeResult,
+    AlarmSettingsResult, AlarmAckResult,
+)
+
 _EVENT_MODELS = (AuditEvent, AuditFeed, Scene, DeviceStatePatch, GlobalsPatch,
-                 DiscoveryChangedEvent, StateEvent, ActivityEvent, GlobalsEvent, KlimaEvent)
+                 DiscoveryChangedEvent, StateEvent, ActivityEvent, GlobalsEvent, KlimaEvent,
+                 AlarmLiveEvent)
 
 
 # ---- auth (login / whoami / logout) ----------------------------------------
@@ -951,6 +1099,11 @@ class AuthDeviceTokenRequest(BaseModel):
     model_config = _STRICT
     device_name: Annotated[str, Field(min_length=1, max_length=64)]
     prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    presence_opt_in: Annotated[bool, Field(
+        description="From 0.90.0, request presence.report and enroll the device when true. "
+                    "Omit or send false to exchange without presence.",
+        json_schema_extra=_OMIT,
+    )] = False
 
 
 class AuthDeviceTokenResult(BaseModel):
@@ -4819,6 +4972,13 @@ _PATH_ROLES = {
     ("GET", _P_CALENDAR_INSTANCES): "viewer",
     ("POST", _P_CALENDAR_EVENTS): "operator",
     ("POST", _P_CALENDAR_DELETE): "operator",
+    ("POST", _P_ALARM_PRESENCE): "viewer",
+    ("GET", _P_ALARM_STATUS): "admin",
+    ("PUT", _P_ALARM_MODE): "admin",
+    ("GET", _P_ALARM_SETTINGS): "admin",
+    ("PUT", _P_ALARM_SETTINGS): "admin",
+    ("GET", _P_ALARM_EVENTS): "admin",
+    ("POST", _P_ALARM_ACK): "admin",
     ("GET", _P_BUDGET_CONNECTIONS): "admin",
     ("GET", _P_BUDGET_ACCOUNTS): "admin",
     ("GET", _P_BUDGET_STATUS): "admin",
@@ -4841,7 +5001,7 @@ def _component_schemas() -> dict:
         [(model, "validation")
          for model in (*_CONTROL_MODELS, ControlSuccess, ControlError, *_COMMAND_MODELS,
                        *_READ_MODELS, *_AUTH_MODELS, *_AUTOMATION_MODELS, *_EVENT_MODELS,
-                       *_USER_MODELS, *_CALENDAR_MODELS, *_BUDGET_MODELS, *_ANALYTICS_MODELS,
+                       *_ALARM_MODELS, *_USER_MODELS, *_CALENDAR_MODELS, *_BUDGET_MODELS, *_ANALYTICS_MODELS,
                        *_RECEIPT_MODELS, *_PAYSLIP_MODELS, *_HOUSEHOLD_MODELS)],
         ref_template="#/components/schemas/{model}",
     )
@@ -4857,9 +5017,9 @@ def _component_schemas() -> dict:
         },
         "description": "A device control command — one variant per device op.",
     }
-    # One SSE `data:` frame — a discriminated union on `type` over the 5 live-event variants.
+    # One SSE `data:` frame — a discriminated union on `type` over the live-event variants.
     _events = {"discovery_changed": DiscoveryChangedEvent, "state": StateEvent, "activity": ActivityEvent,
-               "globals": GlobalsEvent, "klima": KlimaEvent}
+               "globals": GlobalsEvent, "klima": KlimaEvent, "alarm": AlarmLiveEvent}
     schemas["LiveEvent"] = {
         "oneOf": [_ref(m.__name__) for m in _events.values()],
         "discriminator": {"propertyName": "type",
@@ -4897,6 +5057,7 @@ def build_openapi() -> dict:
         "schema": contract_version_schema,
     }
     invalid_contract_err = {"description": "invalid contract version", **err}
+    alarm_unavailable = {"description": "alarm database or authorization unavailable", **err}
     doc = {
         "openapi": "3.1.0",
         "info": {
@@ -5075,6 +5236,112 @@ def build_openapi() -> dict:
                         "400": invalid_contract_err,
                     },
                 }
+            },
+            _P_ALARM_PRESENCE: {
+                "post": {
+                    "operationId": "reportAlarmPresence",
+                    "summary": "Report this device home or away",
+                    "description": "Requires an opted-in device token (hdt1.) with presence.report. "
+                    "Coordinates are rejected. Available from 0.90.0.",
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmPresenceRequest")}}},
+                    "responses": {
+                        "200": {"description": "recorded",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmPresenceResult")}}},
+                        "400": {"description": "invalid body or coordinates", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            _P_ALARM_STATUS: {
+                "get": {
+                    "operationId": "getAlarmStatus",
+                    "summary": "Arming mode, occupancy, and last event",
+                    "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.",
+                    "responses": {
+                        "200": {"description": "current alarm status",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmStatus")}}},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            _P_ALARM_MODE: {
+                "put": {
+                    "operationId": "setAlarmMode",
+                    "summary": "Set auto, armed, or disarmed",
+                    "description": "Requires alarm.control. Available from 0.90.0.",
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmModeRequest")}}},
+                    "responses": {
+                        "200": {"description": "mode saved",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmModeResult")}}},
+                        "400": {"description": "invalid mode", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            _P_ALARM_SETTINGS: {
+                "get": {
+                    "operationId": "getAlarmSettings",
+                    "summary": "Entry delay, quiet hours, stale window, and watched sensors",
+                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0.",
+                    "responses": {
+                        "200": {"description": "alarm settings",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmSettings")}}},
+                        "503": alarm_unavailable,
+                    },
+                },
+                "put": {
+                    "operationId": "setAlarmSettings",
+                    "summary": "Update alarm settings (partial)",
+                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0.",
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmSettingsRequest")}}},
+                    "responses": {
+                        "200": {"description": "saved",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmSettingsResult")}}},
+                        "400": {"description": "invalid settings", **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            _P_ALARM_EVENTS: {
+                "get": {
+                    "operationId": "listAlarmEvents",
+                    "summary": "Paged alarm events, newest first",
+                    "description": "Requires alarm.view. Available from 0.90.0.",
+                    "parameters": [
+                        {"name": "limit", "in": "query", "required": False,
+                         "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
+                        {"name": "cursor", "in": "query", "required": False,
+                         "schema": {"type": "string"}},
+                    ],
+                    "responses": {
+                        "200": {"description": "event page",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmEventsPage")}}},
+                        "400": {"description": "invalid page", **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            _P_ALARM_ACK: {
+                "post": {
+                    "operationId": "ackAlarmEvent",
+                    "summary": "Acknowledge a fired alarm event",
+                    "description": "Requires alarm.control. Available from 0.90.0.",
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmAckRequest")}}},
+                    "responses": {
+                        "200": {"description": "acked",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmAckResult")}}},
+                        "400": {"description": "invalid request", **err},
+                        "404": {"description": "unknown event", **err},
+                        "409": {"description": "event is not fired", **err},
+                        "503": alarm_unavailable,
+                    },
+                },
             },
             "/api/login": {
                 "post": {

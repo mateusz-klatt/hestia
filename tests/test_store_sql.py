@@ -1211,32 +1211,21 @@ class AuthorizationBridgeTests(unittest.TestCase):
             self.assertEqual(store_sql.add_user("newv", "h4", "viewer"), "ok")
             self.assertEqual(store_sql.add_user("newv", "h-other", "admin"), "exists")
             self.assertEqual(set(self._grants_of("newv")), {
-                ("ioc.view", None), ("calendar.view", None), ("system.audit.view", None),
+                (pid, None) for pid in store_sql._LEGACY_VIEWER_GRANTS
             })
 
             # Owner receives 7 installation + 6 self-budget grants; operator receives 5 + unrelated + household.
             owner_grants = self._grants_of("owner")
             self.assertEqual(
                 set(owner_grants),
-                {
-                    ("ioc.view", None), ("ioc.control", None), ("ioc.configure", None),
-                    ("calendar.view", None), ("calendar.edit", None),
-                    ("system.audit.view", None), ("system.manage_users", None),
-                    ("budget.view", "owner"), ("budget.edit", "owner"),
-                    ("budget.receipts.add", "owner"), ("budget.receipts.view", "owner"),
-                    ("budget.receipts.edit", "owner"), ("budget.receipts.match", "owner"),
-                },
+                {(pid, None) for pid in store_sql._LEGACY_ADMIN_GRANTS}
+                | {(pid, "owner") for pid in store_sql._LEGACY_SELF_BUDGET_GRANTS},
             )
             op_grants = self._grants_of("op")
             self.assertEqual(
                 set(op_grants),
-                {
-                    ("ioc.view", None), ("ioc.control", None),
-                    ("calendar.view", None), ("calendar.edit", None),
-                    ("system.audit.view", None),
-                    ("budget.receipts.add", "owner"),
-                    ("household.view", "owner"),
-                },
+                {(pid, None) for pid in store_sql._LEGACY_OPERATOR_GRANTS}
+                | {("budget.receipts.add", "owner"), ("household.view", "owner")},
             )
             # Stale managed household row for "view" (no BudgetHouseholdMember) was removed!
             self.assertNotIn(("household.view", "owner"), self._grants_of("view"))

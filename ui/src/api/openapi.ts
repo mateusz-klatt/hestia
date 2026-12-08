@@ -4,6 +4,130 @@
  */
 
 export interface paths {
+    "/api/alarm/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Paged alarm events, newest first
+         * @description Requires alarm.view. Available from 0.90.0.
+         */
+        get: operations["listAlarmEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/events/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge a fired alarm event
+         * @description Requires alarm.control. Available from 0.90.0.
+         */
+        post: operations["ackAlarmEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set auto, armed, or disarmed
+         * @description Requires alarm.control. Available from 0.90.0.
+         */
+        put: operations["setAlarmMode"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report this device home or away
+         * @description Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.
+         */
+        post: operations["reportAlarmPresence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Entry delay, quiet hours, stale window, and watched sensors
+         * @description Requires the admin role. Manager-only. Available from 0.90.0.
+         */
+        get: operations["getAlarmSettings"];
+        /**
+         * Update alarm settings (partial)
+         * @description Requires the admin role. Manager-only. Available from 0.90.0.
+         */
+        put: operations["setAlarmSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Arming mode, occupancy, and last event
+         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.
+         */
+        get: operations["getAlarmStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audit": {
         parameters: {
             query?: never;
@@ -2801,6 +2925,233 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** AlarmAckRequest */
+        AlarmAckRequest: {
+            /** Id */
+            id: string;
+        };
+        /** AlarmAckResult */
+        AlarmAckResult: {
+            event: components["schemas"]["AlarmEventRecord"];
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
+        /** AlarmEventRecord */
+        AlarmEventRecord: {
+            /** Acked At */
+            acked_at: number | null;
+            /** Acked By */
+            acked_by: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "door" | "motion";
+            /** Node */
+            node: number;
+            /** Occurred At */
+            occurred_at: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "fired" | "cancelled";
+        };
+        /** AlarmEventsPage */
+        AlarmEventsPage: {
+            /** Events */
+            events: components["schemas"]["AlarmEventRecord"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * AlarmLiveEvent
+         * @description SSE frame when a pending alarm fires (contract 0.90.0).
+         */
+        AlarmLiveEvent: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "door" | "motion";
+            /** Node */
+            node: number;
+            /**
+             * State
+             * @constant
+             */
+            state: "fired";
+            /** Ts */
+            ts: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "alarm";
+        };
+        /** AlarmMemberPresence */
+        AlarmMemberPresence: {
+            /**
+             * Presence
+             * @enum {string}
+             */
+            presence: "home" | "away" | "unknown";
+            /** Username */
+            username: string;
+        };
+        /** AlarmModeRequest */
+        AlarmModeRequest: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "auto" | "armed" | "disarmed";
+        };
+        /** AlarmModeResult */
+        AlarmModeResult: {
+            /** Effective Armed */
+            effective_armed: boolean;
+            /**
+             * Household
+             * @enum {string}
+             */
+            household: "empty" | "occupied" | "unknown";
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "auto" | "armed" | "disarmed";
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
+        /** AlarmOk */
+        AlarmOk: {
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
+        /**
+         * AlarmPresenceRequest
+         * @description POST /api/alarm/presence. Coordinates are forbidden.
+         */
+        AlarmPresenceRequest: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "home" | "away";
+        };
+        /** AlarmPresenceResult */
+        AlarmPresenceResult: {
+            /** Device Id */
+            device_id: string;
+            /** Effective Armed */
+            effective_armed: boolean;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /** Reported At */
+            reported_at: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "home" | "away";
+        };
+        /** AlarmQuietHours */
+        AlarmQuietHours: {
+            /** End */
+            end: string;
+            /** Start */
+            start: string;
+        };
+        /** AlarmSensor */
+        AlarmSensor: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "door" | "motion";
+            /**
+             * Node
+             * @description device node id
+             */
+            node: number;
+        };
+        /** AlarmSettings */
+        AlarmSettings: {
+            /** Enabled Sensors */
+            enabled_sensors: components["schemas"]["AlarmSensor"][];
+            /** Entry Delay S */
+            entry_delay_s: number;
+            /** Presence Stale S */
+            presence_stale_s: number;
+            quiet_hours: components["schemas"]["AlarmQuietHours"];
+        };
+        /**
+         * AlarmSettingsRequest
+         * @description PUT /api/alarm/settings — partial; omitted keys are left unchanged.
+         */
+        AlarmSettingsRequest: {
+            /** Enabled Sensors */
+            enabled_sensors?: components["schemas"]["AlarmSensor"][];
+            /** Entry Delay S */
+            entry_delay_s?: number;
+            /** Presence Stale S */
+            presence_stale_s?: number;
+            quiet_hours?: components["schemas"]["AlarmQuietHours"];
+        };
+        /** AlarmSettingsResult */
+        AlarmSettingsResult: {
+            /** Enabled Sensors */
+            enabled_sensors: components["schemas"]["AlarmSensor"][];
+            /** Entry Delay S */
+            entry_delay_s: number;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /** Presence Stale S */
+            presence_stale_s: number;
+            quiet_hours: components["schemas"]["AlarmQuietHours"];
+        };
+        /** AlarmStatus */
+        AlarmStatus: {
+            /** Effective Armed */
+            effective_armed: boolean;
+            /**
+             * Household
+             * @enum {string}
+             */
+            household: "empty" | "occupied" | "unknown";
+            last_event: components["schemas"]["AlarmEventRecord"] | null;
+            /** Members */
+            members: components["schemas"]["AlarmMemberPresence"][];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "auto" | "armed" | "disarmed";
+            /** Mode Set At */
+            mode_set_at: number;
+            /** Mode Set By */
+            mode_set_by: string | null;
+        };
         /**
          * AuditEvent
          * @description One audit-log row (store_sql.recent_audit). id/ts are non-null; the five string fields are
@@ -2834,6 +3185,11 @@ export interface components {
         AuthDeviceTokenRequest: {
             /** Device Name */
             device_name: string;
+            /**
+             * Presence Opt In
+             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence.
+             */
+            presence_opt_in?: boolean;
             /** Prior Token */
             prior_token?: string | null;
         };
@@ -9208,7 +9564,7 @@ export interface components {
             temp: number | null;
         };
         /** @description One Server-Sent-Events frame (the JSON after `data:`). */
-        LiveEvent: components["schemas"]["DiscoveryChangedEvent"] | components["schemas"]["StateEvent"] | components["schemas"]["ActivityEvent"] | components["schemas"]["GlobalsEvent"] | components["schemas"]["KlimaEvent"];
+        LiveEvent: components["schemas"]["DiscoveryChangedEvent"] | components["schemas"]["StateEvent"] | components["schemas"]["ActivityEvent"] | components["schemas"]["GlobalsEvent"] | components["schemas"]["KlimaEvent"] | components["schemas"]["AlarmLiveEvent"];
         /**
          * LoginRequest
          * @description POST /api/login body. ``bearer: true`` opts a native client into a token in the response (which
@@ -9805,6 +10161,313 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAlarmEvents: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description event page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmEventsPage"];
+                };
+            };
+            /** @description invalid page */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    ackAlarmEvent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmAckRequest"];
+            };
+        };
+        responses: {
+            /** @description acked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmAckResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unknown event */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description event is not fired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    setAlarmMode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmModeRequest"];
+            };
+        };
+        responses: {
+            /** @description mode saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmModeResult"];
+                };
+            };
+            /** @description invalid mode */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    reportAlarmPresence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmPresenceRequest"];
+            };
+        };
+        responses: {
+            /** @description recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmPresenceResult"];
+                };
+            };
+            /** @description invalid body or coordinates */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    getAlarmSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description alarm settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmSettings"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    setAlarmSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmSettingsResult"];
+                };
+            };
+            /** @description invalid settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    getAlarmStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description current alarm status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmStatus"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
     audit: {
         parameters: {
             query?: never;

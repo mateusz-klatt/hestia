@@ -1,0 +1,745 @@
+"""HTTP, permissions, rate limits, coordinates, SSE gating, and device-token presence."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import asyncio
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import delete
+
+from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
+from hestia.budget import device_token
+
+SECRET = b"alarm-api-test-secret"
+
+
+class _Req:
+    def __init__(self, data=None):
+        self._data = data or {}
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+
+class HelperTests(unittest.TestCase):
+    def test_actor_device_id_and_sse_filters(self):
+        self.assertEqual(alarm_api._actor(_Req()), "anonymous")
+        self.assertEqual(alarm_api._actor(_Req({web._USER_KEY: "admin"})), "admin")
+        self.assertEqual(alarm_api._actor(_Req({
+            device_token.ACTOR_REQUEST_KEY: "phone", web._USER_KEY: "admin",
+        })), "phone")
+        with self.assertRaises(ValueError):
+            alarm_api._device_id(_Req(), "admin")
+        self.assertEqual(alarm_api._device_id(_Req({device_token.REQUEST_KEY: "tid-1"}), "admin"), "tid-1")
+        with mock.patch.object(web, "_AUTH_ENABLED", True):
+            self.assertEqual(alarm_api._require_permission(_Req(), "presence.report").status, 401)
+            self.assertEqual(alarm_api._require_permission(_Req(), "alarm.view").status, 401)
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            self.assertEqual(alarm_api._require_permission(
+                _Req({web._USER_KEY: "admin"}), "alarm.view",
+            ).status, 401)
+        event = {"type": "alarm", "id": "a", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
+        self.assertIsNone(web._filter_sse_event(event, include_crib_extras=True, include_crib_battery=True))
+        self.assertIsNone(web._filter_sse_event(
+            event, include_crib_extras=True, include_crib_battery=True, include_alarm=True, allow_alarm=False,
+        ))
+        self.assertEqual(web._filter_sse_event(
+            event, include_crib_extras=True, include_crib_battery=True, include_alarm=True, allow_alarm=True,
+        ), event)
+        self.assertEqual(web._filter_sse_event(
+            {"type": "activity", "node": 1, "ts": 1.0},
+            include_crib_extras=False, include_crib_battery=False,
+        )["type"], "activity")
+        self.assertEqual(web._sse_payload(None, include_crib_extras=False, include_crib_battery=False), b":keepalive\n\n")
+        self.assertIsNone(web._sse_payload(
+            event, include_crib_extras=False, include_crib_battery=False, include_alarm=True, allow_alarm=False,
+        ))
+        self.assertFalse(web._sse_allow_alarm(_Req()))
+        catalog_state = SimpleNamespace(role="admin", policy_phase=authz.POLICY_PHASE_CUSTOM)
+        with mock.patch.object(store_sql, "load_auth_state", return_value=catalog_state):
+            with mock.patch.object(web, "_catalog_request_allowed", return_value=False):
+                self.assertFalse(web._sse_allow_alarm(_Req({web._USER_KEY: "viewer"})))
+            with mock.patch.object(web, "_catalog_request_allowed", return_value=True):
+                self.assertTrue(web._sse_allow_alarm(_Req({web._USER_KEY: "admin"})))
+            with mock.patch.object(web, "_catalog_request_allowed", side_effect=authz.PolicyPhaseUnsupported("x")):
+                self.assertFalse(web._sse_allow_alarm(_Req({web._USER_KEY: "admin"})))
+        token_req = _Req({
+            device_token.REQUEST_KEY: "tid",
+            device_token.ACTOR_REQUEST_KEY: "admin",
+            device_token.PERMISSIONS_REQUEST_KEY: frozenset({alarm.PERMISSION_REPORT}),
+        })
+        unscoped = _Req({
+            device_token.REQUEST_KEY: "tid",
+            device_token.ACTOR_REQUEST_KEY: "admin",
+        })
+        session_req = _Req({web._USER_KEY: "admin"})
+
+        @contextmanager
+        def snapshot():
+            yield object()
+
+        with mock.patch.object(web, "_AUTH_ENABLED", True), \
+             mock.patch.object(store_sql, "authorization_snapshot", snapshot):
+            with mock.patch.object(authz, "require_supported_policy_phase", return_value=authz.POLICY_PHASE_COMPAT):
+                with mock.patch.object(authz, "authorize", return_value=True):
+                    self.assertIsNone(alarm_api._require_permission(token_req, "presence.report"))
+                    self.assertIsNone(alarm_api._require_permission(session_req, "alarm.view"))
+                    self.assertEqual(alarm_api._require_permission(unscoped, "presence.report").status, 403)
+                with mock.patch.object(authz, "authorize", return_value=False):
+                    denied = alarm_api._require_permission(token_req, "presence.report")
+                    self.assertEqual(denied.status, 403)
+                    self.assertEqual(alarm_api._require_permission(session_req, "alarm.control").status, 403)
+                self.assertEqual(alarm_api._require_permission(token_req, "alarm.view").status, 403)
+                with mock.patch.object(authz, "authorize", side_effect=lambda _s, _a, pid, **_k: pid != "system.manage_users"):
+                    self.assertEqual(alarm_api._require_permission(session_req, "alarm.view").status, 403)
+            with mock.patch.object(authz, "require_supported_policy_phase",
+                                   side_effect=authz.PolicyPhaseUnsupported("x")):
+                self.assertEqual(alarm_api._require_permission(token_req, "presence.report").status, 503)
+            with mock.patch.object(authz, "require_supported_policy_phase",
+                                   side_effect=store_sql.SessionPhaseUnsupported("x")):
+                self.assertEqual(alarm_api._require_permission(session_req, "alarm.view").status, 503)
+            with mock.patch.object(authz, "require_supported_policy_phase", return_value=authz.POLICY_PHASE_LEGACY):
+                with mock.patch.object(authz, "project_legacy_role", return_value="admin"):
+                    self.assertIsNone(alarm_api._require_permission(session_req, "alarm.view"))
+                with mock.patch.object(authz, "project_legacy_role", return_value="viewer"):
+                    self.assertEqual(alarm_api._require_permission(session_req, "alarm.view").status, 403)
+        legacy_viewer = web.ValidatedSessionContext(
+            username="viewer", role="viewer", carrier="bearer", version=1, purpose=None,
+            generation=0, expiry=0, session_phase="legacy", policy_phase=authz.POLICY_PHASE_LEGACY,
+            raw_token="x",
+        )
+        legacy_admin = web.ValidatedSessionContext(
+            username="admin", role="admin", carrier="bearer", version=1, purpose=None,
+            generation=0, expiry=0, session_phase="legacy", policy_phase=authz.POLICY_PHASE_LEGACY,
+            raw_token="x",
+        )
+        denied = web.ValidatedSessionContext(
+            username="gone", role=None, carrier="bearer", version=1, purpose=None,
+            generation=0, expiry=0, session_phase="legacy", policy_phase=authz.POLICY_PHASE_LEGACY,
+            raw_token="x",
+        )
+
+        def _state(role):
+            return SimpleNamespace(role=role, policy_phase=authz.POLICY_PHASE_LEGACY)
+
+        with mock.patch.object(store_sql, "load_auth_state", return_value=_state("viewer")):
+            self.assertFalse(web._sse_allow_alarm(_Req({
+                web._USER_KEY: "viewer", web._SESSION_CONTEXT_KEY: legacy_viewer,
+            })))
+            self.assertFalse(web._sse_allow_alarm(_Req({
+                web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
+            })))
+        with mock.patch.object(store_sql, "load_auth_state", return_value=_state("admin")):
+            self.assertTrue(web._sse_allow_alarm(_Req({
+                web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
+            })))
+        with mock.patch.object(store_sql, "load_auth_state", return_value=_state(None)):
+            self.assertFalse(web._sse_allow_alarm(_Req({
+                web._USER_KEY: "gone", web._SESSION_CONTEXT_KEY: denied,
+            })))
+        with mock.patch.object(store_sql, "load_auth_state", side_effect=authz.PolicyPhaseUnsupported("x")):
+            self.assertFalse(web._sse_allow_alarm(_Req({
+                web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
+            })))
+        self.assertIn(("PUT", alarm.PATH_MODE), web._CORE_BROWSER_MUTATION_ROUTES)
+        self.assertIn(("PUT", alarm.PATH_SETTINGS), web._CORE_BROWSER_MUTATION_ROUTES)
+        self.assertIn(("POST", alarm.PATH_ACK), web._CORE_BROWSER_MUTATION_ROUTES)
+
+    def test_attach_engine_creates_and_backfills(self):
+        with mock.patch.object(alarm.AlarmEngine, "recover") as recover:
+            created = alarm_api.attach_engine(SimpleNamespace())
+            self.assertIsInstance(created, alarm.AlarmEngine)
+            recover.assert_called()
+            recover.reset_mock()
+            with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}):
+                alarm_api.attach_engine(SimpleNamespace())
+            recover.assert_called()
+            again = alarm_api.attach_engine(SimpleNamespace(alarm_engine=created))
+            self.assertIs(again, created)
+            existing = alarm.AlarmEngine()
+            existing.event_bus = None
+            existing.registry = None
+            existing._audit = None
+            existing._recovered = False
+            bus = proxy.EventBus()
+            registry = SimpleNamespace(nodes={})
+            with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}):
+                filled = alarm_api.attach_engine(SimpleNamespace(
+                    alarm_engine=existing, event_bus=bus, registry=registry, audit_engine=object(),
+                ))
+            self.assertIs(filled.event_bus, bus)
+            self.assertIs(filled.registry, registry)
+            self.assertIsNotNone(filled._audit)
+            filled._audit("admin", "alarm_presence")
+        silent = alarm_api._rt_audit(SimpleNamespace())
+        self.assertIsNone(silent("admin", "alarm_presence"))
+
+    def test_decide_rejects_unscoped_modern_presence(self):
+        store = mock.Mock()
+        store.identify.return_value = {
+            "status": "ok", "owner": "admin", "actor": "admin", "token_id": "tid",
+            "permissions": frozenset({"budget.view"}),
+        }
+        with mock.patch.object(device_token, "open_store", return_value=store):
+            decision = device_token.decide(
+                "POST", alarm.PATH_PRESENCE,
+                {"Authorization": "Bearer hdt1." + "A" * 43}, {}, SECRET, 0,
+            )
+        self.assertEqual(decision["action"], "response")
+        self.assertEqual(decision["status"], 403)
+
+
+class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        self.addCleanup(alarm.reset_limits)
+        self.addCleanup(device_token.reset_limits)
+        self.path = Path(directory.name) / "alarm-api.db"
+        self.rule_key = Path(directory.name) / "rule.key"
+        self.rule_key.write_bytes(os.urandom(32))
+        self.rule_key.chmod(0o600)
+        patches = [
+            mock.patch.dict(os.environ, {
+                "HESTIA_DB": str(self.path),
+                "HESTIA_PERSIST": "sqlite",
+                "HESTIA_SESSION_SECRET": SECRET.decode(),
+                device_token.FLAG: "1",
+                "HESTIA_BUDGET_HTTP_ENABLED": "1",
+                device_token._RULE_KEY_FILE: str(self.rule_key),
+            }),
+            mock.patch.object(web, "_AUTH_ENABLED", True),
+            mock.patch.object(web, "_SESSION_SECRET", SECRET),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.engine_db, self.sessions = db.init_db(self.path)
+        store_sql.cutover_users(self.engine_db, {"admin": "unused"})
+        with self.sessions.begin() as session:
+            session.add(db.User(username="operator", password_hash="unused", role="operator", disabled=False))
+            session.add(db.User(username="viewer", password_hash="unused", role="viewer", disabled=False))
+        self.rt = SimpleNamespace(
+            event_bus=proxy.EventBus(),
+            registry=SimpleNamespace(nodes={"18": {"type": "door"}, "16": {"type": "motion"}}, mode="proxy"),
+            audit_engine=None,
+        )
+        self.client = TestClient(TestServer(web.make_app(self.rt)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+        async def _shutdown_alarm():
+            engine = getattr(self.rt, "alarm_engine", None)
+            if engine is not None:
+                await engine.shutdown()
+        self.addAsyncCleanup(_shutdown_alarm)
+
+    def headers(self, user):
+        return {"Authorization": "Bearer " + auth.make_session(user, now=web._now(), secret=SECRET)}
+
+    def _device(self):
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        issued = store.issue_code("admin")
+        return store.redeem(issued["code"], "Vesta")
+
+    def _hdt1(self, actor="admin"):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        return store.exchange(actor, "Vesta", generation=0, presence_opt_in=True)
+
+    def _auth_device(self, device):
+        return {"Authorization": "Bearer " + device["token"]}
+
+    async def test_presence_status_mode_settings_events_and_ack(self):
+        session_presence = await self.client.post(
+            "/api/alarm/presence", json={"state": "away"}, headers=self.headers("admin"),
+        )
+        self.assertEqual(session_presence.status, 401)
+        receipt = self._device()
+        blocked = await self.client.post(
+            "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(receipt),
+        )
+        self.assertEqual(blocked.status, 403)
+        self.assertEqual((await self.client.get("/api/alarm/status", headers=self.headers("viewer"))).status, 403)
+        self.assertEqual((await self.client.put(
+            "/api/alarm/mode", json={"mode": "armed"}, headers=self.headers("operator"),
+        )).status, 403)
+        mode = await self.client.put(
+            "/api/alarm/mode", json={"mode": "armed"}, headers=self.headers("admin"),
+        )
+        self.assertEqual(mode.status, 200)
+        api_contract.AlarmModeResult.model_validate(await mode.json())
+        settings = await self.client.get("/api/alarm/settings", headers=self.headers("admin"))
+        self.assertEqual(settings.status, 200)
+        api_contract.AlarmSettings.model_validate(await settings.json())
+        saved = await self.client.put("/api/alarm/settings", json={
+            "entry_delay_s": 0,
+            "quiet_hours": {"start": "23:00", "end": "06:00"},
+            "presence_stale_s": 3600,
+            "enabled_sensors": [{"node": 18, "kind": "door"}],
+        }, headers=self.headers("admin"))
+        self.assertEqual(saved.status, 200, await saved.text())
+        api_contract.AlarmSettingsResult.model_validate(await saved.json())
+        event_id = self.rt.alarm_engine.consider_trigger(18, "door")
+        self.assertIsNotNone(event_id)
+        self.assertEqual((await self.client.get("/api/alarm/events?limit=1", headers=self.headers("viewer"))).status, 403)
+        listed = await self.client.get("/api/alarm/events?limit=1", headers=self.headers("admin"))
+        self.assertEqual(listed.status, 200)
+        page = api_contract.AlarmEventsPage.model_validate(await listed.json())
+        self.assertEqual(page.events[0].id, event_id)
+        self.assertEqual((await self.client.post(
+            "/api/alarm/events/ack", json={"id": event_id}, headers=self.headers("operator"),
+        )).status, 403)
+        acked = await self.client.post(
+            "/api/alarm/events/ack", json={"id": event_id}, headers=self.headers("admin"),
+        )
+        self.assertEqual(acked.status, 200, await acked.text())
+        api_contract.AlarmAckResult.model_validate(await acked.json())
+        missing = await self.client.post(
+            "/api/alarm/events/ack", json={"id": "missing"}, headers=self.headers("admin"),
+        )
+        self.assertEqual(missing.status, 404)
+        device = self._hdt1()
+        presence = await self.client.post(
+            "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(device),
+        )
+        self.assertEqual(presence.status, 200, await presence.text())
+        body = await presence.json()
+        api_contract.AlarmPresenceResult.model_validate(body)
+        self.assertEqual(body["device_id"], device["token_id"])
+        self.assertEqual(body["state"], "away")
+        status = await self.client.get("/api/alarm/status", headers=self.headers("admin"))
+        self.assertEqual(status.status, 200)
+        snapshot = api_contract.AlarmStatus.model_validate(await status.json())
+        self.assertEqual(snapshot.household, "empty")
+        self.assertTrue(snapshot.effective_armed)
+
+    async def test_role_floors_and_invalid_bodies(self):
+        self.assertEqual((await self.client.put(
+            "/api/alarm/mode", json={"mode": "armed"}, headers=self.headers("viewer"),
+        )).status, 403)
+        self.assertEqual((await self.client.get("/api/alarm/settings", headers=self.headers("viewer"))).status, 403)
+        self.assertEqual((await self.client.get("/api/alarm/settings", headers=self.headers("operator"))).status, 403)
+        self.assertEqual((await self.client.post(
+            "/api/alarm/events/ack", json={"id": "x"}, headers=self.headers("viewer"),
+        )).status, 403)
+        self.assertEqual((await self.client.get(
+            "/api/alarm/events?limit=nope", headers=self.headers("admin"),
+        )).status, 400)
+        self.assertEqual((await self.client.get(
+            "/api/alarm/events?limit=0", headers=self.headers("admin"),
+        )).status, 400)
+        self.assertEqual((await self.client.get(
+            "/api/alarm/events?cursor=nocolon", headers=self.headers("admin"),
+        )).status, 400)
+        self.assertEqual((await self.client.put(
+            "/api/alarm/mode", json={"mode": "panic"}, headers=self.headers("admin"),
+        )).status, 400)
+        self.assertEqual((await self.client.put(
+            "/api/alarm/settings", json={"entry_delay_s": -1}, headers=self.headers("admin"),
+        )).status, 400)
+        self.assertEqual((await self.client.post(
+            "/api/alarm/events/ack", json={}, headers=self.headers("admin"),
+        )).status, 400)
+        device = self._hdt1()
+        coords = await self.client.post(
+            "/api/alarm/presence", json={"state": "home", "lat": 52.2}, headers=self._auth_device(device),
+        )
+        self.assertEqual(coords.status, 400)
+        self.assertEqual((await coords.json())["error"], "alarm_coordinates_forbidden")
+        listed = await self.client.post("/api/alarm/presence", json=["home"], headers=self._auth_device(device))
+        self.assertEqual(listed.status, 400)
+        bad = await self.client.post("/api/alarm/presence", json={"state": "orbit"}, headers=self._auth_device(device))
+        self.assertEqual(bad.status, 400)
+        media = await self.client.post(
+            "/api/alarm/presence", data=b'{"state":"home"}',
+            headers={**self._auth_device(device), "Content-Type": "text/plain"},
+        )
+        self.assertEqual(media.status, 415)
+
+    async def test_rate_limits_and_pending_ack_conflict(self):
+        with mock.patch.object(alarm, "take_quota", return_value=12):
+            mode = await self.client.put(
+                "/api/alarm/mode", json={"mode": "auto"}, headers=self.headers("admin"),
+            )
+            self.assertEqual(mode.status, 429)
+            self.assertEqual(mode.headers["Retry-After"], "12")
+            settings = await self.client.put(
+                "/api/alarm/settings", json={"entry_delay_s": 1}, headers=self.headers("admin"),
+            )
+            self.assertEqual(settings.status, 429)
+            ack = await self.client.post(
+                "/api/alarm/events/ack", json={"id": "x"}, headers=self.headers("admin"),
+            )
+            self.assertEqual(ack.status, 429)
+        await self.client.put("/api/alarm/settings", json={
+            "entry_delay_s": 30,
+            "enabled_sensors": [{"node": 18, "kind": "door"}],
+        }, headers=self.headers("admin"))
+        await self.client.put("/api/alarm/mode", json={"mode": "armed"}, headers=self.headers("admin"))
+        event_id = self.rt.alarm_engine.consider_trigger(18, "door")
+        pending = await self.client.post(
+            "/api/alarm/events/ack", json={"id": event_id}, headers=self.headers("admin"),
+        )
+        self.assertEqual(pending.status, 409)
+        await self.client.put("/api/alarm/mode", json={"mode": "disarmed"}, headers=self.headers("admin"))
+        device = self._hdt1()
+        with mock.patch.object(alarm, "take_quota", return_value=12):
+            limited = await self.client.post(
+                "/api/alarm/presence", json={"state": "home"}, headers=self._auth_device(device),
+            )
+            self.assertEqual(limited.status, 429)
+            self.assertEqual(limited.headers["Retry-After"], "12")
+
+    async def test_device_token_presence_and_catalog_denials(self):
+        receipt = self._device()
+        rejected = await self.client.post(
+            "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(receipt),
+        )
+        self.assertEqual(rejected.status, 403)
+        device = self._hdt1()
+        reported = await self.client.post(
+            "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(device),
+        )
+        self.assertEqual(reported.status, 200, await reported.text())
+        body = await reported.json()
+        self.assertEqual(body["device_id"], device["token_id"])
+        status = await self.client.get("/api/alarm/status", headers=self._auth_device(device))
+        self.assertEqual(status.status, 403)
+        self.assertEqual((await status.json())["error"], "budget_forbidden")
+        denied = await self.client.put(
+            "/api/alarm/mode", json={"mode": "disarmed"}, headers=self._auth_device(device),
+        )
+        self.assertEqual(denied.status, 403)
+        self.assertEqual((await self.client.get(
+            "/api/alarm/settings", headers=self._auth_device(device),
+        )).status, 403)
+        self.assertEqual((await self.client.put(
+            "/api/alarm/settings", json={"entry_delay_s": 1}, headers=self._auth_device(device),
+        )).status, 403)
+        self.assertEqual((await self.client.get(
+            "/api/alarm/events", headers=self._auth_device(device),
+        )).status, 403)
+        self.assertEqual((await self.client.post(
+            "/api/alarm/events/ack", json={"id": "x"}, headers=self._auth_device(device),
+        )).status, 403)
+        with mock.patch.object(authz, "authorize", return_value=False):
+            self.assertEqual((await self.client.post(
+                "/api/alarm/presence", json={"state": "home"}, headers=self._auth_device(device),
+            )).status, 403)
+        with mock.patch.object(authz, "require_supported_policy_phase",
+                               side_effect=authz.PolicyPhaseUnsupported("bridge")):
+            unavailable = await self.client.post(
+                "/api/alarm/presence", json={"state": "home"}, headers=self._auth_device(device),
+            )
+            self.assertEqual(unavailable.status, 503)
+            self.assertEqual((await unavailable.json())["error"], "authorization_bridge_incompatible")
+        with mock.patch.object(authz, "require_supported_policy_phase",
+                               side_effect=store_sql.SessionPhaseUnsupported("bridge")):
+            unavailable = await self.client.get("/api/alarm/status", headers=self.headers("admin"))
+            self.assertEqual(unavailable.status, 503)
+
+    async def test_alarm_returns_service_unavailable_after_json_recovery_failure(self):
+        engine = self.rt.alarm_engine
+        with (
+            mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}),
+            mock.patch.object(auth, "load_users", return_value={"admin": "synthetic"}),
+            mock.patch.object(engine, "_recovered", False),
+            mock.patch.object(engine, "recover", side_effect=OSError("test database failure")),
+            self.assertLogs("hestia.alarm_api", level="WARNING"),
+        ):
+            response = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"ok": False, "error": "alarm_unavailable"})
+        response = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
+        self.assertEqual(response.status, 200)
+
+    async def test_no_login_hides_alarm_routes(self):
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            self.assertEqual((await self.client.get("/api/alarm/status")).status, 401)
+            self.assertEqual((await self.client.post(
+                "/api/alarm/presence", json={"state": "away"},
+            )).status, 401)
+            self.assertEqual((await self.client.put(
+                "/api/alarm/mode", json={"mode": "armed"},
+            )).status, 401)
+            self.assertEqual((await self.client.get("/api/alarm/settings")).status, 401)
+            self.assertEqual((await self.client.put(
+                "/api/alarm/settings", json={"entry_delay_s": 1},
+            )).status, 401)
+            self.assertEqual((await self.client.get("/api/alarm/events")).status, 401)
+            self.assertEqual((await self.client.post(
+                "/api/alarm/events/ack", json={"id": "x"},
+            )).status, 401)
+
+    async def test_audit_feed_hides_alarm_rows_without_alarm_view(self):
+        self.rt.audit_engine = object()
+        rows = [
+            {"action": "user_grants", "actor": "admin"},
+            {"action": "alarm_triggered", "actor": "system"},
+            {"action": "login", "actor": "admin"},
+        ]
+        with mock.patch.object(store_sql, "recent_audit", return_value=rows):
+            hidden = await self.client.get("/api/audit", headers=self.headers("viewer"))
+            self.assertEqual(hidden.status, 200)
+            actions = {event["action"] for event in (await hidden.json())["events"]}
+            self.assertEqual(actions, {"login"})
+            shown = await self.client.get("/api/audit", headers=self.headers("admin"))
+            self.assertEqual(shown.status, 200)
+            actions = {event["action"] for event in (await shown.json())["events"]}
+            self.assertEqual(actions, {"user_grants", "alarm_triggered", "login"})
+        with mock.patch.object(web, "_AUTH_ENABLED", False), mock.patch.object(
+            store_sql, "recent_audit", return_value=rows,
+        ):
+            anonymous = await self.client.get("/api/audit")
+            self.assertEqual(anonymous.status, 200)
+            actions = {event["action"] for event in (await anonymous.json())["events"]}
+            self.assertNotIn("alarm_triggered", actions)
+
+    async def test_audit_feed_catalog_compat_gates_alarm_rows(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        self.rt.audit_engine = object()
+        rows = [{"action": "alarm_triggered"}, {"action": "login"}]
+        with mock.patch.object(store_sql, "recent_audit", return_value=rows):
+            hidden = await self.client.get("/api/audit", headers=self.headers("viewer"))
+            self.assertEqual(hidden.status, 200)
+            self.assertEqual({event["action"] for event in (await hidden.json())["events"]}, {"login"})
+            shown = await self.client.get("/api/audit", headers=self.headers("admin"))
+            self.assertEqual(shown.status, 200)
+            self.assertEqual(
+                {event["action"] for event in (await shown.json())["events"]},
+                {"alarm_triggered", "login"},
+            )
+
+    async def test_revoking_device_unenrolls_from_quorum(self):
+        device = self._hdt1()
+        self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        store.revoke("admin", device["token_id"])
+        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
+
+    async def test_account_revocation_unenrolls_devices(self):
+        device = self._hdt1()
+        self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
+        current = store_sql.get_user_grants("admin", actor="admin", path=self.path)
+        stripped = [row for row in current["direct"] if row["permission_id"] != alarm.PERMISSION_REPORT]
+        store_sql.replace_user_grants("admin", stripped, actor="admin", path=self.path)
+        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
+        with self.sessions.begin() as session:
+            alarm.enroll_device(session, "admin", device["token_id"])
+        self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
+        store_sql.set_user_password("admin", auth.hash_password("reset-admin-pw"), path=self.path)
+        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
+        with self.sessions.begin() as session:
+            alarm.enroll_device(session, "operator", "op-phone")
+        self.assertIn("operator", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
+        self.assertEqual(store_sql.set_user_disabled("operator", True, path=self.path), "ok")
+        self.assertNotIn("operator", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
+
+    async def test_identify_unenrolls_when_presence_grant_dropped(self):
+        device = self._hdt1()
+        self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PermissionGrant).where(
+                db.PermissionGrant.username == "admin",
+                db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+            ))
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        found = store.identify(device["token"], slide=False)
+        self.assertEqual(found["status"], "ok")
+        self.assertNotIn(alarm.PERMISSION_REPORT, found["permissions"])
+        self.assertEqual(self.rt.alarm_engine.status()["members"], [])
+
+    async def test_catalog_alarm_requires_manager(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add(db.PermissionGrant(
+                username="operator", permission_id=alarm.PERMISSION_VIEW, target_owner=None,
+            ))
+            session.add(db.PermissionGrant(
+                username="operator", permission_id=alarm.PERMISSION_CONTROL, target_owner=None,
+            ))
+        status = await self.client.get("/api/alarm/status", headers=self.headers("operator"))
+        self.assertEqual(status.status, 403)
+        mode = await self.client.put(
+            "/api/alarm/mode", json={"mode": "auto"}, headers=self.headers("operator"),
+        )
+        self.assertEqual(mode.status, 403)
+
+    async def test_stop_web_shuts_down_engine(self):
+        engine = self.rt.alarm_engine
+        with mock.patch.object(engine, "shutdown", wraps=engine.shutdown) as shut:
+            handle = SimpleNamespace(
+                runner=SimpleNamespace(app={web._RT_KEY: self.rt}, cleanup=mock.AsyncMock()),
+            )
+            await web.stop_web(handle)
+            shut.assert_awaited()
+            handle.runner.cleanup.assert_awaited()
+        empty = SimpleNamespace(
+            runner=SimpleNamespace(app={web._RT_KEY: SimpleNamespace()}, cleanup=mock.AsyncMock()),
+        )
+        await web.stop_web(empty)
+        empty.runner.cleanup.assert_awaited()
+
+    async def test_cookie_alarm_mutations_require_origin(self):
+        store_sql.set_user_password("admin", auth.hash_password("adminpw12345"), path=self.path)
+        login = await self.client.post("/api/login", json={"user": "admin", "password": "adminpw12345"})
+        self.assertEqual(login.status, 200, await login.text())
+        cookie = login.cookies["hestia_session"].value
+        self.client.session.cookie_jar.clear()
+        cookie_header = {"Cookie": f"hestia_session={cookie}"}
+        no_org = await self.client.put(
+            "/api/alarm/mode", json={"mode": "auto"}, headers=cookie_header,
+        )
+        self.assertEqual(no_org.status, 403)
+        self.assertEqual((await no_org.json())["error"], "origin_required")
+        self.assertEqual((await self.client.put(
+            "/api/alarm/settings", json={"entry_delay_s": 1}, headers=cookie_header,
+        )).status, 403)
+        self.assertEqual((await self.client.post(
+            "/api/alarm/events/ack", json={"id": "x"}, headers=cookie_header,
+        )).status, 403)
+        origin = f"http://{self.client.host}:{self.client.port}"
+        allowed = await self.client.put(
+            "/api/alarm/mode", json={"mode": "auto"},
+            headers={**cookie_header, "Origin": origin},
+        )
+        self.assertEqual(allowed.status, 200, await allowed.text())
+        store_sql.activate_sessions_v2(path=self.path)
+        login = await self.client.post("/api/login", json={"user": "admin", "password": "adminpw12345"})
+        self.assertEqual(login.status, 200, await login.text())
+        cookie = login.cookies["hestia_session"].value
+        self.client.session.cookie_jar.clear()
+        cookie_header = {"Cookie": f"hestia_session={cookie}"}
+        self.assertEqual((await self.client.put(
+            "/api/alarm/mode", json={"mode": "auto"}, headers=cookie_header,
+        )).status, 403)
+
+    async def _wait_sse_sub(self):
+        for _ in range(100):
+            if self.rt.event_bus._subs:
+                return
+            await asyncio.sleep(0.01)
+        self.fail("sse did not subscribe")
+
+    async def _read_sse_json(self, response):
+        while True:
+            body = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 2.0)
+            if body.startswith(b":"):
+                continue
+            self.assertTrue(body.startswith(b"data: "), body)
+            return json.loads(body.removeprefix(b"data: ").strip())
+
+    async def _drain_sse(self, response):
+        await response.release()
+        for _ in range(100):
+            if not self.rt.event_bus._subs:
+                return
+            await asyncio.sleep(0.01)
+
+    async def test_sse_alarm_is_manager_only_and_hidden_when_auth_off(self):
+        alarm_event = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
+        activity = {"type": "activity", "node": 2, "ts": 1.0}
+        version = {"X-Hestia-Contract-Version": "0.90.0"}
+
+        async def collect(headers, expected_n):
+            response = await self.client.get("/api/events", headers={**version, **headers})
+            self.assertEqual(response.status, 200)
+            await self._wait_sse_sub()
+            self.rt.event_bus.publish(alarm_event)
+            self.rt.event_bus.publish(activity)
+            payloads = [await self._read_sse_json(response) for _ in range(expected_n)]
+            await self._drain_sse(response)
+            return payloads
+
+        admin = await collect(self.headers("admin"), 2)
+        self.assertEqual(admin, [alarm_event, activity])
+        viewer = await collect(self.headers("viewer"), 1)
+        self.assertEqual(viewer, [activity])
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            anonymous = await collect({}, 1)
+            self.assertEqual(anonymous, [activity])
+
+    async def test_sse_drops_alarm_after_role_change(self):
+        alarm_event = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
+        later = {"type": "alarm", "id": "a2", "kind": "door", "node": 18, "ts": 2.0, "state": "fired"}
+        activity = {"type": "activity", "node": 2, "ts": 1.0}
+        with mock.patch.multiple(web, SSE_IDLE_TIMEOUT=0.05, SSE_MAX_LIFETIME=5):
+            response = await self.client.get(
+                "/api/events",
+                headers={**self.headers("admin"), "X-Hestia-Contract-Version": "0.90.0"},
+            )
+            self.assertEqual(response.status, 200)
+            await self._wait_sse_sub()
+            self.rt.event_bus.publish(alarm_event)
+            self.assertEqual(await self._read_sse_json(response), alarm_event)
+            with self.sessions.begin() as session:
+                session.get(db.User, "admin").role = "viewer"
+            await asyncio.sleep(0.12)
+            self.rt.event_bus.publish(later)
+            self.rt.event_bus.publish(activity)
+            self.assertEqual(await self._read_sse_json(response), activity)
+            await self._drain_sse(response)
+
+    async def test_sse_drops_alarm_after_policy_phase_switch(self):
+        alarm_event = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
+        later = {"type": "alarm", "id": "a2", "kind": "door", "node": 18, "ts": 2.0, "state": "fired"}
+        activity = {"type": "activity", "node": 2, "ts": 1.0}
+        with mock.patch.multiple(web, SSE_IDLE_TIMEOUT=0.05, SSE_MAX_LIFETIME=5):
+            response = await self.client.get(
+                "/api/events",
+                headers={**self.headers("admin"), "X-Hestia-Contract-Version": "0.90.0"},
+            )
+            self.assertEqual(response.status, 200)
+            await self._wait_sse_sub()
+            self.rt.event_bus.publish(alarm_event)
+            self.assertEqual(await self._read_sse_json(response), alarm_event)
+            store_sql.activate_catalog_compat(path=self.path)
+            with self.sessions.begin() as session:
+                session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+                session.execute(delete(db.PermissionGrant).where(
+                    db.PermissionGrant.username == "admin",
+                    db.PermissionGrant.permission_id.in_((alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL)),
+                ))
+            await asyncio.sleep(0.12)
+            self.rt.event_bus.publish(later)
+            self.rt.event_bus.publish(activity)
+            self.assertEqual(await self._read_sse_json(response), activity)
+            await self._drain_sse(response)
+
+    async def test_presence_engine_errors_and_settings_put_invalid(self):
+        with mock.patch.object(alarm.AlarmEngine, "put_settings", side_effect=ValueError("alarm_settings_invalid")):
+            failed = await self.client.put(
+                "/api/alarm/settings", json={"entry_delay_s": 1}, headers=self.headers("admin"),
+            )
+            self.assertEqual(failed.status, 400)
+        with mock.patch.object(alarm.AlarmEngine, "set_mode", side_effect=ValueError("alarm_mode_invalid")):
+            failed = await self.client.put(
+                "/api/alarm/mode", json={"mode": "auto"}, headers=self.headers("admin"),
+            )
+            self.assertEqual(failed.status, 400)
+        device = self._hdt1()
+        with mock.patch.object(alarm.AlarmEngine, "report_presence", side_effect=ValueError("alarm_device_forbidden")):
+            forbidden = await self.client.post(
+                "/api/alarm/presence", json={"state": "home"}, headers=self._auth_device(device),
+            )
+            self.assertEqual(forbidden.status, 403)
+        with mock.patch.object(alarm.AlarmEngine, "report_presence", side_effect=ValueError("alarm_user_invalid")):
+            bad = await self.client.post(
+                "/api/alarm/presence", json={"state": "home"}, headers=self._auth_device(device),
+            )
+            self.assertEqual(bad.status, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
