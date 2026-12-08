@@ -224,7 +224,7 @@ def _person_presence(reports: list[tuple["str | None", "float | None"]], *, now:
 def occupancy_from_rows(rows, *, now: float, stale_s: int, inactive: bool = False) -> dict:
     """Per-person occupancy. A person with no active enrolled device is omitted (not in the quorum).
 
-    ``inactive`` says some eligible enrolled device was left out as expired or long silent; if that leaves
+    ``inactive`` says some eligible enrolled device was left out as long silent; if that leaves
     nobody in the quorum, the household is unknown rather than empty, so it never auto-arms.
     """
     by_user: dict[str, list[tuple[str, float]]] = {}
@@ -405,7 +405,7 @@ class AlarmEngine:
             stale_s = settings.presence_stale_s
         phase = authz.require_supported_policy_phase(session)
         now = self._clock() if now is None else now
-        rows, dormant = [], []
+        counted, dormant = [], []
         for row, eligible, token in session.execute(
             select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
             .join(User, User.username == AlarmPresence.username)
@@ -413,19 +413,22 @@ class AlarmEngine:
         ):
             if not eligible or device_token_withdrawn(token):
                 unenroll_device(session, row.device_id)
-            elif not device_token_live(token, now) or device_inactive(row, token, now):
-                # Passively expired or long silent: out of the quorum, but still evidence that a
-                # household member may be home until that member has another active device.
+            elif device_inactive(row, token, now):
                 dormant.append((row, device_token_live(token, now)))
             else:
-                rows.append(row)
-        active_users = {row.username for row in rows}
-        inactive = False
-        for row, live in dormant:
-            if not live and row.username in active_users:
+                # A passively expired credential can no longer report, so its last report simply
+                # ages out (stale, then inactive) instead of the member vanishing at once.
+                counted.append((row, device_token_live(token, now)))
+        # An expired enrollment is superseded once its member has a device with a live token.
+        live_users = {row.username for row, live in counted if live}
+        rows, inactive = [], False
+        for (row, live), is_dormant in [(item, False) for item in counted] + [(item, True) for item in dormant]:
+            if not live and row.username in live_users:
                 unenroll_device(session, row.device_id)
-            else:
+            elif is_dormant:
                 inactive = True
+            else:
+                rows.append(row)
         return occupancy_from_rows(rows, now=now, stale_s=stale_s, inactive=inactive)
 
     def _arming(self, session, now: float):
