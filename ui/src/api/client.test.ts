@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ackAlarmEvent,
   addUser,
   apiBase,
   changeOwnPassword,
   deleteRule,
   eventsUrl,
+  fetchAlarmEvents,
+  fetchAlarmSettings,
+  fetchAlarmStatus,
   fetchAudit,
   fetchAutomations,
   fetchDbStats,
@@ -21,9 +25,11 @@ import {
   postRule,
   postScene,
   resetUserPassword,
+  saveAlarmSettings,
   saveRoomIcon,
   saveSettings,
   saveUserGrants,
+  setAlarmMode,
   setUserDisabled,
   setUserRole,
   whoami,
@@ -102,10 +108,10 @@ describe("fetchDiscovery", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("appends contract_version=0.62.0 on eventsUrl()", () => {
+  it("appends contract_version=0.90.0 on eventsUrl()", () => {
     const target = eventsUrl();
     expect(target.pathname.endsWith("/api/events")).toBe(true);
-    expect(target.searchParams.get("contract_version")).toBe("0.62.0");
+    expect(target.searchParams.get("contract_version")).toBe("0.90.0");
   });
 
   it("returns null on a non-2xx response", async () => {
@@ -605,5 +611,52 @@ describe("user management (#PR-D)", () => {
     expect(calls[4]?.body).toBe(JSON.stringify({
       username: "kid", grants: [{ permission_id: "ioc.view", target_owner: null }],
     }));
+  });
+});
+
+describe("alarm API", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the 0.90.0 contract header on status, mode, settings, events, and ack", async () => {
+    const calls: { url: string; method: string | undefined; version: string | null; body: unknown }[] = [];
+    vi.stubGlobal("fetch", (url: URL, init?: RequestInit) => {
+      calls.push({
+        url: url.href,
+        method: init?.method,
+        version: new Headers(init?.headers).get("X-Hestia-Contract-Version"),
+        body: init?.body,
+      });
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          ok: true, mode: "auto", effective_armed: false, household: "occupied",
+          mode_set_by: null, mode_set_at: 0, members: [], last_event: null,
+          events: [], next_cursor: null,
+          entry_delay_s: 30, quiet_hours: { start: "23:00", end: "06:00" },
+          presence_stale_s: 86400, enabled_sensors: [],
+          event: { id: "e1", node: 1, kind: "door", occurred_at: 1, state: "fired", acked_by: "owner", acked_at: 1 },
+        }),
+      });
+    });
+    expect(await fetchAlarmStatus()).not.toBeNull();
+    expect(await setAlarmMode("armed")).not.toBeNull();
+    expect(await fetchAlarmSettings()).not.toBeNull();
+    expect(await saveAlarmSettings({ entry_delay_s: 15 })).not.toBeNull();
+    expect(await fetchAlarmEvents(2, "1.5:abc")).not.toBeNull();
+    expect(await ackAlarmEvent("e1")).not.toBeNull();
+    expect(calls.every((call) => call.version === "0.90.0")).toBe(true);
+    expect(calls[4]?.url).toContain("limit=2");
+    expect(calls[4]?.url).toContain("cursor=1.5");
+    expect(calls[1]?.method).toBe("PUT");
+    expect(calls[5]?.body).toBe(JSON.stringify({ id: "e1" }));
+  });
+
+  it("returns null when an alarm request fails", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve({ ok: false }));
+    expect(await fetchAlarmStatus()).toBeNull();
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    expect(await ackAlarmEvent("e1")).toBeNull();
   });
 });

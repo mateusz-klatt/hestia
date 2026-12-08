@@ -181,6 +181,8 @@ describe("formatAuditAction", () => {
     expect(formatAuditAction("door")).toBe("Door state");
     expect(formatAuditAction("endpoints")).toBe("Channels");
     expect(formatAuditAction("automation_delete")).toBe("Automation deleted");
+    expect(formatAuditAction("alarm_triggered")).toBe("Alarm triggered");
+    expect(formatAuditAction("alarm_acked")).toBe("Alarm acknowledged");
     expect(formatAuditAction("mystery")).toBe("mystery");
   });
 });
@@ -191,6 +193,8 @@ describe("formatAuditResult", () => {
     expect(formatAuditResult("invalid")).toBe("Invalid");
     expect(formatAuditResult("reported")).toBe("Reported");
     expect(formatAuditResult("fired")).toBe("Fired");
+    expect(formatAuditResult("armed")).toBe("Armed");
+    expect(formatAuditResult("idle")).toBe("Idle");
     expect(formatAuditResult("error: serial closed")).toBe("error: serial closed");
     expect(formatAuditResult("2/3")).toBe("2/3");
     expect(formatAuditResult(null)).toBeNull();
@@ -214,6 +218,13 @@ describe("formatAuditDetail", () => {
     expect(formatAuditDetail("open", "door", "13", devices)).toBe("open");
     expect(formatAuditDetail("closed", "door", "13", devices)).toBe("closed");
     expect(formatAuditDetail("true", "switch", "13", devices)).toBe("On");
+  });
+
+  it("maps alarm kind and mode details", () => {
+    expect(formatAuditDetail("door", "alarm_pending", "13", devices)).toBe("Door");
+    expect(formatAuditDetail("motion", "alarm_triggered", "13", devices)).toBe("Motion");
+    expect(formatAuditDetail("armed", "alarm_effective", null, devices)).toBe("Armed");
+    expect(formatAuditDetail("idle", "alarm_effective", null, devices)).toBe("Idle");
   });
 
   it("renders an observed 2-gang map with channel names (named + unnamed fallback)", () => {
@@ -267,6 +278,7 @@ describe("formatAuditTarget", () => {
   it("resolves a device-action integer target to name · room (incl. a rename)", () => {
     expect(formatAuditTarget("13", "setpoint", devices)).toBe("Thermostat · Hall");
     expect(formatAuditTarget("13", "name", devices)).toBe("Thermostat · Hall"); // /api/name targets a node
+    expect(formatAuditTarget("13", "alarm_triggered", devices)).toBe("Thermostat · Hall");
   });
 
   it("uses 'type #node' when the device has no name", () => {

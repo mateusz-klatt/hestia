@@ -77,6 +77,45 @@ let calendarEvents: CalendarEvent[] = [{
     start: { date: today }, end: { date: shiftDay(today, 1) } },
 }];
 
+const alarmStatus: {
+  mode: "auto" | "armed" | "disarmed";
+  mode_set_by: string | null;
+  mode_set_at: number;
+  effective_armed: boolean;
+  household: "occupied" | "empty" | "unknown";
+  members: { username: string; presence: "home" | "away" | "unknown" }[];
+  last_event: null | {
+    id: string; node: number; kind: "door" | "motion"; occurred_at: number;
+    state: "pending" | "fired" | "cancelled"; acked_by: string | null; acked_at: number | null;
+  };
+} = {
+  mode: "auto",
+  mode_set_by: null as string | null,
+  mode_set_at: 0,
+  effective_armed: false,
+  household: "occupied" as const,
+  members: [
+    { username: "owner", presence: "home" as const },
+    { username: "partner", presence: "away" as const },
+  ],
+  last_event: null as null | {
+    id: string; node: number; kind: "door" | "motion"; occurred_at: number;
+    state: "pending" | "fired" | "cancelled"; acked_by: string | null; acked_at: number | null;
+  },
+};
+const alarmSettings = {
+  entry_delay_s: 30,
+  quiet_hours: { start: "23:00", end: "06:00" },
+  presence_stale_s: 86400,
+  enabled_sensors: [{ node: 11, kind: "door" as const }, { node: 10, kind: "motion" as const }],
+};
+const alarmEvents = [
+  {
+    id: "evt-mock-1", node: 11, kind: "door" as const, occurred_at: 1717588800,
+    state: "fired" as const, acked_by: null as string | null, acked_at: null as number | null,
+  },
+];
+
 const ROUTES: Record<string, () => Response> = {
   whoami: () => jsonResponse({ user: null, role: null }), // auth-off → boots straight through, full access
   discovery: () => jsonResponse(RICH),
@@ -91,6 +130,9 @@ const ROUTES: Record<string, () => Response> = {
   automations: () => jsonResponse({ automations: [] }),
   rf433: () => jsonResponse({ devices: [] }),
   "db/stats": () => jsonResponse({ file_bytes: 196608, tables: { nodes: 8, automations: 0, users: 3, audit: 8 } }),
+  "alarm/status": () => jsonResponse(alarmStatus),
+  "alarm/settings": () => jsonResponse(alarmSettings),
+  "alarm/events": () => jsonResponse({ events: alarmEvents, next_cursor: null }),
   users: () => jsonResponse({
     users: [
       { username: "mateusz", role: "admin", disabled: false },
@@ -116,6 +158,30 @@ export function installMock(): void {
         calendarEvents = [...calendarEvents.filter((item) => item.id !== event.id), event];
       }
       return Promise.resolve(jsonResponse({ ok: true }));
+    }
+    if (key === "alarm/mode" && typeof init?.body === "string") {
+      const body = JSON.parse(init.body) as { mode?: "auto" | "armed" | "disarmed" };
+      if (body.mode === "auto" || body.mode === "armed" || body.mode === "disarmed") alarmStatus.mode = body.mode;
+      return Promise.resolve(jsonResponse({
+        ok: true, mode: alarmStatus.mode, effective_armed: alarmStatus.mode === "armed", household: alarmStatus.household,
+      }));
+    }
+    if (key === "alarm/settings" && typeof init?.body === "string") {
+      const body = JSON.parse(init.body) as Partial<typeof alarmSettings>;
+      if (typeof body.entry_delay_s === "number") alarmSettings.entry_delay_s = body.entry_delay_s;
+      if (body.quiet_hours !== undefined) alarmSettings.quiet_hours = body.quiet_hours;
+      if (typeof body.presence_stale_s === "number") alarmSettings.presence_stale_s = body.presence_stale_s;
+      if (body.enabled_sensors !== undefined) alarmSettings.enabled_sensors = body.enabled_sensors;
+      return Promise.resolve(jsonResponse({ ok: true, ...alarmSettings }));
+    }
+    if (key === "alarm/events/ack" && typeof init?.body === "string") {
+      const body = JSON.parse(init.body) as { id?: string };
+      const event = alarmEvents.find((item) => item.id === body.id);
+      if (event === undefined) return Promise.resolve(new Response(JSON.stringify({ ok: false }), { status: 404 }));
+      event.acked_by = "owner";
+      event.acked_at = Date.now() / 1000;
+      alarmStatus.last_event = event;
+      return Promise.resolve(jsonResponse({ ok: true, event }));
     }
     const handler = key !== undefined ? ROUTES[key] : undefined;
     if (handler !== undefined) return Promise.resolve(handler());

@@ -45,6 +45,7 @@ function domainLabel(value: string): string {
   if (value === "ioc") return t("grants.domain.ioc");
   if (value === "calendar") return t("grants.domain.calendar");
   if (value === "receipts") return t("grants.domain.receipts");
+  if (value === "alarm") return t("grants.domain.alarm");
   if (value === "budget") return t("budget.main.title");
   return t("audit.actor.system");
 }

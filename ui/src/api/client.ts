@@ -1,4 +1,11 @@
 import type {
+  AlarmAckResult,
+  AlarmEventsPage,
+  AlarmModeResult,
+  AlarmSettings,
+  AlarmSettingsRequest,
+  AlarmSettingsResult,
+  AlarmStatus,
   AuditEvent,
   ControlOp,
   ControlResult,
@@ -35,6 +42,8 @@ export function apiBase(pageHref: string): URL {
 
 const CONTRACT_HEADER = "X-Hestia-Contract-Version";
 export const DISCOVERY_CONTRACT_VERSION = "0.62.0";
+/** SSE + alarm HTTP opt-in. Alarm frames are omitted below this version. */
+export const ALARM_CONTRACT_VERSION = "0.90.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -45,7 +54,7 @@ export function apiUrl(path: string): URL {
  *  cannot send custom headers; pre-0.62.0 servers ignore unknown query parameters). */
 export function eventsUrl(): URL {
   const target = apiUrl("events");
-  target.searchParams.set("contract_version", DISCOVERY_CONTRACT_VERSION);
+  target.searchParams.set("contract_version", ALARM_CONTRACT_VERSION);
   return target;
 }
 
@@ -447,4 +456,69 @@ export function setUserDisabled(username: string, disabled: boolean): Promise<Mu
 /** POST `/api/users/reset-password` (admin) — set a new password for another user. */
 export function resetUserPassword(username: string, newPassword: string): Promise<MutationResult> {
   return postUser("users/reset-password", { username, new: newPassword });
+}
+
+const ALARM_JSON_HEADERS = {
+  "Content-Type": "application/json",
+  [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION,
+} as const;
+
+async function alarmGet<T>(path: string): Promise<T | null> {
+  try {
+    const response = await fetch(apiUrl(path), { headers: { [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION } });
+    return response.ok ? ((await response.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function alarmMutate<T>(path: string, method: "PUT" | "POST", body: unknown): Promise<T | null> {
+  try {
+    const response = await fetch(apiUrl(path), {
+      method,
+      headers: ALARM_JSON_HEADERS,
+      body: JSON.stringify(body),
+    });
+    return response.ok ? ((await response.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** GET `/api/alarm/status` — occupancy, mode, last event. Null on any failure. */
+export function fetchAlarmStatus(): Promise<AlarmStatus | null> {
+  return alarmGet<AlarmStatus>("alarm/status");
+}
+
+/** PUT `/api/alarm/mode` — auto / armed / disarmed. */
+export function setAlarmMode(mode: "auto" | "armed" | "disarmed"): Promise<AlarmModeResult | null> {
+  return alarmMutate<AlarmModeResult>("alarm/mode", "PUT", { mode });
+}
+
+/** GET `/api/alarm/settings`. */
+export function fetchAlarmSettings(): Promise<AlarmSettings | null> {
+  return alarmGet<AlarmSettings>("alarm/settings");
+}
+
+/** PUT `/api/alarm/settings` — partial on the wire; the UI sends the full form. */
+export function saveAlarmSettings(body: AlarmSettingsRequest): Promise<AlarmSettingsResult | null> {
+  return alarmMutate<AlarmSettingsResult>("alarm/settings", "PUT", body);
+}
+
+/** GET `/api/alarm/events` — newest-first page. */
+export async function fetchAlarmEvents(limit = 20, cursor?: string): Promise<AlarmEventsPage | null> {
+  try {
+    const target = apiUrl("alarm/events");
+    target.searchParams.set("limit", String(limit));
+    if (cursor !== undefined && cursor !== "") target.searchParams.set("cursor", cursor);
+    const response = await fetch(target, { headers: { [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION } });
+    return response.ok ? ((await response.json()) as AlarmEventsPage) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** POST `/api/alarm/events/ack` — fired events only. */
+export function ackAlarmEvent(id: string): Promise<AlarmAckResult | null> {
+  return alarmMutate<AlarmAckResult>("alarm/events/ack", "POST", { id });
 }
