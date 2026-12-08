@@ -421,12 +421,17 @@ def write_device_audit(session, owner, token_id, action, moment, *, actor=None, 
 def revoke_owner_tokens(session, owner, moment=None):
     """Invalidate the owner's device credentials and pending pairing codes together."""
     when = time.time() if moment is None else moment
+    token_ids = list(session.scalars(select(DeviceToken.id).where(
+        DeviceToken.owner == owner, DeviceToken.revoked_at.is_(None),
+    )))
     session.execute(update(DeviceToken).where(
         DeviceToken.owner == owner, DeviceToken.revoked_at.is_(None),
     ).values(revoked_at=when))
     session.execute(update(PairCode).where(
         PairCode.owner == owner, PairCode.consumed_at.is_(None),
     ).values(consumed_at=when))
+    for token_id in token_ids:
+        alarm.unenroll_device(session, token_id)
 
 
 def open_store(*, clock=None, session_secret=None):
@@ -687,6 +692,7 @@ class DeviceTokenStore:
                     raise DeviceTokenError(409, "device_token_limit_reached")
             else:
                 replacing.revoked_at = moment
+                alarm.unenroll_device(session, replacing.id)
         overflow = session.scalars(select(DeviceToken).where(
             DeviceToken.owner == owner, self_slot, DeviceToken.revoked_at.is_(None),
             DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
@@ -694,6 +700,7 @@ class DeviceTokenStore:
                    DeviceToken.created_at.desc(), DeviceToken.id).offset(MAX_ACTIVE_TOKENS - 1))
         for row in overflow:
             row.revoked_at = moment
+            alarm.unenroll_device(session, row.id)
         return rotated
 
     def _issue_token(self, session, owner, name, moment, root, *, rotate=False):
@@ -714,6 +721,7 @@ class DeviceTokenStore:
         write_device_audit(session, owner, row.id, NEW_DEVICE_LOGIN, moment)
         if rotated:
             write_device_audit(session, owner, row.id, DEVICE_ROTATE, moment)
+        alarm.enroll_device(session, row.actor or row.owner, row.id)
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
@@ -808,6 +816,7 @@ class DeviceTokenStore:
                 write_device_audit(
                     session, owner, row.id, NEW_DEVICE_LOGIN, moment, actor=actor, device_name=name,
                 )
+            alarm.enroll_device(session, row.actor or row.owner, row.id)
             expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
             return {
                 "token": token, "token_id": row.id,
@@ -854,6 +863,7 @@ class DeviceTokenStore:
         if not self._owner_ok(session, row.owner) or (modern and (actor_row is None or actor_row.disabled)):
             if write:
                 row.revoked_at = moment
+                alarm.unenroll_device(session, row.id)
             return {
                 "status": "revoked", "owner": row.owner, "actor": actor, "token_id": row.id,
             }, not write
@@ -867,6 +877,7 @@ class DeviceTokenStore:
             if not allowed:
                 if write:
                     row.revoked_at = moment
+                    alarm.unenroll_device(session, row.id)
                 return {
                     "status": "forbidden", "owner": row.owner, "actor": actor, "token_id": row.id,
                 }, not write
@@ -932,4 +943,5 @@ class DeviceTokenStore:
                         raise DeviceTokenError(401, "device_token_expired")
                     write_device_audit(session, owner, token_id, "receipt_device_revoke", moment)
                 row.revoked_at = moment
+                alarm.unenroll_device(session, token_id)
             return {"ok": True}

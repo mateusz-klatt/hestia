@@ -331,12 +331,12 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/calendars/events"): _OPERATOR,
     ("POST", "/api/calendars/events/delete"): _OPERATOR,
     ("POST", _PATH_ALARM_PRESENCE): _VIEWER,
-    ("GET", _PATH_ALARM_STATUS): _VIEWER,
-    ("PUT", _PATH_ALARM_MODE): _OPERATOR,
+    ("GET", _PATH_ALARM_STATUS): _ADMIN,
+    ("PUT", _PATH_ALARM_MODE): _ADMIN,
     ("GET", _PATH_ALARM_SETTINGS): _ADMIN,
     ("PUT", _PATH_ALARM_SETTINGS): _ADMIN,
-    ("GET", _PATH_ALARM_EVENTS): _VIEWER,
-    ("POST", _PATH_ALARM_ACK): _OPERATOR,
+    ("GET", _PATH_ALARM_EVENTS): _ADMIN,
+    ("POST", _PATH_ALARM_ACK): _ADMIN,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -470,9 +470,13 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "calendar.edit"
     if path == _PATH_ALARM_PRESENCE:
         return "presence.report"
-    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS):
+    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS) or (
+        path == _PATH_ALARM_SETTINGS and method == "GET"
+    ):
         return "alarm.view"
-    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK):
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK) or (
+        path == _PATH_ALARM_SETTINGS and method == "PUT"
+    ):
         return "alarm.control"
     return {_VIEWER: "ioc.view", _OPERATOR: "ioc.control", _ADMIN: "ioc.configure"}[floor]
 
@@ -504,6 +508,9 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", "/api/automations/delete"),
     ("POST", "/api/graduate"),
     ("POST", _PATH_ROOM_ICONS),
+    ("PUT", _PATH_ALARM_MODE),
+    ("PUT", _PATH_ALARM_SETTINGS),
+    ("POST", _PATH_ALARM_ACK),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
@@ -1358,6 +1365,7 @@ async def _audit_feed(request):
     events = await asyncio.get_running_loop().run_in_executor(
         None, lambda: store_sql.recent_audit(rt.audit_engine))
     actor = request.get(_USER_KEY)
+    can_alarm = False
     if actor is not None:
         try:
             state = await asyncio.to_thread(store_sql.load_auth_state, actor)
@@ -1365,10 +1373,16 @@ async def _audit_feed(request):
                 state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
                 else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
             )
+            can_alarm = (
+                state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
+                else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_ALARM_STATUS)
+            )
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
         if not manager:
             events = [event for event in events if event["action"] != "user_grants"]
+    if not can_alarm:
+        events = [event for event in events if not str(event.get("action", "")).startswith("alarm_")]
     return _json(HTTPStatus.OK, {"events": events})
 
 
@@ -1970,11 +1984,12 @@ def _filter_sse_event(
 def _sse_allow_alarm(request) -> bool:
     actor = request.get(_USER_KEY)
     if actor is None:
-        return True
+        return False
     ctx = request.get(_SESSION_CONTEXT_KEY)
     try:
         if ctx is not None and ctx.policy_phase == authz.POLICY_PHASE_LEGACY:
-            return _role_allows(ctx.role, _VIEWER)
+            state = store_sql.load_auth_state(actor)
+            return _role_allows(state.role, _ADMIN)
         return _catalog_request_allowed(actor, "GET", _PATH_ALARM_STATUS)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return False
@@ -2449,4 +2464,8 @@ async def start_web(rt, host: str = None, port: int = None):
 
 
 async def stop_web(handle: _WebHandle) -> None:
+    rt = handle.runner.app[_RT_KEY]
+    engine = getattr(rt, "alarm_engine", None)
+    if engine is not None:
+        await engine.shutdown()
     await handle.runner.cleanup()

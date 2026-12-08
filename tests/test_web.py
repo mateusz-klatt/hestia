@@ -2092,7 +2092,7 @@ class SSEHandlerTests(_WebTestBase):
                 s_old.close()
                 s_new.close()
 
-    def test_alarm_sse_omitted_below_0_90_and_included_at_0_90(self):
+    def test_alarm_sse_hidden_without_login_even_at_0_90(self):
         alarm_event = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
         activity = {"type": "activity", "node": 2, "ts": 1.0}
         s_old = self._raw_sse("/api/events", headers=[("X-Hestia-Contract-Version", "0.89.0")])
@@ -2105,10 +2105,8 @@ class SSEHandlerTests(_WebTestBase):
             self.loop_thread.submit(self._publish_async(activity))
             p_old, _ = self._read_sse_json(s_old, b_old)
             self.assertEqual(p_old, activity)
-            p_new, rest = self._read_sse_json(s_new, b_new)
-            self.assertEqual(p_new, alarm_event)
-            p_act, _ = self._read_sse_json(s_new, rest)
-            self.assertEqual(p_act, activity)
+            p_new, _ = self._read_sse_json(s_new, b_new)
+            self.assertEqual(p_new, activity)
             self.loop_thread.submit(self._close_bus_async())
             self._wait_unsubscribed()
         finally:
@@ -2241,10 +2239,10 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/api/db/stats"): 403,
     ("GET", "/api/discovery"): 200,
     ("GET", "/api/events"): 200,
-    ("GET", "/api/alarm/status"): 200,
-    ("GET", "/api/alarm/events"): 200,
+    ("GET", "/api/alarm/status"): 403,
+    ("GET", "/api/alarm/events"): 403,
     ("GET", "/api/alarm/settings"): 403,
-    ("POST", "/api/alarm/presence"): 400,
+    ("POST", "/api/alarm/presence"): 401,
     ("PUT", "/api/alarm/mode"): 403,
     ("PUT", "/api/alarm/settings"): 403,
     ("POST", "/api/alarm/events/ack"): 403,
@@ -2360,8 +2358,8 @@ OPERATOR_ROUTE_STATUS = SPOUSE_ROUTE_STATUS | {
     ("POST", "/api/control"): 503,
     ("POST", "/api/ir"): 503,
     ("POST", "/api/scene"): 200,
-    ("PUT", "/api/alarm/mode"): 400,
-    ("POST", "/api/alarm/events/ack"): 400,
+    ("PUT", "/api/alarm/mode"): 403,
+    ("POST", "/api/alarm/events/ack"): 403,
 }
 
 

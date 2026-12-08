@@ -47,14 +47,15 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
             delay, start, end, stale, sensors = conn.exec_driver_sql(
                 "SELECT entry_delay_s, quiet_start, quiet_end, presence_stale_s, enabled_sensors "
                 "FROM alarm_settings").one()
-            self.assertEqual((delay, start, end, stale, sensors), (30, 1380, 360, 86400, "[]"))
+            self.assertEqual((delay, start, end, stale, sensors), (30, 1380, 360, 86400, None))
 
         with self.sessions.begin() as session:
             session.add(db.AlarmPresence(
                 device_id="phone-1", username="owner-a", state="away", reported_at=1.0,
             ))
+            session.add(db.AlarmPresence(device_id="enrolled", username="owner-a"))
             session.add(db.AlarmEventRow(
-                id="evt-1", node=18, kind="door", occurred_at=1.0, state="pending",
+                id="evt-1", node=18, kind="door", occurred_at=1.0, state="pending", fire_at=2.0,
             ))
         with self.assertRaises(IntegrityError), self.engine.begin() as conn:
             conn.exec_driver_sql(
@@ -88,6 +89,41 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
         with reupgraded.connect() as conn:
             self.assertEqual(compare_metadata(MigrationContext.configure(conn), db.metadata), [])
             self.assertEqual(conn.exec_driver_sql("SELECT mode FROM alarm_mode").scalar_one(), "auto")
+
+    def test_upgrade_inserts_manager_alarm_grants_in_catalog_compat(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "compat.db"
+        prior = db.make_engine(path)
+        try:
+            db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0043"))
+            with prior.begin() as conn:
+                conn.execute(db.User.__table__.insert().values(
+                    username="boss", password_hash="synthetic", role="admin",
+                ))
+                conn.execute(db.User.__table__.insert().values(
+                    username="viewer", password_hash="synthetic", role="viewer",
+                ))
+                conn.execute(db.AppMeta.__table__.insert().values(
+                    key="authz_policy_phase", value="catalog_compat",
+                ))
+                conn.execute(db.PermissionGrant.__table__.insert().values(
+                    username="boss", permission_id="ioc.view", target_owner=None,
+                ))
+        finally:
+            prior.dispose()
+        db.reset_engine_cache()
+        engine, _ = db.init_db(path)
+        self.addCleanup(engine.dispose)
+        with engine.connect() as conn:
+            grants = {
+                (row.username, row.permission_id)
+                for row in conn.exec_driver_sql(
+                    "SELECT username, permission_id FROM permission_grants "
+                    "WHERE permission_id IN ('alarm.view', 'alarm.control')"
+                )
+            }
+            self.assertEqual(grants, {("boss", "alarm.view"), ("boss", "alarm.control")})
 
 
 if __name__ == "__main__":

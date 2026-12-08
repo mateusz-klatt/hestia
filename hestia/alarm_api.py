@@ -1,6 +1,7 @@
 """HTTP routes for the away-alarm surface under ``/api/alarm``."""
 from __future__ import annotations
 
+import os
 import time
 from http import HTTPStatus
 
@@ -16,6 +17,8 @@ _USER_KEY = "hestia_user"
 _RATE_PRESENCE_DEVICE = 60
 _RATE_PRESENCE_IP = 10
 _RATE_MODE = 20
+_RATE_SETTINGS = 20
+_RATE_ACK = 20
 _RATE_WINDOW = 60.0
 
 
@@ -40,10 +43,11 @@ def _actor(request) -> str:
 
 
 def _device_id(request, actor: str) -> str:
+    _ = actor
     token_id = request.get(device_token.REQUEST_KEY)
-    if token_id:
-        return str(token_id)
-    return f"session:{actor}"
+    if not token_id:
+        raise ValueError("alarm_device_invalid")
+    return str(token_id)
 
 
 _LEGACY_GRANTS = {
@@ -54,9 +58,20 @@ _LEGACY_GRANTS = {
 
 
 def _require_permission(request, permission_id: str) -> "web.Response | None":
-    if request.get(device_token.REQUEST_KEY) is None:
-        return None
-    actor = _actor(request)
+    from . import web as webmod
+    if not webmod._AUTH_ENABLED:
+        return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
+    token_id = request.get(device_token.REQUEST_KEY)
+    if permission_id == "presence.report":
+        if not token_id:
+            return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
+        actor = _actor(request)
+    else:
+        if token_id:
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
+        actor = request.get(_USER_KEY)
+        if not actor:
+            return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
     try:
         with store_sql.authorization_snapshot() as session:
             phase = authz.require_supported_policy_phase(session)
@@ -88,6 +103,8 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
             registry=getattr(rt, "registry", None),
         )
         rt.alarm_engine = engine
+        if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite":
+            engine.recover()
         return engine
     if engine.event_bus is None:
         engine.event_bus = getattr(rt, "event_bus", None)
@@ -95,6 +112,8 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
         engine.registry = getattr(rt, "registry", None)
     if engine._audit is None and getattr(rt, "audit_engine", None) is not None:
         engine._audit = _rt_audit(rt)
+    if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite" and not engine._recovered:
+        engine.recover()
     return engine
 
 
@@ -165,20 +184,24 @@ def register(app, read_json_body) -> None:
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
     async def settings_get(request):
-        denied = _require_permission(request, "ioc.configure")
+        denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
         return _json(HTTPStatus.OK, _engine(request).get_settings())
 
     async def settings_put(request):
-        denied = _require_permission(request, "ioc.configure")
+        denied = _require_permission(request, "alarm.control")
         if denied is not None:
             return denied
         parsed, err = await _body(request, read_json_body, api_contract.AlarmSettingsRequest)
         if err:
             return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("settings", actor), _RATE_SETTINGS, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).put_settings(parsed.model_dump(exclude_unset=True), _actor(request))
+            result = _engine(request).put_settings(parsed.model_dump(exclude_unset=True), actor)
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **result})
@@ -204,8 +227,12 @@ def register(app, read_json_body) -> None:
         parsed, err = await _body(request, read_json_body, api_contract.AlarmAckRequest)
         if err:
             return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("ack", actor), _RATE_ACK, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).ack_event(parsed.id, _actor(request))
+            result = _engine(request).ack_event(parsed.id, actor)
         except KeyError:
             return _fail(HTTPStatus.NOT_FOUND, "alarm_event_missing")
         except ValueError as exc:

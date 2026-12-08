@@ -15,13 +15,15 @@ _PRESENCE = "alarm_presence"
 _MODE = "alarm_mode"
 _SETTINGS = "alarm_settings"
 _EVENTS = "alarm_events"
+
+
 def upgrade() -> None:
     op.create_table(
         _PRESENCE,
         sa.Column("device_id", sa.String(), nullable=False),
         sa.Column("username", sa.String(), nullable=False),
-        sa.Column("state", sa.String(), nullable=False),
-        sa.Column("reported_at", sa.Float(), nullable=False),
+        sa.Column("state", sa.String(), nullable=True),
+        sa.Column("reported_at", sa.Float(), nullable=True),
         sa.PrimaryKeyConstraint("device_id"),
         sa.ForeignKeyConstraint(["username"], ["users.username"], name="fk_alarm_presence_username"),
         sa.CheckConstraint(
@@ -33,9 +35,12 @@ def upgrade() -> None:
             "typeof(username) = 'text' AND length(username) > 0 AND instr(username, char(0)) = 0",
             name="ck_alarm_presence_username",
         ),
-        sa.CheckConstraint("state IN ('home', 'away')", name="ck_alarm_presence_state"),
         sa.CheckConstraint(
-            "typeof(reported_at) = 'real' AND reported_at >= 0",
+            "state IS NULL OR state IN ('home', 'away')",
+            name="ck_alarm_presence_state",
+        ),
+        sa.CheckConstraint(
+            "reported_at IS NULL OR (typeof(reported_at) = 'real' AND reported_at >= 0)",
             name="ck_alarm_presence_reported_at",
         ),
     )
@@ -63,7 +68,7 @@ def upgrade() -> None:
         sa.Column("quiet_start", sa.Integer(), nullable=False, server_default=sa.text("1380")),
         sa.Column("quiet_end", sa.Integer(), nullable=False, server_default=sa.text("360")),
         sa.Column("presence_stale_s", sa.Integer(), nullable=False, server_default=sa.text("86400")),
-        sa.Column("enabled_sensors", sa.Text(), nullable=False, server_default=sa.text("'[]'")),
+        sa.Column("enabled_sensors", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
         sa.CheckConstraint("id = 1", name="ck_alarm_settings_singleton"),
         sa.CheckConstraint(
@@ -84,7 +89,8 @@ def upgrade() -> None:
             name="ck_alarm_settings_stale",
         ),
         sa.CheckConstraint(
-            "typeof(enabled_sensors) = 'text' AND instr(enabled_sensors, char(0)) = 0",
+            "enabled_sensors IS NULL OR (typeof(enabled_sensors) = 'text' "
+            "AND instr(enabled_sensors, char(0)) = 0)",
             name="ck_alarm_settings_sensors",
         ),
     )
@@ -97,6 +103,7 @@ def upgrade() -> None:
         sa.Column("state", sa.String(), nullable=False),
         sa.Column("acked_by", sa.String(), nullable=True),
         sa.Column("acked_at", sa.Float(), nullable=True),
+        sa.Column("fire_at", sa.Float(), nullable=True),
         sa.PrimaryKeyConstraint("id"),
         sa.CheckConstraint(
             "typeof(id) = 'text' AND length(id) BETWEEN 1 AND 64 AND instr(id, char(0)) = 0",
@@ -118,12 +125,27 @@ def upgrade() -> None:
             "acked_at IS NULL OR (typeof(acked_at) = 'real' AND acked_at >= 0)",
             name="ck_alarm_events_acked_at",
         ),
+        sa.CheckConstraint(
+            "fire_at IS NULL OR (typeof(fire_at) = 'real' AND fire_at >= 0)",
+            name="ck_alarm_events_fire_at",
+        ),
     )
     op.create_index("ix_alarm_events_occurred_at", _EVENTS, ["occurred_at"])
     op.execute("INSERT INTO alarm_mode (id, mode, set_by, set_at) VALUES (1, 'auto', NULL, 0)")
     op.execute(
         "INSERT INTO alarm_settings (id, entry_delay_s, quiet_start, quiet_end, presence_stale_s, "
-        "enabled_sensors) VALUES (1, 30, 1380, 360, 86400, '[]')"
+        "enabled_sensors) VALUES (1, 30, 1380, 360, 86400, NULL)"
+    )
+    op.execute(
+        "INSERT INTO permission_grants (username, permission_id, target_owner) "
+        "SELECT u.username, p.permission_id, NULL FROM users u "
+        "JOIN (SELECT 'alarm.view' AS permission_id UNION ALL SELECT 'alarm.control') p "
+        "WHERE u.role = 'admin' "
+        "AND EXISTS (SELECT 1 FROM app_meta WHERE key = 'authz_policy_phase' "
+        "AND value = 'catalog_compat') "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM permission_grants g WHERE g.username = u.username "
+        "AND g.permission_id = p.permission_id AND g.target_owner IS NULL)"
     )
 
 

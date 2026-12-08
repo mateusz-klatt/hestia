@@ -1589,7 +1589,7 @@ class AppointmentsPollerState(Base):
 
 
 class AlarmPresence(Base):
-    """Latest home/away report for one enrolled device. No coordinates; no history."""
+    """Enrollment plus optional latest home/away report. No coordinates; no history."""
 
     __tablename__ = "alarm_presence"
     __table_args__ = (
@@ -1603,16 +1603,19 @@ class AlarmPresence(Base):
             "typeof(username) = 'text' AND length(username) > 0 AND instr(username, char(0)) = 0",
             name="ck_alarm_presence_username",
         ),
-        CheckConstraint("state IN ('home', 'away')", name="ck_alarm_presence_state"),
         CheckConstraint(
-            "typeof(reported_at) = 'real' AND reported_at >= 0",
+            "state IS NULL OR state IN ('home', 'away')",
+            name="ck_alarm_presence_state",
+        ),
+        CheckConstraint(
+            "reported_at IS NULL OR (typeof(reported_at) = 'real' AND reported_at >= 0)",
             name="ck_alarm_presence_reported_at",
         ),
     )
     device_id: Mapped[str] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(ForeignKey("users.username", name="fk_alarm_presence_username"))
-    state: Mapped[str]
-    reported_at: Mapped[float]
+    state: Mapped[str | None]
+    reported_at: Mapped[float | None]
 
 
 class AlarmMode(Base):
@@ -1659,7 +1662,8 @@ class AlarmSettings(Base):
             name="ck_alarm_settings_stale",
         ),
         CheckConstraint(
-            "typeof(enabled_sensors) = 'text' AND instr(enabled_sensors, char(0)) = 0",
+            "enabled_sensors IS NULL OR (typeof(enabled_sensors) = 'text' "
+            "AND instr(enabled_sensors, char(0)) = 0)",
             name="ck_alarm_settings_sensors",
         ),
     )
@@ -1668,7 +1672,7 @@ class AlarmSettings(Base):
     quiet_start: Mapped[int] = mapped_column(server_default=text("1380"))
     quiet_end: Mapped[int] = mapped_column(server_default=text("360"))
     presence_stale_s: Mapped[int] = mapped_column(server_default=text("86400"))
-    enabled_sensors: Mapped[str] = mapped_column(Text, server_default=text("'[]'"))
+    enabled_sensors: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class AlarmEventRow(Base):
@@ -1697,6 +1701,10 @@ class AlarmEventRow(Base):
             "acked_at IS NULL OR (typeof(acked_at) = 'real' AND acked_at >= 0)",
             name="ck_alarm_events_acked_at",
         ),
+        CheckConstraint(
+            "fire_at IS NULL OR (typeof(fire_at) = 'real' AND fire_at >= 0)",
+            name="ck_alarm_events_fire_at",
+        ),
     )
     id: Mapped[str] = mapped_column(primary_key=True)
     node: Mapped[int]
@@ -1705,6 +1713,7 @@ class AlarmEventRow(Base):
     state: Mapped[str]
     acked_by: Mapped[str | None]
     acked_at: Mapped[float | None]
+    fire_at: Mapped[float | None]
 
 
 metadata = Base.metadata

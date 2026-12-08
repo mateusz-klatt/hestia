@@ -22,7 +22,7 @@ import uuid
 from . import commands
 from .protocol import Deframer, Frame, build_frame, tlv
 from .proxy import (INJECT_GAP_SECS, ProxyConfig, ProxyRuntime, _admit_event_node, _close, _echo_command_frame,
-                    _feed_discovery, _start, summarize)
+                    _feed_discovery, _start, dispatch_alarm_state, summarize)
 from .state import tlv_value
 
 log = logging.getLogger("hestia.server")
@@ -46,6 +46,7 @@ def _publish_observed_events(rt, frame: Frame, node_b: "bytes | None", changed: 
         rt.event_bus.publish({"type": "discovery_changed"})
     elif changed and node_b:                # live value(s) → cheap cell patch
         rt.event_bus.publish({"type": "state", "node": node_b[0], "fields": changed})
+    dispatch_alarm_state(rt, node_b, changed)
     if node_b:
         event = {"type": "activity", "node": node_b[0], "ts": time.time()}
         if scene:                           # function-button scene rides the flash

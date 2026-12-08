@@ -21406,7 +21406,7 @@
         },
         "summary": "Paged alarm events, newest first",
         "x-required-permission": "alarm.view",
-        "x-required-role": "viewer"
+        "x-required-role": "admin"
       }
     },
     "/api/alarm/events/ack": {
@@ -21467,7 +21467,7 @@
         },
         "summary": "Acknowledge a fired alarm event",
         "x-required-permission": "alarm.control",
-        "x-required-role": "operator"
+        "x-required-role": "admin"
       }
     },
     "/api/alarm/mode": {
@@ -21527,7 +21527,7 @@
         },
         "summary": "Set auto, armed, or disarmed",
         "x-required-permission": "alarm.control",
-        "x-required-role": "operator"
+        "x-required-role": "admin"
       }
     },
     "/api/alarm/presence": {
@@ -21607,7 +21607,7 @@
           }
         },
         "summary": "Entry delay, quiet hours, stale window, and watched sensors",
-        "x-required-permission": "ioc.configure",
+        "x-required-permission": "alarm.view",
         "x-required-role": "admin"
       },
       "put": {
@@ -21646,7 +21646,7 @@
           }
         },
         "summary": "Update alarm settings (partial)",
-        "x-required-permission": "ioc.configure",
+        "x-required-permission": "alarm.control",
         "x-required-role": "admin"
       }
     },
@@ -21668,7 +21668,7 @@
         },
         "summary": "Arming mode, occupancy, and last event",
         "x-required-permission": "alarm.view",
-        "x-required-role": "viewer"
+        "x-required-role": "admin"
       }
     },
     "/api/audit": {
