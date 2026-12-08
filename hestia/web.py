@@ -338,6 +338,8 @@ _ROUTE_MIN_ROLE = {
     ("PUT", _PATH_ALARM_SETTINGS): _ADMIN,
     ("GET", _PATH_ALARM_EVENTS): _ADMIN,
     ("POST", _PATH_ALARM_ACK): _ADMIN,
+    ("POST", api_contract.ALARM_PUSH_PATH): _ADMIN,
+    ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -471,7 +473,7 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "calendar.edit"
     if path == _PATH_ALARM_PRESENCE:
         return "presence.report"
-    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS) or (
+    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS, api_contract.ALARM_PUSH_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "GET"
     ):
         return "alarm.view"
@@ -2408,8 +2410,12 @@ def make_app(rt):
                     login_limiter=app[_LOGIN_LIMITER_KEY])
     register_appointments(app, session_secret=lambda: _SESSION_SECRET)
     from .alarm_api import attach_engine, register as register_alarm
-    attach_engine(rt)
+    from .alarm_push import push_context
+    from .alarm_push_api import register as register_alarm_push
+    alarm_engine = attach_engine(rt)
+    app.cleanup_ctx.append(lambda _app: push_context(rt, alarm_engine))
     register_alarm(app, _read_json_body)
+    register_alarm_push(app)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /

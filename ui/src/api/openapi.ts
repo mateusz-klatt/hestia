@@ -84,6 +84,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alarm/push-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register this installation for alarm push
+         * @description Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.
+         */
+        post: operations["registerAlarmPushToken"];
+        /**
+         * Unregister this installation from alarm push
+         * @description Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.
+         */
+        delete: operations["unregisterAlarmPushToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/settings": {
         parameters: {
             query?: never;
@@ -2939,6 +2963,23 @@ export interface components {
              */
             ok: true;
         };
+        /** AlarmApnsRegistration */
+        AlarmApnsRegistration: {
+            /** Device Install Id */
+            device_install_id: string;
+            /**
+             * Env
+             * @enum {string}
+             */
+            env: "sandbox" | "production";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            provider: "apns";
+            /** Token */
+            token: string;
+        };
         /** AlarmEventRecord */
         AlarmEventRecord: {
             /** Acked At */
@@ -2968,6 +3009,18 @@ export interface components {
             events: components["schemas"]["AlarmEventRecord"][];
             /** Next Cursor */
             next_cursor: string | null;
+        };
+        /** AlarmFcmRegistration */
+        AlarmFcmRegistration: {
+            /** Device Install Id */
+            device_install_id: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            provider: "fcm";
+            /** Token */
+            token: string;
         };
         /**
          * AlarmLiveEvent
@@ -3071,6 +3124,13 @@ export interface components {
              * @enum {string}
              */
             state: "home" | "away";
+        };
+        /** AlarmPushRegisterRequest */
+        AlarmPushRegisterRequest: components["schemas"]["AlarmApnsRegistration"] | components["schemas"]["AlarmFcmRegistration"];
+        /** AlarmPushUnregisterRequest */
+        AlarmPushUnregisterRequest: {
+            /** Device Install Id */
+            device_install_id: string;
         };
         /** AlarmQuietHours */
         AlarmQuietHours: {
@@ -10358,6 +10418,163 @@ export interface operations {
                 };
             };
             /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    registerAlarmPushToken: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.91.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmPushRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmOk"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission, device binding, or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description token bound to another installation */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description push registration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    unregisterAlarmPushToken: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.91.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmPushUnregisterRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmOk"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission, device binding, or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description push registration unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -78,6 +78,29 @@ Within `0019`–`0022`, only `0020` (categories) and `0021` (annotations) use `b
 
 Future migrations that batch-alter `budget_receipts`, which lines reference, need the same guards and populated round-trip checks.
 
+## Alarm push notifications
+
+Configure the providers independently in the `hestia` service environment. Mount their private key files
+read-only and make them readable by the container's UID 1000. Keep the host files out of the checkout.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `HESTIA_APNS_KEY_ID` | Apple Push Notification service signing key identifier. |
+| `HESTIA_APNS_TEAM_ID` | Apple developer team identifier. |
+| `HESTIA_APNS_KEY_PATH` | Container path to the APNs `.p8` P-256 private key. |
+| `HESTIA_APNS_TOPIC` | Optional APNs topic. Defaults to `ie.klatt.vesta`. |
+| `HESTIA_FCM_SERVICE_ACCOUNT_PATH` | Container path to the Firebase service-account JSON file. Its `project_id` selects the FCM project. |
+
+Omit a provider's variables to disable it. Startup requires all three APNs signing variables when any
+APNs variable is set. For FCM, grant the service account permission to send FCM HTTP v1 messages in its project.
+
+The API registers installations at `/api/alarm/push-token` with `X-Hestia-Contract-Version: 0.91.0`.
+Manager sessions with alarm read permission can register using the installation UUID. A presence-scoped
+device credential uses its bound device ID as the installation UUID. A `DELETE` with `device_install_id`
+removes the caller's registrations for that installation. Fired alarms go to installations whose users
+currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
+The journal records delivery counts.
+
 ## Persistent Budget rule and receipt-device HMAC key
 
 Before deploying counterparty-account rules or pairing receipt devices, configure the dedicated key on the operator host as the user that runs Hestia. The existing `HESTIA_BUDGET_RULE_KEY_FILE` also roots the separate receipt device-token and pairing-code keys. Rotating `HESTIA_SESSION_SECRET` leaves stored rule matching, device tokens, and pending pairing codes valid.
