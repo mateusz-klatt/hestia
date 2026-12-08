@@ -35,10 +35,12 @@
       <span class="g-item">🍼 <span id="g-crib">—</span><span id="g-crib-humidity" hidden></span><span id="g-crib-meta" class="g-meta"></span></span>
       <span class="g-item">🌡 <span id="g-outdoor">—</span> / <span id="g-outdoor-humidity">—</span><span id="g-outdoor-meta" class="g-meta"></span></span>
     </div>
+    <div id="alarm-banner" hidden></div>
 
     <!-- Wife-friendly room view (default). House-wide IR/klima panels live here in their own
          persistent containers; #room-list is the only part rooms.ts rebuilds. -->
     <section id="rooms-view">
+      <div id="alarm-home" hidden></div>
       <div id="rooms-ir" class="panel"></div>
       <div id="rooms-klima" class="panel"></div>
       <div id="room-list"></div>
@@ -84,6 +86,7 @@
     <div id="rf433"></div>
 
     <div id="users"></div>
+    <div id="alarm-panel" hidden></div>
 
     <h2 id="auto-hdr" data-i18n="auto.title">automations</h2>
     <div class="table-wrap">

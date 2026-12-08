@@ -13,6 +13,7 @@ const DEVICE_ACTIONS: ReadonlySet<string> = new Set([
   "switch", "level", "cover", "thermostat", "thermostat_power",
   "setpoint", "thermostat_on", "door", "endpoints", "scene", "motion",
   "name", // /api/name (rename) targets a node id too
+  "alarm_pending", "alarm_triggered", "alarm_cancelled",
 ]);
 
 /** Map a device-action audit target (a bare-integer node id) to "name · room" using the current
@@ -74,6 +75,15 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   user_enable: "audit.action.user_enable",
   user_disable: "audit.action.user_disable",
   user_password: "audit.action.user_password",
+  alarm_armed: "audit.action.alarm_armed",
+  alarm_disarmed: "audit.action.alarm_disarmed",
+  alarm_auto: "audit.action.alarm_auto",
+  alarm_triggered: "audit.action.alarm_triggered",
+  alarm_acked: "audit.action.alarm_acked",
+  alarm_pending: "audit.action.alarm_pending",
+  alarm_cancelled: "audit.action.alarm_cancelled",
+  alarm_settings: "audit.action.alarm_settings",
+  alarm_effective: "audit.action.alarm_effective",
 };
 
 /** Localise a known audit action verb; an unknown/new action falls back to its raw code. */
@@ -87,6 +97,10 @@ const RESULT_KEYS: Record<string, MessageKey> = {
   invalid: "audit.result.invalid",
   reported: "audit.result.reported",
   fired: "audit.result.fired",
+  armed: "audit.result.armed",
+  idle: "audit.result.idle",
+  pending: "audit.result.pending",
+  cancelled: "audit.result.cancelled",
 };
 
 /** Localise the fixed result enums; `error: <msg>` and `<sent>/<total>` (technical) stay raw. */
@@ -226,6 +240,12 @@ export function formatAuditDetail(
   if (value === UNPARSED) {
     if (detail === "open") return t("state.open");
     if (detail === "closed") return t("state.closed");
+    if (detail === "door") return t("alarm.events.kind.door");
+    if (detail === "motion") return t("alarm.events.kind.motion");
+    if (detail === "auto") return t("alarm.mode.auto");
+    if (detail === "armed") return t("audit.result.armed");
+    if (detail === "disarmed") return t("alarm.mode.disarmed");
+    if (detail === "idle") return t("audit.result.idle");
     return detail;
   }
   if (value === null) return detail; // a literal None/null — show the raw text, not "null"

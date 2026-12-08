@@ -270,6 +270,123 @@ td.sub-label {
   font-weight: bold;
 }
 
+#alarm-banner.alarm-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  margin-block: 0 0.9rem;
+  padding-block: 0.5rem;
+  padding-inline: 0.75rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--err);
+  background: #f8d7d0;
+  color: var(--err);
+}
+
+#alarm-banner.alarm-banner.pending {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+
+#alarm-banner[hidden] {
+  display: none;
+}
+
+.alarm-banner-time,
+.alarm-event-time {
+  unicode-bidi: isolate;
+}
+
+#alarm-home:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.9rem;
+  margin-block: 0 0.9rem;
+}
+
+.alarm-chip {
+  display: inline-block;
+  padding-block: 0.15rem;
+  padding-inline: 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+}
+
+.alarm-chip[data-state="empty"],
+.alarm-chip[data-state="away"] {
+  border-color: var(--accent);
+}
+
+.alarm-chip[data-state="unknown"],
+.alarm-chip[data-state="error"] {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.alarm-chip[data-state="armed"] {
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.alarm-members {
+  color: var(--fg-soft);
+}
+
+.alarm-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.alarm-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-block: 0 0.9rem;
+}
+
+.alarm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.alarm-sensors {
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.7rem;
+}
+
+.alarm-sensor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.alarm-sensor {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.alarm-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.alarm-event {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  padding-block: 0.35rem;
+  border-block-end: 1px solid var(--border);
+}
+
 .panel {
   margin: 0 0 0.9rem;
 }

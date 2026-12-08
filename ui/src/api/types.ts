@@ -50,7 +50,18 @@ export type StateEvent = Schemas["StateEvent"];
 export type GlobalsEvent = Schemas["GlobalsEvent"];
 export type DiscoveryChangedEvent = Schemas["DiscoveryChangedEvent"];
 export type KlimaEvent = Schemas["KlimaEvent"];
+export type AlarmLiveEvent = Schemas["AlarmLiveEvent"];
 export type LiveEvent = Schemas["LiveEvent"];
+export type AlarmStatus = Schemas["AlarmStatus"];
+export type AlarmSettings = Schemas["AlarmSettings"];
+export type AlarmSettingsRequest = Schemas["AlarmSettingsRequest"];
+export type AlarmSettingsResult = Schemas["AlarmSettingsResult"];
+export type AlarmEventsPage = Schemas["AlarmEventsPage"];
+export type AlarmEventRecord = Schemas["AlarmEventRecord"];
+export type AlarmModeResult = Schemas["AlarmModeResult"];
+export type AlarmAckResult = Schemas["AlarmAckResult"];
+export type AlarmSensor = Schemas["AlarmSensor"];
+export type AlarmMemberPresence = Schemas["AlarmMemberPresence"];
 
 // ---- Control / scenes / registry mutations --------------------------------
 export type ControlOp = Schemas["ControlRequest"];

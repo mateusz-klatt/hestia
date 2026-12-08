@@ -5,10 +5,14 @@ import { canOpenBudget } from "./budget/access";
 import { mountBudget } from "./budget/budget";
 
 import {
+  ackAlarmEvent,
   addUser,
   changeOwnPassword,
   deleteRule,
   eventsUrl,
+  fetchAlarmEvents,
+  fetchAlarmSettings,
+  fetchAlarmStatus,
   fetchAudit,
   fetchAutomations,
   fetchDbStats,
@@ -25,15 +29,18 @@ import {
   postRule,
   postScene,
   resetUserPassword,
+  saveAlarmSettings,
   saveRoomIcon as saveRoomIconOnServer,
   saveSettings as saveUserSettings,
   saveUserGrants,
+  setAlarmMode,
   setUserDisabled,
   setUserRole,
   setWholeHomeExclude,
   whoami,
 } from "./api/client";
 import type { DeviceInfo } from "./api/types";
+import { canControlAlarmUi, canShowAlarmUi, mountAlarm, type AlarmHandle } from "./alarm";
 import { renderAuditFeed } from "./audit";
 import { renderAutomations } from "./automations";
 import { renderActions } from "./controls";
@@ -84,6 +91,9 @@ let canControl = false;
 let isAdmin = false;
 let canManageUsers = false;
 let canViewBudget = false;
+let canViewAlarm = false;
+let canControlAlarm = false;
+let alarmHandle: AlarmHandle | null = null;
 let currentUsername: string | null = null; // the signed-in user (null when auth is off); the admin Users panel marks/guards this row
 
 // Audit feed: the live discovery map feeds the display-time humanizers (Codex/Copilot: read-time,
@@ -172,6 +182,7 @@ const live = new LiveController(
       renderKlima(roomsKlimaBox, data.klima, postIr);
     }
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
+    alarmHandle?.setDevices(data.devices);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
   },
@@ -198,6 +209,20 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         fetchUsers, fetchUserGrants, saveUserGrants, addUser, setUserRole, setUserDisabled, resetUserPassword,
         currentUser: () => currentUsername,
       })
+    : null;
+  alarmHandle = canViewAlarm
+    ? mountAlarm(
+      { banner: el("alarm-banner"), home: el("alarm-home"), panel: el("alarm-panel") },
+      {
+        fetchStatus: fetchAlarmStatus,
+        setMode: setAlarmMode,
+        fetchSettings: fetchAlarmSettings,
+        saveSettings: saveAlarmSettings,
+        fetchEvents: fetchAlarmEvents,
+        ackEvent: ackAlarmEvent,
+      },
+      canControlAlarm,
+    )
     : null;
 
   el("refresh").addEventListener("click", () => {
@@ -230,6 +255,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
           void dbStats.refresh();
         }
         void users?.refresh();
+        void alarmHandle?.refresh();
       }
     },
     { showAdmin: isAdmin || canManageUsers },
@@ -326,12 +352,15 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
     live.setConnected(true);
     void live.refresh();
     void loadAutomations(); // re-sync the rule list on (re)connect
+    alarmHandle?.onReconnect();
   });
   events.addEventListener("error", () => {
     live.setConnected(false);
   });
   events.addEventListener("message", (event) => {
-    live.handleMessage(String(event.data));
+    const raw = String(event.data);
+    live.handleMessage(raw);
+    alarmHandle?.handleMessage(raw);
   });
 
   // Once a second, refresh the relative "last seen" times + the lingering glow.
@@ -397,6 +426,9 @@ void (async () => {
     : discovered.status === 404 && canControl);
   canManageUsers = authOff || (discovered.ok
     && discovered.data.installation_permissions.includes("system.manage_users"));
+  // Alarm is manager-only on H1 and 401s when auth is off — never treat loopback as full alarm access.
+  canViewAlarm = !authOff && discovered.ok && canShowAlarmUi(discovered.data.installation_permissions);
+  canControlAlarm = !authOff && discovered.ok && canControlAlarmUi(discovered.data.installation_permissions);
   // Own ledger or a read-only delegated ledger (#413); a server without delegated_budget keeps today's gate.
   canViewBudget = discovered.ok ? canOpenBudget(discovered.data) : discovered.status === 404;
   // Always render the user/settings chip; auth-off (me.user === null) shows a settings-only menu

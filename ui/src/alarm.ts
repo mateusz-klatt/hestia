@@ -1,0 +1,799 @@
+import type {
+  AlarmAckResult,
+  AlarmEventRecord,
+  AlarmEventsPage,
+  AlarmLiveEvent,
+  AlarmMemberPresence,
+  AlarmModeResult,
+  AlarmSensor,
+  AlarmSettings,
+  AlarmSettingsRequest,
+  AlarmSettingsResult,
+  AlarmStatus,
+  DeviceInfo,
+  LiveEvent,
+} from "./api/types";
+import { currentLocale, t } from "./i18n";
+import type { MessageKey } from "./i18n/locales/en";
+import { typeLabel } from "./render/format";
+
+
+export type AlarmMode = AlarmStatus["mode"];
+
+/** 401/403 from an alarm read. */
+export class AlarmAccessError extends Error {
+  readonly status: 401 | 403;
+  constructor(status: 401 | 403) {
+    super("alarm_access_denied");
+    this.name = "AlarmAccessError";
+    this.status = status;
+  }
+}
+
+export const ALARM_POLL_FAST_MS = 5_000;
+export const ALARM_POLL_SLOW_MS = 45_000;
+
+export interface AlarmApi {
+  fetchStatus: () => Promise<AlarmStatus | null>;
+  setMode: (mode: AlarmMode) => Promise<AlarmModeResult | null>;
+  fetchSettings: () => Promise<AlarmSettings | null>;
+  saveSettings: (body: AlarmSettingsRequest) => Promise<AlarmSettingsResult | null>;
+  fetchEvents: (limit?: number, cursor?: string) => Promise<AlarmEventsPage | null>;
+  ackEvent: (id: string) => Promise<AlarmAckResult | null>;
+}
+
+export interface AlarmEls {
+  banner: HTMLElement;
+  home: HTMLElement;
+  panel: HTMLElement;
+}
+
+export interface AlarmHandle {
+  handleMessage: (raw: string) => void;
+  refresh: () => Promise<void>;
+  setDevices: (devices: Record<string, DeviceInfo>) => void;
+  onReconnect: () => void;
+  dispose: () => void;
+}
+
+const EVENT_PAGE = 20;
+const REMOTE_ACK_PAGES = 3;
+
+const MODE_KEYS: Record<AlarmMode, MessageKey> = {
+  auto: "alarm.mode.auto",
+  armed: "alarm.mode.armed",
+  disarmed: "alarm.mode.disarmed",
+};
+
+/** Manager-only surface: an alarm grant plus account administration. */
+export function canShowAlarmUi(permissions: readonly string[]): boolean {
+  return permissions.includes("system.manage_users") && permissions.includes("alarm.view");
+}
+
+export function canControlAlarmUi(permissions: readonly string[]): boolean {
+  return canShowAlarmUi(permissions) && permissions.includes("alarm.control");
+}
+
+export function occupancyChipKey(status: Pick<AlarmStatus, "mode" | "household">): MessageKey {
+  if (status.mode === "armed") return "alarm.chip.armed";
+  if (status.mode === "disarmed") return "alarm.chip.disarmed";
+  if (status.household === "occupied") return "alarm.chip.home";
+  if (status.household === "empty") return "alarm.chip.away";
+  return "alarm.chip.unknown";
+}
+
+export function sensorLabel(node: number, kind: AlarmSensor["kind"], devices: Record<string, DeviceInfo>): string {
+  const info = devices[String(node)];
+  if (info === undefined) return `${typeLabel(kind)} #${String(node)}`;
+  const name = info.name?.trim();
+  const label = name !== undefined && name !== "" ? name : `${typeLabel(info.type)} #${String(node)}`;
+  const room = info.room?.trim();
+  return room !== undefined && room !== "" ? `${label} · ${room}` : label;
+}
+
+function memberLine(member: AlarmMemberPresence): string {
+  const key: MessageKey = member.presence === "home"
+    ? "alarm.member.home"
+    : member.presence === "away"
+      ? "alarm.member.away"
+      : "alarm.member.unknown";
+  return t(key, { user: member.username });
+}
+
+function formatTs(epochS: number): string {
+  return new Date(epochS * 1000).toLocaleString(currentLocale(), {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className !== undefined) node.className = className;
+  return node;
+}
+
+function statusRegion(): HTMLSpanElement {
+  const region = el("span", "status");
+  region.setAttribute("role", "status");
+  region.setAttribute("aria-live", "polite");
+  return region;
+}
+
+function discoverySensors(devices: Record<string, DeviceInfo>): AlarmSensor[] {
+  const sensors: AlarmSensor[] = [];
+  for (const [id, info] of Object.entries(devices)) {
+    const node = Number(id);
+    if (!Number.isInteger(node)) continue;
+    if (info.type === "door") sensors.push({ node, kind: "door" });
+    else if (info.type === "motion") sensors.push({ node, kind: "motion" });
+  }
+  return sensors.sort((a, b) => a.node - b.node);
+}
+
+function mergeSensors(enabled: AlarmSensor[], devices: Record<string, DeviceInfo>): AlarmSensor[] {
+  const byNode = new Map<number, AlarmSensor>();
+  for (const sensor of discoverySensors(devices)) byNode.set(sensor.node, sensor);
+  for (const sensor of enabled) {
+    if (!byNode.has(sensor.node)) byNode.set(sensor.node, sensor);
+  }
+  return [...byNode.values()].sort((a, b) => a.node - b.node);
+}
+
+function parseLiveAlarm(raw: string): AlarmLiveEvent | null {
+  let msg: LiveEvent;
+  try {
+    msg = JSON.parse(raw) as LiveEvent;
+  } catch {
+    return null;
+  }
+  return msg.type === "alarm" ? msg : null;
+}
+
+function hhmm(value: string): string {
+  return value.length >= 5 ? value.slice(0, 5) : value;
+}
+
+type AlertEvent = Pick<AlarmEventRecord, "id" | "kind" | "node" | "occurred_at"> & {
+  state: "pending" | "fired";
+};
+
+function newestFirst(
+  a: Pick<AlarmEventRecord, "id" | "occurred_at">,
+  b: Pick<AlarmEventRecord, "id" | "occurred_at">,
+): number {
+  return b.occurred_at - a.occurred_at || b.id.localeCompare(a.id);
+}
+
+class AlarmActivity {
+  mode: AlarmMode | null = null;
+  private pending: AlertEvent | null = null;
+  private readonly fired = new Map<string, AlertEvent>();
+  private readonly acknowledgements = new Map<string, AlarmEventRecord>();
+  private readonly clearedIds = new Set<string>();
+  private disarmedAt = -Infinity;
+
+  get alert(): AlertEvent | null {
+    if (this.mode === "disarmed") return null;
+    return [...this.fired.values()].sort(newestFirst)[0] ?? this.pending;
+  }
+
+  setMode(mode: AlarmMode): void {
+    this.mode = mode;
+    if (mode !== "disarmed") return;
+    if (this.pending !== null) this.clearedIds.add(this.pending.id);
+    for (const id of this.fired.keys()) this.clearedIds.add(id);
+    this.pending = null;
+    this.fired.clear();
+  }
+
+  reconcile(status: AlarmStatus): void {
+    const event = status.last_event;
+    this.setMode(status.mode);
+    this.pending = null;
+    if (status.mode === "disarmed") {
+      this.disarmedAt = Math.max(this.disarmedAt, status.mode_set_at);
+      if (event !== null) this.clearedIds.add(event.id);
+    }
+    if (event === null) return;
+    this.confirmAck(event);
+    if (status.mode === "disarmed" || this.isCleared(event)) return;
+    if (event.state === "fired") this.recordFire({ ...event, state: "fired" });
+    if (event.state === "pending" && !this.fired.has(event.id)) {
+      this.pending = { ...event, state: "pending" };
+    }
+  }
+
+  recordFire(event: AlertEvent): void {
+    if (this.isCleared(event)) return;
+    this.fired.set(event.id, event);
+    if (this.pending?.id === event.id) this.pending = null;
+  }
+
+  confirmAck(event: AlarmEventRecord): AlarmEventRecord {
+    if (event.acked_at !== null) {
+      this.acknowledgements.set(event.id, event);
+      this.fired.delete(event.id);
+      if (this.pending?.id === event.id) this.pending = null;
+    }
+    return this.acknowledgements.get(event.id) ?? event;
+  }
+
+  confirmRemoteAcks(events: AlarmEventRecord[]): AlarmEventRecord[] {
+    return events
+      .filter((event) => event.acked_at !== null && this.fired.has(event.id))
+      .map((event) => this.confirmAck(event));
+  }
+
+  /** Whether the displayed fire is older than `event`, i.e. still behind this history page. */
+  alertOlderThan(event: AlarmEventRecord): boolean {
+    const alert = this.alert;
+    return alert?.state === "fired" && newestFirst(alert, event) > 0;
+  }
+
+  private isCleared(event: Pick<AlarmEventRecord, "id" | "occurred_at">): boolean {
+    return this.clearedIds.has(event.id) || this.acknowledgements.has(event.id)
+      || event.occurred_at <= this.disarmedAt;
+  }
+}
+
+export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): AlarmHandle {
+  const activity = new AlarmActivity();
+  let devices: Record<string, DeviceInfo> = {};
+  let nextCursor: string | null = null;
+  let olderEventsLoading = false;
+  let checkingRemoteAcks = false;
+  // Where the bounded remote-ack scan for the displayed fire resumes on the next poll.
+  let ackScan: { alertId: string; cursor: string } | null = null;
+  let lastSettings: AlarmSettings | null = null;
+  let settingsDirty = false;
+  let settingsSaving = false;
+  let stopped = false;
+  let statusGen = 0;
+  // A live fire or confirmed mode write invalidates every status read started so far.
+  let appliedStatusGen = 0;
+  let settingsGen = 0;
+  let eventsGen = 0;
+  let modeQueue: Promise<void> = Promise.resolve();
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let bannerPaintKey: string | null = null;
+  let bannerEventId: string | null = null;
+  const eventsById = new Map<string, AlarmEventRecord>();
+
+  els.banner.hidden = true;
+  els.home.hidden = false;
+  els.panel.hidden = false;
+
+  const chip = el("span", "alarm-chip");
+  chip.dataset.state = "unknown";
+  const members = el("span", "alarm-members");
+  const modeGroup = el("div", "alarm-mode");
+  modeGroup.setAttribute("role", "group");
+  modeGroup.setAttribute("aria-label", t("alarm.mode.label"));
+  const modeBtns = new Map<AlarmMode, HTMLButtonElement>();
+  const modeStatus = statusRegion();
+  for (const mode of ["auto", "armed", "disarmed"] as const) {
+    const btn = el("button", "alarm-mode-btn");
+    btn.type = "button";
+    btn.dataset.mode = mode;
+    btn.textContent = t(MODE_KEYS[mode]);
+    btn.disabled = !canControl;
+    btn.addEventListener("click", () => {
+      if (!canControl || stopped) return;
+      queueMode(mode);
+    });
+    modeBtns.set(mode, btn);
+    modeGroup.appendChild(btn);
+  }
+  els.home.replaceChildren(chip, members, modeGroup, modeStatus);
+
+  const panelTitle = el("h2");
+  panelTitle.textContent = t("alarm.settings.title");
+  const form = el("form", "alarm-settings");
+  const delay = el("input");
+  delay.type = "number";
+  delay.min = "0";
+  delay.max = "600";
+  delay.step = "1";
+  delay.required = true;
+  const quietStart = el("input");
+  quietStart.type = "time";
+  quietStart.required = true;
+  const quietEnd = el("input");
+  quietEnd.type = "time";
+  quietEnd.required = true;
+  const stale = el("input");
+  stale.type = "number";
+  stale.min = "60";
+  stale.max = "604800";
+  stale.step = "1";
+  stale.required = true;
+  const sensorBox = el("fieldset", "alarm-sensors");
+  sensorBox.disabled = true;
+  const sensorLegend = el("legend");
+  sensorLegend.textContent = t("alarm.settings.sensors");
+  sensorBox.appendChild(sensorLegend);
+  const saveBtn = el("button");
+  saveBtn.type = "submit";
+  saveBtn.textContent = t("alarm.settings.save");
+  saveBtn.disabled = true;
+  const retryBtn = el("button");
+  retryBtn.type = "button";
+  retryBtn.textContent = t("alarm.settings.retry");
+  retryBtn.hidden = true;
+  const formStatus = statusRegion();
+  const fields: { caption: MessageKey; input: HTMLInputElement }[] = [
+    { caption: "alarm.settings.entryDelay", input: delay },
+    { caption: "alarm.settings.quietStart", input: quietStart },
+    { caption: "alarm.settings.quietEnd", input: quietEnd },
+    { caption: "alarm.settings.stale", input: stale },
+  ];
+  const markDirty = (): void => {
+    if (canEditSettings()) settingsDirty = true;
+  };
+  for (const field of fields) {
+    const label = el("label", "alarm-field");
+    const caption = el("span");
+    caption.textContent = t(field.caption);
+    field.input.disabled = true;
+    field.input.addEventListener("input", markDirty);
+    label.append(caption, field.input);
+    form.appendChild(label);
+  }
+  form.append(sensorBox, saveBtn, retryBtn, formStatus);
+
+  const eventsTitle = el("h3");
+  eventsTitle.textContent = t("alarm.events.title");
+  const eventsList = el("ol", "alarm-events");
+  const eventsEmpty = el("p", "alarm-events-empty");
+  eventsEmpty.textContent = t("alarm.events.empty");
+  eventsEmpty.hidden = true;
+  const eventsStatus = statusRegion();
+  const eventAckStatus = statusRegion();
+  const loadMore = el("button");
+  loadMore.type = "button";
+  loadMore.textContent = t("alarm.events.loadMore");
+  loadMore.hidden = true;
+  els.panel.replaceChildren(panelTitle, form, eventsTitle, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore);
+
+  const bannerTitle = el("strong", "alarm-banner-title");
+  const bannerSensor = el("span", "alarm-banner-sensor");
+  const bannerTime = el("time", "alarm-banner-time");
+  bannerTime.dir = "ltr";
+  const bannerAck = el("button", "alarm-banner-ack");
+  bannerAck.type = "button";
+  bannerAck.textContent = t("alarm.banner.ack");
+  const bannerError = el("span", "status");
+  bannerAck.addEventListener("click", () => {
+    if (bannerEventId !== null) void ackId(bannerEventId);
+  });
+
+  function isStopped(): boolean {
+    return stopped;
+  }
+
+  async function callApi<T>(operation: "read" | "write", fn: () => Promise<T | null>): Promise<T | null> {
+    if (stopped) return null;
+    try {
+      return await fn();
+    } catch (err) {
+      if (operation === "read" && err instanceof AlarmAccessError) revoke();
+      return null;
+    }
+  }
+
+  function revoke(): void {
+    if (stopped) return;
+    stopped = true;
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    hideBanner();
+    els.home.hidden = true;
+    els.panel.hidden = true;
+    els.home.replaceChildren();
+    els.panel.replaceChildren();
+  }
+
+  function armPoll(): void {
+    if (stopped) return;
+    if (pollTimer !== null) clearTimeout(pollTimer);
+    pollTimer = setTimeout(() => {
+      armPoll();
+      void pollActivity();
+    }, activity.mode === "disarmed" ? ALARM_POLL_SLOW_MS : ALARM_POLL_FAST_MS);
+  }
+
+  function paintMode(mode: AlarmMode): void {
+    for (const [value, btn] of modeBtns) {
+      const active = value === mode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function hideBanner(): void {
+    if (els.banner.hidden) return;
+    els.banner.hidden = true;
+    els.banner.replaceChildren();
+    els.banner.className = "";
+    bannerPaintKey = null;
+    bannerEventId = null;
+    bannerError.textContent = "";
+    bannerError.className = "status";
+  }
+
+  function paintBanner(): void {
+    const event = activity.alert;
+    if (event === null) {
+      hideBanner();
+      return;
+    }
+    const pending = event.state === "pending";
+    const key = `${event.id}:${event.state}`;
+    const sensor = sensorLabel(event.node, event.kind, devices);
+    if (bannerSensor.textContent !== sensor) bannerSensor.textContent = sensor;
+    const time = new Date(event.occurred_at * 1000).toISOString();
+    if (bannerTime.dateTime !== time) {
+      bannerTime.dateTime = time;
+      bannerTime.textContent = formatTs(event.occurred_at);
+    }
+    if (key === bannerPaintKey) return;
+    bannerEventId = event.id;
+    bannerPaintKey = key;
+    bannerTitle.textContent = t(pending ? "alarm.banner.pending" : "alarm.banner.title");
+    bannerError.textContent = "";
+    bannerError.className = "status";
+    els.banner.hidden = false;
+    els.banner.className = pending ? "alarm-banner pending" : "alarm-banner fired";
+    els.banner.setAttribute("role", "alert");
+    const nodes: HTMLElement[] = [bannerTitle, bannerSensor, bannerTime];
+    if (!pending && canControl) nodes.push(bannerAck);
+    nodes.push(bannerError);
+    els.banner.replaceChildren(...nodes);
+  }
+
+  function paintChip(status: Pick<AlarmStatus, "mode" | "household">): void {
+    const key = occupancyChipKey(status);
+    chip.textContent = t(key);
+    chip.dataset.state = status.mode === "auto" ? status.household : status.mode;
+    paintMode(status.mode);
+  }
+
+  function canEditSettings(): boolean {
+    return canControl && lastSettings !== null && !settingsSaving && !stopped;
+  }
+
+  function updateSettingsLock(): void {
+    const locked = !canEditSettings();
+    for (const { input } of fields) input.disabled = locked;
+    sensorBox.disabled = locked;
+    saveBtn.disabled = locked;
+  }
+
+  function renderSensors(settings: AlarmSettings): void {
+    const enabledNodes = new Set(settings.enabled_sensors.map((sensor) => sensor.node));
+    const sensors = mergeSensors(settings.enabled_sensors, devices);
+    const checks = el("div", "alarm-sensor-list");
+    if (sensors.length === 0) {
+      const empty = el("p");
+      empty.textContent = t("alarm.settings.emptySensors");
+      sensorBox.replaceChildren(sensorLegend, empty);
+      return;
+    }
+    for (const sensor of sensors) {
+      const label = el("label", "alarm-sensor");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = enabledNodes.has(sensor.node);
+      box.dataset.node = String(sensor.node);
+      box.dataset.kind = sensor.kind;
+      box.addEventListener("change", markDirty);
+      const caption = el("span");
+      caption.textContent = sensorLabel(sensor.node, sensor.kind, devices);
+      label.append(box, caption);
+      checks.appendChild(label);
+    }
+    sensorBox.replaceChildren(sensorLegend, checks);
+  }
+
+  function eventStateKey(state: AlarmEventRecord["state"]): MessageKey {
+    if (state === "pending") return "alarm.events.state.pending";
+    if (state === "fired") return "alarm.events.state.fired";
+    return "alarm.events.state.cancelled";
+  }
+
+  function eventRow(event: AlarmEventRecord): HTMLLIElement {
+    const row = el("li", "alarm-event");
+    row.dataset.id = event.id;
+    const when = el("time", "alarm-event-time");
+    when.dateTime = new Date(event.occurred_at * 1000).toISOString();
+    when.dir = "ltr";
+    when.textContent = formatTs(event.occurred_at);
+    const kind = el("span", "alarm-event-kind");
+    kind.textContent = t(event.kind === "door" ? "alarm.events.kind.door" : "alarm.events.kind.motion");
+    const sensor = el("span", "alarm-event-sensor");
+    sensor.textContent = sensorLabel(event.node, event.kind, devices);
+    const state = el("span", "alarm-event-state");
+    state.textContent = t(eventStateKey(event.state));
+    row.append(when, kind, sensor, state);
+    if (event.acked_by !== null) {
+      const acked = el("span", "alarm-event-acked");
+      acked.textContent = t("alarm.events.ackedBy", { user: event.acked_by });
+      row.appendChild(acked);
+    } else if (event.state === "fired" && event.acked_at === null && canControl) {
+      const ack = el("button", "alarm-event-ack");
+      ack.type = "button";
+      ack.textContent = t("alarm.events.ack");
+      ack.addEventListener("click", () => {
+        void ackId(event.id);
+      });
+      row.appendChild(ack);
+    }
+    return row;
+  }
+
+  function paintEventsList(): void {
+    const records = [...eventsById.values()].sort(newestFirst);
+    eventsList.replaceChildren(...records.map(eventRow));
+    eventsEmpty.hidden = records.length !== 0;
+    loadMore.hidden = nextCursor === null;
+  }
+
+  function reconcileEvents(page: AlarmEventsPage, append: boolean): void {
+    const incomingIds = new Set(page.events.map((event) => event.id));
+    // Keep the cursor for older pages when the newest page only covers part of the list.
+    if (append || [...eventsById.keys()].every((id) => incomingIds.has(id))) {
+      nextCursor = page.next_cursor;
+    }
+    for (const event of page.events) {
+      const confirmed = activity.confirmAck(event);
+      const previous = eventsById.get(event.id);
+      if (confirmed.state === "pending" && previous !== undefined && previous.state !== "pending") continue;
+      eventsById.set(event.id, confirmed);
+    }
+    paintBanner();
+    paintEventsList();
+  }
+
+  async function ackId(id: string): Promise<void> {
+    if (!canControl) return;
+    const result = await callApi("write", () => api.ackEvent(id));
+    if (stopped) return;
+    if (result === null) {
+      if (bannerEventId === id) {
+        bannerError.textContent = t("alarm.events.ackError");
+        bannerError.className = "status err";
+      }
+      eventAckStatus.textContent = t("alarm.events.ackError");
+      eventAckStatus.className = "status err";
+      return;
+    }
+    eventAckStatus.textContent = "";
+    eventsById.set(id, activity.confirmAck(result.event));
+    paintBanner();
+    paintEventsList();
+  }
+
+  async function refreshStatus(): Promise<void> {
+    if (stopped) return;
+    const gen = ++statusGen;
+    const status = await callApi("read", api.fetchStatus);
+    if (isStopped() || gen <= appliedStatusGen) return;
+    appliedStatusGen = gen;
+    if (status === null) {
+      chip.textContent = t("alarm.loadError");
+      chip.dataset.state = "error";
+      return;
+    }
+    const wasDisarmed = activity.mode === "disarmed";
+    activity.reconcile(status);
+    if (wasDisarmed !== (status.mode === "disarmed")) armPoll();
+    paintChip(status);
+    members.textContent = status.members.map(memberLine).join(" · ");
+    const event = status.last_event;
+    if (event !== null && event.acked_at !== null && eventsById.get(event.id)?.acked_at === null) {
+      eventsById.set(event.id, event);
+      paintEventsList();
+    }
+    paintBanner();
+  }
+
+  function populateSettings(settings: AlarmSettings): void {
+    delay.value = String(settings.entry_delay_s);
+    quietStart.value = settings.quiet_hours.start;
+    quietEnd.value = settings.quiet_hours.end;
+    stale.value = String(settings.presence_stale_s);
+    renderSensors(settings);
+    lastSettings = settings;
+  }
+
+  async function refreshSettings(): Promise<void> {
+    if (stopped || settingsSaving) return;
+    const gen = ++settingsGen;
+    const settings = await callApi("read", api.fetchSettings);
+    if (isStopped() || gen !== settingsGen) return;
+    if (settings === null) {
+      formStatus.textContent = t("alarm.settings.loadError");
+      formStatus.className = "status err";
+      retryBtn.hidden = false;
+      return;
+    }
+    retryBtn.hidden = true;
+    if (formStatus.textContent === t("alarm.settings.loadError")) {
+      formStatus.textContent = "";
+      formStatus.className = "status";
+    }
+    if (!settingsDirty) populateSettings(settings);
+    updateSettingsLock();
+  }
+
+  async function refreshEvents(append: boolean): Promise<void> {
+    if (stopped || (append && (olderEventsLoading || nextCursor === null))) return;
+    const gen = append ? eventsGen : ++eventsGen;
+    if (append) olderEventsLoading = true;
+    try {
+      const cursor = append ? nextCursor : null;
+      const page = await callApi("read", () => cursor === null
+        ? api.fetchEvents(EVENT_PAGE)
+        : api.fetchEvents(EVENT_PAGE, cursor));
+      if (isStopped() || (!append && gen !== eventsGen)) return;
+      if (page === null) {
+        eventsStatus.textContent = t("alarm.events.error");
+        eventsStatus.className = "status err";
+        return;
+      }
+      eventsStatus.textContent = "";
+      eventsStatus.className = "status";
+      reconcileEvents(page, append);
+    } finally {
+      if (append) olderEventsLoading = false;
+    }
+  }
+
+  async function pollActivity(): Promise<void> {
+    await refreshStatus();
+    if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
+    checkingRemoteAcks = true;
+    try {
+      await refreshRemoteAcks();
+    } finally {
+      checkingRemoteAcks = false;
+    }
+  }
+
+  async function refreshRemoteAcks(): Promise<void> {
+    // Page only until the displayed fire, at most REMOTE_ACK_PAGES per poll. A scan
+    // that hits the cap resumes from its cursor on the next poll for the same fire;
+    // older hidden fires are checked once they become the displayed alert.
+    const alertId = activity.alert?.id;
+    let cursor = ackScan !== null && ackScan.alertId === alertId ? ackScan.cursor : undefined;
+    ackScan = null;
+    for (let pages = 1; ; pages += 1) {
+      const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
+      if (stopped || page === null) return;
+      const acked = activity.confirmRemoteAcks(page.events);
+      if (acked.length > 0) {
+        for (const event of acked) eventsById.set(event.id, event);
+        paintBanner();
+        paintEventsList();
+      }
+      const oldest = page.events.at(-1);
+      const next = page.next_cursor ?? undefined;
+      if (oldest === undefined || next === undefined || !activity.alertOlderThan(oldest)) return;
+      if (pages >= REMOTE_ACK_PAGES) {
+        if (alertId !== undefined && activity.alert?.id === alertId) ackScan = { alertId, cursor: next };
+        return;
+      }
+      cursor = next;
+    }
+  }
+
+  async function refresh(): Promise<void> {
+    if (stopped) return;
+    await refreshStatus();
+    await refreshSettings();
+    await refreshEvents(false);
+  }
+
+  async function writeMode(mode: AlarmMode): Promise<void> {
+    const result = await callApi("write", () => api.setMode(mode));
+    if (stopped) return;
+    if (result === null) {
+      modeStatus.textContent = t("alarm.mode.error");
+      modeStatus.className = "status err";
+      return;
+    }
+    modeStatus.textContent = "";
+    modeStatus.className = "status";
+    appliedStatusGen = statusGen;
+    const wasDisarmed = activity.mode === "disarmed";
+    activity.setMode(result.mode);
+    if (wasDisarmed !== (result.mode === "disarmed")) armPoll();
+    paintChip(result);
+    paintBanner();
+    void refreshStatus();
+  }
+
+  function queueMode(mode: AlarmMode): void {
+    modeQueue = modeQueue.then(() => writeMode(mode), () => writeMode(mode));
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!canEditSettings()) return;
+    void (async () => {
+      const sensors: AlarmSensor[] = [...sensorBox.querySelectorAll<HTMLInputElement>("input[type=checkbox]")]
+        .filter((box) => box.checked)
+        .flatMap((box) => {
+          const node = Number(box.dataset.node);
+          const kind = box.dataset.kind;
+          if (!Number.isInteger(node) || (kind !== "door" && kind !== "motion")) return [];
+          return [{ node, kind }];
+        });
+      const body: AlarmSettingsRequest = {
+        entry_delay_s: Number(delay.value),
+        quiet_hours: { start: hhmm(quietStart.value), end: hhmm(quietEnd.value) },
+        presence_stale_s: Number(stale.value),
+        enabled_sensors: sensors,
+      };
+      settingsSaving = true;
+      settingsGen += 1;
+      updateSettingsLock();
+      const saved = await callApi("write", () => api.saveSettings(body));
+      if (stopped) return;
+      settingsSaving = false;
+      formStatus.textContent = saved === null ? t("alarm.settings.error") : t("alarm.settings.saved");
+      formStatus.className = saved === null ? "status err" : "status ok";
+      if (saved !== null) {
+        populateSettings(saved);
+        settingsDirty = false;
+        retryBtn.hidden = true;
+      }
+      updateSettingsLock();
+    })();
+  });
+
+  retryBtn.addEventListener("click", () => {
+    void refreshSettings();
+  });
+
+  loadMore.addEventListener("click", () => {
+    void refreshEvents(true);
+  });
+
+  function refreshActivity(): void {
+    void refreshStatus();
+    void refreshEvents(false);
+  }
+
+  armPoll();
+  void refresh();
+
+  return {
+    handleMessage: (raw: string): void => {
+      if (stopped) return;
+      const live = parseLiveAlarm(raw);
+      if (live === null) return;
+      activity.recordFire({ id: live.id, kind: live.kind, node: live.node, occurred_at: live.ts, state: "fired" });
+      paintBanner();
+      appliedStatusGen = statusGen;
+      refreshActivity();
+    },
+    refresh,
+    setDevices: (next: Record<string, DeviceInfo>): void => {
+      if (stopped) return;
+      devices = next;
+      if (lastSettings !== null && !settingsDirty) renderSensors(lastSettings);
+      paintBanner();
+    },
+    onReconnect: refreshActivity,
+    dispose: revoke,
+  };
+}
