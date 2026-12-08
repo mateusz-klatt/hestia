@@ -5,6 +5,8 @@ import hashlib
 import random
 import unittest
 
+from fractions import Fraction
+
 from hestia.budget.recurring import (
     MAX_DESCRIPTION,
     MAX_ENTRIES,
@@ -54,6 +56,125 @@ def _premium_run(months, title, *, amount, day=10, account="acc-1", currency="PL
                currency=currency, counterparty_name=counterparty, description=title.format(month=month))
         for month in months
     ]
+
+
+def _rata(account):
+    return f"RATA KREDYTU NR  {account} Zlec na ra.  50/{account}/000/00"
+
+
+def _loan_series_entries():
+    # Synthetic 26-digit NRBs. Insurance titles glue C's last ten digits to a premium word.
+    acct_a, acct_b, acct_c = "11112222333344445555666677", "22223333444455556666777788", "33334444555566667777888899"
+    tail = acct_c[-10:]
+    amounts = {
+        acct_a: ("5810.11", "5790.22", "5820.33", "5785.44", "5801.55", "5799.66", "5805.77"),
+        acct_b: ("1410.11", "1390.22", "1420.33", "1385.44", "1401.55", "1399.66", "1405.77"),
+        acct_c: ("2290.33", "2283.85", "2270.75", "2285.51", "2277.79", "2283.97", "2274.71"),
+    }
+    insurance = ("148.11", "151.22", "149.33", "152.44", "147.55", "150.66", "153.77")
+    ins_title = f"{tail}SKŁADKA Twój Bezp Kredyt SYNTHNAME 444455556666"
+    entries = []
+    for index, month in enumerate(range(6, 13)):
+        day = f"2026-{month:02d}-05"
+        for acct, series in amounts.items():
+            prefix = {acct_a: "a", acct_b: "b", acct_c: "c"}[acct]
+            entries.append(_entry(f"{prefix}-{month}", day, amount=series[index],
+                                  counterparty_name=None, description=_rata(acct)))
+        entries.append(_entry(f"ins-{month}", day, amount=insurance[index],
+                              counterparty_name=None, description=ins_title))
+    return acct_a, acct_b, acct_c, entries
+
+
+def _regime_instalment_entries():
+    # One label, 14 older day-15 debits (outliers on the 18th and 25th), then 7
+    # day-5 debits at about 90% of the earlier amount, plus one CRDT refund.
+    account = "11112222333344445555666677"
+    title = _rata(account)
+    older_days = {
+        (2025, 8): 18,
+        (2026, 3): 25,
+    }
+    older = []
+    year, month = 2025, 4
+    for index in range(14):
+        day = older_days.get((year, month), 15)
+        amount = f"{2500 + (index % 5) * 3.11:.2f}"
+        older.append(_entry(f"old-{year}-{month:02d}", f"{year}-{month:02d}-{day:02d}",
+                            amount=amount, counterparty_name=None, description=title))
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+    recent = [
+        _entry(f"new-{month}", f"2026-{month:02d}-05", amount=amount, counterparty_name=None, description=title)
+        for month, amount in zip(range(6, 13), recent_amounts)
+    ]
+    refund = _entry("refund", "2026-09-20", amount="2250.00", direction="CRDT", effective_kind="refund",
+                    counterparty_name=None, description=title)
+    return account, title, older + recent + [refund], recent_amounts
+
+
+def _shared_creditor_two_loan_regime():
+    current = "RATA KREDYTU NR TESTLN0001"
+    other = "RATA KREDYTU NR TESTLN0002"
+    older_days = {(2025, 8): 18, (2026, 3): 25}
+    entries = []
+    year, month = 2025, 4
+    for index in range(14):
+        day = older_days.get((year, month), 15)
+        amount = f"{2500 + (index % 5) * 3.11:.2f}"
+        entries.append(_entry(f"other-{year}-{month:02d}", f"{year}-{month:02d}-{day:02d}",
+                              amount=amount, counterparty_name=current, description=other))
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+    entries.extend(
+        _entry(f"current-{month}", f"2026-{month:02d}-05", amount=amount,
+               counterparty_name=current, description=current)
+        for month, amount in zip(range(6, 13), recent_amounts)
+    )
+    return current, entries, recent_amounts
+
+
+def _omitted_reference_regime(*, current_label, latest_description, older_description, february_description):
+    older_days = {(2025, 8): 18, (2026, 3): 25}
+    entries = []
+    year, month = 2025, 4
+    for index in range(14):
+        day = older_days.get((year, month), 15)
+        amount = f"{2500 + (index % 5) * 3.11:.2f}"
+        description = february_description if (year, month) == (2026, 2) else older_description
+        entries.append(_entry(f"old-{year}-{month:02d}", f"{year}-{month:02d}-{day:02d}",
+                              amount=amount, counterparty_name=current_label, description=description))
+        month += 1
+        if month == 13:
+            year, month = year + 1, 1
+    recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+    entries.extend(
+        _entry(f"new-{month}", f"2026-{month:02d}-05", amount=amount,
+               counterparty_name=current_label, description=latest_description)
+        for month, amount in zip(range(6, 13), recent_amounts)
+    )
+    return entries, recent_amounts
+
+
+def _recovered_regime_with_renamed_other_loan():
+    # A recovered day-15 -> day-5 regime for one full account, then a different
+    # full account whose title shares a reference with it.
+    _account, title, instalment, _recent = _regime_instalment_entries()
+    recovered_title = f"{title} POL-123456"
+    recovered = [
+        _entry(item.entry_reference, item.date, amount=item.amount, direction=item.direction,
+               effective_kind=item.effective_kind, counterparty_name=None, description=recovered_title)
+        for item in instalment
+    ]
+    rename = [
+        _entry(f"rename-{month}", f"2027-{month:02d}-05", amount="2254.62", counterparty_name=None,
+               description="Spłata pożyczki POL-123456 NR 22223333444455556666777788")
+        for month in (1, 2, 3)
+    ]
+    return detect_recurring_charges("owner", recovered + rename, {"acc-1"}), recovered, rename
 
 
 class RecurringChargeDetectionTests(unittest.TestCase):
@@ -128,6 +249,8 @@ class RecurringChargeDetectionTests(unittest.TestCase):
 
     def test_rejects_weekly_biweekly_quarterly_and_noisy_frequent_purchases(self):
         weekly = [_entry(f"w{i}", f"2026-01-{1 + i * 7:02d}") for i in range(4)]
+        weekly_long = [_entry(f"wl{i}", stamp) for i, stamp in enumerate(
+            ("2026-01-01", "2026-01-08", "2026-01-15", "2026-01-22", "2026-01-29", "2026-02-05"))]
         biweekly = [_entry("bw1", "2026-01-01"), _entry("bw2", "2026-01-15"),
                     _entry("bw3", "2026-01-29"), _entry("bw4", "2026-02-12")]
         quarterly = [_entry("q1", "2026-01-15"), _entry("q2", "2026-04-15"), _entry("q3", "2026-07-15")]
@@ -135,7 +258,7 @@ class RecurringChargeDetectionTests(unittest.TestCase):
             _entry("n1", "2026-01-02"), _entry("n2", "2026-01-05"),
             _entry("n3", "2026-02-03"), _entry("n4", "2026-03-04"),
         ]
-        for case in (weekly, biweekly, quarterly, noisy):
+        for case in (weekly, weekly_long, biweekly, quarterly, noisy):
             self.assertEqual(detect_recurring_charges("owner", case, {"acc-1"}), ())
 
     def test_splits_paused_and_restarted_subscription_into_separate_runs(self):
@@ -973,6 +1096,232 @@ class RecurringChargeDetectionTests(unittest.TestCase):
         for cluster in retail_clusters:
             with self.subTest(size=len(cluster)):
                 self.assertEqual(detect_recurring_charges("owner", cluster, {"acc-1"}), ())
+
+    def test_variable_instalment_keeps_its_lane_when_insurance_embeds_its_account_digits(self):
+        acct_a, acct_b, acct_c, entries = _loan_series_entries()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        instalment_c = next(hint for hint in hints
+                            if all(2270 <= Fraction(amount) <= 2291 for amount in hint.observed_amounts))
+        insurance = next(hint for hint in hints
+                         if hint.observed_amounts and all(Fraction(amount) < 200
+                                                          for amount in hint.observed_amounts))
+        self.assertEqual(instalment_c.occurrence_count, 7)
+        self.assertEqual(instalment_c.amount, "2274.71")
+        self.assertEqual(instalment_c.label_source, "description")
+        self.assertIn(acct_c, instalment_c.label)
+        self.assertNotEqual(instalment_c.label, insurance.label)
+        self.assertNotEqual(instalment_c.evidence, insurance.evidence)
+        self.assertTrue(any(acct_a in hint.label for hint in hints))
+        self.assertTrue(any(acct_b in hint.label for hint in hints))
+
+    def test_cadence_regime_change_keeps_the_recent_monthly_instalment_run(self):
+        account, title, entries, recent_amounts = _regime_instalment_entries()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        recent = next(hint for hint in hints if hint.last_date == "2026-12-05")
+        self.assertEqual(recent.label_source, "description")
+        self.assertIn(account, recent.label)
+        self.assertEqual(recent.label, " ".join(title.split()))
+        self.assertEqual((recent.occurrence_count, recent.distinct_months, recent.first_date, recent.amount),
+                         (7, 7, "2026-06-05", recent_amounts[-1]))
+        self.assertEqual([item.date for item in recent.evidence],
+                         [f"2026-{month:02d}-05" for month in range(6, 13)])
+        self.assertNotIn("refund", [item.entry_reference for hint in hints for item in hint.evidence])
+        self.assertEqual([hint.last_date for hint in hints], ["2026-12-05"])
+        self.assertIn("2026-02-15", [item.date for item in recent.match_evidence])
+        self.assertNotIn("2026-02-15", [item.date for item in recent.evidence])
+        self.assertNotIn("2026-03-25", [item.date for item in recent.match_evidence])
+        self.assertNotIn("2026-04-15", [item.date for item in recent.match_evidence])
+        self.assertNotIn("2026-05-15", [item.date for item in recent.match_evidence])
+        shuffled = list(entries)
+        random.Random(20261208).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+
+    def test_intervening_parallel_lane_keeps_two_title_change_chains_separate(self):
+        entries = []
+        for month in range(1, 4):
+            entries.append(_entry(f"orig-{month}", f"2026-{month:02d}-10", amount="100",
+                                  counterparty_name=None, description="Original POL-123456"))
+        for month in range(4, 7):
+            entries.append(_entry(f"renew-{month}", f"2026-{month:02d}-10", amount="105",
+                                  counterparty_name=None, description="Renewal POL-123456"))
+            entries.append(_entry(f"parallel-{month}", f"2026-{month:02d}-20", amount="200",
+                                  counterparty_name=None, description="Renewal POL-123456"))
+        for month in range(7, 10):
+            entries.append(_entry(f"follow-{month}", f"2026-{month:02d}-10", amount="106",
+                                  counterparty_name=None, description="Following POL-123456"))
+        for month in range(10, 13):
+            entries.append(_entry(f"next-{month}", f"2026-{month:02d}-10", amount="108",
+                                  counterparty_name=None, description="Next term POL-123456"))
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertCountEqual(
+            [(hint.amount, hint.occurrence_count, hint.last_date) for hint in hints],
+            [("105", 6, "2026-06-10"), ("200", 3, "2026-06-20"), ("108", 6, "2026-12-10")],
+        )
+        shuffled = list(entries)
+        random.Random(20261208).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+
+    def test_regime_recovery_does_not_split_a_cadence_compatible_title_change_in_another_group(self):
+        rename_old = [
+            _entry(f"rename-old-{month}", f"2024-{month:02d}-10", amount="100",
+                   counterparty_name=None, description="Rata kredytu POL-123456 REF-876543")
+            for month in (10, 11, 12)
+        ]
+        rename_new = [
+            _entry(f"rename-new-{month}", f"2025-{month:02d}-10", amount="105",
+                   counterparty_name=None, description="Spłata pożyczki POL-123456")
+            for month in (1, 2, 3)
+        ]
+        master = detect_recurring_charges("owner", rename_old + rename_new, {"acc-1"})
+        self.assertEqual([(hint.label, hint.occurrence_count, hint.first_date, hint.last_date) for hint in master],
+                         [("Spłata pożyczki POL-123456", 6, "2024-10-10", "2025-03-10")])
+
+        _account, title, instalment, _recent = _regime_instalment_entries()
+        recovered_title = f"{title} POL-123456 REF-876543"
+        recovered = [
+            _entry(item.entry_reference, item.date, amount=item.amount, direction=item.direction,
+                   effective_kind=item.effective_kind, counterparty_name=None, description=recovered_title)
+            for item in instalment
+        ]
+        hints = detect_recurring_charges("owner", rename_old + rename_new + recovered, {"acc-1"})
+        rename = next(hint for hint in hints if hint.last_date == "2025-03-10")
+        self.assertEqual((rename.label, rename.occurrence_count, rename.first_date, rename.amount),
+                         ("Spłata pożyczki POL-123456", 6, "2024-10-10", "105"))
+        recent = next(hint for hint in hints if hint.last_date == "2026-12-05")
+        self.assertEqual((recent.occurrence_count, recent.first_date), (7, "2026-06-05"))
+        self.assertIn("2026-02-15", [item.date for item in recent.match_evidence])
+        self.assertNotIn("2026-03-25", [item.date for item in recent.match_evidence])
+        self.assertEqual(len(hints), 2)
+        shuffled = list(rename_old + rename_new + recovered)
+        random.Random(20261208).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+
+    def test_isolated_debit_is_not_regime_match_evidence(self):
+        _account, title, entries, _recent = _regime_instalment_entries()
+        isolated = _entry("isolated-mar", "2026-03-05", amount="2250.00",
+                          counterparty_name=None, description=title)
+        hints = detect_recurring_charges("owner", entries + [isolated], {"acc-1"})
+        (hint,) = hints
+        self.assertEqual([item.date for item in hint.evidence],
+                         [f"2026-{month:02d}-05" for month in range(6, 13)])
+        self.assertIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("isolated-mar", [item.entry_reference for item in hint.match_evidence])
+        self.assertNotIn("isolated-mar", [item.entry_reference for item in hint.evidence])
+
+    def test_older_run_of_a_different_loan_is_not_match_evidence_for_the_current_loan(self):
+        current, entries, recent_amounts = _shared_creditor_two_loan_regime()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        (hint,) = hints
+        self.assertEqual(hint.label, current)
+        self.assertEqual((hint.occurrence_count, hint.amount), (7, recent_amounts[-1]))
+        self.assertEqual([item.date for item in hint.evidence],
+                         [f"2026-{month:02d}-05" for month in range(6, 13)])
+        self.assertEqual(hint.match_evidence, ())
+
+    def test_february_debit_naming_the_other_loan_is_not_match_evidence(self):
+        current = "RATA KREDYTU NR TESTLN0001"
+        entries, recent_amounts = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description="RATA KREDYTU NR TESTLN0002",
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual((hint.label, hint.occurrence_count, hint.amount), (current, 7, recent_amounts[-1]))
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("old-2026-02", [item.entry_reference for item in hint.match_evidence])
+
+    def test_february_debit_naming_the_other_loan_account_is_not_match_evidence(self):
+        current = _rata("11112222333344445555666677")
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description=_rata("22223333444455556666777788"),
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("old-2026-02", [item.entry_reference for item in hint.match_evidence])
+
+    def test_historical_debit_without_a_remittance_reference_is_not_match_evidence(self):
+        current = "RATA KREDYTU NR TESTLN0001"
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description="RATA KREDYTU",
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual(hint.match_evidence, ())
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
+
+    def test_february_debit_naming_only_a_shared_account_suffix_is_not_match_evidence(self):
+        account = "11112222333344445555666677"
+        current = _rata(account)
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description=current,
+            february_description=f"RATA KREDYTU NR {account[-10:]}",
+        )
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        dates = [item.date for item in hint.match_evidence]
+        self.assertNotIn("2026-02-15", dates)
+        self.assertIn("2026-01-15", dates)
+
+    def test_recovered_regime_never_bridges_to_another_title(self):
+        hints, recovered, rename = _recovered_regime_with_renamed_other_loan()
+        self.assertEqual(len(hints), 2)
+        regime, renamed = sorted(hints, key=lambda hint: hint.first_date)
+        self.assertEqual([item.date for item in renamed.evidence], ["2027-01-05", "2027-02-05", "2027-03-05"])
+        self.assertEqual(renamed.match_evidence, ())
+        self.assertEqual([item.date for item in regime.evidence], [f"2026-{month:02d}-05" for month in range(6, 13)])
+        shuffled = list(recovered + rename)
+        random.Random(20261208).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+
+    def test_recovered_regime_does_not_block_a_bridge_between_other_runs(self):
+        _hints, recovered, rename = _recovered_regime_with_renamed_other_loan()
+        retitle = [
+            _entry(f"retitle-{month}", f"2027-{month:02d}-05", amount="2254.62", counterparty_name=None,
+                   description="Rata pożyczki POL-123456 NR 22223333444455556666777788")
+            for month in (4, 5, 6)
+        ]
+        hints = detect_recurring_charges("owner", recovered + rename + retitle, {"acc-1"})
+        regime, bridged = sorted(hints, key=lambda hint: hint.first_date)
+        self.assertEqual((regime.first_date, regime.last_date), ("2026-06-05", "2026-12-05"))
+        self.assertEqual((bridged.occurrence_count, bridged.first_date, bridged.last_date),
+                         (6, "2027-01-05", "2027-06-05"))
+        self.assertEqual(bridged.match_evidence, ())
+
+    def test_distinct_contract_references_keep_overlapping_amount_bands_separate(self):
+        entries = []
+        for policy, amounts in (
+            ("POL-111111", ("100.10", "105.20", "98.30")),
+            ("POL-222222", ("1200.10", "1250.20", "1180.30")),
+            ("POL-333333", ("1300.10", "1280.20", "1320.30")),
+        ):
+            for month, amount in enumerate(amounts, 1):
+                entries.append(_entry(f"{policy}-{month}", f"2026-{month:02d}-10", amount=amount,
+                                      counterparty_name="Synthetic Insurer", description=f"Policy {policy}"))
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual([(hint.amount, hint.occurrence_count, hint.label_source) for hint in hints],
+                         [("1180.3", 3, "counterparty_name"), ("1320.3", 3, "counterparty_name"),
+                          ("98.3", 3, "counterparty_name")])
+        self.assertEqual(detect_recurring_charges("owner", reversed(entries), {"acc-1"}), hints)
+
+    def test_seasonal_tenfold_utility_drop_stays_one_history(self):
+        entries = [
+            _entry(f"winter-{month}", f"2025-{month:02d}-10", amount="450", counterparty_name="GridPower Utility")
+            for month in (10, 11, 12)
+        ] + [
+            _entry(f"summer-{month}", f"2026-{month:02d}-10", amount="40", counterparty_name="GridPower Utility")
+            for month in (1, 2, 3)
+        ]
+        (hint,) = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual((hint.label, hint.amount, hint.occurrence_count, hint.first_date, hint.last_date),
+                         ("GridPower Utility", "40", 6, "2025-10-10", "2026-03-10"))
+
+    def test_reference_still_bridges_a_loan_title_rename(self):
+        for new_label in ("Spłata pożyczki POL-123456", "Odnowienie kredytu POL-123456"):
+            with self.subTest(new_label=new_label):
+                old = _premium_run(range(1, 4), "Rata kredytu POL-123456", amount="100")
+                new = _premium_run(range(4, 7), new_label, amount="105")
+                (hint,) = detect_recurring_charges("owner", old + new, {"acc-1"})
+                self.assertEqual((hint.label, hint.amount, hint.occurrence_count, hint.last_date),
+                                 (new_label, "105", 6, "2026-06-10"))
 
 
 if __name__ == "__main__":

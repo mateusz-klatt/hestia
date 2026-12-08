@@ -1630,6 +1630,166 @@ class ForecastProjectionTests(ProjectionCase):
         self.assertEqual(budget["summary"]["spent"], "770")
         self.assertIsNone(budget["pass_through"])
 
+    def test_instalment_hint_survives_insurance_titles_that_embed_its_account_digits(self):
+        acct_a, acct_b, acct_c = ("11112222333344445555666677", "22223333444455556666777788",
+                                  "33334444555566667777888899")
+        tail = acct_c[-10:]
+        amounts = {
+            acct_a: ("5810.11", "5790.22", "5820.33", "5785.44", "5801.55", "5799.66", "5805.77"),
+            acct_b: ("1410.11", "1390.22", "1420.33", "1385.44", "1401.55", "1399.66", "1405.77"),
+            acct_c: ("2290.33", "2283.85", "2270.75", "2285.51", "2277.79", "2283.97", "2274.71"),
+        }
+        insurance = ("148.11", "151.22", "149.33", "152.44", "147.55", "150.66", "153.77")
+        self.rule(value="RATA KREDYTU", field="description", kind="expense", priority=10)
+        self.rule(value="BEZP KREDYT", field="description", kind="expense", priority=20)
+        for index, month in enumerate(range(5, 12)):
+            day = f"2026-{month:02d}-05"
+            for acct, series in amounts.items():
+                prefix = {acct_a: "a", acct_b: "b", acct_c: "c"}[acct]
+                remittance = [f"RATA KREDYTU NR  {acct} Zlec na ra.  50/{acct}/000/00"]
+                self.add_transaction("a", f"{prefix}-{month}", amount=series[index], booking_date=day,
+                                     remittance_information=remittance)
+            self.add_transaction("a", f"ins-{month}", amount=insurance[index], booking_date=day,
+                                 remittance_information=[f"{tail}SKŁADKA Twój Bezp Kredyt SYNTHNAME 444455556666"])
+        hints = {hint["label"]: hint for hint in self.store.recurring("owner")["hints"]}
+        instalment_c = next(label for label in hints if acct_c in label)
+        insurance = next(label for label in hints if "składka" in label.casefold() or "skladka" in label.casefold())
+        self.assertEqual(hints[instalment_c]["label_source"], "description")
+        self.assertEqual(hints[instalment_c]["occurrence_count"], 7)
+        self.assertEqual(hints[instalment_c]["amount"], "2274.71")
+        self.assertNotEqual(instalment_c, insurance)
+        last4s = [item["last4"] for item in self.store.mortgage_reference_candidates("owner")["candidates"]]
+        self.assertIn(acct_c[-4:], last4s)
+
+    def test_cadence_regime_change_keeps_the_recent_instalment_hint_and_picker_last4(self):
+        self.now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc).timestamp()
+        account = "11112222333344445555666677"
+        title = f"RATA KREDYTU NR  {account} Zlec na ra.  50/{account}/000/00"
+        older_days = {(2025, 8): 18, (2026, 3): 25}
+        year, month = 2025, 4
+        for index in range(14):
+            day = older_days.get((year, month), 15)
+            self.add_transaction("a", f"old-{year}-{month:02d}", amount=f"{2500 + (index % 5) * 3.11:.2f}",
+                                 booking_date=f"{year}-{month:02d}-{day:02d}", remittance_information=[title])
+            month += 1
+            if month == 13:
+                year, month = year + 1, 1
+        recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+        for month, amount in zip(range(6, 13), recent_amounts):
+            self.add_transaction("a", f"new-{month}", amount=amount, booking_date=f"2026-{month:02d}-05",
+                                 remittance_information=[title])
+        self.add_transaction("a", "refund", amount="2250.00", credit_debit_indicator="CRDT",
+                             booking_date="2026-09-20", remittance_information=[title])
+        hints = self.store.recurring("owner")["hints"]
+        recent = next(hint for hint in hints if hint["last_date"] == "2026-12-05")
+        self.assertEqual(recent["label_source"], "description")
+        self.assertIn(account, recent["label"])
+        self.assertEqual((recent["occurrence_count"], recent["amount"], recent["first_date"]),
+                         (7, "2254.62", "2026-06-05"))
+        candidates = self.store.mortgage_reference_candidates("owner")["candidates"]
+        self.assertIn(account[-4:], [item["last4"] for item in candidates])
+        self.assertTrue(all(account not in json.dumps(item) for item in candidates))
+
+        def january_items(result):
+            return [(item["source"], item["expected_date"], item["amount"])
+                    for item in result["months"][1]["items"]]
+
+        fresh = self.store.forecast("owner", months="2")
+        self.assertEqual(january_items(fresh), [("recurring", "2027-01-05", "2254.62")])
+        stale_at = self.now - 8 * 86400
+        with self.sessions.begin() as session:
+            session.query(db.BudgetTransaction).filter_by(account_id=self.accounts["a"]).update(
+                {"observed_at": stale_at})
+            component = session.get(db.BudgetComponent, (self.accounts["a"], "transactions"))
+            if component is not None:
+                component.last_success = stale_at
+        stale = self.store.forecast("owner", months="2")
+        self.assertEqual(january_items(stale), [("recurring", "2027-01-05", "2254.62")])
+        with self.sessions.begin() as session:
+            session.query(db.BudgetTransaction).filter_by(account_id=self.accounts["a"]).update(
+                {"observed_at": self.now})
+            component = session.get(db.BudgetComponent, (self.accounts["a"], "transactions"))
+            if component is not None:
+                component.last_success = self.now
+
+        bank_reference = next(item for item in candidates if item["last4"] == account[-4:])
+        schedule = self.add_schedule("Synthetic instalment", amount="2254.62", due_day=10,
+                                     start_date="2026-06-01",
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        mortgages = self.store.mortgages("owner", include_match_references=True, include_auto_paid_months=True)
+        linked = next(row for row in mortgages["schedules"] if row["id"] == schedule["id"])
+        self.assertIn("2026-12", linked["auto_paid_months"])
+        reminder = next(row for row in mortgages["reminders"] if row["schedule_id"] == schedule["id"])
+        self.assertEqual((reminder["due_date"], reminder["status"], reminder["reminder_active"]),
+                         ("2027-01-10", "upcoming", False))
+        linked_forecast = self.store.forecast("owner", months="2")
+        self.assertEqual(linked_forecast["months"][0]["items"], [])
+        self.assertEqual(
+            [(item["source"], item["schedule_id"], item["expected_date"])
+             for item in linked_forecast["months"][1]["items"]],
+            [("mortgage", schedule["id"], "2027-01-10")],
+        )
+
+    def test_cadence_regime_change_keeps_older_debits_as_schedule_match_evidence(self):
+        self.now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc).timestamp()
+        account = "11112222333344445555666677"
+        title = f"RATA KREDYTU NR  {account} Zlec na ra.  50/{account}/000/00"
+        older_days = {(2025, 8): 18, (2026, 3): 25}
+        year, month = 2025, 4
+        for index in range(14):
+            day = older_days.get((year, month), 15)
+            self.add_transaction("a", f"old-{year}-{month:02d}", amount=f"{2500 + (index % 5) * 3.11:.2f}",
+                                 booking_date=f"{year}-{month:02d}-{day:02d}", remittance_information=[title])
+            month += 1
+            if month == 13:
+                year, month = year + 1, 1
+        recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+        for month, amount in zip(range(6, 13), recent_amounts):
+            self.add_transaction("a", f"new-{month}", amount=amount, booking_date=f"2026-{month:02d}-05",
+                                 remittance_information=[title])
+        bank_reference = next(item for item in self.store.mortgage_reference_candidates("owner")["candidates"]
+                              if item["last4"] == account[-4:])
+        schedule = self.add_schedule("Synthetic instalment", amount="2254.62", due_day=10,
+                                     start_date="2026-02-01",
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        mortgages = self.store.mortgages("owner", include_match_references=True, include_auto_paid_months=True)
+        linked = next(row for row in mortgages["schedules"] if row["id"] == schedule["id"])
+        self.assertIn("2026-02", linked["auto_paid_months"])
+        self.assertNotIn("2026-03", linked["auto_paid_months"])
+        reminder = next(row for row in mortgages["reminders"] if row["schedule_id"] == schedule["id"])
+        self.assertEqual((reminder["due_date"], reminder["status"]), ("2026-03-10", "overdue"))
+
+    def test_isolated_march_debit_does_not_clear_the_overdue_mortgage_reminder(self):
+        self.now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc).timestamp()
+        account = "11112222333344445555666677"
+        title = f"RATA KREDYTU NR  {account} Zlec na ra.  50/{account}/000/00"
+        older_days = {(2025, 8): 18, (2026, 3): 25}
+        year, month = 2025, 4
+        for index in range(14):
+            day = older_days.get((year, month), 15)
+            self.add_transaction("a", f"old-{year}-{month:02d}", amount=f"{2500 + (index % 5) * 3.11:.2f}",
+                                 booking_date=f"{year}-{month:02d}-{day:02d}", remittance_information=[title])
+            month += 1
+            if month == 13:
+                year, month = year + 1, 1
+        recent_amounts = ("2232.75", "2258.40", "2241.18", "2266.05", "2247.90", "2272.11", "2254.62")
+        for month, amount in zip(range(6, 13), recent_amounts):
+            self.add_transaction("a", f"new-{month}", amount=amount, booking_date=f"2026-{month:02d}-05",
+                                 remittance_information=[title])
+        self.add_transaction("a", "isolated-mar", amount="2250.00", booking_date="2026-03-05",
+                             remittance_information=[title])
+        bank_reference = next(item for item in self.store.mortgage_reference_candidates("owner")["candidates"]
+                              if item["last4"] == account[-4:])
+        schedule = self.add_schedule("Synthetic instalment", amount="2254.62", due_day=10,
+                                     start_date="2026-02-01",
+                                     match_references=[{key: bank_reference[key] for key in ("hash", "last4")}])
+        mortgages = self.store.mortgages("owner", include_match_references=True, include_auto_paid_months=True)
+        linked = next(row for row in mortgages["schedules"] if row["id"] == schedule["id"])
+        self.assertIn("2026-02", linked["auto_paid_months"])
+        self.assertNotIn("2026-03", linked["auto_paid_months"])
+        reminder = next(row for row in mortgages["reminders"] if row["schedule_id"] == schedule["id"])
+        self.assertEqual((reminder["due_date"], reminder["status"]), ("2026-03-10", "overdue"))
+
     def test_snapshot_recurring_omits_rule_excluded_bank_loan_series_that_forecast_still_dedups(self):
         schedule = self.add_schedule("Rata + ubezpieczenie", amount="100", due_day=15, start_date="2026-08-01")
         self.rule(value="RATA KREDYTU", kind="excluded")

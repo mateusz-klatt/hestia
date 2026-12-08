@@ -33,6 +33,8 @@ from itertools import groupby
 import re
 import unicodedata
 
+from .loan_references import _reference_tokens as _loan_reference_spans
+
 RULE_VERSION = 7
 MIN_OCCURRENCES = 3
 MIN_GAP_DAYS = 23
@@ -132,6 +134,7 @@ class RecurringHint:
     observed_amounts: tuple[str, ...] = ()
     matching_only: bool = False
     receipt_label: bool = False
+    match_evidence: tuple[RecurringOccurrence, ...] = ()
 
 
 @dataclass(frozen=True, repr=False)
@@ -145,6 +148,7 @@ class _Charge:
     amount: str
     references: dict[str, bool]  # Whether each token is structured or explicitly contract-marked.
     receipt_merchant: bool
+    contract_ids: frozenset[str]  # Remittance loan/contract/account ids, including 26-digit NRBs.
 
 
 def _text(value, maximum=MAX_TEXT):
@@ -278,6 +282,18 @@ def _reference_tokens(amount, *values):
     return references
 
 
+def _remittance_contract_ids(description):
+    """Loan, contract and account identifiers from remittance text, including 26-digit NRBs."""
+    if not description:
+        return frozenset()
+    return frozenset(token for _, token in _loan_reference_spans(description))
+
+
+def _qualifies_debit(debit_ids, latest_ids):
+    """Exact identifier-set equality: no suffix forms, no missing or extra identifiers."""
+    return bool(latest_ids) and debit_ids == latest_ids
+
+
 def _scope(owner, selected_accounts, max_entries):
     owner = _text(owner)
     if not isinstance(selected_accounts, (set, frozenset)):
@@ -314,7 +330,8 @@ def _validated_charge(owner, entry, accounts, seen):
     references = _reference_tokens(amount, *reference_texts)
     return (
         (entry.account_id, entry.currency, source, normalized),
-        _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references, entry.receipt_merchant),
+        _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references,
+                entry.receipt_merchant, _remittance_contract_ids(entry.description)),
     )
 
 
@@ -343,7 +360,7 @@ def _clusters(items):
     return clusters
 
 
-def _build_hint(currency, cluster):
+def _build_hint(currency, cluster, match_evidence=()):
     latest = cluster[-1]
     gaps = [right.day - left.day for left, right in zip(cluster, cluster[1:])]
     return RecurringHint(
@@ -363,6 +380,7 @@ def _build_hint(currency, cluster):
         evidence=tuple(item.occurrence for item in cluster),
         observed_amounts=tuple(item.amount for item in cluster),
         receipt_label=latest.receipt_merchant,
+        match_evidence=match_evidence,
     )
 
 
@@ -531,10 +549,33 @@ def _monthly_lanes(items):
         yield from lanes
 
 
+def _cadence_regime_segments(items):
+    """Split a label group at consecutive pairs that are not the same monthly cadence."""
+    ordered = sorted(items, key=lambda item: (item.day, item.occurrence.account_id, item.occurrence.entry_reference))
+    segments, current = [], []
+    for item in ordered:
+        if current and _same_monthly_cadence(current[-1], item):
+            current.append(item)
+        else:
+            if len(current) >= MIN_OCCURRENCES:
+                segments.append(current)
+            current = [item]
+    if len(current) >= MIN_OCCURRENCES:
+        segments.append(current)
+    return segments
+
+
+def _lane_contract_ids(lane):
+    ids = set(lane[0].contract_ids)
+    for item in lane[1:]:
+        ids.intersection_update(item.contract_ids)
+    return frozenset(ids)
+
+
 def _label_lanes(items):
     lanes = list(_monthly_lanes(items))
     if lanes:
-        return lanes
+        return [(lane, (), True) for lane in lanes]
 
     # References can distinguish parallel contracts with identical label,
     # dates and amounts when the label alone offers no cadence lane.
@@ -545,7 +586,35 @@ def _label_lanes(items):
                 by_reference[reference].append(item)
     candidates = [lane for _, charges in sorted(by_reference.items()) for lane in _monthly_lanes(charges)]
     matches = Counter(item.occurrence for lane in candidates for item in lane)
-    return [lane for lane in candidates if all(matches[item.occurrence] == 1 for item in lane)]
+    referenced = [lane for lane in candidates if all(matches[item.occurrence] == 1 for item in lane)]
+    if referenced or len(items) < 2 * MIN_OCCURRENCES:
+        return [(lane, (), True) for lane in referenced]
+
+    # A day-of-month shift can make cadence uniqueness fail for the whole group.
+    # Recover each contiguous monthly run of at least three occurrences, then keep
+    # only the latest regime as the projecting hint. Earlier recovered debits stay
+    # matching evidence only when their own remittance carries exactly this regime's
+    # loan, contract and account identifiers (no suffixes, no extra or missing ids).
+    recovered = [lane for segment in _cadence_regime_segments(items) for lane in _monthly_lanes(segment)]
+    if not recovered:
+        return recovered
+    latest_day = max(item.day for lane in recovered for item in lane)
+    latest = [lane for lane in recovered if any(item.day == latest_day for item in lane)]
+    used = {item.occurrence for lane in latest for item in lane}
+    older = [lane for lane in recovered if all(item.occurrence not in used for item in lane)]
+    result = []
+    for lane in latest:
+        latest_ids = _lane_contract_ids(lane)
+        extra = []
+        for older_lane in older:
+            extra.extend(
+                item.occurrence
+                for item in sorted(older_lane, key=lambda item: (item.day, item.occurrence.account_id,
+                                                                item.occurrence.entry_reference))
+                if _qualifies_debit(item.contract_ids, latest_ids)
+            )
+        result.append((lane, tuple(extra), False))
+    return result
 
 
 def _conflicting_references(lanes, candidates):
@@ -604,6 +673,17 @@ def _bridge_prefix_end(reference, runs, start):
     return len(runs)
 
 
+def _bridgeable_reference_indices(lanes, indices):
+    """Keep lanes that can form a consecutive monthly-cadence bridge for this reference."""
+    ordered = sorted(indices, key=lambda index: (lanes[index][1][0].day, index))
+    kept = set()
+    for left, right in zip(ordered, ordered[1:]):
+        if _same_monthly_cadence(lanes[left][1][-1], lanes[right][1][0]):
+            kept.add(left)
+            kept.add(right)
+    return [index for index in indices if index in kept]
+
+
 def _reference_bridges(lanes):
     by_reference = defaultdict(list)
     for index, ((account, currency, _, _), lane) in enumerate(lanes):
@@ -616,9 +696,15 @@ def _reference_bridges(lanes):
     if not candidates:
         return
     conflicts = _conflicting_references(lanes, candidates)
-    matches = Counter(index for key, indices in candidates.items() if key not in conflicts for index in indices)
+    # Cadence-incompatible neighbours score as non-competing, but the walk still
+    # sees every original run so an intervening parallel lane can split chains.
+    scored = {key: _bridgeable_reference_indices(lanes, indices)
+              for key, indices in candidates.items()}
+    scored = {key: indices for key, indices in scored.items()
+              if len({lanes[index][0][3] for index in indices}) > 1}
+    matches = Counter(index for key, indices in scored.items() if key not in conflicts for index in indices)
     for key, indices in sorted(candidates.items()):
-        if key in conflicts or any(matches[index] != 1 for index in indices):
+        if key in conflicts or key not in scored or any(matches[index] != 1 for index in scored[key]):
             continue
         ordered = sorted(indices, key=lambda index: lanes[index][1][0].day)
         runs = [lanes[index] for index in ordered]
@@ -649,20 +735,38 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     months with consecutive date gaps in [23, 38] days. Amounts can vary freely
     within a label, and the latest amount is used for the estimate. Overlapping
     charges on the same account separate unambiguous cadence lanes first, and
-    otherwise retain independently monthly fixed-amount histories. A reference
-    can connect established runs with different labels, the same account,
-    currency and cadence, and amount drift within ten percent at the bridge.
+    otherwise retain independently monthly fixed-amount histories. When a label
+    group still has no lane, a day-of-month regime change splits it into
+    contiguous monthly segments of at least three occurrences and emits only
+    the latest regime as a projecting hint; such a recovered regime never joins a
+    reference bridge. A recovered historical debit remains
+    matching evidence only when its remittance carries exactly the same set of
+    loan, contract and account identifiers as that regime; bridged hints carry
+    no historical matching evidence.
+    A reference can connect established
+    runs with different labels, the same account, currency and cadence, and
+    amount drift within ten percent at the bridge. Cadence-incompatible
+    histories do not count as competing bridges, but they still bound a walk.
     A bare number without a contract marker requires insurance context on both
     labels. A rejected boundary leaves the established prefix joined and starts
     a fresh walk with its own initial amount.
     """
     owner, accounts = _scope(owner, selected_accounts, max_entries)
     groups = _groups(owner, entries, accounts, max_entries)
-    lanes = [(key, lane) for key, items in sorted(groups.items()) for lane in _label_lanes(items)]
+    prepared = [(key, lane, extra, bridgeable) for key, items in sorted(groups.items())
+                for lane, extra, bridgeable in _label_lanes(items)]
+    lanes = [(key, lane) for key, lane, _extra, _bridgeable in prepared]
+    extras = [extra for _key, _lane, extra, _bridgeable in prepared]
+    # Runs recovered from a due-day regime change are invisible to bridging, so
+    # bridges between all other runs form exactly as they did before recovery.
+    bridgeable = [index for index, item in enumerate(prepared) if item[3]]
     hints, used = [], set()
-    for indices, currency, lane in _reference_bridges(lanes):
+    for positions, currency, lane in _reference_bridges([lanes[index] for index in bridgeable]):
+        indices = [bridgeable[position] for position in positions]
+        # Only recovered runs carry older-regime evidence, and they never bridge.
         hints.append(_build_hint(currency, lane))
         used.update(indices)
-    hints.extend(_build_hint(key[1], lane) for index, (key, lane) in enumerate(lanes) if index not in used)
+    hints.extend(_build_hint(key[1], lane, extras[index])
+                 for index, (key, lane) in enumerate(lanes) if index not in used)
     hints.sort(key=_hint_sort_key)
     return tuple(hints)

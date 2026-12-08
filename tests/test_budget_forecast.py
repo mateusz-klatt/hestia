@@ -11,9 +11,13 @@ from unittest.mock import patch
 
 from hestia.budget import forecast
 from hestia.budget.config import BudgetConfigError
-from hestia.budget.loan_references import keyed_reference_hash
+from hestia.budget.loan_references import keyed_reference_hash, loan_reference_candidates
 from hestia.budget.mortgage_reminders import MortgageSchedule, evaluate_mortgage_reminders
 from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
+from tests.test_budget_recurring import (
+    _omitted_reference_regime, _recovered_regime_with_renamed_other_loan, _regime_instalment_entries,
+    _shared_creditor_two_loan_regime,
+)
 
 
 def _stamp(value):
@@ -77,6 +81,111 @@ class BudgetForecastTests(unittest.TestCase):
                 self.assertEqual([len(month["items"]) for month in result["months"]], [1, 1])
                 self.assertEqual([month["items"][0]["amount"] for month in result["months"]],
                                  [expected_amount, expected_amount])
+
+    def test_cadence_regime_change_projects_only_the_latest_run_when_fresh_or_stale(self):
+        _account, _title, entries, recent_amounts = _regime_instalment_entries()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual([(hint.last_date, hint.occurrence_count) for hint in hints], [("2026-12-05", 7)])
+        expected = [("recurring", "2027-01-05", recent_amounts[-1])]
+        for timestamps in ({"acc-1": (_stamp("2026-12-20"), None)}, {"acc-1": (None, None)}):
+            with self.subTest(stale=timestamps["acc-1"][0] is None):
+                result = _forecast(owner="owner", evaluation_date="2026-12-20", months=2, hints=hints,
+                                   account_timestamps=timestamps)
+                self.assertEqual(
+                    [(item["source"], item["expected_date"], item["amount"]) for item in result["months"][1]["items"]],
+                    expected,
+                )
+
+    def test_cadence_regime_change_keeps_older_debits_as_schedule_match_evidence(self):
+        account, _title, entries, _recent = _regime_instalment_entries()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        (hint,) = hints
+        self.assertIn("2026-02-15", [item.date for item in hint.match_evidence])
+        self.assertNotIn("2026-02-15", [item.date for item in hint.evidence])
+        candidates = loan_reference_candidates(hint.label, owner="test-owner", secret=_REFERENCE_SECRET)
+        schedule = _schedule("mtg", due_day=10, start_date="2026-02-01", amount="2254.62",
+                             match_references=[{key: candidates[0][key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-20",
+            account_timestamps={"acc-1": (_stamp("2026-12-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertIn("2026-02", paid["mtg"])
+        self.assertIn("2026-12", paid["mtg"])
+        self.assertNotIn("2026-03", paid["mtg"])
+
+    def test_isolated_march_debit_does_not_auto_pay_the_linked_mortgage_month(self):
+        _account, title, entries, _recent = _regime_instalment_entries()
+        isolated = RecurringEntry(
+            "owner", "acc-1", "isolated-mar", "2250.00", "PLN", "DBIT", "expense", "2026-03-05",
+            "f" * 64, counterparty_name=None, description=title,
+        )
+        hints = detect_recurring_charges("owner", entries + [isolated], {"acc-1"})
+        (hint,) = hints
+        self.assertNotIn("isolated-mar", [item.entry_reference for item in hint.match_evidence])
+        candidates = loan_reference_candidates(hint.label, owner="test-owner", secret=_REFERENCE_SECRET)
+        schedule = _schedule("mtg", due_day=10, start_date="2026-02-01", amount="2254.62",
+                             match_references=[{key: candidates[0][key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-20",
+            account_timestamps={"acc-1": (_stamp("2026-12-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertIn("2026-02", paid["mtg"])
+        self.assertIn("2026-12", paid["mtg"])
+        self.assertNotIn("2026-03", paid["mtg"])
+
+    def test_older_run_of_a_different_loan_does_not_auto_pay_the_current_loan(self):
+        _current, entries, _recent = _shared_creditor_two_loan_regime()
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        (hint,) = hints
+        self.assertEqual(hint.match_evidence, ())
+        candidates = loan_reference_candidates(hint.label, owner="test-owner", secret=_REFERENCE_SECRET)
+        schedule = _schedule("mtg", due_day=10, start_date="2026-02-01", amount="2254.62",
+                             match_references=[{key: candidates[0][key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-20",
+            account_timestamps={"acc-1": (_stamp("2026-12-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertIn("2026-12", paid["mtg"])
+        self.assertNotIn("2026-02", paid["mtg"])
+        self.assertNotIn("2026-04", paid["mtg"])
+        self.assertNotIn("2026-05", paid["mtg"])
+
+    def test_recovered_regime_does_not_auto_pay_a_bridged_other_loan(self):
+        hints, _recovered, rename = _recovered_regime_with_renamed_other_loan()
+        (account,) = [candidate for candidate in loan_reference_candidates(
+            rename[0].description, owner="test-owner", secret=_REFERENCE_SECRET) if candidate["last4"] == "7788"]
+        schedule = _schedule("other", due_day=5, start_date="2026-06-01", amount="2254.62",
+                             match_references=[{key: account[key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2027-03-20",
+            account_timestamps={"acc-1": (_stamp("2027-03-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertEqual(sorted(month for month in paid["other"] if month < "2027-01"), [])
+        self.assertIn("2027-03", paid["other"])
+
+    def test_february_debit_naming_the_other_loan_does_not_auto_pay_the_current_loan(self):
+        current = "RATA KREDYTU NR TESTLN0001"
+        entries, _recent = _omitted_reference_regime(
+            current_label=current, latest_description=current, older_description="RATA KREDYTU",
+            february_description="RATA KREDYTU NR TESTLN0002",
+        )
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        (hint,) = hints
+        self.assertNotIn("2026-02-15", [item.date for item in hint.match_evidence])
+        candidates = loan_reference_candidates(hint.label, owner="test-owner", secret=_REFERENCE_SECRET)
+        schedule = _schedule("mtg", due_day=10, start_date="2026-02-01", amount="2254.62",
+                             match_references=[{key: candidates[0][key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2026-12-20",
+            account_timestamps={"acc-1": (_stamp("2026-12-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertIn("2026-12", paid["mtg"])
+        self.assertNotIn("2026-02", paid["mtg"])
 
     def test_parallel_same_merchant_lanes_and_alternating_accounts_do_not_doublecount_or_fabricate_cycles(self):
         # Report (1): same-name lane day 10 changes 93->107, separate 50 PLN lane day 20 -> stale projects 157, not 250.
