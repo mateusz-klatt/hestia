@@ -703,6 +703,37 @@ describe("mountAlarm", () => {
     expect(els.banner.classList.contains("fired")).toBe(true);
   });
 
+  it("resumes a capped remote-ack scan on the next poll and clears a fire acked deep in history", async () => {
+    vi.useFakeTimers();
+    const fired = record({ id: "evt-deep", occurred_at: 1_700_000_000 });
+    const pending = record({ id: "evt-2", state: "pending", occurred_at: 1_800_000_001 });
+    const fetchStatus = vi.fn().mockResolvedValue(status({ mode: "armed", effective_armed: true }));
+    const history = (deep: AlarmEventRecord) => (_limit?: number, cursor?: string): Promise<AlarmEventsPage> => {
+      const n = cursor === undefined ? 0 : Number(cursor.slice(1));
+      const event = n < 4 ? record({ id: `evt-p${String(n)}`, state: "pending", occurred_at: 1_800_000_000 - n })
+        : deep;
+      return Promise.resolve({ events: [event], next_cursor: n < 4 ? `c${String(n + 1)}` : null });
+    };
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>(history(fired));
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
+    await flush();
+    fire(handle, fired);
+    await flush();
+    fetchStatus.mockResolvedValue(status({ mode: "armed", effective_armed: true, last_event: pending }));
+    fetchEvents.mockImplementation(history(record({ id: "evt-deep", occurred_at: 1_700_000_000,
+      acked_by: "partner", acked_at: 1_800_000_002 })));
+    fetchEvents.mockClear();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents.mock.calls.map(([, cursor]) => cursor)).toEqual([undefined, "c1", "c2"]);
+    expect(els.banner.classList.contains("fired")).toBe(true);
+    fetchEvents.mockClear();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents.mock.calls.map(([, cursor]) => cursor)).toEqual(["c3", "c4"]);
+    expect(els.banner.classList.contains("pending")).toBe(true);
+    expect(els.banner.querySelector(".alarm-banner-ack")).toBeNull();
+  });
+
   it("keeps a confirmed ack through delayed pre-ack status and history responses and a replayed frame", async () => {
     vi.useFakeTimers();
     const beforeAck = deferred<AlarmStatus>();

@@ -248,6 +248,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let nextCursor: string | null = null;
   let olderEventsLoading = false;
   let checkingRemoteAcks = false;
+  // Where the bounded remote-ack scan for the displayed fire resumes on the next poll.
+  let ackScan: { alertId: string; cursor: string } | null = null;
   let lastSettings: AlarmSettings | null = null;
   let settingsDirty = false;
   let settingsSaving = false;
@@ -667,12 +669,13 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function refreshRemoteAcks(): Promise<void> {
-    // Page only until the displayed fire, at most REMOTE_ACK_PAGES per poll; older
-    // hidden fires are checked once they become the displayed alert.
-    let cursor: string | undefined;
-    let pages = 0;
-    do {
-      pages += 1;
+    // Page only until the displayed fire, at most REMOTE_ACK_PAGES per poll. A scan
+    // that hits the cap resumes from its cursor on the next poll for the same fire;
+    // older hidden fires are checked once they become the displayed alert.
+    const alertId = activity.alert?.id;
+    let cursor = ackScan !== null && ackScan.alertId === alertId ? ackScan.cursor : undefined;
+    ackScan = null;
+    for (let pages = 1; ; pages += 1) {
       const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
       if (stopped || page === null) return;
       const acked = activity.confirmRemoteAcks(page.events);
@@ -682,9 +685,14 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
         paintEventsList();
       }
       const oldest = page.events.at(-1);
-      if (oldest === undefined || pages >= REMOTE_ACK_PAGES || !activity.alertOlderThan(oldest)) return;
-      cursor = page.next_cursor ?? undefined;
-    } while (cursor !== undefined);
+      const next = page.next_cursor ?? undefined;
+      if (oldest === undefined || next === undefined || !activity.alertOlderThan(oldest)) return;
+      if (pages >= REMOTE_ACK_PAGES) {
+        if (alertId !== undefined && activity.alert?.id === alertId) ackScan = { alertId, cursor: next };
+        return;
+      }
+      cursor = next;
+    }
   }
 
   async function refresh(): Promise<void> {
