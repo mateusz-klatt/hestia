@@ -671,6 +671,38 @@ describe("mountAlarm", () => {
     expect(els.panel.querySelector(".alarm-event-ack")).toBeNull();
   });
 
+  it("bounds remote-ack paging to the displayed fire and a per-poll page cap", async () => {
+    vi.useFakeTimers();
+    const old = record({ id: "evt-old", occurred_at: 1_700_000_000 });
+    const newest = record({ id: "evt-new", occurred_at: 1_800_000_100 });
+    const ackedNewest = record({ id: "evt-new", occurred_at: 1_800_000_100, acked_by: "partner",
+      acked_at: 1_800_000_200 });
+    const fetchStatus = vi.fn().mockResolvedValue(status({ mode: "armed", effective_armed: true }));
+    const history = (first: AlarmEventRecord) => (_limit?: number, cursor?: string): Promise<AlarmEventsPage> => {
+      const n = cursor === undefined ? 0 : Number(cursor.slice(1));
+      const event = n === 0 ? first
+        : n < 10 ? record({ id: `evt-p${String(n)}`, state: "pending", occurred_at: 1_800_000_050 - n })
+          : old;
+      return Promise.resolve({ events: [event], next_cursor: n < 10 ? `c${String(n + 1)}` : null });
+    };
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>(history(newest));
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
+    await flush();
+    fire(handle, old);
+    fire(handle, newest);
+    await flush();
+    fetchEvents.mockClear();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents).toHaveBeenCalledTimes(1);
+
+    fetchEvents.mockImplementation(history(ackedNewest));
+    fetchEvents.mockClear();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents).toHaveBeenCalledTimes(3);
+    expect(els.banner.classList.contains("fired")).toBe(true);
+  });
+
   it("keeps a confirmed ack through delayed pre-ack status and history responses and a replayed frame", async () => {
     vi.useFakeTimers();
     const beforeAck = deferred<AlarmStatus>();

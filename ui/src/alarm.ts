@@ -57,6 +57,7 @@ export interface AlarmHandle {
 }
 
 const EVENT_PAGE = 20;
+const REMOTE_ACK_PAGES = 3;
 
 const MODE_KEYS: Record<AlarmMode, MessageKey> = {
   auto: "alarm.mode.auto",
@@ -229,8 +230,10 @@ class AlarmActivity {
       .map((event) => this.confirmAck(event));
   }
 
-  hasFiresOlderThan(event: AlarmEventRecord): boolean {
-    return [...this.fired.values()].some((fire) => newestFirst(fire, event) > 0);
+  /** Whether the displayed fire is older than `event`, i.e. still behind this history page. */
+  alertOlderThan(event: AlarmEventRecord): boolean {
+    const alert = this.alert;
+    return alert?.state === "fired" && newestFirst(alert, event) > 0;
   }
 
   private isCleared(event: Pick<AlarmEventRecord, "id" | "occurred_at">): boolean {
@@ -664,8 +667,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function refreshRemoteAcks(): Promise<void> {
+    // Page only until the displayed fire, at most REMOTE_ACK_PAGES per poll; older
+    // hidden fires are checked once they become the displayed alert.
     let cursor: string | undefined;
+    let pages = 0;
     do {
+      pages += 1;
       const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
       if (stopped || page === null) return;
       const acked = activity.confirmRemoteAcks(page.events);
@@ -675,7 +682,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
         paintEventsList();
       }
       const oldest = page.events.at(-1);
-      if (oldest === undefined || !activity.hasFiresOlderThan(oldest)) return;
+      if (oldest === undefined || pages >= REMOTE_ACK_PAGES || !activity.alertOlderThan(oldest)) return;
       cursor = page.next_cursor ?? undefined;
     } while (cursor !== undefined);
   }
