@@ -60,7 +60,15 @@ class OpenApiArtifactTests(unittest.TestCase):
         document = api_contract.build_openapi()
         schemas = document["components"]["schemas"]
         paths = document["paths"]
-        self.assertEqual(document["info"]["version"], "0.90.0")
+        self.assertEqual(document["info"]["version"], "0.91.0")
+        push = paths.pop("/api/alarm/push-token")
+        self.assertEqual(set(push), {"post", "delete"})
+        for operation in push.values():
+            self.assertIn("0.91.0", operation["description"])
+        for name in ("AlarmPushRegisterRequest", "AlarmPushUnregisterRequest",
+                     "AlarmApnsRegistration", "AlarmFcmRegistration"):
+            schemas.pop(name)
+        document["info"]["version"] = "0.90.0"
         live = schemas["LiveEvent"]
         self.assertEqual(live["discriminator"]["mapping"].pop("alarm"),
                          "#/components/schemas/AlarmLiveEvent")
@@ -1519,6 +1527,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "SetDisabledRequest", "SetRoleRequest", "SettingsUpdate", "WholeHomeRequest",
         "CalendarCreateRequest", "CalendarUpdateRequest", "CalendarDeleteRequest",
         "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest",
+        "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
         "BudgetConnectionStateRequest",
         "BudgetBackgroundSelectionRequest", "BudgetRefreshRequest", "BudgetConsentStartRequest", "BudgetConsentFlowRequest",

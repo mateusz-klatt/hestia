@@ -98,6 +98,42 @@
         "title": "AlarmAckResult",
         "type": "object"
       },
+      "AlarmApnsRegistration": {
+        "additionalProperties": false,
+        "properties": {
+          "device_install_id": {
+            "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+            "title": "Device Install Id",
+            "type": "string"
+          },
+          "env": {
+            "enum": [
+              "sandbox",
+              "production"
+            ],
+            "title": "Env",
+            "type": "string"
+          },
+          "provider": {
+            "const": "apns",
+            "title": "Provider",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-fA-F]{64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_install_id",
+          "provider",
+          "token",
+          "env"
+        ],
+        "title": "AlarmApnsRegistration",
+        "type": "object"
+      },
       "AlarmEventRecord": {
         "properties": {
           "acked_at": {
@@ -190,6 +226,35 @@
           "next_cursor"
         ],
         "title": "AlarmEventsPage",
+        "type": "object"
+      },
+      "AlarmFcmRegistration": {
+        "additionalProperties": false,
+        "properties": {
+          "device_install_id": {
+            "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+            "title": "Device Install Id",
+            "type": "string"
+          },
+          "provider": {
+            "const": "fcm",
+            "title": "Provider",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "pattern": "^[!-~]+$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_install_id",
+          "provider",
+          "token"
+        ],
+        "title": "AlarmFcmRegistration",
         "type": "object"
       },
       "AlarmLiveEvent": {
@@ -387,6 +452,39 @@
           "effective_armed"
         ],
         "title": "AlarmPresenceResult",
+        "type": "object"
+      },
+      "AlarmPushRegisterRequest": {
+        "discriminator": {
+          "mapping": {
+            "apns": "#/components/schemas/AlarmApnsRegistration",
+            "fcm": "#/components/schemas/AlarmFcmRegistration"
+          },
+          "propertyName": "provider"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AlarmApnsRegistration"
+          },
+          {
+            "$ref": "#/components/schemas/AlarmFcmRegistration"
+          }
+        ],
+        "title": "AlarmPushRegisterRequest"
+      },
+      "AlarmPushUnregisterRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "device_install_id": {
+            "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+            "title": "Device Install Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_install_id"
+        ],
+        "title": "AlarmPushUnregisterRequest",
         "type": "object"
       },
       "AlarmQuietHours": {
@@ -21358,7 +21456,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.90.0"
+    "version": "0.91.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -21633,6 +21731,216 @@
         "summary": "Report this device home or away",
         "x-required-permission": "presence.report",
         "x-required-role": "viewer"
+      }
+    },
+    "/api/alarm/push-token": {
+      "delete": {
+        "description": "Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.",
+        "operationId": "unregisterAlarmPushToken",
+        "parameters": [
+          {
+            "description": "At least 0.91.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmPushUnregisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmOk"
+                }
+              }
+            },
+            "description": "saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request or contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "permission, device binding, or origin denied"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another password attempt is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "push registration unavailable"
+          }
+        },
+        "summary": "Unregister this installation from alarm push",
+        "x-required-permission": "alarm.view",
+        "x-required-role": "admin"
+      },
+      "post": {
+        "description": "Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.",
+        "operationId": "registerAlarmPushToken",
+        "parameters": [
+          {
+            "description": "At least 0.91.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmPushRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmOk"
+                }
+              }
+            },
+            "description": "saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request or contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "permission, device binding, or origin denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "token bound to another installation"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another password attempt is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "push registration unavailable"
+          }
+        },
+        "summary": "Register this installation for alarm push",
+        "x-required-permission": "alarm.view",
+        "x-required-role": "admin"
       }
     },
     "/api/alarm/settings": {

@@ -491,6 +491,7 @@ def decide(method, path, headers, cookies, secret, moment):
     Login sessions pass through to the web session policy.
     Device-shaped credentials are forbidden outside the receipts allowlist.
     """
+    from ..api_contract import ALARM_PUSH_PATH
     from .views import BudgetUsersBackendRequired
 
     receipts = receipts_path(path)
@@ -511,10 +512,11 @@ def decide(method, path, headers, cookies, secret, moment):
         return {"action": "pass"}
     modern = _modern_bearer(token) is not None
     route = method, path
+    presence_binding = path == ALARM_PUSH_PATH and method in {"POST", "DELETE"}
     native_receipt_read = route in NATIVE_RECEIPT_READ_ALLOWED
     allow = (
         route in ALLOWED
-        or (modern and route in alarm.DEVICE_TOKEN_ROUTES)
+        or (modern and (route in alarm.DEVICE_TOKEN_ROUTES or presence_binding))
         or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read))
     )
     if not modern and _bearer_token(token) is None:

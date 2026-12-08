@@ -1,0 +1,74 @@
+"""Alarm push registration for managers and self-bound presence credentials."""
+from __future__ import annotations
+
+import asyncio
+import time
+from http import HTTPStatus
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from . import alarm, alarm_push, api_contract, web as webmod
+from .alarm_api import _body, _fail, _json
+from .budget import device_token
+
+_RATE = 10
+_WINDOW = 60.0
+
+
+def _authorize(request, device_id):
+    if device_id is not None:
+        permissions = request[device_token.PERMISSIONS_REQUEST_KEY]
+        if (alarm.PERMISSION_REPORT not in permissions
+                or request[device_token.ACTOR_REQUEST_KEY] != request[webmod._USER_KEY]):
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
+        return None
+    # The web permission middleware checks alarm.view for both session routes.
+    context = request.get(webmod._SESSION_CONTEXT_KEY)
+    if context is None:
+        return _fail(HTTPStatus.UNAUTHORIZED, "auth_required")
+    return webmod._check_core_origin(request) if context.carrier == "cookie" else None
+
+
+async def _write(actor, payload, *, registering):
+    try:
+        if registering:
+            registered = await asyncio.to_thread(alarm_push.register_token, actor, payload)
+            if not registered:
+                return _fail(HTTPStatus.CONFLICT, "alarm_push_token_conflict")
+        else:
+            await asyncio.to_thread(alarm_push.unregister_install, actor, payload.device_install_id)
+    except SQLAlchemyError:
+        # The database exception can contain the provider token as a bound parameter.
+        return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "alarm_push_unavailable")
+    return _json(HTTPStatus.OK, {"ok": True})
+
+
+def register(app) -> None:
+    async def push_token(request):
+        device_id = request.get(device_token.REQUEST_KEY)
+        actor = request.get(webmod._USER_KEY)
+        denied = _authorize(request, device_id)
+        if denied is not None:
+            return denied
+        try:
+            version = webmod._contract_version(request)
+        except ValueError:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+        if version < api_contract.ALARM_PUSH_VERSION:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+
+        registering = request.method == "POST"
+        model = api_contract.AlarmPushRegisterRequest if registering else api_contract.AlarmPushUnregisterRequest
+        parsed, error = await _body(request, webmod._read_json_body, model)
+        if error:
+            return parsed
+        payload = parsed.root if registering else parsed
+        if device_id is not None and payload.device_install_id.lower() != device_id:
+            return _fail(HTTPStatus.FORBIDDEN, "alarm_device_forbidden")
+        retry = alarm.take_quota(("push-token", actor), _RATE, _WINDOW, time.time())
+        if retry is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=retry)
+        return await _write(actor, payload, registering=registering)
+
+    app.router.add_post(api_contract.ALARM_PUSH_PATH, push_token)
+    app.router.add_delete(api_contract.ALARM_PUSH_PATH, push_token)

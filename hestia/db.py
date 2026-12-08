@@ -1588,6 +1588,30 @@ class AppointmentsPollerState(Base):
     updated_at: Mapped[float]
 
 
+class PushToken(Base):
+    __tablename__ = "push_tokens"
+    __table_args__ = (
+        CheckConstraint(
+            "(platform = 'ios' AND provider = 'apns' AND env IS NOT NULL AND env IN ('sandbox', 'production')) "
+            "OR (platform = 'android' AND provider = 'fcm' AND env IS NULL)",
+            name="ck_push_tokens_platform_provider_env",
+        ),
+        Index("uq_push_tokens_active_token", "provider", "token", unique=True,
+              sqlite_where=text("revoked_at IS NULL")),
+        Index("uq_push_tokens_active_install", "username", "device_install_id", "provider", unique=True,
+              sqlite_where=text("revoked_at IS NULL")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(ForeignKey("users.username", ondelete="CASCADE"))
+    platform: Mapped[str]
+    provider: Mapped[str]
+    token: Mapped[str]
+    env: Mapped[str | None]
+    device_install_id: Mapped[str]
+    last_seen_at: Mapped[float]
+    revoked_at: Mapped[float | None]
+
+
 class AlarmPresence(Base):
     """Enrollment plus optional latest home/away report. No coordinates; no history."""
 

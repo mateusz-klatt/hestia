@@ -23,7 +23,7 @@ import json
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, WrapValidator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, RootModel, TypeAdapter, ValidationError, WrapValidator, model_validator
 from pydantic.json_schema import models_json_schema
 
 from .budget.gmail_store import PARSE_FAILED_REASONS
@@ -161,9 +161,11 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.88.0: auto_paid_months on mortgage schedules from linked bank evidence.
 # 0.89.0: expected previous-month rent covers mortgage pass-through until actual rent is booked.
 # 0.90.0: away-alarm backend — presence, mode, settings, events/ack, SSE type=alarm (migration 0044).
-CONTRACT_VERSION = "0.90.0"
+# 0.91.0: alarm push registration and removal (migration 0045).
+CONTRACT_VERSION = "0.91.0"
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
+ALARM_PUSH_VERSION = (0, 91, 0)
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -189,6 +191,7 @@ _P_ALARM_MODE = "/api/alarm/mode"
 _P_ALARM_SETTINGS = "/api/alarm/settings"
 _P_ALARM_EVENTS = "/api/alarm/events"
 _P_ALARM_ACK = "/api/alarm/events/ack"
+ALARM_PUSH_PATH = "/api/alarm/push-token"
 _P_BUDGET = "/api/budget/"
 _P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
@@ -959,11 +962,34 @@ class AlarmAckResult(BaseModel):
     event: AlarmEventRecord
 
 
+class AlarmPushUnregisterRequest(BaseModel):
+    model_config = _STRICT
+    device_install_id: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")]
+
+
+class AlarmApnsRegistration(AlarmPushUnregisterRequest):
+    provider: Literal["apns"]
+    token: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{64}$")]
+    env: Literal["sandbox", "production"]
+
+
+class AlarmFcmRegistration(AlarmPushUnregisterRequest):
+    provider: Literal["fcm"]
+    token: Annotated[str, Field(min_length=1, max_length=4096, pattern=r"^[!-~]+$")]
+
+
+class AlarmPushRegisterRequest(RootModel[Annotated[
+    AlarmApnsRegistration | AlarmFcmRegistration, Field(discriminator="provider"),
+]]):
+    pass
+
+
 _ALARM_MODELS = (
     AlarmPresenceRequest, AlarmModeRequest, AlarmSensor, AlarmQuietHours,
     AlarmSettingsRequest, AlarmAckRequest, AlarmMemberPresence, AlarmEventRecord, AlarmStatus,
     AlarmSettings, AlarmEventsPage, AlarmOk, AlarmPresenceResult, AlarmModeResult,
     AlarmSettingsResult, AlarmAckResult,
+    AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
 )
 
 _EVENT_MODELS = (AuditEvent, AuditFeed, Scene, DeviceStatePatch, GlobalsPatch,
@@ -4979,6 +5005,8 @@ _PATH_ROLES = {
     ("PUT", _P_ALARM_SETTINGS): "admin",
     ("GET", _P_ALARM_EVENTS): "admin",
     ("POST", _P_ALARM_ACK): "admin",
+    ("POST", ALARM_PUSH_PATH): "admin",
+    ("DELETE", ALARM_PUSH_PATH): "admin",
     ("GET", _P_BUDGET_CONNECTIONS): "admin",
     ("GET", _P_BUDGET_ACCOUNTS): "admin",
     ("GET", _P_BUDGET_STATUS): "admin",
@@ -5342,6 +5370,34 @@ def build_openapi() -> dict:
                         "503": alarm_unavailable,
                     },
                 },
+            },
+            ALARM_PUSH_PATH: {
+                method: {
+                    "operationId": operation,
+                    "summary": summary,
+                    "description": "Requires a manager session with alarm.view or a presence-scoped hdt1 token "
+                    "whose binding ID matches device_install_id. Available from 0.91.0.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": "At least 0.91.0.",
+                    }],
+                    "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(model)}}},
+                    "responses": {
+                        "200": {"description": "saved", "content": {_APP_JSON: {"schema": _ref("AlarmOk")}}},
+                        "400": {"description": "invalid request or contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission, device binding, or origin denied", **err},
+                        **({"409": {"description": "token bound to another installation", **err}} if method == "post" else {}),
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": {"description": "push registration unavailable", **err},
+                    },
+                }
+                for method, operation, summary, model in (
+                    ("post", "registerAlarmPushToken", "Register this installation for alarm push",
+                     "AlarmPushRegisterRequest"),
+                    ("delete", "unregisterAlarmPushToken", "Unregister this installation from alarm push",
+                     "AlarmPushUnregisterRequest"),
+                )
             },
             "/api/login": {
                 "post": {

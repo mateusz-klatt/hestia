@@ -50,11 +50,19 @@ services:
       #   HESTIA_SESSION_SECRET: <random; e.g. `openssl rand -hex 32`>
       #   HESTIA_COOKIE_SECURE: "1"          # only when served over HTTPS
       #   HESTIA_AUTH_USERS_FILE: /data/users.json   # default; override to relocate the store
+      # Optional alarm push. Set these in the hestia service override and add the matching mounts below.
+      #   HESTIA_APNS_KEY_ID: <APNs key ID>
+      #   HESTIA_APNS_TEAM_ID: <Apple team ID>
+      #   HESTIA_APNS_KEY_PATH: /run/hestia-push/apns.p8
+      #   HESTIA_APNS_TOPIC: ie.klatt.vesta
+      #   HESTIA_FCM_SERVICE_ACCOUNT_PATH: /run/hestia-push/fcm.json
     volumes:
       - ./data:/data          # rw runtime state (registry.json + automations.json); gitignored
       - /etc/localtime:/etc/localtime:ro   # inherit the HOST timezone — the slim base is UTC, which would
                                            # shift time/cron rules off local (presence/sun are TZ-independent)
       - receipt-parser-socket:/run/hestia-receipt-parser:ro
+      # - /path/to/private/apns.p8:/run/hestia-push/apns.p8:ro
+      # - /path/to/private/fcm.json:/run/hestia-push/fcm.json:ro
 
   receipt-parser:
     # Start with `docker compose --profile receipt-parser up -d --build` before

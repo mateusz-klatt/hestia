@@ -1,0 +1,189 @@
+"""Alarm push registration through the web auth and device-token middleware."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from hestia import alarm, alarm_push, api_contract, auth, authz, db, store_sql, web
+from hestia.budget import device_token
+
+PATH = api_contract.ALARM_PUSH_PATH
+VERSION = {"X-Hestia-Contract-Version": "0.91.0"}
+SECRET = b"synthetic-push-session-key"
+INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
+REGISTRATION = {"provider": "fcm", "token": "synthetic-registration", "device_install_id": INSTALL}
+REMOVE = {"device_install_id": INSTALL}
+
+
+class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        self.addCleanup(alarm.reset_limits)
+        alarm.reset_limits()
+        self.path = Path(directory.name) / "test.db"
+        self.enterContext(mock.patch.dict(os.environ, {
+            "HESTIA_DB": str(self.path), "HESTIA_PERSIST": "sqlite",
+            "HESTIA_PUBLIC_ORIGIN": "https://hestia.example.test",
+            "HESTIA_APNS_KEY_ID": "", "HESTIA_APNS_TEAM_ID": "", "HESTIA_APNS_KEY_PATH": "",
+            "HESTIA_APNS_TOPIC": "", "HESTIA_FCM_SERVICE_ACCOUNT_PATH": "",
+            "HESTIA_BUDGET_HTTP_ENABLED": "1", device_token.FLAG: "1",
+        }))
+        self.enterContext(mock.patch.object(web, "_AUTH_ENABLED", True))
+        self.enterContext(mock.patch.object(web, "_SESSION_SECRET", SECRET))
+        engine, self.sessions = db.init_db()
+        store_sql.cutover_users(engine, {"manager": "synthetic", "other-manager": "synthetic"})
+        with self.sessions.begin() as session:
+            session.add(db.User(username="member", password_hash="synthetic", role="viewer"))
+        rt = SimpleNamespace(audit_engine=None)
+        self.client = TestClient(TestServer(web.make_app(rt)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.addAsyncCleanup(rt.alarm_engine.shutdown)
+
+    def _session(self, actor):
+        return auth.make_session(actor, now=web._now(), secret=SECRET)
+
+    def _bearer(self, actor="manager"):
+        return {**VERSION, "Authorization": "Bearer " + self._session(actor)}
+
+    def _active(self):
+        with self.sessions() as session:
+            return list(session.scalars(select(db.PushToken).where(db.PushToken.revoked_at.is_(None))))
+
+    def _enable_device_exchange(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+
+    async def _exchange_device(self, actor, *, presence_opt_in):
+        bearer = auth.make_session(actor, now=web._now(), secret=SECRET,
+                                   generation=0, purpose=auth.SESSION_PURPOSE_NATIVE)
+        response = await self.client.post(
+            device_token.EXCHANGE_PATH, json={"device_name": "Synthetic phone", "presence_opt_in": presence_opt_in},
+            headers={**VERSION, "Authorization": "Bearer " + bearer},
+        )
+        self.assertEqual(response.status, 200)
+        return await response.json()
+
+    async def test_manager_sessions_auth_and_cookie_origin(self):
+        for actor, status in ((None, 401), ("member", 403), ("manager", 200)):
+            with self.subTest(actor=actor):
+                headers = self._bearer(actor) if actor else VERSION
+                response = await self.client.post(PATH, json=REGISTRATION, headers=headers)
+                self.assertEqual(response.status, status)
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            response = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+            self.assertEqual(response.status, 401)
+        cookies = {web._SESSION_COOKIE: self._session("manager")}
+        for origin, status in ((None, 403), ("https://other.example.test", 403), ("https://hestia.example.test", 200)):
+            with self.subTest(origin=origin):
+                headers = {**VERSION, "Origin": origin} if origin else VERSION
+                response = await self.client.delete(PATH, json=REMOVE, cookies=cookies, headers=headers)
+                self.assertEqual(response.status, status)
+        self.assertEqual(self._active(), [])
+
+    async def test_contract_ownership_and_sql_failure(self):
+        for version in ("", "0.90.0", "invalid"):
+            with self.subTest(version=version):
+                headers = self._bearer()
+                if version:
+                    headers.update({"X-Hestia-Contract-Version": version})
+                else:
+                    del headers["X-Hestia-Contract-Version"]
+                response = await self.client.post(PATH, json=REGISTRATION, headers=headers)
+                self.assertEqual(response.status, 400)
+        for invalid in (REGISTRATION | {"username": "other-manager"}, REGISTRATION | {"provider": "apns"},
+                        REGISTRATION | {"device_install_id": "invalid"}, REGISTRATION | {"env": "sandbox"}):
+            with self.subTest(invalid=invalid):
+                response = await self.client.post(PATH, json=invalid, headers=self._bearer())
+                self.assertEqual(response.status, 400)
+        saved = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+        self.assertEqual(saved.status, 200)
+        api_contract.AlarmOk.model_validate(await saved.json())
+        response = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer("other-manager"))
+        self.assertEqual(response.status, 409)
+        response = await self.client.delete(PATH, json=REMOVE, headers=self._bearer("other-manager"))
+        self.assertEqual(response.status, 200)
+        [row] = self._active()
+        self.assertEqual(row.username, "manager")
+        with mock.patch.object(alarm_push, "register_token", side_effect=SQLAlchemyError("synthetic-registration")):
+            response = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+            self.assertEqual(response.status, 503)
+            self.assertEqual((await response.json())["error"], "alarm_push_unavailable")
+
+    async def test_catalog_alarm_view_required_even_for_legacy_admin(self):
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+        denied = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+        self.assertEqual(denied.status, 403)
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="manager", permission_id="alarm.view"))
+        denied = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+        self.assertEqual(denied.status, 403)
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="manager", permission_id="system.manage_users"))
+        accepted = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+        self.assertEqual(accepted.status, 200)
+
+    async def test_rate_limit_is_shared_across_methods_and_scoped_to_user(self):
+        with mock.patch("hestia.alarm_push_api.time.time", return_value=1000):
+            for _ in range(5):
+                response = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+                self.assertEqual(response.status, 200)
+                response = await self.client.delete(PATH, json=REMOVE, headers=self._bearer())
+                self.assertEqual(response.status, 200)
+            response = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+            self.assertEqual(response.status, 429)
+            self.assertEqual(response.headers["Retry-After"], "60")
+            self.assertEqual((await response.json())["error"], "alarm_rate_limited")
+            response = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer("other-manager"))
+            self.assertEqual(response.status, 200)
+
+    async def test_presence_credentials_can_only_mutate_their_binding(self):
+        self._enable_device_exchange()
+        device = await self._exchange_device("manager", presence_opt_in=True)
+        self.assertIn(alarm.PERMISSION_REPORT, device["issued_permissions"])
+        headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
+        own_install = {"device_install_id": device["token_id"]}
+        wrong_install = await self.client.post(PATH, json=REGISTRATION, headers=headers)
+        self.assertEqual(wrong_install.status, 403)
+        accepted = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
+        self.assertEqual(accepted.status, 200)
+        [row] = self._active()
+        self.assertEqual((row.username, row.device_install_id), ("manager", device["token_id"]))
+        response = await self.client.delete(PATH, json=own_install, headers=headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self._active(), [])
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "manager", db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+            ))
+        denied = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
+        self.assertEqual(denied.status, 403)
+
+    async def test_unscoped_legacy_and_delegated_bindings_are_denied(self):
+        self._enable_device_exchange()
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", target_owner="manager", permission_id="budget.view"))
+        unscoped = await self._exchange_device("manager", presence_opt_in=False)
+        delegated = await self._exchange_device("member", presence_opt_in=True)
+        self.assertNotIn(alarm.PERMISSION_REPORT, unscoped["issued_permissions"])
+        self.assertIn(alarm.PERMISSION_REPORT, delegated["issued_permissions"])
+        self.assertEqual((delegated["actor"], delegated["owner"]), ("member", "manager"))
+        legacy = unscoped | {"token": unscoped["token"].removeprefix(device_token.DEVICE_TOKEN_PREFIX)}
+        for device in (unscoped, delegated, legacy):
+            headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
+            response = await self.client.post(PATH, json=REGISTRATION | {"device_install_id": device["token_id"]},
+                                              headers=headers)
+            self.assertEqual(response.status, 403)
+        self.assertEqual(self._active(), [])
