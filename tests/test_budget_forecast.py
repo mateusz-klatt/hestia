@@ -15,7 +15,8 @@ from hestia.budget.loan_references import keyed_reference_hash, loan_reference_c
 from hestia.budget.mortgage_reminders import MortgageSchedule, evaluate_mortgage_reminders
 from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
 from tests.test_budget_recurring import (
-    _omitted_reference_regime, _regime_instalment_entries, _shared_creditor_two_loan_regime,
+    _omitted_reference_regime, _recovered_regime_with_renamed_other_loan, _regime_instalment_entries,
+    _shared_creditor_two_loan_regime,
 )
 
 
@@ -151,6 +152,20 @@ class BudgetForecastTests(unittest.TestCase):
         self.assertNotIn("2026-02", paid["mtg"])
         self.assertNotIn("2026-04", paid["mtg"])
         self.assertNotIn("2026-05", paid["mtg"])
+
+    def test_recovered_regime_does_not_auto_pay_a_bridged_other_loan(self):
+        hints, _recovered, rename = _recovered_regime_with_renamed_other_loan()
+        (account,) = [candidate for candidate in loan_reference_candidates(
+            rename[0].description, owner="test-owner", secret=_REFERENCE_SECRET) if candidate["last4"] == "7788"]
+        schedule = _schedule("other", due_day=5, start_date="2026-06-01", amount="2254.62",
+                             match_references=[{key: account[key] for key in ("hash", "last4")}])
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2027-03-20",
+            account_timestamps={"acc-1": (_stamp("2027-03-20"), None)},
+            schedules=[schedule], hints=hints, reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertEqual(sorted(month for month in paid["other"] if month < "2027-01"), [])
+        self.assertIn("2027-03", paid["other"])
 
     def test_february_debit_naming_the_other_loan_does_not_auto_pay_the_current_loan(self):
         current = "RATA KREDYTU NR TESTLN0001"

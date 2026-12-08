@@ -575,7 +575,7 @@ def _lane_contract_ids(lane):
 def _label_lanes(items):
     lanes = list(_monthly_lanes(items))
     if lanes:
-        return [(lane, ()) for lane in lanes]
+        return [(lane, (), True) for lane in lanes]
 
     # References can distinguish parallel contracts with identical label,
     # dates and amounts when the label alone offers no cadence lane.
@@ -588,7 +588,7 @@ def _label_lanes(items):
     matches = Counter(item.occurrence for lane in candidates for item in lane)
     referenced = [lane for lane in candidates if all(matches[item.occurrence] == 1 for item in lane)]
     if referenced or len(items) < 2 * MIN_OCCURRENCES:
-        return [(lane, ()) for lane in referenced]
+        return [(lane, (), True) for lane in referenced]
 
     # A day-of-month shift can make cadence uniqueness fail for the whole group.
     # Recover each contiguous monthly run of at least three occurrences, then keep
@@ -613,7 +613,7 @@ def _label_lanes(items):
                                                                 item.occurrence.entry_reference))
                 if _qualifies_debit(item.contract_ids, latest_ids)
             )
-        result.append((lane, tuple(extra)))
+        result.append((lane, tuple(extra), False))
     return result
 
 
@@ -738,7 +738,8 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     otherwise retain independently monthly fixed-amount histories. When a label
     group still has no lane, a day-of-month regime change splits it into
     contiguous monthly segments of at least three occurrences and emits only
-    the latest regime as a projecting hint. A recovered historical debit remains
+    the latest regime as a projecting hint; such a recovered regime never joins a
+    reference bridge. A recovered historical debit remains
     matching evidence only when its remittance carries exactly the same set of
     loan, contract and account identifiers as that regime; bridged hints carry
     no historical matching evidence.
@@ -752,12 +753,16 @@ def detect_recurring_charges(owner: str, entries: Iterable[RecurringEntry],
     """
     owner, accounts = _scope(owner, selected_accounts, max_entries)
     groups = _groups(owner, entries, accounts, max_entries)
-    prepared = [(key, lane, extra) for key, items in sorted(groups.items())
-                for lane, extra in _label_lanes(items)]
-    lanes = [(key, lane) for key, lane, extra in prepared]
-    extras = [extra for _key, _lane, extra in prepared]
+    prepared = [(key, lane, extra, bridgeable) for key, items in sorted(groups.items())
+                for lane, extra, bridgeable in _label_lanes(items)]
+    lanes = [(key, lane) for key, lane, _extra, _bridgeable in prepared]
+    extras = [extra for _key, _lane, extra, _bridgeable in prepared]
     hints, used = [], set()
     for indices, currency, lane in _reference_bridges(lanes):
+        # A run recovered from a due-day regime change never joins a bridge: its
+        # members then stay separate hints, as they were before recovery existed.
+        if not all(prepared[index][3] for index in indices):
+            continue
         # A bridge joins different labels, so no older-regime debit may vouch for it.
         hints.append(_build_hint(currency, lane))
         used.update(indices)
