@@ -13,7 +13,8 @@ from itertools import batched
 import aiohttp
 from sqlalchemy import select, update
 
-from . import authz, push_providers, store_sql
+from . import alarm, authz, push_providers, store_sql
+from .alarm_api import attach_engine
 from .db import PushToken, init_db
 from .proxy import _audit
 
@@ -74,6 +75,8 @@ class Destination:
 
 
 def _destinations(providers) -> list[Destination]:
+    from .web import _catalog_allows
+
     with store_sql.authorization_snapshot() as session:
         legacy = authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
         rows = session.scalars(select(PushToken).where(
@@ -84,7 +87,7 @@ def _destinations(providers) -> list[Destination]:
         for row in rows:
             if row.username not in allowed:
                 allowed[row.username] = (authz.project_legacy_role(session, row.username) == "admin" if legacy
-                                         else authz.authorize(session, row.username, "alarm.view"))
+                                         else _catalog_allows(session, row.username, alarm.PERMISSION_VIEW))
             if allowed[row.username]:
                 destinations.append(Destination(row.id, row.provider, row.env, row.token, row.last_seen_at))
         return destinations
@@ -109,13 +112,25 @@ class PushAlarmNotifier:
         self.providers = providers
         self.audit = audit
         self._sleep = sleep
+        self._loop = asyncio.get_running_loop()
         self._events = asyncio.Queue(maxsize=_QUEUE_SIZE)
 
     def notify_fired(self, event) -> None:
+        event_id = event["id"]
         try:
-            self._events.put_nowait(event["id"])
+            on_owner_loop = asyncio.get_running_loop() is self._loop
+        except RuntimeError:
+            on_owner_loop = False
+        if on_owner_loop:
+            self._enqueue(event_id)
+        else:
+            self._loop.call_soon_threadsafe(self._enqueue, event_id)
+
+    def _enqueue(self, event_id) -> None:
+        try:
+            self._events.put_nowait(event_id)
         except asyncio.QueueFull:
-            self.audit(event["id"], dropped=1)
+            self.audit(event_id, dropped=1)
 
     async def run(self) -> None:
         while True:
@@ -165,6 +180,7 @@ async def push_context(rt, engine):
     """Attach the notifier for the lifetime of the HTTP service in either runtime."""
     apns_config, fcm_config = push_providers.load_config(os.environ)
     if apns_config is None and fcm_config is None:
+        attach_engine(rt)
         yield
         return
 
@@ -184,6 +200,7 @@ async def push_context(rt, engine):
         engine.notifier = notifier
         worker = asyncio.create_task(notifier.run())
         try:
+            attach_engine(rt)
             yield
         finally:
             engine.notifier = previous

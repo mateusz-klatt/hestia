@@ -104,7 +104,7 @@ def _rt_audit(rt):
     return write
 
 
-def attach_engine(rt) -> alarm_mod.AlarmEngine:
+def attach_engine(rt, *, recover: bool = True) -> alarm_mod.AlarmEngine:
     engine = getattr(rt, "alarm_engine", None)
     if engine is None:
         engine = alarm_mod.AlarmEngine(
@@ -119,7 +119,7 @@ def attach_engine(rt) -> alarm_mod.AlarmEngine:
         engine.registry = getattr(rt, "registry", None)
     if engine._audit is None and getattr(rt, "audit_engine", None) is not None:
         engine._audit = _rt_audit(rt)
-    if not engine._recovered:
+    if recover and not engine._recovered:
         try:
             engine.recover()
         except (OSError, SQLAlchemyError, CommandError):

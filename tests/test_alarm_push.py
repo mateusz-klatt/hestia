@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from unittest import mock
 
 from sqlalchemy import select
 
-from hestia import alarm, alarm_push as push, api_contract, authz, db, push_providers
+from hestia import alarm, alarm_push as push, api_contract, authz, db, push_providers, web
 
 INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -71,7 +72,10 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
             session.merge(db.PermissionGrant(username="manager", permission_id="alarm.control"))
+            session.merge(db.PermissionGrant(username="manager", permission_id="system.manage_users"))
             session.merge(db.PermissionGrant(username="other-manager", permission_id="alarm.view"))
+            session.merge(db.PermissionGrant(username="other-manager", permission_id="system.manage_users"))
+            session.merge(db.PermissionGrant(username="member", permission_id="alarm.view"))
             session.get(db.User, "other-manager").disabled = True
         push.register_token("manager", registration("next-manager-token", install=OTHER))
         self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
@@ -124,6 +128,48 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual([call.args[0] for call in sleep.call_args_list], [3, 1, 2, 2])
         audit.assert_called_once_with(fired, sent=1, failed=2, revoked=1)
         self.assertEqual([row.provider for row in self._active()], ["fcm", "fcm"])
+
+    async def test_notifier_accepts_fired_events_from_a_worker_thread(self):
+        running = asyncio.Event()
+        delivered = asyncio.Event()
+        audit = mock.Mock(side_effect=lambda *_args, **_counts: delivered.set())
+        notifier = push.PushAlarmNotifier({}, audit)
+
+        async def run():
+            running.set()
+            await notifier.run()
+
+        worker = asyncio.create_task(run())
+        try:
+            async with asyncio.timeout(3):
+                await running.wait()
+                await asyncio.to_thread(notifier.notify_fired, {"id": "test-event"})
+                await delivered.wait()
+            audit.assert_called_once_with("test-event", sent=0, failed=0, revoked=0)
+        finally:
+            worker.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await worker
+
+    async def test_startup_sends_push_for_an_overdue_pending_alarm(self):
+        now = time.time()
+        with self.sessions.begin() as session:
+            session.get(db.AlarmMode, 1).mode = alarm.MODE_ARMED
+            session.add(db.AlarmEventRow(id="test-overdue", node=1, kind=alarm.KIND_DOOR,
+                                         occurred_at=now - 60, fire_at=now - 30, state=alarm.EVENT_PENDING))
+        push.register_token("manager", registration("test-overdue-token"))
+        provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(200)))
+        rt = SimpleNamespace(audit_engine=None)
+        with (mock.patch.object(push_providers, "load_config", return_value=(None, object())),
+              mock.patch.object(push_providers, "FCM", return_value=provider)):
+            handle = await web.start_web(rt, "127.0.0.1", 0)
+            self.addAsyncCleanup(web.stop_web, handle)
+        async with asyncio.timeout(3):
+            await rt.alarm_engine.notifier._events.join()
+        provider.send.assert_awaited_once()
+        self.assertEqual(provider.send.await_args.args[0].token, "test-overdue-token")
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AlarmEventRow, "test-overdue").state, alarm.EVENT_FIRED)
 
     async def test_terminal_failure_timeout_overflow_and_dispatch_error(self):
         push.register_token("manager", registration("test-token"))
@@ -182,8 +228,9 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_lifecycle_and_audit(self):
         engine = alarm.AlarmEngine()
+        self.addAsyncCleanup(engine.shutdown)
         original = engine.notifier
-        rt = SimpleNamespace()
+        rt = SimpleNamespace(alarm_engine=engine)
         for apns, fcm in ((None, None), (object(), None), (None, object()), (object(), object())):
             with (mock.patch.object(push_providers, "load_config", return_value=(apns, fcm)),
                   mock.patch.object(push, "_audit") as audit):

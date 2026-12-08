@@ -17,7 +17,10 @@ _WINDOW = 60.0
 
 def _authorize(request, device_id):
     if device_id is not None:
-        # Device ingress has already validated the explicit presence scope and self binding.
+        permissions = request[device_token.PERMISSIONS_REQUEST_KEY]
+        if (alarm.PERMISSION_REPORT not in permissions
+                or request[device_token.ACTOR_REQUEST_KEY] != request[webmod._USER_KEY]):
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
         return None
     # The web permission middleware checks alarm.view for both session routes.
     context = request.get(webmod._SESSION_CONTEXT_KEY)

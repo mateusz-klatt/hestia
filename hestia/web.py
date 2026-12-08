@@ -2412,7 +2412,7 @@ def make_app(rt):
     from .alarm_api import attach_engine, register as register_alarm
     from .alarm_push import push_context
     from .alarm_push_api import register as register_alarm_push
-    alarm_engine = attach_engine(rt)
+    alarm_engine = attach_engine(rt, recover=False)
     app.cleanup_ctx.append(lambda _app: push_context(rt, alarm_engine))
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
