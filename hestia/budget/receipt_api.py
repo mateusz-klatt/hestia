@@ -218,6 +218,8 @@ def _receipt_contract(request, operation):
 
 
 def _response(operation, result, version):
+    if operation == "group/detail" and version < api_contract.GROUP_PAYMENT_SUMMARY_VERSION:
+        result.pop("payment_summary", None)
     if version < _GMAIL_REVIEW_REASON_VERSION and operation in ("detail", "confirm"):
         result["receipt"].pop("review_reason", None)
     if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
@@ -340,6 +342,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         include_fx=version >= _FX_VERSION,
                         similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
                         include_account_label=version >= _ACCOUNT_LABEL_VERSION,
+                        include_payment_summary=version >= api_contract.GROUP_PAYMENT_SUMMARY_VERSION,
                     ),
                 )
                 return _response(operation, result, version)
@@ -609,7 +612,7 @@ def _require_device_match(request):
 
 def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, *,
               include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False,
-              similar_amount_matching=False, include_account_label=False):
+              similar_amount_matching=False, include_account_label=False, include_payment_summary=False):
     store = _store(secret, device_id, actor, extended_matching=extended_matching,
                    similar_amount_matching=similar_amount_matching)
     if operation == "detail":
@@ -617,7 +620,7 @@ def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, 
                               include_evidence_target=include_evidence_target, include_fx=include_fx)
         return _with_account_labels(store, result, result.get("candidates")) if include_account_label else result
     if operation == "group/detail":
-        return store.group_detail(owner, identifier)
+        return store.group_detail(owner, identifier, include_payment_summary=include_payment_summary)
     if operation == _DEVICE_GROUP_DETAIL:
         return store.device_group_detail(owner, identifier)
     store.image(owner, identifier)

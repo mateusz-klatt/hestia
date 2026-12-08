@@ -657,6 +657,11 @@ def _merchant_tx_match(payload, creditor, debtor, *, direction, raw_nip, chain, 
 
 _UNSET = object()
 log = logging.getLogger("hestia.budget.receipt_store")
+# Receipt view is enough to read the group. The masked payment is bank data, so a response that
+# includes it re-checks match and ledger view as well (#415, #413).
+_GROUP_PAYMENT_PERMISSIONS = frozenset({
+    "budget.receipts.view", "budget.receipts.match", "budget.view",
+})
 
 
 def _short_account_label(bank_name, product, masked_suffix):
@@ -2809,7 +2814,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         }
         return {"ok": True, **payload} if include_ok else payload
 
-    def group_detail(self, owner, group_id):
+    def group_detail(self, owner, group_id, *, include_payment_summary=False):
         if self._device_id is not None:
             raise DeviceTokenError(403, "budget_forbidden")
         with self._read(owner, permission=None) as session:
@@ -2827,12 +2832,34 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 ReceiptLinkMember.group_id == group.id, ReceiptLinkMember.owner == owner, Receipt.owner == owner,
             ).order_by(Receipt.receipt_date.desc(), Receipt.id)).all())
             evidence = None if group.evidence_receipt_id is None else self._owned(session, owner, group.evidence_receipt_id)
-            return self._group_payload(session, group, members, evidence)
+            # Account id and entry digest leave only when match still holds. The optional payment
+            # summary re-checks ledger view as well, inside ``_masked_group_payment``.
+            required = {"budget.receipts.view"}
+            if self._match_allowed:
+                required.add("budget.receipts.match")
+            verify_request_binding(session, owner, required)
+            payload = self._group_payload(session, group, members, evidence)
+            if include_payment_summary:
+                payload["payment_summary"] = self._masked_group_payment(session, owner, group, members)
+            return payload
+
+    def _masked_group_payment(self, session, owner, group, members):
+        memberships = session.scalar(select(func.count()).select_from(ReceiptLinkMember).where(
+            ReceiptLinkMember.group_id == group.id,
+        ))
+        if not members or memberships != len(members):
+            return None
+        if not _GROUP_PAYMENT_PERMISSIONS <= self._permissions:
+            return None
+        verify_request_binding(session, owner, _GROUP_PAYMENT_PERMISSIONS)
+        return _device_group_transaction(session, owner, group)
 
     def device_group_detail(self, owner, group_id):
         if self._device_id is None:
             raise DeviceTokenError(403, "budget_forbidden")
         with self._read(owner, permission=None) as session:
+            # Rotated, revoked and expired tokens fail here, before any group row is read.
+            verify_request_binding(session, owner, "budget.receipts.view")
             token = session.get(DeviceToken, self._device_id)
             actor = self._session_actor
             permissions = _issued_mask(token) & authz.effective_permissions(session, actor, owner=owner)
@@ -2866,7 +2893,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if not complete or evidence is None:
                 reference["fee_amount"] = None
             transaction = None
-            if complete and {"budget.view", "budget.receipts.match"} <= permissions:
+            if complete and _GROUP_PAYMENT_PERMISSIONS <= permissions:
+                verify_request_binding(session, owner, _GROUP_PAYMENT_PERMISSIONS)
                 transaction = _device_group_transaction(session, owner, group)
             visible = members if evidence is None else [*members, evidence]
             names = _page_shop_names(session, owner, visible)
