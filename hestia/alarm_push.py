@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 
 from . import alarm, authz, push_providers, store_sql
 from .alarm_api import attach_engine
-from .db import PushToken, User, init_db
+from .db import PushToken, init_db
 from .proxy import _audit
 
 log = logging.getLogger(__name__)
@@ -78,14 +78,10 @@ def _destinations(providers) -> list[Destination]:
     from .web import _catalog_allows
 
     with store_sql.authorization_snapshot() as session:
-        phase = authz.policy_phase(session)
-        legacy = phase == authz.POLICY_PHASE_LEGACY
-        rows = session.scalars(
-            select(PushToken).join(User, User.username == PushToken.username).where(
-                PushToken.revoked_at.is_(None), PushToken.provider.in_(providers),
-                alarm.household_member_clause(phase),
-            ).order_by(PushToken.id)
-        )
+        legacy = authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
+        rows = session.scalars(select(PushToken).where(
+            PushToken.revoked_at.is_(None), PushToken.provider.in_(providers),
+        ).order_by(PushToken.id))
         allowed = {}
         destinations = []
         for row in rows:

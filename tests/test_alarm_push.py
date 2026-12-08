@@ -75,27 +75,24 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
             session.merge(db.PermissionGrant(username="manager", permission_id="alarm.control"))
             session.merge(db.PermissionGrant(username="manager", permission_id="system.manage_users"))
-            session.merge(db.PermissionGrant(username="manager", permission_id=alarm.PERMISSION_REPORT))
             session.merge(db.PermissionGrant(username="other-manager", permission_id="alarm.view"))
             session.merge(db.PermissionGrant(username="other-manager", permission_id="system.manage_users"))
-            session.merge(db.PermissionGrant(username="other-manager", permission_id=alarm.PERMISSION_REPORT))
             session.merge(db.PermissionGrant(username="operator", permission_id=alarm.PERMISSION_REPORT))
             session.merge(db.PermissionGrant(username="member", permission_id="alarm.view"))
-            session.merge(db.PermissionGrant(username="member", permission_id="system.manage_users"))
             session.get(db.User, "other-manager").disabled = True
         push.register_token("manager", registration("next-manager-token", install=OTHER))
         self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
         self.assertEqual(push._destinations(("apns",)), [])
         with self.sessions.begin() as session:
             session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
-        self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
-        with self.sessions.begin() as session:
-            session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_REPORT))
+            session.add(db.PermissionGrant(username="member", permission_id="system.manage_users"))
+        # Push recipients follow alarm-manager access, not presence-quorum membership:
+        # managers without presence.report (and a viewer-role manager) still receive alarms.
         self.assertEqual([d.token for d in push._destinations(("fcm",))],
                          ["manager-token", "member-token", "next-manager-token"])
         with self.sessions.begin() as session:
             session.execute(delete(db.PermissionGrant).where(
-                db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+                db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == "alarm.view",
             ))
         self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
 
