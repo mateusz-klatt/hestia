@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -16,6 +17,19 @@ from sqlalchemy import delete, exc as db_error
 
 from hestia import alarm, alarm_api, authz, db, proxy, server, store_sql, web
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
+
+
+def _live_token(sessions, device_id, username, now, **fields):
+    """A synthetic live hdt1 credential row for an enrollment (no bearer, synthetic HMAC)."""
+    values = dict(
+        id=device_id, owner=username, actor=None, device_name="synthetic",
+        token_hmac=hashlib.sha256(device_id.encode()).hexdigest(), issued_permissions=None,
+        created_at=now, expires_at=now + 10 ** 7, hard_expires_at=now + 10 ** 8,
+        sliding_written_at=now, last_used_at=None, revoked_at=None,
+    )
+    values.update(fields)
+    with sessions.begin() as session:
+        session.merge(db.BudgetReceiptDeviceToken(**values))
 
 
 class _Clock:
@@ -165,6 +179,7 @@ class EngineTests(unittest.TestCase):
         self.engine.set_mode("armed", "owner")
 
     def _enroll(self, device_id, username="owner"):
+        _live_token(self.sessions, device_id, username, self.clock())
         self.engine.enroll(device_id, username)
 
     def test_status_defaults_and_settings_seed_from_registry(self):
@@ -217,6 +232,101 @@ class EngineTests(unittest.TestCase):
             self.engine.report_presence("unenrolled", "owner", "away")
         self.assertEqual(str(caught.exception), "alarm_device_forbidden")
 
+    def test_withdrawn_device_tokens_leave_the_quorum_and_are_unenrolled(self):
+        now = self.clock()
+        self._enroll("spouse-phone", "spouse")
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        for name, fields in (("revoked", {"revoked_at": now - 1}), ("missing", None)):
+            with self.subTest(token=name):
+                self._enroll("owner-phone")
+                self.engine.report_presence("owner-phone", "owner", "home")
+                self.assertFalse(self.engine.status()["effective_armed"])
+                with self.sessions.begin() as session:
+                    token = session.get(db.BudgetReceiptDeviceToken, "owner-phone")
+                    if fields is None:
+                        session.delete(token)
+                    else:
+                        token.revoked_at = fields["revoked_at"]
+                status = self.engine.status()
+                self.assertTrue(status["effective_armed"])
+                self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
+                with self.sessions() as session:
+                    self.assertIsNone(session.get(db.AlarmPresence, "owner-phone"))
+                with self.assertRaises(ValueError):
+                    self.engine.report_presence("owner-phone", "owner", "home")
+
+    def test_expired_device_report_ages_out_instead_of_vanishing(self):
+        self._enroll("spouse-phone", "spouse")
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        for name, fields in (("expired", ("expires_at",)), ("hard-expired", ("expires_at", "hard_expires_at"))):
+            with self.subTest(token=name):
+                self._enroll("owner-phone")
+                self.engine.report_presence("owner-phone", "owner", "home")
+                with self.sessions.begin() as session:
+                    token = session.get(db.BudgetReceiptDeviceToken, "owner-phone")
+                    for key in fields:
+                        setattr(token, key, self.clock() - 1)
+                status = self.engine.status()
+                self.assertEqual((status["household"], status["effective_armed"]), ("occupied", False))
+                with self.assertRaises(ValueError):
+                    self.engine.report_presence("owner-phone", "owner", "away")
+                self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+                self.engine.report_presence("spouse-phone", "spouse", "away")
+                status = self.engine.status()
+                self.assertEqual((status["household"], status["effective_armed"]), ("unknown", False))
+                self.clock.advance(alarm.INACTIVE_AFTER_S)
+                self.engine.report_presence("spouse-phone", "spouse", "away")
+                status = self.engine.status()
+                self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
+                with self.sessions.begin() as session:
+                    alarm.unenroll_device(session, "owner-phone")
+
+    def test_an_only_phone_expiring_never_auto_arms_and_is_replaced(self):
+        self._enroll("owner-phone")
+        self.engine.report_presence("owner-phone", "owner", "home")
+        with self.sessions.begin() as session:
+            token = session.get(db.BudgetReceiptDeviceToken, "owner-phone")
+            token.expires_at = token.hard_expires_at = self.clock() - 1
+        for advance, household in ((0, "occupied"), (alarm.DEFAULT_STALE_S + 1, "unknown"),
+                                   (alarm.INACTIVE_AFTER_S, "unknown")):
+            self.clock.advance(advance)
+            status = self.engine.status()
+            self.assertEqual((status["household"], status["effective_armed"]), (household, False))
+        self._enroll("owner-new-phone")
+        self.engine.report_presence("owner-new-phone", "owner", "away")
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmPresence, "owner-phone"))
+
+    def test_long_silent_device_leaves_the_quorum_until_it_reports(self):
+        self._enroll("spouse-phone", "spouse")
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        self._enroll("lost-phone")
+        self.assertEqual(self.engine.status()["household"], "unknown")
+        self.clock.advance(alarm.INACTIVE_AFTER_S + 1)
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
+        self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.AlarmPresence, "lost-phone"))
+        self.engine.report_presence("lost-phone", "owner", "home")
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["effective_armed"]), ("occupied", False))
+        self.clock.advance(alarm.INACTIVE_AFTER_S + 1)
+        self.engine.report_presence("spouse-phone", "spouse", "home")
+        self.assertEqual([row["username"] for row in self.engine.status()["members"]], ["spouse"])
+
+    def test_only_silent_devices_keep_the_household_unknown(self):
+        self._enroll("lost-phone")
+        self.engine.report_presence("lost-phone", "owner", "away")
+        self.assertTrue(self.engine.status()["effective_armed"])
+        self.clock.advance(alarm.INACTIVE_AFTER_S + 1)
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["members"], status["effective_armed"]),
+                         ("unknown", [], False))
+
     def test_viewer_home_or_stale_does_not_block_auto_arm(self):
         store_sql.set_user_role("spouse", "operator", path=self.path)
         store_sql.add_user("observer", "synthetic", "viewer", path=self.path)
@@ -226,6 +336,7 @@ class EngineTests(unittest.TestCase):
         self._enroll("operator-phone", "spouse")
         for state, age in (("home", 0), ("away", alarm.DEFAULT_STALE_S + 1)):
             with self.subTest(state=state, age=age):
+                _live_token(self.sessions, "observer-phone", "observer", self.clock())
                 with self.sessions.begin() as session:
                     session.merge(db.AlarmPresence(
                         device_id="observer-phone", username="observer",
@@ -611,6 +722,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         event_id = self.engine.consider_trigger(18, "door")
         self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
         self.engine._last_effective = None
+        _live_token(self.sessions, "iphone", "owner", self.engine._clock())
         self.engine.enroll("iphone", "owner")
         self.engine.report_presence("iphone", "owner", "home")
         self.hold.set()
@@ -637,6 +749,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_stale_away_during_delay_does_not_fire_on_refresh(self):
         self.engine.put_settings({"presence_stale_s": 60, "entry_delay_s": 30}, "owner")
         self.engine.set_mode("auto", "owner")
+        _live_token(self.sessions, "iphone", "owner", self.engine._clock())
         self.engine.enroll("iphone", "owner")
         self.engine.report_presence("iphone", "owner", "away")
         event_id = self.engine.consider_trigger(18, "door")
@@ -654,6 +767,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 self.hold.clear()
                 self.engine.put_settings({"presence_stale_s": 60}, "owner")
                 self.engine.set_mode("auto", "owner")
+                _live_token(self.sessions, "phone", "owner", self.engine._clock())
                 self.engine.enroll("phone", "owner")
                 self.engine.report_presence("phone", "owner", "away")
                 event_id = self.engine.consider_trigger(18, "door")

@@ -16,6 +16,7 @@ from sqlalchemy import delete
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
 from hestia.budget import device_token
+from tests.test_alarm import _live_token
 
 SECRET = b"alarm-api-test-secret"
 
@@ -539,6 +540,7 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         store_sql.set_user_password("admin", auth.hash_password("reset-admin-pw"), path=self.path)
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmPresence, device["token_id"]))
+        _live_token(self.sessions, "op-phone", "operator", web._now())
         with self.sessions.begin() as session:
             alarm.enroll_device(session, "operator", "op-phone")
         self.assertIn("operator", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
