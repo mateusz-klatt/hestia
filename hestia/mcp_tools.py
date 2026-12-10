@@ -119,15 +119,20 @@ TOOLS = {tool.name: tool for tool in (
 )}
 
 
-def live_permissions(username) -> frozenset:
-    """Which tool permissions ``username`` holds right now, by the same rules as the HTTP routes."""
+def permissions_in(session, username) -> frozenset:
+    """Which tool permissions ``username`` holds in ``session``, by the same rules as the HTTP routes."""
     from . import web
 
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        admin = authz.project_legacy_role(session, username) == web._ADMIN
+        return frozenset({BUDGET_VIEW, ALARM_VIEW}) if admin else frozenset()
+    return frozenset(pid for pid in (BUDGET_VIEW, ALARM_VIEW) if web._catalog_allows(session, username, pid))
+
+
+def live_permissions(username) -> frozenset:
+    """Which tool permissions ``username`` holds right now."""
     with store_sql.authorization_snapshot() as session:
-        if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
-            admin = authz.project_legacy_role(session, username) == web._ADMIN
-            return frozenset({BUDGET_VIEW, ALARM_VIEW}) if admin else frozenset()
-        return frozenset(pid for pid in (BUDGET_VIEW, ALARM_VIEW) if web._catalog_allows(session, username, pid))
+        return permissions_in(session, username)
 
 
 def budget_available() -> bool:
@@ -218,11 +223,16 @@ def _read_budget(access, operation, pairs, secret):
     return json.loads(result) if isinstance(result, (bytes, bytearray)) else result
 
 
-def _recheck_alarm(access) -> None:
-    with store_sql.authorization_snapshot() as session:
+def _alarm_status(access, engine) -> dict:
+    """The side-effect-free alarm projection, with the token liveness and ``alarm.view`` checked in
+    the same read snapshot that serves it."""
+    def check(session):
+        authz.require_supported_policy_phase(session)
         ingress_credential.verify_ingress_credential(session, _credential(access))
-    if ALARM_VIEW not in live_permissions(access.username):
-        raise BudgetAccessDenied(403)
+        if ALARM_VIEW not in permissions_in(session, access.username):
+            raise BudgetAccessDenied(403)
+
+    return engine.status_projection(check)
 
 
 def _failure_code(exc) -> str:
@@ -251,8 +261,7 @@ async def call(access, name, args, *, secret, alarm_engine) -> dict:
             engine = alarm_engine()
             if engine is None:
                 return error_result("unavailable")
-            await asyncio.to_thread(_recheck_alarm, access)
-            payload = engine.status()
+            payload = await asyncio.to_thread(_alarm_status, access, engine)
         elif not budget_available():
             return error_result("unavailable")
         else:

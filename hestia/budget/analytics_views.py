@@ -33,6 +33,7 @@ from sqlalchemy.orm import aliased
 from .. import authz, db
 from . import analytics_core as core
 from . import device_token
+from . import ingress_credential
 from . import forecast as forecast_mod
 from . import month_budget as month_budget_mod
 from . import owner_inbox as inbox_mod
@@ -207,6 +208,36 @@ def _sync_receipt_merchants(session, owner, snapshot):
         snapshot["receipt_merchants"] = merchants
         snapshot.pop("_recurring", None)
         snapshot.pop("_forecast_recurring", None)
+
+
+def receipts_in_ceiling() -> bool:
+    """Receipt-derived data (merchant labels, linked receipts) may enter this response.
+
+    A remote MCP connector call binds a scope ceiling without ``budget.receipts.match``: its
+    projections are computed without receipt enrichment, whatever the user's own permissions."""
+    credential = ingress_credential.bound_credential()
+    return credential is None or credential.mcp_ceiling is None or "budget.receipts.match" in credential.mcp_ceiling
+
+
+_PLAIN = "_plain"
+
+
+def _merchant_snapshot(session, owner, snapshot):
+    """The snapshot recurring and forecast projections read.
+
+    With receipts allowed: the cached snapshot with fresh receipt merchants. Without: a view without
+    receipt merchants, kept on the cached snapshot under its own key, so its recurring caches never
+    mix with the enriched ones (either way round)."""
+    if receipts_in_ceiling():
+        _sync_receipt_merchants(session, owner, snapshot)
+        return snapshot
+    plain = snapshot.get(_PLAIN)
+    if plain is None:
+        plain = {key: value for key, value in snapshot.items()
+                 if key not in (_PLAIN, "receipt_merchants", "_recurring", "_forecast_recurring")}
+        plain["receipt_merchants"] = {}
+        snapshot[_PLAIN] = plain
+    return plain
 
 
 def _auxiliary(session, owner, accounts, metadata_rows):
@@ -942,7 +973,7 @@ def _receipt_shop_name(raw_shop_name, shop_name, forwarded_sender_domain):
 def _can_view_receipt_links(session, owner, device_id=None, actor=None):
     """Receipt-link projection needs ``budget.receipts.match`` held by the caller on this ledger (#413)."""
     actor = owner if actor is None else actor
-    if not device_token.receipts_enabled():
+    if not device_token.receipts_enabled() or not receipts_in_ceiling():
         return False
     if authz.policy_phase(session) != authz.POLICY_PHASE_LEGACY and not authz.authorize(
         session, actor, "budget.receipts.match", owner=owner,
@@ -1433,8 +1464,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
 
         currency = _currency(currency)
         with _read_lock, self._read(owner) as session:
-            snapshot = self._projection(session, owner)
-            _sync_receipt_merchants(session, owner, snapshot)
+            snapshot = _merchant_snapshot(session, owner, self._projection(session, owner))
             hints = _currency_recurring_hints(snapshot, currency)
             page = hints[:MAX_RECURRING_HINTS]
             report_rows = ({(row["account_id"], row["entry_reference"]): row for row in snapshot["transactions"]}
@@ -1612,8 +1642,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         try:
             with _read_lock, self._read(owner) as session:
                 evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
-                snapshot = self._projection(session, owner)
-                _sync_receipt_merchants(session, owner, snapshot)
+                snapshot = _merchant_snapshot(session, owner, self._projection(session, owner))
                 schedules = self._forecast_schedules(session, owner, key_context)
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)

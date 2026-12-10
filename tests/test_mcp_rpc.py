@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
 from aiohttp import web as aioweb
+from sqlalchemy import delete, select
 
-from hestia import alarm, alarm_api, mcp_oauth, mcp_rpc, mcp_tools, store_sql
+from hestia import alarm, alarm_api, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql
 from hestia.budget import ingress_credential
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
@@ -118,7 +120,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertTrue((await self.call("alarm_status", {"extra": 1}))["isError"])
         with mock.patch.object(alarm_api, "_engine", side_effect=aioweb.HTTPServiceUnavailable()):
             self.assertEqual((await self.call("alarm_status"))["structuredContent"]["error"]["code"], "unavailable")
-        with mock.patch.object(mcp_tools, "live_permissions",
+        with mock.patch.object(mcp_tools, "permissions_in",
                                side_effect=[frozenset({alarm.PERMISSION_VIEW}), frozenset()]):
             self.assertEqual((await self.call("alarm_status"))["structuredContent"]["error"]["code"], "forbidden")
         with mock.patch.object(mcp_oauth, "is_live", return_value=False):
@@ -126,6 +128,55 @@ class TransportTests(_Rpc, McpHttpBase):
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         denied = await self.call("alarm_status", token=viewer)
         self.assertEqual(denied["structuredContent"]["error"]["code"], "forbidden")
+
+    async def test_alarm_status_is_a_side_effect_free_projection(self):
+        """Review r1 #3: no prune, no presence cleanup, no cancellation; same payload as status() would give."""
+        now = time.time()
+        with self.sessions.begin() as session:
+            session.merge(db.AlarmMode(id=1, mode=alarm.MODE_DISARMED, set_by="admin", set_at=now - 60))
+            session.add(db.AlarmEventRow(id="synthetic-old", node=7, kind="door", state="fired",
+                                         occurred_at=now - alarm.EVENT_RETENTION_S - 60, acked_by=None,
+                                         acked_at=None, fire_at=None))
+            session.add(db.AlarmPresence(device_id="synthetic-gone-device", username="gone", state="home",
+                                         reported_at=now - 5))
+
+        def rows():
+            with self.sessions() as session:
+                return (sorted((row.id, row.state) for row in session.scalars(select(db.AlarmEventRow))),
+                        [row.device_id for row in session.scalars(select(db.AlarmPresence))])
+
+        before = rows()
+        only_old = await self.call("alarm_status")
+        self.assertIsNone(only_old["structuredContent"]["last_event"], only_old)
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(id="synthetic-pending", node=7, kind="door", state=alarm.EVENT_PENDING,
+                                         occurred_at=now - 5, acked_by=None, acked_at=None, fire_at=now + 30))
+        before = rows()
+        projected = (await self.call("alarm_status"))["structuredContent"]
+        self.assertEqual(rows(), before)
+        self.assertEqual(before[0], [("synthetic-old", "fired"), ("synthetic-pending", alarm.EVENT_PENDING)])
+        self.assertEqual(before[1], ["synthetic-gone-device"])
+        self.assertFalse(projected["effective_armed"])
+        self.assertEqual(projected["last_event"]["state"], alarm.EVENT_CANCELLED)
+        written = alarm_api.attach_engine(self.rt).status()
+        self.assertEqual(projected, written)
+        self.assertEqual(rows(), ([("synthetic-pending", alarm.EVENT_CANCELLED)], []))
+        with self.sessions.begin() as session:
+            session.get(db.AlarmMode, 1).mode = alarm.MODE_ARMED
+            session.get(db.AlarmEventRow, "synthetic-pending").state = alarm.EVENT_PENDING
+        armed = (await self.call("alarm_status"))["structuredContent"]
+        self.assertEqual(armed["last_event"]["state"], alarm.EVENT_PENDING)
+        self.assertEqual(rows()[0], [("synthetic-pending", alarm.EVENT_PENDING)])
+
+    async def test_alarm_projection_defaults_without_rows(self):
+        engine = alarm_api.attach_engine(self.rt)
+        with self.sessions.begin() as session:
+            session.execute(delete(db.AlarmMode))
+            session.execute(delete(db.AlarmSettings))
+        payload = engine.status_projection()
+        self.assertEqual((payload["mode"], payload["mode_set_by"], payload["mode_set_at"]), ("auto", None, 0.0))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmMode, 1))
 
     async def test_scope_budget_flags_and_rate_limit(self):
         narrow = self.tokens(self.client_id, self.secret, scope="hestia.budget.read")[0]["access_token"]
@@ -141,6 +192,101 @@ class TransportTests(_Rpc, McpHttpBase):
             limited = await self.rpc("tools/call", {"name": "alarm_status"})
         self.assertEqual(limited.status, 429)
         self.assertIn("Retry-After", limited.headers)
+
+
+class TransportReviewTests(_Rpc, McpHttpBase):
+    """Review r1 #4-#6: pre-auth and pre-parse quotas, envelope strictness, content coding."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.addCleanup(alarm.reset_limits)
+        self.client_id, self.secret = self.new_client()
+        self.access_token = self.tokens(self.client_id, self.secret)[0]["access_token"]
+
+    async def test_source_quota_is_charged_before_the_token_lookup(self):
+        with mock.patch.object(mcp_rpc, "SOURCE_LIMIT", 2), \
+                mock.patch.object(mcp_oauth, "authenticate_access", wraps=mcp_oauth.authenticate_access) as lookup:
+            for _ in range(2):
+                self.assertEqual((await self.rpc("ping", token="hmcp1.unknown")).status, 401)
+            limited = await self.rpc("ping", token="hmcp1.unknown")
+            self.assertEqual((limited.status, await limited.json()), (429, {"error": "rate_limited"}))
+            self.assertIn("Retry-After", limited.headers)
+            self.assertEqual((await self.rpc("ping")).status, 429)  # a valid token shares the source budget
+        self.assertEqual(lookup.call_count, 2)
+
+    async def test_source_key_is_the_trusted_proxy_source(self):
+        with mock.patch.object(mcp_rpc.consent_context, "login_ip", side_effect=ValueError("synthetic")):
+            refused = await self.rpc("ping")
+        self.assertEqual((refused.status, await refused.json()), (400, {"error": "invalid_request"}))
+        with mock.patch.object(mcp_rpc, "SOURCE_LIMIT", 1):
+            for first, second in (("2001:db8::1", "2001:db8::2"), ("::ffff:192.0.2.7", "192.0.2.7")):
+                alarm.reset_limits()
+                with self.subTest(first=first), \
+                        mock.patch.object(mcp_rpc.consent_context, "login_ip", side_effect=[first, second]):
+                    self.assertEqual((await self.rpc("ping")).status, 200)
+                    self.assertEqual((await self.rpc("ping")).status, 429)
+            alarm.reset_limits()
+            with mock.patch.object(mcp_rpc.consent_context, "login_ip", side_effect=["198.51.100.1", "198.51.100.2"]):
+                self.assertEqual((await self.rpc("ping")).status, 200)
+                self.assertEqual((await self.rpc("ping")).status, 200)
+
+    async def test_grant_quota_is_charged_before_parsing(self):
+        with mock.patch.object(mcp_rpc, "HANDSHAKE_LIMIT", 3):
+            note = await self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            self.assertEqual(note.status, 202)
+            batch = await self.send([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])
+            self.assertEqual((await batch.json())["error"]["code"], -32600)
+            self.assertEqual((await self.send("{not json")).status, 400)
+            for message in ({"jsonrpc": "2.0", "method": "notifications/initialized"}, "{not json",
+                            {"jsonrpc": "2.0", "id": 1, "method": "ping"}):
+                with self.subTest(message=message):
+                    self.assertEqual((await self.send(message)).status, 429)
+
+    async def test_envelope_rejects_null_ids_and_non_string_tool_names(self):
+        null_id = await (await self.send({"jsonrpc": "2.0", "id": None, "method": "ping"})).json()
+        self.assertEqual(null_id, {"jsonrpc": "2.0", "id": None,
+                                   "error": {"code": -32600, "message": "Invalid request"}})
+        for name in (["alarm_status"], {"a": 1}, 5, None):
+            with self.subTest(name=name):
+                response = await self.rpc("tools/call", {"name": name})
+                self.assertEqual(response.status, 200)
+                self.assertEqual((await response.json())["error"]["code"], -32602)
+
+    async def test_protocol_version_header_is_validated_before_dispatch(self):
+        for version in mcp_rpc.PROTOCOL_VERSIONS:
+            with self.subTest(version=version):
+                self.assertEqual((await self.rpc("ping", headers={"MCP-Protocol-Version": version})).status, 200)
+        with mock.patch.object(mcp_rpc.mcp_tools, "live_permissions") as permissions:
+            for headers in ({"MCP-Protocol-Version": "2024-11-05"}, {"MCP-Protocol-Version": ""}):
+                with self.subTest(headers=headers):
+                    response = await self.rpc("tools/list", headers=headers)
+                    self.assertEqual(response.status, 400)
+                    self.assertEqual((await response.json())["error"]["code"], -32600)
+            from multidict import CIMultiDict
+
+            twice = CIMultiDict([("MCP-Protocol-Version", "2025-06-18"), ("MCP-Protocol-Version", "2025-06-18")])
+            response = await self.client.post("/api/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1,
+                                                                           "method": "tools/list"}),
+                                              headers=CIMultiDict([("Authorization", "Bearer " + self.access_token),
+                                                                   *JSON.items(), *twice.items()]))
+            self.assertEqual(response.status, 400)
+            permissions.assert_not_called()
+
+    async def test_content_encoding_is_refused(self):
+        import gzip
+        import zlib
+
+        raw = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode()
+        headers = {"Authorization": "Bearer " + self.access_token, **JSON}
+        for coding, body in (("gzip", gzip.compress(raw)), ("deflate", zlib.compress(raw)),
+                             ("gzip, identity", gzip.compress(raw)), ("x-synthetic", raw)):
+            with self.subTest(coding=coding):
+                response = await self.client.post("/api/mcp", data=body,
+                                                  headers={**headers, "Content-Encoding": coding})
+                self.assertEqual((response.status, await response.json()),
+                                 (415, {"error": "unsupported_content_encoding"}))
+        plain = await self.rpc("ping", headers={"Content-Encoding": "identity"})
+        self.assertEqual(plain.status, 200)
 
 
 class HelperTests(McpServiceBase):
@@ -225,6 +371,28 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["structuredContent"]["error"]["code"], "invalid_arguments")
         unknown = await self.call("budget_transactions", {"period": "2026", "category_id": "unknown"})
         self.assertTrue(unknown["isError"])
+
+    async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
+        """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
+        from hestia.budget import analytics_views
+
+        warm = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
+        self.assertEqual(warm.status, 200, await warm.text())
+        seen = []
+        original = analytics_views.receipts_in_ceiling
+
+        def spy():
+            seen.append(original())
+            return seen[-1]
+
+        with mock.patch.object(analytics_views, "receipts_in_ceiling", spy):
+            for name in ("budget_recurring", "budget_forecast"):
+                with self.subTest(name=name):
+                    self.assertFalse((await self.call(name))["isError"])
+            self.assertEqual(seen, [False, False])
+            again = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
+            self.assertEqual(again.status, 200)
+        self.assertEqual(seen, [False, False, True])
 
     async def test_catalog_phase_and_grant_revocation(self):
         store_sql.activate_catalog_compat(path=self.path)

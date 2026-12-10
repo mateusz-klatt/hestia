@@ -403,8 +403,13 @@ class AlarmEngine:
         if stale_s is None:
             settings, _sensors = self.load_settings(session, seed_registry=False)
             stale_s = settings.presence_stale_s
-        phase = authz.require_supported_policy_phase(session)
         now = self._clock() if now is None else now
+        return self._evaluate_occupancy(session, now, stale_s, lambda device_id: unenroll_device(session, device_id))
+
+    def _evaluate_occupancy(self, session, now: float, stale_s: int, withdraw: Callable[[str], None]) -> dict:
+        """The quorum; ``withdraw`` is called for each ineligible, withdrawn or superseded enrollment
+        (:meth:`occupancy` removes it, the read-only projection ignores it)."""
+        phase = authz.require_supported_policy_phase(session)
         counted, dormant = [], []
         for row, eligible, token in session.execute(
             select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
@@ -412,7 +417,7 @@ class AlarmEngine:
             .outerjoin(BudgetReceiptDeviceToken, BudgetReceiptDeviceToken.id == AlarmPresence.device_id)
         ):
             if not eligible or device_token_withdrawn(token):
-                unenroll_device(session, row.device_id)
+                withdraw(row.device_id)
             elif device_inactive(row, token, now):
                 dormant.append((row, device_token_live(token, now)))
             else:
@@ -424,7 +429,7 @@ class AlarmEngine:
         rows, inactive = [], False
         for (row, live), is_dormant in [(item, False) for item in counted] + [(item, True) for item in dormant]:
             if not live and row.username in live_users:
-                unenroll_device(session, row.device_id)
+                withdraw(row.device_id)
             elif is_dormant:
                 inactive = True
             else:
@@ -469,6 +474,45 @@ class AlarmEngine:
         self._note_effective(armed, "system")
         self._dispatch_cancellations(cancelled, "system")
         return snapshot
+
+    def status_projection(self, check: "Callable[[object], None] | None" = None) -> dict:
+        """The :meth:`status` payload from one read snapshot, without any side effect.
+
+        ``check`` runs first in the same snapshot (the MCP connector re-checks its token and
+        ``alarm.view`` there). Nothing is written and nothing is dispatched: events past retention
+        are skipped instead of pruned, withdrawn or superseded enrollments are left out of the
+        quorum instead of removed, and a pending event while effectively unarmed reads as
+        cancelled instead of being cancelled (:meth:`status` does those writes)."""
+        now = self._clock()
+        with self._factory()() as session:
+            session.execute(text("BEGIN"))
+            try:
+                if check is not None:
+                    check(session)
+                settings = session.get(AlarmSettings, 1)
+                mode_row = session.get(AlarmMode, 1)
+                stale_s = DEFAULT_STALE_S if settings is None else settings.presence_stale_s
+                occ = self._evaluate_occupancy(session, now, stale_s, lambda _device_id: None)
+                mode = MODE_AUTO if mode_row is None else mode_row.mode
+                armed = effective_armed(mode, occ["household"])
+                last = session.execute(
+                    select(AlarmEventRow).where(AlarmEventRow.occurred_at >= now - EVENT_RETENTION_S)
+                    .order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
+                ).scalar_one_or_none()
+                event = None if last is None else event_payload(last)
+                if event is not None and not armed and event["state"] == EVENT_PENDING:
+                    event["state"] = EVENT_CANCELLED
+                return {
+                    "mode": mode,
+                    "mode_set_by": None if mode_row is None else mode_row.set_by,
+                    "mode_set_at": 0.0 if mode_row is None else mode_row.set_at,
+                    "effective_armed": armed,
+                    "household": occ["household"],
+                    "members": occ["members"],
+                    "last_event": event,
+                }
+            finally:
+                session.rollback()
 
     def set_mode(self, mode: str, actor: str) -> dict:
         if mode not in MODES:

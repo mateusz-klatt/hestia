@@ -14,7 +14,7 @@ from sqlalchemy import delete, event, text
 
 from hestia import api_contract, db
 from hestia.budget import analytics_views as views
-from hestia.budget import forecast
+from hestia.budget import forecast, ingress_credential
 from hestia.budget import month_budget
 from hestia.budget import uncategorised
 from hestia.budget.analytics_core import AnalyticsError, sum_money
@@ -2342,6 +2342,45 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
                 with mock.patch.object(views, "_sync_receipt_merchants", side_effect=AssertionError("receipts queried")):
                     budget = self.store.monthly_budget("owner", include_pass_through_evidence=True)
                 self.assertIsNone(budget["pass_through"])
+
+    def test_mcp_ceiling_projects_recurring_and_forecast_without_receipt_merchants(self):
+        """Review r1 #1: a connector call (ceiling budget.view) never sees receipt merchant labels, even
+        after the enriched projection is cached, and its cache never leaks back into enriched reads."""
+        for month in (8, 9, 10, 11):
+            ref = f"alpha-{month}"
+            self.add_transaction("a", ref, amount="200", booking_date=f"2026-{month:02d}-10", currency="PLN",
+                                 remittance_information=[f"Payment Ref {month}"])
+            with self.sessions.begin() as session:
+                session.add(db.BudgetReceipt(
+                    id=f"invoice-{ref}", owner="owner", raw_shop_name="Alpha synthetic policy", status="confirmed",
+                    source_kind="attachment", document_kind="invoice", receipt_date=f"2026-{month:02d}-10",
+                    total_amount="200", currency="PLN", payment_method="card", linked_account_id=self.accounts["a"],
+                    linked_entry_ref=ref, linked_fingerprint=self.fingerprint("a", ref), linked_evidence="{}",
+                    version=1, created_at=self.now, updated_at=self.now,
+                ))
+        connector = ingress_credential.IngressCredential(username="owner", generation=None,
+                                                         mcp_ceiling=frozenset({"budget.view"}))
+
+        def reads():
+            return (json.dumps(self.store.recurring("owner", currency="PLN")),
+                    json.dumps(self.store.forecast("owner", months="2", currency="PLN")))
+
+        enriched = reads()
+        self.assertTrue(all("Alpha synthetic policy" in text for text in enriched), enriched)
+        with mock.patch.object(views.ingress_credential, "bound_credential", return_value=connector):
+            self.assertFalse(views.receipts_in_ceiling())
+            with mock.patch.object(views.device_token, "receipts_enabled", return_value=True):
+                self.assertFalse(views._can_view_receipt_links(None, "owner"))  # no linked receipts either
+            plain = reads()
+            self.assertEqual(reads(), plain)
+        self.assertFalse(any("Alpha synthetic policy" in text for text in plain), plain)
+        # only the receipt merchant bridged the varying bank descriptions into one series
+        self.assertEqual((json.loads(enriched[0])["total_hints"], json.loads(plain[0])["total_hints"]), (1, 0))
+        self.assertEqual(reads(), enriched)
+        with mock.patch.object(views.ingress_credential, "bound_credential",
+                               return_value=replace(connector, mcp_ceiling=frozenset({"budget.view",
+                                                                                      "budget.receipts.match"}))):
+            self.assertEqual(reads(), enriched)
 
     def test_expected_rent_pass_through_is_opt_in_for_current_month(self):
         rent, mortgage = [self.store.create_category("owner", name)["id"] for name in (
