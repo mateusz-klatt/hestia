@@ -11,6 +11,10 @@ challenge. An authenticated request is charged to its grant (600/min) before the
 whatever it turns out to be (notification, batch, invalid); ``tools/call`` is also limited per
 grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (else 400).
 
+Every ``tools/call`` that reaches dispatch writes exactly one ``mcp_tool_call`` audit row (see
+:func:`register`'s ``audited``); the handshake methods, notifications and unauthenticated requests
+do not.
+
 A ``Content-Encoding`` other than ``identity`` is refused with 415 by the web middleware
 (:func:`encoded_body`), before authentication and before the handler touches the body. The listener
 itself never inflates request bodies (``auto_decompress=False`` in :func:`hestia.web.start_web`; no
@@ -21,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import time
 
 from aiohttp import web
 
-from . import api_contract, mcp_oauth, mcp_tools
+from . import api_contract, mcp_oauth, mcp_tools, store_sql
 from .alarm import QuotaTable
 from .budget import consent_context
 from .budget.config import BudgetConfigError
@@ -58,6 +63,8 @@ RATE_WINDOW = 60.0
 _INSTRUCTIONS = ("Hestia is a private household server. Tools are read-only: budget reports for the "
                  "signed-in user's ledger and the away-alarm status. Amounts are decimal strings.")
 _INVALID_REQUEST, _METHOD_NOT_FOUND, _INVALID_PARAMS, _INTERNAL_ERROR = -32600, -32601, -32602, -32603
+AUDIT_ACTION = "mcp_tool_call"
+_log = logging.getLogger(__name__)
 
 
 def register(app, read_json_body, *, session_secret) -> None:
@@ -108,6 +115,34 @@ def register(app, read_json_body, *, session_secret) -> None:
         except web.HTTPServiceUnavailable:
             return None
 
+    async def audited(request, access, rid, tool, outcome, response) -> web.Response:
+        """Record one ``mcp_tool_call`` row, then return ``response``.
+
+        The row holds the grant (target), the user (actor), the client and tool (detail) and the
+        outcome (``ok`` or the closed error code); never the arguments, the result or the token.
+
+        Decision: the write is awaited BEFORE the response is returned (unlike the fire-and-forget
+        :func:`hestia.proxy._audit`), so no budget data leaves the server unaudited. If the row cannot
+        be written (or no audit backend is wired) a successful read is refused with a JSON-RPC
+        internal error and its result is dropped; the read had no side effects, so nothing is lost
+        and the client can retry. A refusal (any non-``ok`` outcome) discloses no data, so it is
+        returned unchanged. The failure is logged by exception class only.
+        """
+        from . import web as webmod
+
+        engine = getattr(request.app[webmod._RT_KEY], "audit_engine", None)
+        try:
+            if engine is None:
+                raise LookupError("no audit backend")
+            await asyncio.to_thread(store_sql.append_audit, engine, actor=access.username, action=AUDIT_ACTION,
+                                    target=access.grant_id, detail=f"client={access.client_id} tool={tool}",
+                                    result=outcome, ts=time.time())
+        except Exception as exc:
+            _log.warning("MCP tool-call audit failed (%s)", type(exc).__name__)
+            if outcome == "ok":
+                return rpc(rid, code=_INTERNAL_ERROR, message="The call could not be audited")
+        return response
+
     async def dispatch(request, access, rid, method, params):
         if method == "initialize":
             requested = params.get("protocolVersion")
@@ -129,13 +164,19 @@ def register(app, read_json_body, *, session_secret) -> None:
         if method == "tools/call":
             name = params.get("name")
             if not isinstance(name, str) or name not in mcp_tools.TOOLS:
-                return rpc(rid, code=_INVALID_PARAMS, message="Unknown tool")
+                # an unknown name is client-chosen text: it is not recorded
+                return await audited(request, access, rid, "unknown", "invalid_params",
+                                     rpc(rid, code=_INVALID_PARAMS, message="Unknown tool"))
             limited = rate_limited(GRANT_LIMITS, ("mcp", "call", access.grant_id), CALL_LIMIT)
             if limited is not None:
-                return limited
-            result = await mcp_tools.call(access, name, params.get("arguments"), secret=session_secret,
-                                          alarm_engine=lambda: alarm_engine(request))
-            return rpc(rid, result=result)
+                return await audited(request, access, rid, name, "rate_limited", limited)
+            try:
+                result = await mcp_tools.call(access, name, params.get("arguments"), secret=session_secret,
+                                              alarm_engine=lambda: alarm_engine(request))
+            except Exception:
+                result = mcp_tools.error_result("internal_error")
+            outcome = result["structuredContent"]["error"]["code"] if result["isError"] else "ok"
+            return await audited(request, access, rid, name, outcome, rpc(rid, result=result))
         return rpc(rid, code=_METHOD_NOT_FOUND, message="Method not found")
 
     async def mcp(request):
