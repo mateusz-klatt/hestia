@@ -231,6 +231,20 @@ class DeviceEngineTests(unittest.TestCase):
         self.assertFalse(self.engine.status()["effective_armed"])
         self.assertTrue(self.engine.remove_device("owner-phone", "manager")["effective_armed"])
 
+    def test_removing_the_last_device_never_auto_arms(self):
+        for state in ("home", "away"):
+            with self.subTest(state=state):
+                self._enroll("owner-phone")
+                self.engine.report_presence("owner-phone", "owner", state)
+                self.assertEqual(self.engine.status()["effective_armed"], state == "away")
+                self.assertFalse(self.engine.remove_device("owner-phone", "manager")["effective_armed"])
+                status = self.engine.status()
+                self.assertEqual((status["household"], status["members"], status["effective_armed"]),
+                                 ("unknown", [], False))
+                self.engine.set_mode("armed", "manager")
+                self.assertTrue(self.engine.status()["effective_armed"])
+                self.engine.set_mode("auto", "manager")
+
     def test_paths_match_the_contract(self):
         from hestia import api_contract
         self.assertEqual(alarm.PATH_DEVICES, api_contract.ALARM_DEVICES_PATH)
