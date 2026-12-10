@@ -26,7 +26,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.web_middlewares import middleware
 
-from hestia import api_contract, auth, authz, db, proxy, store_sql, web
+from hestia import api_contract, auth, authz, db, mcp_api, proxy, store_sql, web
 from hestia.automations import AutomationEngine, AutomationStore, rule_vocab
 from hestia.budget import device_token, household, household_api
 from hestia.protocol import Frame, build_frame, tlv
@@ -2258,9 +2258,11 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/assets/asset.js"): 404,
     ("GET", "/budget/connect/complete"): 200,
     ("GET", "/budget/connect/complete.js"): 200,
+    ("GET", "/oauth/authorize"): 404,
     ("GET", "/privacy-policy.html"): 404,
     ("GET", "/terms-of-service.html"): 404,
     ("GET", "/ui/"): 302,
+    ("HEAD", "/oauth/authorize"): 404,
     ("HEAD", "/privacy-policy.html"): 404,
     ("HEAD", "/terms-of-service.html"): 404,
     ("POST", "/api/automations"): 403,
@@ -2518,7 +2520,9 @@ class HouseholdRouteTests(_WebTestBase):
                             self.assertEqual(json.loads(body)["grant_id"], grant_id, path)
                         elif path.startswith("/api/budget/") and not public:
                             self.assertEqual((status, body), (403, b""), path)
-                    self.assertEqual(actual, expected)
+                    # The remote MCP connector is off here: every connector path is an empty 404.
+                    connector = {route: 404 for route in actual if mcp_api.gated_path(route[1])}
+                    self.assertEqual(actual, expected | connector)
 
     def _member_status(self, method, path, token, grant_id):
         headers = {household_api.GRANT_HEADER: grant_id}

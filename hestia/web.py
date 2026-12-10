@@ -41,7 +41,7 @@ from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
 
-from . import api_contract, auth, auth_qr, authz, store_sql
+from . import api_contract, auth, auth_qr, authz, mcp_api, mcp_oauth, store_sql
 from .budget import api as budget_api
 from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
@@ -101,6 +101,7 @@ _DEFAULT_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
 _PUBLIC_DOCUMENTS = {
     "/privacy-policy.html": "privacy-policy.html",
     "/terms-of-service.html": "terms-of-service.html",
+    mcp_oauth.CONSENT_PAGE: "index.html",   # the MCP connector consent page (the app shell reads #request)
 }
 _CONTRACT_HEADER = "X-Hestia-Contract-Version"
 _CONTRACT_QUERY = "contract_version"
@@ -189,7 +190,10 @@ def _summary(devices: dict) -> dict:
 def _is_public_route(method: str, path: str) -> bool:
     """Exact method+path allowlist reachable WITHOUT a session: the app shell + its assets + the /ui/
     redirect (GET), the two legal documents (GET/HEAD), and login/logout (POST). Everything else is gated —
-    incl. a wrong-method hit on a public path (e.g. GET /api/login → gated, not a public 405)."""
+    incl. a wrong-method hit on a public path (e.g. GET /api/login → gated, not a public 405). The remote
+    MCP connector's own-auth paths (bearer or OAuth client credentials) are public to this middleware."""
+    if mcp_api.own_auth_path(path):
+        return True
     if method in ("GET", "HEAD") and path in _PUBLIC_DOCUMENTS:
         return True
     if method == "GET":
@@ -760,6 +764,12 @@ async def _auth_middleware(request, handler):
         ("GET", "/api/auth/features"), ("POST", auth_qr.REDEEM_PATH),
     }:
         return await handler(request)
+    if mcp_api.gated_path(request.path):
+        # Before any credential check: with the connector off nobody learns that the routes exist.
+        if not (_AUTH_ENABLED and mcp_oauth.enabled()):
+            return mcp_api.disabled_response()
+        if mcp_api.own_auth_path(request.path):
+            return await handler(request)
     if device_token.receipts_path(request.path) and not device_token.receipts_enabled():
         return device_token.disabled_response()
     if request.path.startswith(payslip_api.PREFIX + "/") and not payslip_api.enabled():
@@ -2417,6 +2427,7 @@ def make_app(rt):
     app.cleanup_ctx.insert(0, lambda _app: push_context(rt, alarm_engine))
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
+    mcp_api.register(app, login_limiter=app[_LOGIN_LIMITER_KEY])
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /

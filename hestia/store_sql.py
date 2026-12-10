@@ -616,10 +616,15 @@ def _invalidate_account_credentials(
     s_phase: str,
     include_owner_tokens: bool,
 ) -> None:
-    """Bump ``credential_generation`` when v2 sessions are active and revoke credentials."""
+    """Bump ``credential_generation`` when v2 sessions are active and revoke credentials.
+
+    Remote MCP connector grants of the user (with their tokens) are revoked here too."""
     if s_phase == SESSION_PHASE_V2:
         user_row.credential_generation = int(user_row.credential_generation) + 1
     from . import alarm as alarm_mod
+    from . import mcp_oauth
+
+    mcp_oauth.revoke_user_grants(session, user_row.username)
 
     _revoke_receipt_devices(session, user_row.username)
     if include_owner_tokens:

@@ -1740,6 +1740,95 @@ class AlarmEventRow(Base):
     fire_at: Mapped[float | None]
 
 
+class McpOAuthClient(Base):
+    """A pre-registered remote MCP connector client. Only the SHA-256 of its secret is stored."""
+
+    __tablename__ = "mcp_oauth_clients"
+    __table_args__ = (
+        CheckConstraint(
+            "auth_method IN ('client_secret_basic', 'client_secret_post')",
+            name="ck_mcp_oauth_clients_auth_method",
+        ),
+    )
+    client_id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    secret_hash: Mapped[str]
+    auth_method: Mapped[str]
+    redirect_uris: Mapped[str]
+    scopes: Mapped[str]
+    created_by: Mapped[str]
+    created_at: Mapped[float]
+    revoked_at: Mapped[float | None]
+
+
+class McpOAuthRequest(Base):
+    """A validated authorization request waiting for the signed-in user's consent (hashed id)."""
+
+    __tablename__ = "mcp_oauth_requests"
+    __table_args__ = (Index("ix_mcp_oauth_requests_client_id", "client_id"),)
+    id_hash: Mapped[str] = mapped_column(primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_clients.client_id", ondelete="CASCADE"))
+    redirect_uri: Mapped[str]
+    state: Mapped[str | None]
+    scopes: Mapped[str]
+    code_challenge: Mapped[str]
+    resource: Mapped[str]
+    created_at: Mapped[float]
+    expires_at: Mapped[float]
+    decided_at: Mapped[float | None]
+
+
+class McpOAuthGrant(Base):
+    """One user's consent to one client for a scope set; revoking it kills every token it issued."""
+
+    __tablename__ = "mcp_oauth_grants"
+    __table_args__ = (
+        Index("ix_mcp_oauth_grants_client_id", "client_id"),
+        Index("ix_mcp_oauth_grants_username", "username"),
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_clients.client_id", ondelete="CASCADE"))
+    username: Mapped[str] = mapped_column(ForeignKey("users.username", ondelete="CASCADE"))
+    scopes: Mapped[str]
+    created_at: Mapped[float]
+    last_used_at: Mapped[float | None]
+    revoked_at: Mapped[float | None]
+    revoked_reason: Mapped[str | None]
+
+
+class McpOAuthCode(Base):
+    """A single-use authorization code (hashed), bound to its grant, redirect URI and PKCE challenge."""
+
+    __tablename__ = "mcp_oauth_codes"
+    __table_args__ = (Index("ix_mcp_oauth_codes_grant_id", "grant_id"),)
+    code_hash: Mapped[str] = mapped_column(primary_key=True)
+    grant_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_grants.id", ondelete="CASCADE"))
+    redirect_uri: Mapped[str]
+    code_challenge: Mapped[str]
+    expires_at: Mapped[float]
+    consumed_at: Mapped[float | None]
+
+
+class McpOAuthToken(Base):
+    """An opaque access or refresh token (hashed). Refresh tokens rotate within one family."""
+
+    __tablename__ = "mcp_oauth_tokens"
+    __table_args__ = (
+        Index("ix_mcp_oauth_tokens_grant_id", "grant_id"),
+        CheckConstraint("kind IN ('access', 'refresh')", name="ck_mcp_oauth_tokens_kind"),
+    )
+    token_hash: Mapped[str] = mapped_column(primary_key=True)
+    grant_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_grants.id", ondelete="CASCADE"))
+    kind: Mapped[str]
+    family_id: Mapped[str]
+    scopes: Mapped[str]
+    created_at: Mapped[float]
+    expires_at: Mapped[float]
+    used_at: Mapped[float | None]
+    replaced_by: Mapped[str | None]
+    revoked_at: Mapped[float | None]
+
+
 metadata = Base.metadata
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
