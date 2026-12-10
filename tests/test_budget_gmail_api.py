@@ -214,12 +214,29 @@ class GmailHTTPTests(IsolatedAsyncioTestCase):
             ("gmail-grant", {"action": "disable", "expected_version": 1}),
             ("gmail-revoke", {"expected_version": 1}),
         )
-        with self.gmail.lock("alice"):
+        # "Promptly" means the handler tries the provider lock without waiting, not that the request beats a
+        # wall-clock deadline (CI scheduling makes any such deadline flaky). The lock is held by the test
+        # thread and every acquire attempt is recorded; a waiting attempt is refused at once rather than
+        # stalling the test, so the recorded attempts are the deterministic evidence of a non-blocking try.
+        held = self.gmail.lock("alice")
+        attempts = []
+
+        class _RecordingLock:
+            def acquire(self, blocking=True, timeout=-1):
+                non_blocking = not blocking or timeout == 0
+                attempts.append(non_blocking)
+                return held.acquire(False) if non_blocking else False
+
+            def release(self):  # Unreachable while the test holds the lock; kept for the context protocol.
+                held.release()
+
+        with held, mock.patch.dict(self.gmail._locks, {"alice": _RecordingLock()}):
             for operation, body in requests:
                 with self.subTest(operation=operation, body=body):
-                    blocked = await asyncio.wait_for(self.call(operation, json=body), timeout=2)
+                    blocked = await self.call(operation, json=body)
                     self.assertEqual(blocked.status, 409)
                     self.assertEqual((await blocked.json())["error"], "budget_receipt_gmail_busy")
+        self.assertEqual(attempts, [True] * len(requests))
         self.worker.ready.assert_not_called()
         self.assertEqual(self.transport.calls, [])
         with self.sessions() as session:
