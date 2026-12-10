@@ -485,11 +485,12 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_audit_feed_hides_alarm_rows_without_alarm_view(self):
         self.rt.audit_engine = object()
         rows = [
-            {"action": "user_grants", "actor": "admin"},
-            {"action": "alarm_triggered", "actor": "system"},
-            {"action": "login", "actor": "admin"},
+            {"id": 3, "action": "user_grants", "actor": "admin"},
+            {"id": 2, "action": "alarm_triggered", "actor": "system"},
+            {"id": 1, "action": "login", "actor": "admin"},
         ]
-        with mock.patch.object(store_sql, "recent_audit", return_value=rows):
+        with mock.patch.object(store_sql, "recent_audit", return_value=rows), \
+                mock.patch.object(store_sql, "recent_tool_calls", return_value=[]):
             hidden = await self.client.get("/api/audit", headers=self.headers("viewer"))
             self.assertEqual(hidden.status, 200)
             actions = {event["action"] for event in (await hidden.json())["events"]}
@@ -509,8 +510,9 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_audit_feed_catalog_compat_gates_alarm_rows(self):
         store_sql.activate_catalog_compat(path=self.path)
         self.rt.audit_engine = object()
-        rows = [{"action": "alarm_triggered"}, {"action": "login"}]
-        with mock.patch.object(store_sql, "recent_audit", return_value=rows):
+        rows = [{"id": 2, "action": "alarm_triggered"}, {"id": 1, "action": "login"}]
+        with mock.patch.object(store_sql, "recent_audit", return_value=rows), \
+                mock.patch.object(store_sql, "recent_tool_calls", return_value=[]):
             hidden = await self.client.get("/api/audit", headers=self.headers("viewer"))
             self.assertEqual(hidden.status, 200)
             self.assertEqual({event["action"] for event in (await hidden.json())["events"]}, {"login"})

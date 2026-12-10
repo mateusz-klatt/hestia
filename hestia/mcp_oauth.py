@@ -9,8 +9,10 @@ stored, as for the client secret (32 random bytes, so a fast hash is enough).
 Every MCP call re-checks token, grant, client and user liveness in the same SQLite snapshot
 that serves the data (:func:`verify_live`, through :mod:`hestia.budget.ingress_credential`),
 and the permissions a tool needs are the user's live permissions intersected with the
-scope ceiling (:data:`SCOPE_PERMISSIONS`). Revoking a client, or the account credentials of a
-user (password change or reset, disable, logout-all), revokes the grants with every token.
+scope ceiling (:data:`SCOPE_PERMISSIONS`). Revoking a client revokes its grants with every
+token, and so does invalidating a user's account credentials (password change or reset, or
+disable, through ``store_sql._invalidate_account_credentials``). Logging out (including
+logout-all) ends browser sessions only; it does not revoke connector grants.
 
 All functions are synchronous: the HTTP layer runs them with ``asyncio.to_thread``.
 """
