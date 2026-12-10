@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+import gc
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
+import warnings
 
 from sqlalchemy import select
 
@@ -58,6 +61,9 @@ class BudgetAccountCLITests(unittest.TestCase):
     def invoke(self, arguments, *, environment=False):
         stdout, stderr = io.StringIO(), io.StringIO()
         prefix = [] if environment else ["--config", str(self.config_path), "--db", str(self.path)]
+        # Earlier tests may leave unclosed sqlite3 connections in reference cycles. Finalise them now, so that their
+        # ResourceWarnings do not land in the captured stderr if the GC happens to run during the call.
+        gc.collect()
         with redirect_stdout(stdout), redirect_stderr(stderr):
             try:
                 code = cli.main(prefix + arguments)
@@ -251,6 +257,47 @@ class BudgetAccountCLITests(unittest.TestCase):
                 self.assertIn("error:", diagnostic)
                 execute.assert_not_called()
         self.assertEqual(self.rows(db.BudgetAccountAudit), [])
+
+    @staticmethod
+    def leak_connection_in_cycle():
+        cycle = [sqlite3.connect(":memory:")]
+        cycle.append(cycle)
+
+    def test_connection_leaked_before_the_call_is_finalised_outside_the_captured_stderr(self):
+        def collect(_args):
+            gc.collect()
+            return {}
+
+        if gc.isenabled():
+            gc.disable()  # Only the explicit collections may finalise the cycle.
+            self.addCleanup(gc.enable)
+        outside = io.StringIO()
+        with warnings.catch_warnings(), redirect_stderr(outside), mock.patch.object(cli, "execute", collect):
+            warnings.simplefilter("always")
+            self.leak_connection_in_cycle()
+            self.assertEqual(self.result(["status"]), {})
+        self.assertIn("unclosed database", outside.getvalue())
+
+    def test_warning_raised_by_the_command_itself_still_fails_the_assertions(self):
+        def warn(_args):
+            warnings.warn(PRIVATE_HASH)
+            return {}
+
+        def leak(_args):
+            self.leak_connection_in_cycle()
+            gc.collect()
+            return {}
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            for command, expected in ((warn, PRIVATE_HASH), (leak, "unclosed database")):
+                with self.subTest(command=command.__name__), mock.patch.object(cli, "execute", command):
+                    self.assertRaises(AssertionError, self.result, ["status"])
+                    code, _, diagnostic = self.invoke(["status"])
+                    self.assertEqual(code, 0)
+                    self.assertIn(expected, diagnostic)
+                    if command is warn:
+                        self.assertRaises(AssertionError, self.assert_redacted, diagnostic)
 
 
 if __name__ == "__main__":
