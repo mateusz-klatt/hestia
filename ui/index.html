@@ -3,6 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      // The OAuth route serves this same document one directory below the app.
+      if (location.pathname.endsWith("/oauth/authorize")) {
+        document.head.appendChild(document.createElement("base")).href = "../";
+      }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/src/assets/favicon.svg" />
     <title>hestia</title>
     <script>
@@ -21,6 +27,8 @@
   </head>
   <body>
     <div id="login" hidden></div>
+    <main id="mcp-consent" hidden></main>
+    <dialog id="mcp-own-apps"></dialog>
     <div id="app">
     <h1 id="hdr">
       <span id="logo" aria-hidden="true"><img src="/src/assets/logo.svg" alt="" width="17" height="24" /></span><span id="hdr-text">hestia — devices</span><span id="conn"></span><span id="auth"></span>
@@ -86,6 +94,7 @@
     <div id="rf433"></div>
 
     <div id="users"></div>
+    <section id="mcp-admin" hidden></section>
     <div id="alarm-panel" hidden></div>
 
     <h2 id="auto-hdr" data-i18n="auto.title">automations</h2>
