@@ -165,6 +165,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.92.0: opt-in masked payment_summary on browser receipt group detail when budget.view and
 #         budget.receipts.match hold. Device group detail keeps linked_transaction and re-checks
 #         the bound device credential. No migration.
+# 0.93.0: remote MCP connector consent and administration endpoints under /api/mcp-oauth/ (new paths
+#         only, default off behind HESTIA_MCP_ENABLED; migration 0047).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -179,7 +181,8 @@ _GROUP_PAYMENT_SUMMARY_NOTE = (
     f" From {GROUP_PAYMENT_SUMMARY_VERSION_LABEL}, payment_summary is the masked booked payment "
     "when budget.view and budget.receipts.match still hold."
 )
-CONTRACT_VERSION = GROUP_PAYMENT_SUMMARY_VERSION_LABEL
+MCP_CONNECTOR_VERSION_LABEL = "0.93.0"
+CONTRACT_VERSION = MCP_CONNECTOR_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -6010,7 +6013,7 @@ def _mcp_operation(operation_id, summary, description, model, err, *, request=No
     op = {
         "operationId": operation_id, "summary": summary,
         "description": description + " Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. "
-        "Available from 0.93.0.",
+        f"Available from {MCP_CONNECTOR_VERSION_LABEL}.",
         "responses": {
             "200": {"description": "ok", "content": {_APP_JSON: {"schema": _ref(model)}}},
             "400": {"description": "invalid request", **err},

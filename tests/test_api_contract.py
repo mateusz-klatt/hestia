@@ -68,6 +68,7 @@ class OpenApiArtifactTests(unittest.TestCase):
                 self.assertIn("0.93.0", operation["description"])
         for name in [name for name in schemas if name.startswith("Mcp")]:
             schemas.pop(name)
+        document["info"]["version"] = "0.92.0"
         group_schema = schemas["BudgetReceiptGroupDetailResult"]
         self.assertNotIn("payment_summary", group_schema["required"])
         payment_summary = group_schema["properties"].pop("payment_summary")
