@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 from urllib.parse import quote_plus, urlencode
 
+from aiohttp import web as aioweb
 from sqlalchemy import text
 
 from hestia import auth, db, mcp_api, mcp_oauth, web
@@ -34,6 +36,10 @@ class GatingTests(McpHttpBase):
             with mock.patch.dict(os.environ, {"HESTIA_UI_DIST": directory}):
                 shell = await self.client.get(mcp_oauth.CONSENT_PAGE)
                 self.assertEqual(shell.status, 200)
+                self.assertEqual(shell.headers["Cache-Control"], "no-store")
+                self.assertEqual(shell.headers["Referrer-Policy"], "no-referrer")
+                other = await self.client.get("/privacy-policy.html")
+                self.assertNotEqual(other.headers.get("Cache-Control"), "no-store")
                 self.assertIn("synthetic shell", await shell.text())
                 for changes in ({mcp_oauth.FLAG: "0"}, {"HESTIA_PUBLIC_ORIGIN": "http://hestia.example.test"}):
                     with mock.patch.dict(os.environ, changes):
@@ -45,6 +51,14 @@ class GatingTests(McpHttpBase):
                                     self.assertEqual(response.headers["Cache-Control"], "no-store")
         with mock.patch.object(web, "_AUTH_ENABLED", False):
             self.assertEqual((await self.client.get(paths[1])).status, 404)
+
+    async def test_raised_http_errors_on_own_auth_paths_are_no_store(self):
+        async def handler(_request):
+            raise aioweb.HTTPRequestEntityTooLarge(max_size=1, actual_size=2)
+
+        with self.assertRaises(aioweb.HTTPRequestEntityTooLarge) as raised:
+            await mcp_api.own_auth(object(), handler)
+        self.assertEqual(raised.exception.headers["Cache-Control"], "no-store")
 
     async def test_router_fallbacks_on_own_auth_paths_are_no_store(self):
         for method, path, status in (("GET", "/api/mcp/token", 405), ("GET", "/api/mcp/unknown", 404),
@@ -211,6 +225,20 @@ class TokenHttpTests(McpHttpBase):
                                        headers=[("Content-Type", FORM["Content-Type"]), ("Authorization", "a"),
                                                 ("Authorization", "b")])
         self.assertEqual(await twice.json(), {"error": "invalid_request"})
+
+    async def test_form_cap_applies_to_decoded_bytes(self):
+        credentials = {"client_id": self.client_id, "client_secret": self.secret}
+        bomb = gzip.compress(urlencode({**credentials, "token": "x" * 20000}).encode())
+        self.assertLess(len(bomb), mcp_api.MAX_FORM)
+        for size in (mcp_api.MAX_FORM - 1, len(bomb)):
+            body = bomb if size == len(bomb) else gzip.compress(
+                urlencode({**credentials, "token": "x" * (size - len(urlencode({**credentials, "token": ""})))}).encode())
+            with self.subTest(size=size):
+                response = await self.client.post("/api/mcp/revoke", data=body,
+                                                  headers={**FORM, "Content-Encoding": "gzip"})
+                expected = (400, {"error": "invalid_request"}) if body is bomb else (200, {})
+                self.assertEqual((response.status, await response.json()), expected)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     async def test_non_ascii_basic_credentials_are_invalid_client(self):
         for value in ("Basic été", "Basic ąYWJj"):

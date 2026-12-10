@@ -295,9 +295,12 @@ class TokenTests(McpServiceBase):
     def test_refresh_scope_subset_narrows_only_the_access_token(self):
         first, _ = self.tokens(self.client_id, self.secret)
         refresh = {"grant_type": "refresh_token", "refresh_token": first["refresh_token"]}
-        for scope in ("", " ", "hestia.budget.read hestia.admin"):
+        for scope in (" ", "hestia.admin", "hestia.budget.read hestia.admin"):
             with self.subTest(scope=scope):
                 self.assert_refused("invalid_scope", {**refresh, "scope": scope})
+        empty = self.exchange({**refresh, "scope": ""})  # an empty value counts as omitted
+        self.assertEqual(empty["scope"], ALL_SCOPES)
+        refresh = {"grant_type": "refresh_token", "refresh_token": empty["refresh_token"]}
         narrowed = self.exchange({**refresh, "scope": "hestia.budget.read hestia.budget.read"})
         self.assertEqual(narrowed["scope"], "hestia.budget.read")
         self.assertEqual(mcp_oauth.authenticate_access(narrowed["access_token"]).scopes,
@@ -333,8 +336,17 @@ class TokenTests(McpServiceBase):
         body, _ = self.tokens(self.client_id, self.secret)
         code, _ = self.code(self.client_id)
         pending = self.pending(self.client_id)
+        consumed, _ = self.code(self.client_id)
+        spent = self.exchange(self.code_form(consumed))
+        successor = self.exchange({"grant_type": "refresh_token", "refresh_token": spent["refresh_token"]})
         moved = "https://moved.example.test"
         with mock.patch.dict(os.environ, {"HESTIA_PUBLIC_ORIGIN": moved}):
+            # Replays against the new origin are refused without revoking the old-origin grant.
+            for form in (self.code_form(consumed),
+                         {"grant_type": "refresh_token", "refresh_token": spent["refresh_token"]}):
+                with self.subTest(replay=form["grant_type"]):
+                    refused = self.assert_refused("invalid_grant", {**form, "resource": moved + "/api/mcp"})
+                    self.assertEqual((refused.audit, refused.commit), (None, False))
             self.assertIsNone(mcp_oauth.authenticate_access(body["access_token"]))
             for form in (self.code_form(code), {"grant_type": "refresh_token", "refresh_token": body["refresh_token"]}):
                 with self.subTest(grant_type=form["grant_type"]):
@@ -345,6 +357,10 @@ class TokenTests(McpServiceBase):
                     action()
                 self.assertEqual(raised.exception.status, 404)
         self.assertIsNotNone(mcp_oauth.authenticate_access(body["access_token"]))
+        self.assertIsNotNone(mcp_oauth.authenticate_access(successor["access_token"]))
+        self.assertIn("access_token", self.exchange({"grant_type": "refresh_token",
+                                                     "refresh_token": successor["refresh_token"]}))
+        self.assertEqual(len(mcp_oauth.list_grants()), 3)  # no grant was revoked by the replays
         self.assertEqual(mcp_oauth.consent_view(pending)["client_name"], "Synthetic assistant")
         self.assertIn("access_token", self.exchange(self.code_form(code)))
         with self.sessions() as session:

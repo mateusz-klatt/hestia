@@ -62,8 +62,19 @@ def disabled_response() -> web.Response:
 
 
 async def own_auth(request, handler):
-    """Run an own-auth path's handler; the router's empty 404/405 answers get the no-store policy too."""
-    response = await handler(request)
+    """Run an own-auth path's handler; the router's 404/405 answers and any raised HTTP error get the
+    no-store policy too."""
+    try:
+        response = await handler(request)
+    except web.HTTPException as exc:
+        exc.headers.update(_NO_STORE)
+        raise
+    response.headers.update(_NO_STORE)
+    return response
+
+
+def no_store(response):
+    """Apply the connector's cache policy to a response (the consent page)."""
     response.headers.update(_NO_STORE)
     return response
 
@@ -134,12 +145,26 @@ def _rate_limited(retry) -> web.Response:
     return _json({"error": "slow_down"}, 429, {"Retry-After": str(retry)})
 
 
+async def _read_capped(request) -> bytes:
+    """The decoded request body, refused once it exceeds :data:`MAX_FORM` bytes (whatever the
+    Content-Length or Content-Encoding says)."""
+    body = bytearray()
+    while chunk := await request.content.read(MAX_FORM + 1 - len(body)):
+        body += chunk
+        if len(body) > MAX_FORM:
+            raise OAuthError("invalid_request")
+    return bytes(body)
+
+
 async def _form(request) -> dict:
     ctype = request.headers.get("Content-Type", "").split(";")[0].strip().lower()
-    if ctype != "application/x-www-form-urlencoded" or not 0 < (request.content_length or 0) <= MAX_FORM:
+    if ctype != "application/x-www-form-urlencoded":
+        raise OAuthError("invalid_request")
+    body = await _read_capped(request)
+    if not body:
         raise OAuthError("invalid_request")
     try:
-        pairs = parse_qsl((await request.read()).decode("utf-8"), keep_blank_values=True, strict_parsing=True)
+        pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True)
     except (UnicodeDecodeError, ValueError):
         raise OAuthError("invalid_request") from None
     form = dict(pairs)

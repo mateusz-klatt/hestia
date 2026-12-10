@@ -432,14 +432,14 @@ def _verifier_matches(verifier, challenge) -> bool:
 def _exchange_code(session, client, form, now) -> dict:
     code = session.get(McpOAuthCode, digest(form.get("code", "")))
     grant = None if code is None else session.get(McpOAuthGrant, code.grant_id)
-    if grant is None or grant.client_id != client.client_id:
+    # A grant bound to another resource is refused before replay detection may revoke it (RFC 8707 §2.2).
+    if grant is None or grant.client_id != client.client_id or grant.resource != resource():
         raise OAuthError("invalid_grant")
     if code.consumed_at is not None:
         revoked = _revoke_grants(session, McpOAuthGrant.id == grant.id, REASON_CODE_REUSE, now)
         raise OAuthError("invalid_grant", commit=bool(revoked), audit="mcp_code_reuse" if revoked else None,
                          grant_id=grant.id)
-    if (code.expires_at <= now or grant.revoked_at is not None or grant.resource != resource()
-            or form.get("redirect_uri") != code.redirect_uri
+    if (code.expires_at <= now or grant.revoked_at is not None or form.get("redirect_uri") != code.redirect_uri
             or not _verifier_matches(form.get("code_verifier"), code.code_challenge)
             or not _user_live(session, grant.username)):
         raise OAuthError("invalid_grant")
@@ -451,18 +451,18 @@ def _exchange_code(session, client, form, now) -> dict:
 def _exchange_refresh(session, client, form, now) -> dict:
     row = session.get(McpOAuthToken, digest(form.get("refresh_token", "")))
     grant = None if row is None or row.kind != "refresh" else session.get(McpOAuthGrant, row.grant_id)
-    if grant is None or grant.client_id != client.client_id:
+    if grant is None or grant.client_id != client.client_id or grant.resource != resource():
         raise OAuthError("invalid_grant")
     if row.used_at is not None:
         revoked = _revoke_grants(session, McpOAuthGrant.id == grant.id, REASON_REFRESH_REUSE, now)
         raise OAuthError("invalid_grant", commit=bool(revoked), audit="mcp_refresh_reuse" if revoked else None,
                          grant_id=grant.id)
     if (row.revoked_at is not None or row.expires_at <= now or grant.revoked_at is not None
-            or grant.resource != resource() or SCOPE_OFFLINE not in _scopes(grant.scopes)
+            or SCOPE_OFFLINE not in _scopes(grant.scopes)
             or not _user_live(session, grant.username)):
         raise OAuthError("invalid_grant")
     access_scopes = None
-    if "scope" in form:
+    if form.get("scope", "") != "":  # an empty value counts as omitted (RFC 6749 §6)
         requested = _scopes(form["scope"])
         if not requested or not set(requested) <= set(_scopes(grant.scopes)):
             raise OAuthError("invalid_scope")

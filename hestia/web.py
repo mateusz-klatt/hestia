@@ -1971,6 +1971,8 @@ async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must b
     # Exact registered routes select fixed filenames; no arbitrary dist file is public.
     response = _ui_built_file_response(_ui_dist_dir() / _PUBLIC_DOCUMENTS[request.path])
     response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.path == mcp_oauth.CONSENT_PAGE:
+        mcp_api.no_store(response)   # the page reads a one-time request id from its fragment
     return response
 
 
