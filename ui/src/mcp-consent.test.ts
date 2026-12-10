@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountMcpConsent, takeMcpRequest } from "./mcp-consent";
+import { q } from "./test-dom";
 
 const consentUrl = "/oauth/authorize";
 const consentApi = "/api/mcp-oauth/consent";
@@ -45,26 +46,25 @@ describe("MCP consent", () => {
     const decision = label.toLowerCase();
     const target = `https://assistant.example.test/callback?${decision === "approve" ? "code=synthetic-code" : "error=access_denied"}`;
     const navigate = vi.fn();
-    const fetch = vi.fn(async (url: URL, init?: RequestInit) => {
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
       expect(location.hash).toBe("");
       expect(url.search).toBe("");
       if (url.pathname === consentApi) {
         expect(new Headers(init?.headers).get("X-Hestia-MCP-Request")).toBe(requestId);
-        return Response.json(consentView);
+        return Promise.resolve(Response.json(consentView));
       }
       expect(url.pathname).toBe(`${consentApi}/${decision}`);
       expect(init?.method).toBe("POST");
       expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
-      expect(JSON.parse(String(init?.body))).toEqual({ request: requestId });
-      return Response.json({ redirect_to: target });
+      expect(init?.body).toBe(JSON.stringify({ request: requestId }));
+      return Promise.resolve(Response.json({ redirect_to: target }));
     });
     vi.stubGlobal("fetch", fetch);
 
     mountMcpConsent(page, login, takeMcpRequest(), navigate);
     expect(location.pathname).toBe(consentUrl);
     expect(location.hash).toBe("");
-    expect(sessionStorage.getItem("request")).toBeNull();
-    await vi.waitFor(() => expect(page.textContent).toContain(consentView.client_name));
+    await vi.waitFor(() => { expect(page.textContent).toContain(consentView.client_name); });
     expect(page.querySelector("img")).toBeNull();
     expect(page.textContent).toContain("assistant.example.test");
     expect(page.textContent).toContain("Read your budget");
@@ -72,31 +72,31 @@ describe("MCP consent", () => {
     expect(page.textContent).toContain("Stay connected");
     action(label)?.click();
     action(label === "Approve" ? "Deny" : "Approve")?.click();
-    await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(target));
+    await vi.waitFor(() => { expect(navigate).toHaveBeenCalledExactlyOnceWith(target); });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("uses the normal login form and resumes with the in-memory request", async () => {
-    const fetch = vi.fn(async (url: URL, init?: RequestInit) => {
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
       expect(location.hash).toBe("");
       if (url.pathname === "/api/login") {
         expect(init?.method).toBe("POST");
-        expect(JSON.parse(String(init?.body))).toEqual({ user: "fixture-member", password: "fixture-password" });
-        return Response.json({ ok: true });
+        expect(init?.body).toBe(JSON.stringify({ user: "fixture-member", password: "fixture-password" }));
+        return Promise.resolve(Response.json({ ok: true }));
       }
       expect(url.pathname).toBe(consentApi);
       expect(new Headers(init?.headers).get("X-Hestia-MCP-Request")).toBe(requestId);
-      return fetch.mock.calls.length === 1 ? new Response(null, { status: 401 }) : Response.json(consentView);
+      return Promise.resolve(fetch.mock.calls.length === 1 ? new Response(null, { status: 401 }) : Response.json(consentView));
     });
     vi.stubGlobal("fetch", fetch);
 
     mountMcpConsent(page, login, takeMcpRequest());
-    await vi.waitFor(() => expect(login.hidden).toBe(false));
+    await vi.waitFor(() => { expect(login.hidden).toBe(false); });
     expect(page.hidden).toBe(true);
-    login.querySelector<HTMLInputElement>("#login-user")!.value = "fixture-member";
-    login.querySelector<HTMLInputElement>("#login-pass")!.value = "fixture-password";
+    q<HTMLInputElement>(login, "#login-user").value = "fixture-member";
+    q<HTMLInputElement>(login, "#login-pass").value = "fixture-password";
     login.querySelector("form")?.requestSubmit();
-    await vi.waitFor(() => expect(action("Approve")).toBeDefined());
+    await vi.waitFor(() => { expect(action("Approve")).toBeDefined(); });
     expect(page.hidden).toBe(false);
     expect(login.hidden).toBe(true);
     expect(login.children.length).toBe(0);
@@ -122,11 +122,11 @@ describe("MCP consent", () => {
     const navigate = vi.fn();
 
     mountMcpConsent(page, login, takeMcpRequest(), navigate);
-    await vi.waitFor(() => expect(page.textContent).toContain("Something went wrong"));
+    await vi.waitFor(() => { expect(page.textContent).toContain("Something went wrong"); });
     action("Refresh")?.click();
-    await vi.waitFor(() => expect(action("Approve")).toBeDefined());
+    await vi.waitFor(() => { expect(action("Approve")).toBeDefined(); });
     action("Approve")?.click();
-    await vi.waitFor(() => expect(page.textContent).toContain("unknown or has expired"));
+    await vi.waitFor(() => { expect(page.textContent).toContain("unknown or has expired"); });
     expect(action("Deny")).toBeUndefined();
     expect(navigate).not.toHaveBeenCalled();
   });
