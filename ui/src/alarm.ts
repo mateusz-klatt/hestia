@@ -57,7 +57,7 @@ export interface AlarmHandle {
 }
 
 const EVENT_PAGE = 20;
-const REMOTE_ACK_PAGES = 3;
+const HISTORY_SCAN_PAGES = 3;
 
 const MODE_KEYS: Record<AlarmMode, MessageKey> = {
   auto: "alarm.mode.auto",
@@ -136,13 +136,16 @@ function discoverySensors(devices: Record<string, DeviceInfo>): AlarmSensor[] {
   return sensors.sort((a, b) => a.node - b.node);
 }
 
+function sensorKey(sensor: AlarmSensor): string {
+  return `${String(sensor.node)}:${sensor.kind}`;
+}
+
 function mergeSensors(enabled: AlarmSensor[], devices: Record<string, DeviceInfo>): AlarmSensor[] {
-  const byNode = new Map<number, AlarmSensor>();
-  for (const sensor of discoverySensors(devices)) byNode.set(sensor.node, sensor);
+  const byKey = new Map(discoverySensors(devices).map((sensor) => [sensorKey(sensor), sensor]));
   for (const sensor of enabled) {
-    if (!byNode.has(sensor.node)) byNode.set(sensor.node, sensor);
+    byKey.set(sensorKey(sensor), sensor);
   }
-  return [...byNode.values()].sort((a, b) => a.node - b.node);
+  return [...byKey.values()].sort((a, b) => a.node - b.node);
 }
 
 function parseLiveAlarm(raw: string): AlarmLiveEvent | null {
@@ -201,12 +204,24 @@ class AlarmActivity {
       if (event !== null) this.clearedIds.add(event.id);
     }
     if (event === null) return;
-    this.confirmAck(event);
-    if (status.mode === "disarmed" || this.isCleared(event)) return;
-    if (event.state === "fired") this.recordFire({ ...event, state: "fired" });
-    if (event.state === "pending" && !this.fired.has(event.id)) {
+    this.reconcileEvent(event);
+    if (event.state === "pending" && status.mode !== "disarmed"
+      && !this.isCleared(event) && !this.fired.has(event.id)) {
       this.pending = { ...event, state: "pending" };
     }
+  }
+
+  reconcileEvent(event: AlarmEventRecord): AlarmEventRecord {
+    const confirmed = this.confirmAck(event);
+    if (event.state === "cancelled") {
+      this.clearedIds.add(event.id);
+      this.fired.delete(event.id);
+      if (this.pending?.id === event.id) this.pending = null;
+    }
+    if (confirmed.state === "fired" && this.mode !== null && this.mode !== "disarmed") {
+      this.recordFire({ ...confirmed, state: "fired" });
+    }
+    return confirmed;
   }
 
   recordFire(event: AlertEvent): void {
@@ -224,10 +239,18 @@ class AlarmActivity {
     return this.acknowledgements.get(event.id) ?? event;
   }
 
-  confirmRemoteAcks(events: AlarmEventRecord[]): AlarmEventRecord[] {
-    return events
-      .filter((event) => event.acked_at !== null && this.fired.has(event.id))
-      .map((event) => this.confirmAck(event));
+  reconcileScan(events: AlarmEventRecord[]): AlarmEventRecord[] {
+    const resolved = [];
+    for (const event of events) {
+      const wasFired = this.fired.has(event.id);
+      const confirmed = this.reconcileEvent(event);
+      if (wasFired && !this.fired.has(event.id)) resolved.push(confirmed);
+    }
+    return resolved;
+  }
+
+  canRecoverBefore(event: AlarmEventRecord): boolean {
+    return this.mode !== "disarmed" && event.occurred_at > this.disarmedAt;
   }
 
   /** Whether the displayed fire is older than `event`, i.e. still behind this history page. */
@@ -250,10 +273,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let checkingRemoteAcks = false;
   // Where the bounded remote-ack scan for the displayed fire resumes on the next poll.
   let ackScan: { alertId: string; cursor: string } | null = null;
+  let historyRecovery: { cursor: string | null; running: boolean } | null = null;
   let lastSettings: AlarmSettings | null = null;
   let settingsDirty = false;
   let settingsSaving = false;
   let stopped = false;
+  let statusConfirmed = false;
   let statusGen = 0;
   // A live fire or confirmed mode write invalidates every status read started so far.
   let appliedStatusGen = 0;
@@ -283,6 +308,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     btn.dataset.mode = mode;
     btn.textContent = t(MODE_KEYS[mode]);
     btn.disabled = !canControl;
+    btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", () => {
       if (!canControl || stopped) return;
       queueMode(mode);
@@ -390,6 +416,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   function revoke(): void {
     if (stopped) return;
     stopped = true;
+    window.removeEventListener("focus", refreshOnFocus);
+    document.removeEventListener("visibilitychange", refreshOnVisible);
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -410,7 +438,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }, activity.mode === "disarmed" ? ALARM_POLL_SLOW_MS : ALARM_POLL_FAST_MS);
   }
 
-  function paintMode(mode: AlarmMode): void {
+  function paintMode(mode: AlarmMode | null): void {
     for (const [value, btn] of modeBtns) {
       const active = value === mode;
       btn.classList.toggle("active", active);
@@ -478,7 +506,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   function renderSensors(settings: AlarmSettings): void {
-    const enabledNodes = new Set(settings.enabled_sensors.map((sensor) => sensor.node));
+    const enabledSensors = new Set(settings.enabled_sensors.map(sensorKey));
     const sensors = mergeSensors(settings.enabled_sensors, devices);
     const checks = el("div", "alarm-sensor-list");
     if (sensors.length === 0) {
@@ -491,12 +519,13 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       const label = el("label", "alarm-sensor");
       const box = el("input");
       box.type = "checkbox";
-      box.checked = enabledNodes.has(sensor.node);
+      box.checked = enabledSensors.has(sensorKey(sensor));
       box.dataset.node = String(sensor.node);
       box.dataset.kind = sensor.kind;
       box.addEventListener("change", markDirty);
       const caption = el("span");
-      caption.textContent = sensorLabel(sensor.node, sensor.kind, devices);
+      const matchingDevice = devices[String(sensor.node)]?.type === sensor.kind;
+      caption.textContent = sensorLabel(sensor.node, sensor.kind, matchingDevice ? devices : {});
       label.append(box, caption);
       checks.appendChild(label);
     }
@@ -553,7 +582,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       nextCursor = page.next_cursor;
     }
     for (const event of page.events) {
-      const confirmed = activity.confirmAck(event);
+      const confirmed = activity.reconcileEvent(event);
       const previous = eventsById.get(event.id);
       if (confirmed.state === "pending" && previous !== undefined && previous.state !== "pending") continue;
       eventsById.set(event.id, confirmed);
@@ -587,9 +616,11 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     const status = await callApi("read", api.fetchStatus);
     if (isStopped() || gen <= appliedStatusGen) return;
     appliedStatusGen = gen;
+    statusConfirmed = status !== null;
     if (status === null) {
       chip.textContent = t("alarm.loadError");
       chip.dataset.state = "error";
+      paintMode(null);
       return;
     }
     const wasDisarmed = activity.mode === "disarmed";
@@ -634,8 +665,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     updateSettingsLock();
   }
 
-  async function refreshEvents(append: boolean): Promise<void> {
-    if (stopped || (append && (olderEventsLoading || nextCursor === null))) return;
+  async function refreshEvents(append: boolean): Promise<AlarmEventsPage | null> {
+    if (stopped || (append && (olderEventsLoading || nextCursor === null))) return null;
     const gen = append ? eventsGen : ++eventsGen;
     if (append) olderEventsLoading = true;
     try {
@@ -643,15 +674,16 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       const page = await callApi("read", () => cursor === null
         ? api.fetchEvents(EVENT_PAGE)
         : api.fetchEvents(EVENT_PAGE, cursor));
-      if (isStopped() || (!append && gen !== eventsGen)) return;
+      if (isStopped() || (!append && gen !== eventsGen)) return null;
       if (page === null) {
         eventsStatus.textContent = t("alarm.events.error");
         eventsStatus.className = "status err";
-        return;
+        return null;
       }
       eventsStatus.textContent = "";
       eventsStatus.className = "status";
       reconcileEvents(page, append);
+      return page;
     } finally {
       if (append) olderEventsLoading = false;
     }
@@ -659,6 +691,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   async function pollActivity(): Promise<void> {
     await refreshStatus();
+    if (statusConfirmed) void recoverFires();
     if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
     checkingRemoteAcks = true;
     try {
@@ -668,8 +701,48 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }
   }
 
+  function reconcileScannedEvents(events: AlarmEventRecord[]): void {
+    const resolved = activity.reconcileScan(events);
+    for (const event of resolved) eventsById.set(event.id, event);
+    paintBanner();
+    if (resolved.length > 0) paintEventsList();
+  }
+
+  async function recoverFires(): Promise<void> {
+    const scan = historyRecovery;
+    if (stopped || scan === null || scan.running) return;
+    scan.running = true;
+    try {
+      // Start with the visible history page, then continue from the cursor on later polls.
+      for (let pages = 0; pages < HISTORY_SCAN_PAGES; pages += 1) {
+        const cursor = scan.cursor;
+        const page = cursor === null
+          ? await refreshEvents(false)
+          : await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
+        if (isStopped() || historyRecovery !== scan || page === null || !statusConfirmed) return;
+        if (cursor !== null) reconcileScannedEvents(page.events);
+        const oldest = page.events.at(-1);
+        const next = page.next_cursor;
+        if (oldest === undefined || next === null || next === cursor || !activity.canRecoverBefore(oldest)) {
+          historyRecovery = null;
+          return;
+        }
+        scan.cursor = next;
+      }
+    } finally {
+      scan.running = false;
+    }
+  }
+
+  async function restartRecovery(): Promise<void> {
+    if (stopped) return;
+    historyRecovery = { cursor: null, running: false };
+    ackScan = null;
+    await recoverFires();
+  }
+
   async function refreshRemoteAcks(): Promise<void> {
-    // Page only until the displayed fire, at most REMOTE_ACK_PAGES per poll. A scan
+    // Page only until the displayed fire, at most HISTORY_SCAN_PAGES per poll. A scan
     // that hits the cap resumes from its cursor on the next poll for the same fire;
     // older hidden fires are checked once they become the displayed alert.
     const alertId = activity.alert?.id;
@@ -678,16 +751,11 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     for (let pages = 1; ; pages += 1) {
       const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
       if (stopped || page === null) return;
-      const acked = activity.confirmRemoteAcks(page.events);
-      if (acked.length > 0) {
-        for (const event of acked) eventsById.set(event.id, event);
-        paintBanner();
-        paintEventsList();
-      }
+      reconcileScannedEvents(page.events);
       const oldest = page.events.at(-1);
       const next = page.next_cursor ?? undefined;
-      if (oldest === undefined || next === undefined || !activity.alertOlderThan(oldest)) return;
-      if (pages >= REMOTE_ACK_PAGES) {
+      if (oldest === undefined || next === undefined || next === cursor || !activity.alertOlderThan(oldest)) return;
+      if (pages >= HISTORY_SCAN_PAGES) {
         if (alertId !== undefined && activity.alert?.id === alertId) ackScan = { alertId, cursor: next };
         return;
       }
@@ -695,11 +763,11 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(recover = false): Promise<void> {
     if (stopped) return;
     await refreshStatus();
-    await refreshSettings();
-    await refreshEvents(false);
+    if (isStopped()) return;
+    await Promise.all([refreshSettings(), recover ? restartRecovery() : refreshEvents(false)]);
   }
 
   async function writeMode(mode: AlarmMode): Promise<void> {
@@ -773,8 +841,18 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     void refreshEvents(false);
   }
 
+  function refreshOnFocus(): void {
+    void refreshStatus();
+  }
+
+  function refreshOnVisible(): void {
+    if (document.visibilityState === "visible") refreshOnFocus();
+  }
+
+  window.addEventListener("focus", refreshOnFocus);
+  document.addEventListener("visibilitychange", refreshOnVisible);
   armPoll();
-  void refresh();
+  void refresh(true);
 
   return {
     handleMessage: (raw: string): void => {
@@ -793,7 +871,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       if (lastSettings !== null && !settingsDirty) renderSensors(lastSettings);
       paintBanner();
     },
-    onReconnect: refreshActivity,
+    onReconnect: (): void => {
+      if (!stopped) void refreshStatus().then(restartRecovery);
+    },
     dispose: revoke,
   };
 }
