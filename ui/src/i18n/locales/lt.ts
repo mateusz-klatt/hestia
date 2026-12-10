@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Be pranešimų",
   "alarm.devices.unenroll": "Pašalinti",
   "alarm.devices.unenrollConfirm": "Pašalinti {device} ({user}) iš buvimo nustatymo? Norint vėl pridėti įrenginį, jame reikia iš naujo įjungti buvimo duomenų bendrinimą.",
-  "alarm.devices.unenrollArmWarning": "Veikiant režimui Auto, pašalinus įrenginį signalizacija gali iškart įsijungti.",
+  "alarm.devices.unenrollArmWarning": "Veikiant režimui Auto, pašalinus įrenginį signalizacija gali iškart įsijungti arba išsijungti.",
   "alarm.devices.unenrollError": "Nepavyko pašalinti įrenginio. Bandykite dar kartą.",
   "alarm.devices.unenrolled": "✓ Pašalintas {device}",
   "rf433.title": "433 MHz įrenginiai",

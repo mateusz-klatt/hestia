@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Ingen rapporter",
   "alarm.devices.unenroll": "Fjern",
   "alarm.devices.unenrollConfirm": "Fjerne {device} ({user}) fra registrering av tilstedeværelse? For å registrere enheten på nytt må deling av tilstedeværelse aktiveres på enheten igjen.",
-  "alarm.devices.unenrollArmWarning": "I Auto-modus kan fjerning aktivere alarmen umiddelbart.",
+  "alarm.devices.unenrollArmWarning": "I Auto-modus kan fjerning slå alarmen på umiddelbart eller slå den av.",
   "alarm.devices.unenrollError": "Kunne ikke fjerne enheten. Prøv igjen.",
   "alarm.devices.unenrolled": "✓ {device} er fjernet",
   "rf433.title": "433 MHz-enheter",

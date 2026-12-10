@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "အစီရင်ခံချက်မရှိ",
   "alarm.devices.unenroll": "ဖယ်ရှားရန်",
   "alarm.devices.unenrollConfirm": "{device} ({user}) ကို ရှိနေမှု စစ်ဆေးခြင်းမှ ဖယ်ရှားမလား။ ပြန်ထည့်ရန် စက်တွင် ရှိနေမှုမျှဝေခြင်းကို ပြန်ဖွင့်ရပါမည်။",
-  "alarm.devices.unenrollArmWarning": "Auto မုဒ်တွင် ၎င်းကို ဖယ်ရှားပါက အချက်ပေးစနစ် ချက်ချင်း စတင်စောင့်ကြည့်နိုင်သည်။",
+  "alarm.devices.unenrollArmWarning": "Auto မုဒ်တွင် ၎င်းကို ဖယ်ရှားပါက အချက်ပေးစနစ် ချက်ချင်း ပွင့်သွားနိုင်သည် သို့မဟုတ် ပိတ်သွားနိုင်သည်။",
   "alarm.devices.unenrollError": "စက်ကို ဖယ်ရှား၍မရပါ။ ထပ်စမ်းကြည့်ပါ။",
   "alarm.devices.unenrolled": "✓ {device} ကို ဖယ်ရှားပြီးပါပြီ",
   "rf433.title": "433 MHz စက်များ",

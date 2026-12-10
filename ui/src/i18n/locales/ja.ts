@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "通知なし",
   "alarm.devices.unenroll": "削除",
   "alarm.devices.unenrollConfirm": "{device}（{user}）を在宅検知から削除しますか？再登録するには、デバイスで在宅状況の共有を再度有効にしてください。",
-  "alarm.devices.unenrollArmWarning": "Auto モードでは、削除するとすぐにアラームの警戒が開始されることがあります。",
+  "alarm.devices.unenrollArmWarning": "Auto モードでは、削除するとすぐにアラームの警戒が開始されたり、解除されたりすることがあります。",
   "alarm.devices.unenrollError": "デバイスを削除できませんでした。もう一度お試しください。",
   "alarm.devices.unenrolled": "✓ {device} を削除しました",
   "rf433.title": "433 MHz デバイス",

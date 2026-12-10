@@ -397,7 +397,7 @@ describe("mountAlarm", () => {
     expect(els.panel.querySelector(".alarm-devices .status.ok")?.textContent).toContain("Removed Synthetic Phone");
   });
 
-  it("warns that removing the only device at home can arm Auto mode", async () => {
+  it("warns that a removal can arm or turn off the alarm in Auto mode", async () => {
     const els = harness();
     let armed = false;
     const unenrollDevice = vi.fn((deviceId: string) => {
@@ -431,7 +431,7 @@ describe("mountAlarm", () => {
     const remove = els.panel.querySelector<HTMLButtonElement>('[data-id="test-phone"] .alarm-device-remove');
     remove?.click();
     expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining("In Auto mode, removing it can arm the alarm immediately."),
+      expect.stringContaining("In Auto mode, removing it can arm the alarm immediately or turn it off."),
     );
     await flush();
     expect(unenrollDevice).not.toHaveBeenCalled();

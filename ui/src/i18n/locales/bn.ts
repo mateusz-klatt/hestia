@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "নীরব",
   "alarm.devices.unenroll": "সরান",
   "alarm.devices.unenrollConfirm": "উপস্থিতি গণনা থেকে {device} ({user}) সরাবেন? আবার যোগ দিতে ডিভাইসটিতে উপস্থিতি শেয়ারিং পুনরায় চালু করতে হবে।",
-  "alarm.devices.unenrollArmWarning": "Auto মোডে এটি সরালে অ্যালার্ম সঙ্গে সঙ্গে সক্রিয় হয়ে যেতে পারে।",
+  "alarm.devices.unenrollArmWarning": "Auto মোডে এটি সরালে অ্যালার্ম সঙ্গে সঙ্গে চালু হয়ে যেতে পারে অথবা বন্ধ হয়ে যেতে পারে।",
   "alarm.devices.unenrollError": "ডিভাইসটি সরানো যায়নি। আবার চেষ্টা করুন।",
   "alarm.devices.unenrolled": "✓ {device} সরানো হয়েছে",
   "rf433.title": "433 MHz ডিভাইস",

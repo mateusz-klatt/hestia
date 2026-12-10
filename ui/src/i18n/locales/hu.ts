@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Inaktív",
   "alarm.devices.unenroll": "Eltávolítás",
   "alarm.devices.unenrollConfirm": "Eltávolítja a következő eszközt a jelenlétérzékelésből: {device} ({user})? Az újbóli csatlakozáshoz újra engedélyezni kell a jelenlét megosztását az eszközön.",
-  "alarm.devices.unenrollArmWarning": "Auto módban az eltávolítás azonnal élesítheti a riasztót.",
+  "alarm.devices.unenrollArmWarning": "Auto módban az eltávolítás azonnal élesítheti vagy kikapcsolhatja a riasztót.",
   "alarm.devices.unenrollError": "Nem sikerült eltávolítani az eszközt. Próbálkozzon újra.",
   "alarm.devices.unenrolled": "✓ Eltávolítva: {device}",
   "rf433.title": "433 MHz-es eszközök",

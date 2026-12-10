@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "بی‌گزارش",
   "alarm.devices.unenroll": "حذف",
   "alarm.devices.unenrollConfirm": "‏{device} ({user}) از تشخیص حضور حذف شود؟ برای پیوستن دوباره، باید اشتراک‌گذاری حضور در دستگاه دوباره فعال شود.",
-  "alarm.devices.unenrollArmWarning": "در حالت Auto، حذف آن ممکن است دزدگیر را فوراً مسلح کند.",
+  "alarm.devices.unenrollArmWarning": "در حالت Auto، حذف آن ممکن است دزدگیر را فوراً فعال یا خاموش کند.",
   "alarm.devices.unenrollError": "حذف دستگاه ممکن نبود. دوباره تلاش کنید.",
   "alarm.devices.unenrolled": "✓ ‏{device} حذف شد",
   "rf433.title": "دستگاه‌های 433 MHz",

@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "ไม่มีรายงาน",
   "alarm.devices.unenroll": "นำออก",
   "alarm.devices.unenrollConfirm": "นำ {device} ({user}) ออกจากการตรวจจับการอยู่บ้านหรือไม่ หากต้องการเพิ่มอีกครั้ง ให้เปิดการแชร์สถานะการอยู่บ้านบนอุปกรณ์อีกครั้ง",
-  "alarm.devices.unenrollArmWarning": "ในโหมด Auto การนำออกอาจทำให้ระบบเตือนภัยเริ่มเฝ้าระวังทันที",
+  "alarm.devices.unenrollArmWarning": "ในโหมด Auto การนำออกอาจทำให้ระบบเตือนภัยเปิดทำงานทันทีหรือปิดลง",
   "alarm.devices.unenrollError": "นำอุปกรณ์ออกไม่ได้ ลองอีกครั้ง",
   "alarm.devices.unenrolled": "✓ นำ {device} ออกแล้ว",
   "rf433.title": "อุปกรณ์ 433 MHz",
