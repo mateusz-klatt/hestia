@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import alarm as alarm_mod
 from . import api_contract, authz, store_sql
 from .budget import device_token
+from .budget.views import BudgetAccessDenied
 from .proxy import _audit
 
 log = logging.getLogger("hestia.alarm_api")
@@ -171,6 +172,8 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
             result = _engine(request).report_presence(device_id, actor, parsed.state)
+        except (device_token.DeviceTokenError, BudgetAccessDenied):
+            return _fail(HTTPStatus.FORBIDDEN, "alarm_device_forbidden")
         except ValueError as exc:
             code = str(exc)
             status = HTTPStatus.FORBIDDEN if code == "alarm_device_forbidden" else HTTPStatus.BAD_REQUEST

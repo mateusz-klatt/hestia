@@ -14,6 +14,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -21,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, select, text
 
 from . import authz
+from .budget.ingress_credential import verify_request_binding
 from .db import (
     AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, BudgetReceiptDeviceToken, PermissionGrant, User,
     db_path, init_db,
@@ -221,18 +223,20 @@ def _person_presence(reports: list[tuple["str | None", "float | None"]], *, now:
     return PERSON_UNKNOWN
 
 
-def occupancy_from_rows(rows, *, now: float, stale_s: int, inactive: bool = False) -> dict:
+def occupancy_from_reports(
+    reports: Iterable[tuple[str, str | None, float | None]], *, now: float, stale_s: int, inactive: bool = False,
+) -> dict:
     """Per-person occupancy. A person with no active enrolled device is omitted (not in the quorum).
 
     ``inactive`` says some eligible enrolled device was left out as long silent; if that leaves
     nobody in the quorum, the household is unknown rather than empty, so it never auto-arms.
     """
-    by_user: dict[str, list[tuple[str, float]]] = {}
-    for row in rows:
-        by_user.setdefault(row.username, []).append((row.state, row.reported_at))
+    by_user: dict[str, list[tuple[str | None, float | None]]] = {}
+    for username, state, reported_at in reports:
+        by_user.setdefault(username, []).append((state, reported_at))
     members = [
-        {"username": username, "presence": _person_presence(reports, now=now, stale_s=stale_s)}
-        for username, reports in sorted(by_user.items())
+        {"username": username, "presence": _person_presence(user_reports, now=now, stale_s=stale_s)}
+        for username, user_reports in sorted(by_user.items())
     ]
     if not members:
         household = HOUSEHOLD_UNKNOWN if inactive else HOUSEHOLD_EMPTY
@@ -277,9 +281,9 @@ def device_token_live(token, now: float) -> bool:
 
 
 def device_inactive(row, token, now: float) -> bool:
-    """A live device that has not reported for INACTIVE_AFTER_S since its last report or its issuance."""
+    """Whether the enrollment has been silent since its last report or issuance for at least seven days."""
     last = row.reported_at if row.reported_at is not None else token.created_at
-    return now - last > INACTIVE_AFTER_S
+    return now - last >= INACTIVE_AFTER_S
 
 
 def household_member_clause(phase: str):
@@ -405,7 +409,7 @@ class AlarmEngine:
             stale_s = settings.presence_stale_s
         phase = authz.require_supported_policy_phase(session)
         now = self._clock() if now is None else now
-        counted, dormant = [], []
+        enrollments = []
         for row, eligible, token in session.execute(
             select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
             .join(User, User.username == AlarmPresence.username)
@@ -413,23 +417,21 @@ class AlarmEngine:
         ):
             if not eligible or device_token_withdrawn(token):
                 unenroll_device(session, row.device_id)
-            elif device_inactive(row, token, now):
-                dormant.append((row, device_token_live(token, now)))
             else:
-                # A passively expired credential can no longer report, so its last report simply
-                # ages out (stale, then inactive) instead of the member vanishing at once.
-                counted.append((row, device_token_live(token, now)))
-        # An expired enrollment is superseded once its member has a device with a live token.
-        live_users = {row.username for row, live in counted if live}
-        rows, inactive = [], False
-        for (row, live), is_dormant in [(item, False) for item in counted] + [(item, True) for item in dormant]:
+                enrollments.append((row, device_token_live(token, now), device_inactive(row, token, now)))
+        # A live, non-dormant device supersedes its member's expired enrollments.
+        live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
+        reports, inactive = [], False
+        for row, live, dormant in enrollments:
             if not live and row.username in live_users:
                 unenroll_device(session, row.device_id)
-            elif is_dormant:
+            elif dormant:
                 inactive = True
             else:
-                rows.append(row)
-        return occupancy_from_rows(rows, now=now, stale_s=stale_s, inactive=inactive)
+                # An expired device cannot report a return home. Its last home still ages normally.
+                state = row.state if live or row.state == STATE_HOME else None
+                reports.append((row.username, state, row.reported_at))
+        return occupancy_from_reports(reports, now=now, stale_s=stale_s, inactive=inactive)
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)
@@ -506,9 +508,10 @@ class AlarmEngine:
             armed_before, _occ, _settings, _mode = self._arming(session, now)
             # Evaluation drops ineligible or withdrawn enrollments; a long-silent device with a live
             # token stays enrolled, so its report brings it back into the quorum.
-            enrolled = row not in session.deleted and device_token_live(
-                session.get(BudgetReceiptDeviceToken, device_id), now)
+            token = None if row in session.deleted else session.get(BudgetReceiptDeviceToken, device_id)
+            enrolled = device_token_live(token, now)
             if enrolled:
+                verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
                 armed, _occ, _settings, _mode = self._arming(session, now)
@@ -633,10 +636,15 @@ class AlarmEngine:
     async def _dispatch_trigger(self, node: int, kind: str) -> None:
         try:
             event_id, delay, armed, cancelled = await asyncio.to_thread(self._record_trigger, node, kind)
-            if armed != self._last_effective:
-                # A mode or presence update can commit while the worker is returning.
-                armed = await asyncio.to_thread(self._current_armed)
-            self._dispatch_recorded_trigger(node, kind, event_id, delay, armed, cancelled)
+            try:
+                if armed != self._last_effective:
+                    # A mode or presence update can commit while the worker is returning.
+                    armed = await asyncio.to_thread(self._current_armed)
+                self._note_effective(armed, "system")
+                self._dispatch_cancellations(cancelled, "system")
+            finally:
+                # The event is already committed and completion checks arming again.
+                self._dispatch_recorded_trigger(node, kind, event_id, delay)
         except Exception:
             log.exception("alarm trigger failed")
 
@@ -648,7 +656,9 @@ class AlarmEngine:
 
     def consider_trigger(self, node: int, kind: str) -> "str | None":
         event_id, delay, armed, cancelled = self._record_trigger(node, kind)
-        self._dispatch_recorded_trigger(node, kind, event_id, delay, armed, cancelled)
+        self._note_effective(armed, "system")
+        self._dispatch_cancellations(cancelled, "system")
+        self._dispatch_recorded_trigger(node, kind, event_id, delay)
         return event_id
 
     def _record_trigger(self, node: int, kind: str):
@@ -678,9 +688,7 @@ class AlarmEngine:
             ))
         return event_id, delay, armed, cancelled
 
-    def _dispatch_recorded_trigger(self, node, kind, event_id, delay, armed, cancelled) -> None:
-        self._note_effective(armed, "system")
-        self._dispatch_cancellations(cancelled, "system")
+    def _dispatch_recorded_trigger(self, node, kind, event_id, delay) -> None:
         if event_id is not None:
             self._write_audit("system", "alarm_pending", target=str(node), detail=kind)
             self._schedule_fire(event_id, delay)
