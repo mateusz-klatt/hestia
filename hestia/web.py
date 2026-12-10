@@ -1969,9 +1969,15 @@ async def _ui_asset(request):  # NOSONAR S7503: aiohttp route handlers must be c
 
 async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
     # Exact registered routes select fixed filenames; no arbitrary dist file is public.
-    response = _ui_built_file_response(_ui_dist_dir() / _PUBLIC_DOCUMENTS[request.path])
+    consent = request.path == mcp_oauth.CONSENT_PAGE
+    try:
+        response = _ui_built_file_response(_ui_dist_dir() / _PUBLIC_DOCUMENTS[request.path])
+    except web.HTTPNotFound:
+        if consent:   # no bundle: the consent page's 404 keeps the connector's no-store policy
+            return mcp_api.disabled_response()
+        raise
     response.headers["X-Content-Type-Options"] = "nosniff"
-    if request.path == mcp_oauth.CONSENT_PAGE:
+    if consent:
         mcp_api.no_store(response)   # the page reads a one-time request id from its fragment
     return response
 

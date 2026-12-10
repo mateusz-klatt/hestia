@@ -52,6 +52,17 @@ class GatingTests(McpHttpBase):
         with mock.patch.object(web, "_AUTH_ENABLED", False):
             self.assertEqual((await self.client.get(paths[1])).status, 404)
 
+    async def test_enabled_consent_page_without_bundle_is_a_no_store_404(self):
+        with TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"HESTIA_UI_DIST": directory}):
+            for method in ("GET", "HEAD"):
+                with self.subTest(method=method):
+                    response = await self.client.request(method, mcp_oauth.CONSENT_PAGE)
+                    self.assertEqual((response.status, await response.read()), (404, b""))
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+            other = await self.client.get("/privacy-policy.html")
+            self.assertEqual(other.status, 404)
+            self.assertNotIn("Cache-Control", other.headers)
+
     async def test_raised_http_errors_on_own_auth_paths_are_no_store(self):
         async def handler(_request):
             raise aioweb.HTTPRequestEntityTooLarge(max_size=1, actual_size=2)
@@ -238,6 +249,15 @@ class TokenHttpTests(McpHttpBase):
                                                   headers={**FORM, "Content-Encoding": "gzip"})
                 expected = (400, {"error": "invalid_request"}) if body is bomb else (200, {})
                 self.assertEqual((response.status, await response.json()), expected)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    async def test_undecodable_body_is_invalid_request(self):
+        for path in ("/api/mcp/token", "/api/mcp/revoke"):
+            with self.subTest(path=path):
+                # The server drops a connection whose body failed to decode, so none is reused.
+                response = await self.client.post(path, data=b"\x1f\x8b\x08\x00synthetic-corrupt-gzip",
+                                                  headers={**FORM, "Content-Encoding": "gzip", "Connection": "close"})
+                self.assertEqual((response.status, await response.json()), (400, {"error": "invalid_request"}))
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     async def test_non_ascii_basic_credentials_are_invalid_client(self):

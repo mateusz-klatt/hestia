@@ -147,12 +147,15 @@ def _rate_limited(retry) -> web.Response:
 
 async def _read_capped(request) -> bytes:
     """The decoded request body, refused once it exceeds :data:`MAX_FORM` bytes (whatever the
-    Content-Length or Content-Encoding says)."""
+    Content-Length or Content-Encoding says) or when it cannot be decoded."""
     body = bytearray()
-    while chunk := await request.content.read(MAX_FORM + 1 - len(body)):
-        body += chunk
-        if len(body) > MAX_FORM:
-            raise OAuthError("invalid_request")
+    try:
+        while chunk := await request.content.read(MAX_FORM + 1 - len(body)):
+            body += chunk
+            if len(body) > MAX_FORM:
+                raise OAuthError("invalid_request")
+    except web.RequestPayloadError:  # a body that cannot be decoded (corrupt gzip, broken chunking)
+        raise OAuthError("invalid_request") from None
     return bytes(body)
 
 
