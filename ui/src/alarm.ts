@@ -430,6 +430,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   devicesSection.hidden = true;
   let devicesGen = 0;
   let devicesPaintKey: string | null = null;
+  let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
   els.panel.replaceChildren(
     panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
@@ -872,15 +873,16 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     return removeButtons().find((button) => button.closest<HTMLElement>(".alarm-device")?.dataset.id === deviceId);
   }
 
-  function paintDevices(page: AlarmDevicesPage): void {
+  function paintDevices(devices: AlarmPresenceDevice[]): void {
     // Keep unchanged rows, so clicks and focus survive a reload that brings nothing new.
-    const key = JSON.stringify(page.devices);
+    const key = JSON.stringify(devices);
     if (key === devicesPaintKey) return;
     devicesPaintKey = key;
+    shownDevices = devices;
     const focused = removeButtons().find((button) => button === document.activeElement);
     const focusedId = focused?.closest<HTMLElement>(".alarm-device")?.dataset.id;
-    devicesList.replaceChildren(...page.devices.map(deviceRow));
-    devicesEmpty.hidden = page.devices.length !== 0;
+    devicesList.replaceChildren(...devices.map(deviceRow));
+    devicesEmpty.hidden = devices.length !== 0;
     if (focused !== undefined) (rowButton(focusedId) ?? devicesRefresh).focus();
   }
 
@@ -909,7 +911,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }
     devicesStatus.textContent = "";
     devicesStatus.className = "status";
-    paintDevices(page);
+    paintDevices(page.devices);
   }
 
   async function unenroll(device: AlarmPresenceDevice): Promise<void> {
@@ -923,22 +925,23 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     setRemoving(true);
     const result = await callApi("write", () => devicesApi.unenroll(device.device_id));
     if (isStopped()) return;
+    // Released as soon as the write settles: a reload that hangs must not lock the other rows.
+    setRemoving(false);
     if (result === null) {
       removalStatus.textContent = t("alarm.devices.unenrollError");
       removalStatus.className = "status err";
     } else {
       removalStatus.textContent = t("alarm.devices.unenrolled", { device: device.device_name });
       removalStatus.className = "status ok";
+      paintDevices(shownDevices.filter((shown) => shown.device_id !== device.device_id));
       void refreshStatus();
     }
-    await refreshDevices();
-    if (isStopped()) return;
-    setRemoving(false);
     // Disabling or removing the row's button drops keyboard focus; hand it back unless it moved elsewhere.
     const active = document.activeElement;
     if (hadFocus && (active === document.body || devicesList.contains(active))) {
       (rowButton(device.device_id) ?? devicesRefresh).focus();
     }
+    await refreshDevices();
   }
 
   async function writeMode(mode: AlarmMode): Promise<void> {
