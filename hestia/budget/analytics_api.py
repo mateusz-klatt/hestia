@@ -118,11 +118,15 @@ def enabled():
 
 
 def _query(request, operation):
+    return query_values(operation, list(request.query.items()))
+
+
+def query_values(operation, pairs):
+    """Validate read parameters exactly as the HTTP query: known fields, once each, bounded strings."""
     values = {}
-    for key in request.query:
-        if key not in _QUERY_FIELDS.get(operation, ()) or len(request.query.getall(key)) != 1:
+    for key, value in pairs:
+        if key not in _QUERY_FIELDS.get(operation, ()) or key in values:
             raise AnalyticsError()
-        value = request.query[key]
         maximum = 8192 if key == "cursor" else 256 if key == "query" else 128
         if not value or len(value) > maximum:
             raise AnalyticsError()

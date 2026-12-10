@@ -41,7 +41,7 @@ from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
 
-from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, store_sql
+from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, mcp_rpc, store_sql
 from .budget import api as budget_api
 from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
@@ -2454,6 +2454,7 @@ def make_app(rt):
     register_alarm_push(app)
     mcp_api.register(app, login_limiter=app[_LOGIN_LIMITER_KEY])
     mcp_admin_api.register(app, _read_json_body)
+    mcp_rpc.register(app, _read_json_body, session_secret=lambda: _SESSION_SECRET)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /
