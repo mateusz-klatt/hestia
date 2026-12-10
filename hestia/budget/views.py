@@ -118,7 +118,9 @@ class BudgetHTTPStore(BudgetJobStore):
         return actor if target is None else target
 
     def _authorize_viewer(self, session, owner, permission, *, phase):
+        """Authorize the bound caller for ``permission``: one id or the full set a write depends on (#432)."""
         actor = self._viewer
+        required = {permission} if isinstance(permission, str) else set(permission)
         if self._viewer_device is not None:
             token = session.get(DeviceToken, self._viewer_device)
             if (token is None or token.owner != owner or token.revoked_at is not None
@@ -127,15 +129,15 @@ class BudgetHTTPStore(BudgetJobStore):
                 raise BudgetAccessDenied(401)
             allowed = (device_token._issued_mask(token) & authz.DEVICE_ELIGIBLE_PERMISSIONS
                        & authz.effective_permissions(session, actor, owner=owner))
-            if permission not in allowed:
+            if not required <= allowed:
                 raise BudgetAccessDenied(403)
         elif phase == authz.POLICY_PHASE_LEGACY:
             if actor != owner:
                 raise BudgetAccessDenied(403)
         elif (authz.resolve_budget_target(session, actor) != owner
-              or not authz.authorize(session, actor, permission, owner=owner)):
+              or not required <= authz.effective_permissions(session, actor, owner=owner)):
             raise BudgetAccessDenied(403)
-        verify_request_binding(session, owner, permission)
+        verify_request_binding(session, owner, required)
 
     def _shared_state(self, session, connection):
         """Request-limit state (retry timing, suspension) is the owner's alone (#413).

@@ -191,6 +191,8 @@ _GROUP_PAYMENT_SUMMARY_NOTE = (
     "when budget.view and budget.receipts.match still hold."
 )
 MCP_CONNECTOR_VERSION_LABEL = "0.93.0"
+DELEGATED_EDIT_VERSION_LABEL = "0.95.0"
+DELEGATED_EDIT_VERSION = tuple(int(part) for part in DELEGATED_EDIT_VERSION_LABEL.split("."))
 CONTRACT_VERSION = ALARM_DEVICES_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 

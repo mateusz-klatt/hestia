@@ -205,9 +205,15 @@ def _read(principal, operation, query, secret, *, actor=None, device_id=None):
     return {operation: result} if operation in ("categories", "rules") else result
 
 
-def _write(owner, operation, values, secret):
+def _write(principal, operation, values, secret, *, actor=None, device_id=None):
     store = _store(secret)
     _, method, response_key = WRITES[operation]
+    owner = principal
+    actor = principal if actor is None else actor
+    if operation != "inbox-mark":
+        # budget.edit writes bind the caller (#432): its transaction re-checks the credential, the exact
+        # bound owner, and budget.view plus budget.edit on that owner before it changes anything.
+        owner = store.bind_writer(actor, operation=operation, device_id=device_id, owner=principal)
     if operation == "category-create":
         result = store.create_category(owner, values["name"], parent_id=values.get("parent_id"))
     elif operation == "category-update":
@@ -228,7 +234,7 @@ def _write(owner, operation, values, secret):
         result = getattr(store, method)(owner, **values)
     if operation in ("category-create", "category-update", "annotation"):
         with store._read(owner, permission="budget.edit") as session:
-            result = DisplayResolver(session, owner, owner).decorate(result)
+            result = DisplayResolver(session, owner, actor).decorate(result)
     return {"ok": True, response_key: result}
 
 
@@ -274,7 +280,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     return web.Response(body=result, content_type="application/json", charset="utf-8",
                                         headers=api.PRIVATE_HEADERS)
             else:
-                api._browser(request, owner, secret)
+                actor, device_id = api.request_actor(request, owner)
+                if device_id is None:
+                    api._browser(request, owner, secret)
                 version = _contract_version(request, operation)
                 if operation in _QUARANTINE_WRITES and version < _QUARANTINE_DISMISS_VERSION:
                     raise api._Rejected(404, "budget_analytics_not_found")
@@ -301,13 +309,15 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     raise AnalyticsError()
                 owner = api._principal(request, auth_enabled)
                 secret = api._secret(session_secret)
-                api._browser(request, owner, secret)
+                if device_id is None:
+                    api._browser(request, owner, secret)
                 if not enabled():
                     raise api._Rejected(404, "budget_analytics_disabled")
                 if operation == _TRANSACTIONS_BY_KEYS_OP:
                     result = await asyncio.to_thread(_read, owner, operation, values, secret)
                 else:
-                    result = await api._settled_thread(lambda: _write(owner, operation, values, secret))
+                    result = await api._settled_thread(lambda: _write(owner, operation, values, secret,
+                                                                      actor=actor, device_id=device_id))
                     if operation == "mortgage-save" and version < _MORTGAGE_REFERENCES_VERSION:
                         result["schedule"].pop("match_references", None)
             return web.json_response(result, headers=api.PRIVATE_HEADERS)

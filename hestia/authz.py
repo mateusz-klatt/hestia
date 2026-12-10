@@ -127,9 +127,10 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         permission_id="budget.edit",
         domain="budget",
         storage_scope="owner",
-        delegation="self_only",
+        # Delegable and device-eligible since contract 0.95.0 (#432); older projections keep it self-only.
+        delegation="delegable",
         requires=("budget.view",),
-        device_eligible=False,
+        device_eligible=True,
         label="Edit budget rules and categories",
     ),
     PermissionSpec(
@@ -344,6 +345,9 @@ def _closure(direct_ids: set[str]) -> frozenset[str]:
 
 # Delegable since contract 0.87.0 (#413). Unnegotiated capabilities still project them as self-only.
 DELEGABLE_FROM_0_87 = frozenset({"budget.view", "budget.receipts.match"})
+# Delegable and device-eligible since contract 0.95.0 (#432). Projections negotiated below 0.95.0 (capabilities,
+# device exchange) still treat it as self-only, so an older client never sees or receives it.
+DELEGABLE_FROM_0_95 = frozenset({"budget.edit"})
 
 
 def effective_permissions(
@@ -464,20 +468,26 @@ def delegated_receipt_permissions(session, actor: str, *, legacy: bool = False) 
     ``legacy`` keeps the pre-0.87.0 projection, where ``budget.view`` and ``budget.receipts.match``
     were self-only, so an unnegotiated client sees exactly what it saw before #413.
     """
-    self_only = DELEGABLE_FROM_0_87 if legacy else frozenset()
+    self_only = (DELEGABLE_FROM_0_87 | DELEGABLE_FROM_0_95) if legacy else DELEGABLE_FROM_0_95
     target = resolve_budget_target(session, actor, self_only=self_only)
     if target is None or target == actor:
         return frozenset()
     return effective_permissions(session, actor, owner=target, self_only=self_only) & LEGACY_RECEIPT_PERMISSIONS
 
 
-def delegated_budget_permissions(session, actor: str) -> frozenset[str]:
-    """Return every effective ``budget.*`` grant on ``actor``'s sole foreign target, never the owner (#413)."""
-    target = resolve_budget_target(session, actor)
+def delegated_budget_permissions(session, actor: str, *, edit: bool = True) -> frozenset[str]:
+    """Return every effective ``budget.*`` grant on ``actor``'s sole foreign target, never the owner (#413).
+
+    ``edit=False`` is the projection negotiated between 0.87.0 and 0.95.0, where ``budget.edit`` was still
+    self-only (#432): a stored delegated edit grant is ignored exactly as those servers ignored it.
+    """
+    self_only = frozenset() if edit else DELEGABLE_FROM_0_95
+    target = resolve_budget_target(session, actor, self_only=self_only)
     if target is None or target == actor:
         return frozenset()
     return frozenset(
-        pid for pid in effective_permissions(session, actor, owner=target) if pid.startswith("budget.")
+        pid for pid in effective_permissions(session, actor, owner=target, self_only=self_only)
+        if pid.startswith("budget.")
     )
 
 

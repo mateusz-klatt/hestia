@@ -1109,6 +1109,18 @@ def _legacy_role_permissions(role):
 # Internal marker: ``_me_capabilities`` emits ``delegated_budget`` only for a negotiated contract (#413).
 _DELEGATED_BUDGET_KEY = "delegated_budget"
 _DELEGATED_RECEIPTS_CURRENT_KEY = "_delegated_receipts_current"
+# Internal marker: the 0.95.0 projection of ``delegated_budget`` (budget.edit delegable, ``can_edit``) (#432).
+_DELEGATED_BUDGET_EDIT_KEY = "_delegated_budget_edit"
+
+
+def _delegated_budget_projection(permissions, budget_enabled: bool, receipts_enabled: bool) -> "dict | None":
+    if not permissions:
+        return None
+    return {
+        "permissions": sorted(permissions),
+        "can_view": budget_enabled and "budget.view" in permissions,
+        "can_use_receipts": receipts_enabled and bool(permissions & authz.LEGACY_RECEIPT_PERMISSIONS),
+    }
 
 
 def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
@@ -1126,10 +1138,11 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
 
     budget_enabled = os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
     receipts_enabled = budget_enabled and device_token.receipts_enabled()
-    household_enabled = budget_enabled and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
+    analytics_enabled = budget_enabled and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
+    household_enabled = analytics_enabled
     with store_sql.authorization_snapshot() as session:
         authoritative = session.get(AppMeta, "users_authoritative") is not None
-        delegated = delegated_current = delegated_budget = None
+        delegated = delegated_current = delegated_budget = delegated_edit = None
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
             installation = _legacy_role_permissions(state.role)
             legacy_owner = authoritative and state.role == _ADMIN
@@ -1161,12 +1174,14 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
                     authz.delegated_receipt_permissions(session, actor),
                 )
             )
-            budget_permissions = authz.delegated_budget_permissions(session, actor)
-            delegated_budget = {
-                "permissions": sorted(budget_permissions),
-                "can_view": budget_enabled and "budget.view" in budget_permissions,
-                "can_use_receipts": receipts_enabled and bool(budget_permissions & authz.LEGACY_RECEIPT_PERMISSIONS),
-            } if budget_permissions else None
+            # Negotiated below 0.95.0, budget.edit stays self-only in this projection, byte for byte (#432).
+            delegated_budget = _delegated_budget_projection(
+                authz.delegated_budget_permissions(session, actor, edit=False), budget_enabled, receipts_enabled,
+            )
+            edit_permissions = authz.delegated_budget_permissions(session, actor)
+            delegated_edit = _delegated_budget_projection(edit_permissions, budget_enabled, receipts_enabled)
+            if delegated_edit is not None:
+                delegated_edit["can_edit"] = analytics_enabled and "budget.edit" in edit_permissions
         payload = {
             "user": actor,
             "actor_tag": budget_api.actor_digest(actor),
@@ -1177,6 +1192,7 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
         }
     if delegated_budget is not None:
         payload[_DELEGATED_BUDGET_KEY] = delegated_budget
+    payload[_DELEGATED_BUDGET_EDIT_KEY] = delegated_edit
     payload[_DELEGATED_RECEIPTS_CURRENT_KEY] = delegated_current
     return payload
 
@@ -1201,13 +1217,15 @@ async def _me_capabilities(request):
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
     delegated_budget = payload.pop(_DELEGATED_BUDGET_KEY, None)
+    delegated_edit = payload.pop(_DELEGATED_BUDGET_EDIT_KEY, None)
     delegated_current = payload.pop(_DELEGATED_RECEIPTS_CURRENT_KEY, None)
     try:
         version = _contract_version(request)
     except ValueError:
         version = (0, 0, 0)  # like /api/auth/features: an invalid version gets the unversioned payload
     if version >= api_contract.DELEGATED_BUDGET_VERSION:
-        payload[_DELEGATED_BUDGET_KEY] = delegated_budget
+        edit = version >= api_contract.DELEGATED_EDIT_VERSION
+        payload[_DELEGATED_BUDGET_KEY] = delegated_edit if edit else delegated_budget
         payload["delegated_receipts"] = delegated_current
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
@@ -1367,6 +1385,7 @@ async def _device_exchange(request):
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
                 ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
                 delegated=version >= api_contract.DELEGATED_BUDGET_VERSION,
+                edit=version >= api_contract.DELEGATED_EDIT_VERSION,
                 presence_opt_in=body.get("presence_opt_in", False),
             ),
         )
@@ -1417,6 +1436,11 @@ async def _auth_features(request):
         payload["receipt_device_group_detail"] = native_receipts
     if version >= api_contract.DELEGATED_BUDGET_VERSION:
         payload["budget_delegated_read"] = native_receipts
+    if version >= api_contract.DELEGATED_EDIT_VERSION:
+        # Native budget.edit writes (#432): device tokens exchanged at 0.95.0 or later may carry budget.edit.
+        payload["budget_native_edit"] = (
+            native_receipts and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
+        )
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
