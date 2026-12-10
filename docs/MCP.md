@@ -123,7 +123,8 @@ Claude needs the server on public HTTPS at port 443.
 2. Name: `Hestia`. URL: `https://hestia.example/api/mcp`.
 3. Choose **Your own OAuth client** (Hestia clients are pre-registered) and enter the client ID and
    secret of the Claude client.
-4. The Hestia consent page opens. Sign in if asked, check **Signed in as**, then **Approve**.
+4. Add the connector, then select **Connect** when prompted.
+5. The Hestia consent page opens. Sign in if asked, check **Signed in as**, then **Approve**.
 
 To change the URL or the client credentials, remove the connector and add it again.
 
@@ -134,10 +135,12 @@ To change the URL or the client credentials, remove the connector and add it aga
    secret of the ChatGPT client.
 3. If ChatGPT shows a callback URL other than the preset's, register a **Custom** client with
    exactly that URI and `client_secret_basic`.
-4. Approve on the Hestia consent page as above.
+4. Acknowledge the warning, then select **Create as a plugin**.
+5. Approve on the Hestia consent page as above.
 
 In workspaces still on the legacy Apps flow, enable developer mode, create a new app in the
-settings, and enter the same URL, OAuth choice and credentials.
+settings, and enter the same URL, OAuth choice and credentials. OAuth, and with it the Hestia
+consent page, starts during **Scan Tools**.
 
 ## Consent
 
@@ -194,9 +197,7 @@ All tools are annotated `readOnlyHint: true`, `destructiveHint: false`, `idempot
 Amounts are decimal strings. Results are sanitized: control characters are stripped (tab and newline
 are kept) and strings are clipped to 4096 characters, except `cursor` and `next_cursor`. If the
 sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool returns `too_large`. The
-response envelope carries that payload twice (`content` text and `structuredContent`), so the
-response itself can be about twice as large. Errors use a closed
-vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
+wire response can exceed this payload cap. Errors use a closed vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
 `too_large`, `unavailable`, `internal_error`.
 
 ## Tokens
