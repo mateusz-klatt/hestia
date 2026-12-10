@@ -60,7 +60,7 @@ export async function renderGrantEditor(
   host.textContent = t("common.loading");
   const data = await api.fetchUserGrants(username);
   if (data === null) {
-    host.textContent = t("modal.error");
+    host.textContent = t("common.error");
     return;
   }
   host.replaceChildren();
@@ -232,7 +232,7 @@ export async function renderGrantEditor(
       } else {
         save.disabled = false;
         status.className = "status err";
-        status.textContent = result.error ?? t("modal.error");
+        status.textContent = result.error ?? t("common.error");
       }
     })();
   });

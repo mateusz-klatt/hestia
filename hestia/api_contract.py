@@ -165,6 +165,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.92.0: opt-in masked payment_summary on browser receipt group detail when budget.view and
 #         budget.receipts.match hold. Device group detail keeps linked_transaction and re-checks
 #         the bound device credential. No migration.
+# 0.93.0: remote MCP connector consent and administration endpoints under /api/mcp-oauth/ (new paths
+#         only, default off behind HESTIA_MCP_ENABLED; migration 0047).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -179,7 +181,8 @@ _GROUP_PAYMENT_SUMMARY_NOTE = (
     f" From {GROUP_PAYMENT_SUMMARY_VERSION_LABEL}, payment_summary is the masked booked payment "
     "when budget.view and budget.receipts.match still hold."
 )
-CONTRACT_VERSION = GROUP_PAYMENT_SUMMARY_VERSION_LABEL
+MCP_CONNECTOR_VERSION_LABEL = "0.93.0"
+CONTRACT_VERSION = MCP_CONNECTOR_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -218,6 +221,9 @@ _P_BUDGET_REFRESH = _P_BUDGET + "refresh"
 _P_BUDGET_JOBS = _P_BUDGET + "jobs"
 _P_RECEIPT_DEVICE_TX_SEARCH = _P_BUDGET + "receipts/device-token/transaction-search"
 _P_RECEIPT_DEVICE_GROUP_DETAIL = _P_BUDGET + "receipts/device-token/group-detail"
+_P_MCP_CONSENT = "/api/mcp-oauth/consent"
+_P_MCP_CLIENTS = "/api/mcp-oauth/clients"
+_P_MCP_GRANTS = "/api/mcp-oauth/grants"
 _ADMIN_ROLE_DESC = "Requires the admin role."
 _NO_SUCH_USER = "no such user"
 _LOGIN_RETRY_HEADERS = {
@@ -999,6 +1005,104 @@ _ALARM_MODELS = (
     AlarmSettings, AlarmEventsPage, AlarmOk, AlarmPresenceResult, AlarmModeResult,
     AlarmSettingsResult, AlarmAckResult,
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
+)
+
+class McpConsentDecisionRequest(BaseModel):
+    """POST /api/mcp-oauth/consent/approve and /deny: the opaque pending request id from the page fragment."""
+
+    model_config = _STRICT
+    request: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class McpConsentScope(BaseModel):
+    model_config = _READ
+    scope: str
+    description: str
+
+
+class McpConsentRequestView(BaseModel):
+    """GET /api/mcp-oauth/consent: what the signed-in user is asked to approve."""
+
+    model_config = _READ
+    client_name: str
+    scopes: list[McpConsentScope]
+    redirect_host: str
+    expires_at: float
+
+
+class McpConsentDecision(BaseModel):
+    """Where the browser goes next: the client's callback with a code, or with error=access_denied."""
+
+    model_config = _READ
+    redirect_to: str
+
+
+class McpClientCreateRequest(BaseModel):
+    """POST /api/mcp-oauth/clients. ``preset`` adds the assistant's callback; ``redirect_uris`` adds more."""
+
+    model_config = _STRICT
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    preset: Literal["claude", "chatgpt", "custom"]
+    redirect_uris: Annotated[list[Annotated[str, Field(min_length=1, max_length=2048)]],
+                             Field(default=None, max_length=5, json_schema_extra=_OMIT)] = None
+    auth_method: Literal["client_secret_basic", "client_secret_post"]
+
+
+class McpClient(BaseModel):
+    model_config = _READ
+    client_id: str
+    name: str
+    auth_method: Literal["client_secret_basic", "client_secret_post"]
+    redirect_uris: list[str]
+    scopes: list[str]
+    created_by: str
+    created_at: float
+    revoked_at: float | None
+
+
+class McpClients(BaseModel):
+    model_config = _READ
+    clients: list[McpClient]
+
+
+class McpClientCreated(BaseModel):
+    """The new client and its secret. The secret is shown once and only its hash is stored."""
+
+    model_config = _READ
+    client: McpClient
+    client_secret: str
+
+
+class McpClientRevokeRequest(BaseModel):
+    model_config = _STRICT
+    client_id: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class McpGrant(BaseModel):
+    model_config = _READ
+    id: str
+    client_id: str
+    client_name: str
+    username: str
+    scopes: list[str]
+    created_at: float
+    last_used_at: float | None
+
+
+class McpGrants(BaseModel):
+    model_config = _READ
+    grants: list[McpGrant]
+
+
+class McpGrantRevokeRequest(BaseModel):
+    model_config = _STRICT
+    grant_id: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+_MCP_MODELS = (
+    McpConsentDecisionRequest, McpConsentScope, McpConsentRequestView, McpConsentDecision,
+    McpClientCreateRequest, McpClient, McpClients, McpClientCreated, McpClientRevokeRequest,
+    McpGrant, McpGrants, McpGrantRevokeRequest,
 )
 
 _EVENT_MODELS = (AuditEvent, AuditFeed, Scene, DeviceStatePatch, GlobalsPatch,
@@ -5039,6 +5143,14 @@ _PATH_ROLES = {
     ("POST", _P_BUDGET_BACKGROUND): "admin",
     ("POST", _P_BUDGET_REFRESH): "admin",
     ("GET", _P_BUDGET_JOBS): "admin",
+    ("GET", _P_MCP_CONSENT): "viewer",
+    ("POST", _P_MCP_CONSENT + "/approve"): "viewer",
+    ("POST", _P_MCP_CONSENT + "/deny"): "viewer",
+    ("GET", _P_MCP_GRANTS): "viewer",
+    ("POST", _P_MCP_GRANTS + "/revoke"): "viewer",
+    ("GET", _P_MCP_CLIENTS): "admin",
+    ("POST", _P_MCP_CLIENTS): "admin",
+    ("POST", _P_MCP_CLIENTS + "/revoke"): "admin",
 }
 
 
@@ -5049,7 +5161,7 @@ def _component_schemas() -> dict:
          for model in (*_CONTROL_MODELS, ControlSuccess, ControlError, *_COMMAND_MODELS,
                        *_READ_MODELS, *_AUTH_MODELS, *_AUTOMATION_MODELS, *_EVENT_MODELS,
                        *_ALARM_MODELS, *_USER_MODELS, *_CALENDAR_MODELS, *_BUDGET_MODELS, *_ANALYTICS_MODELS,
-                       *_RECEIPT_MODELS, *_PAYSLIP_MODELS, *_HOUSEHOLD_MODELS)],
+                       *_RECEIPT_MODELS, *_PAYSLIP_MODELS, *_HOUSEHOLD_MODELS, *_MCP_MODELS)],
         ref_template="#/components/schemas/{model}",
     )
     schemas = combined.get("$defs", {})
@@ -5883,6 +5995,7 @@ def build_openapi() -> dict:
         "components": {"schemas": _component_schemas()},
     }
     doc["paths"].update(_budget_paths())
+    doc["paths"].update(_mcp_paths(err))
     # Keep the old role extension as a compatibility projection; catalog requirements are authoritative.
     from . import web
     for path, ops in doc["paths"].items():
@@ -5894,6 +6007,76 @@ def build_openapi() -> dict:
             )
     _make_responses_tolerant(doc)
     return doc
+
+
+MCP_REQUEST_HEADER = "X-Hestia-MCP-Request"
+_MCP_DISABLED_404 = (
+    "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the "
+    "request, grant or client was not found and the body is the usual {ok: false, error} object; no "
+    "body is declared, so read it tolerantly.")
+
+
+def _mcp_operation(operation_id, summary, description, model, err, *, request=None, extra=None, parameters=None):
+    op = {
+        "operationId": operation_id, "summary": summary,
+        "description": description + " Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. "
+        f"Available from {MCP_CONNECTOR_VERSION_LABEL}.",
+        "responses": {
+            "200": {"description": "ok", "content": {_APP_JSON: {"schema": _ref(model)}}},
+            "400": {"description": "invalid request", **err},
+            "401": {"description": "not signed in", **err},
+            "403": {"description": "not a browser session, or forbidden; consent also answers "
+                                   "mcp_sign_in_again to a legacy-phase session", **err},
+            # Two bodies share this status (empty when disabled, JSON when not found): declare none.
+            "404": {"description": _MCP_DISABLED_404},
+            **(extra or {}),
+        },
+    }
+    if parameters is not None:
+        op["parameters"] = parameters
+    if request is not None:
+        op["requestBody"] = {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}}
+    return op
+
+
+def _mcp_paths(err):
+    """Consent and administration endpoints of the remote MCP connector (contract 0.93.0).
+
+    The MCP endpoint itself (``/api/mcp``) and its OAuth 2.1 endpoints follow the MCP and OAuth
+    specifications and are not part of this document."""
+    decision = "Decide the pending connector authorization request named by the page fragment."
+    return {
+        _P_MCP_CONSENT: {"get": _mcp_operation(
+            "mcpConsentRequest", "Show a pending connector authorization request",
+            f"The opaque request id is sent in the {MCP_REQUEST_HEADER} header (exactly once).",
+            "McpConsentRequestView", err, parameters=[{
+                "name": MCP_REQUEST_HEADER, "in": "header", "required": True,
+                "description": "The opaque pending request id from the consent page fragment.",
+                "schema": {"type": "string", "minLength": 1},
+            }])},
+        _P_MCP_CONSENT + "/approve": {"post": _mcp_operation(
+            "mcpConsentApprove", "Approve a connector authorization request", decision, "McpConsentDecision", err,
+            request="McpConsentDecisionRequest")},
+        _P_MCP_CONSENT + "/deny": {"post": _mcp_operation(
+            "mcpConsentDeny", "Deny a connector authorization request", decision, "McpConsentDecision", err,
+            request="McpConsentDecisionRequest")},
+        _P_MCP_GRANTS: {"get": _mcp_operation(
+            "mcpGrants", "List active connector grants", "Your own grants; a user administrator sees all.",
+            "McpGrants", err)},
+        _P_MCP_GRANTS + "/revoke": {"post": _mcp_operation(
+            "mcpGrantRevoke", "Revoke a connector grant", "Your own grant; a user administrator any grant.",
+            "OkResult", err, request="McpGrantRevokeRequest")},
+        _P_MCP_CLIENTS: {
+            "get": _mcp_operation("mcpClients", "List connector clients", "Requires system.manage_users.",
+                                  "McpClients", err),
+            "post": _mcp_operation("mcpClientCreate", "Register a connector client",
+                                   "Requires system.manage_users. The secret is returned once.",
+                                   "McpClientCreated", err, request="McpClientCreateRequest"),
+        },
+        _P_MCP_CLIENTS + "/revoke": {"post": _mcp_operation(
+            "mcpClientRevoke", "Revoke a connector client and its grants", "Requires system.manage_users.",
+            "OkResult", err, request="McpClientRevokeRequest")},
+    }
 
 
 def _budget_responses(model):

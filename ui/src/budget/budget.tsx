@@ -879,7 +879,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       <button type="button" className="budget-primary" disabled={reloggingIn} onClick={relogin}>
         {t("budget.main.relogin")}
       </button>
-      {logoutFailed ? <span className="status err">{t("user.logoutFailed")}</span> : null}
+      {logoutFailed ? <span className="status err">{t("common.logoutFailed")}</span> : null}
     </div>
   ) : null;
   if (shownLoad === "sessionUpgrade") {

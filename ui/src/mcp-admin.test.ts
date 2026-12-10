@@ -1,0 +1,249 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { McpClient, McpGrant } from "./api/mcp";
+import { mountConnectedAiApps, mountMcpPanel } from "./mcp-admin";
+import { nth, q } from "./test-dom";
+
+const endpoint = "/api/mcp-oauth/";
+const redirect = "https://assistant.example.test/callback";
+const fixtureClient: McpClient = {
+  client_id: "fixture-client",
+  name: "Synthetic AI app",
+  auth_method: "client_secret_basic",
+  redirect_uris: [redirect],
+  scopes: ["hestia.budget.read", "offline_access"],
+  created_by: "fixture-admin",
+  created_at: 1,
+  revoked_at: null,
+};
+const fixtureGrant: McpGrant = {
+  id: "fixture-grant",
+  client_id: fixtureClient.client_id,
+  client_name: fixtureClient.name,
+  username: "fixture-member",
+  scopes: fixtureClient.scopes,
+  created_at: 1,
+  last_used_at: null,
+};
+
+let root: HTMLElement;
+beforeEach(() => {
+  root = document.createElement("section");
+  document.body.replaceChildren(root);
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function actions(label: string, scope = root): HTMLButtonElement[] {
+  return [...scope.querySelectorAll("button")].filter((item) => item.textContent === label);
+}
+
+function expectMutation(init: RequestInit | undefined): void {
+  expect(init?.method).toBe("POST");
+  expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
+}
+
+describe("MCP administration", () => {
+  it.each([
+    { preset: "claude", method: "client_secret_post" },
+    { preset: "chatgpt", method: "client_secret_basic" },
+    { preset: "custom", method: "client_secret_post" },
+  ])("creates a $preset client and shows the secret only in the dismissible panel", async ({ preset, method }) => {
+    const secret = "fixture-one-time-secret";
+    const clients: McpClient[] = [];
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (url.pathname === endpoint + "grants") return Promise.resolve(Response.json({ grants: [] }));
+      expect(url.pathname).toBe(endpoint + "clients");
+      if (init?.method !== "POST") return Promise.resolve(Response.json({ clients }));
+      expectMutation(init);
+      expect(init.body).toBe(JSON.stringify({
+        name: fixtureClient.name, preset, auth_method: method,
+        ...(preset === "custom" ? { redirect_uris: [redirect] } : {}),
+      }));
+      clients.push(fixtureClient);
+      return Promise.resolve(Response.json({ client: fixtureClient, client_secret: secret }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+
+    const { refresh } = mountMcpPanel(root, { admin: true });
+    await refresh();
+    expect(root.textContent).toContain("AI connectors");
+    expect(root.textContent).toContain("No clients registered");
+    expect(root.textContent).not.toContain(secret);
+    const form = q<HTMLFormElement>(root, "form");
+    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+    const presetSelect = q<HTMLSelectElement>(form, "select");
+    presetSelect.value = preset;
+    presetSelect.dispatchEvent(new Event("change"));
+    const uri = q<HTMLInputElement>(form, "input[type=url]");
+    expect(uri.disabled).toBe(preset !== "custom");
+    if (preset === "custom") {
+      uri.value = redirect;
+      nth<HTMLSelectElement>(form, "select", 1).value = method;
+    }
+    form.requestSubmit();
+    await vi.waitFor(() => { expect(root.textContent).toContain(secret); });
+    expect(root.textContent).toContain("won’t be shown again");
+    expect(root.querySelector("fieldset")?.disabled).toBe(true);
+    actions("Copy secret")[0]?.click();
+    await vi.waitFor(() => { expect(writeText).toHaveBeenCalledExactlyOnceWith(secret); });
+    actions("Done")[0]?.click();
+    await vi.waitFor(() => { expect(root.textContent).toContain(fixtureClient.name); });
+    expect(root.textContent).toContain(fixtureClient.client_id);
+    expect(root.textContent).not.toContain(secret);
+    expect(root.querySelector("fieldset")?.disabled).toBe(false);
+  });
+
+  it.each([
+    { status: 400, message: "valid HTTPS redirect URI" },
+    { status: 500, message: "Something went wrong" },
+  ])("reports a $status create failure and re-enables the form", async ({ status, message }) => {
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (init?.method === "POST") {
+        return Promise.resolve(Response.json({ ok: false, error: "fixture_failure" }, { status }));
+      }
+      return Promise.resolve(Response.json(url.pathname === endpoint + "grants" ? { grants: [] } : { clients: [] }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    mountMcpPanel(root, { admin: true });
+    const form = q<HTMLFormElement>(root, "form");
+    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+    form.requestSubmit();
+
+    await vi.waitFor(() => { expect(q<HTMLElement>(form, "[role=status]").textContent).toContain(message); });
+    expect(q<HTMLFieldSetElement>(form, "fieldset").disabled).toBe(false);
+    expect(q<HTMLInputElement>(form, "input").value).toBe(fixtureClient.name);
+    expect(root.querySelector(".mcp-secret")?.childElementCount ?? 0).toBe(0);
+  });
+
+  it("reports clipboard failure and clears the secret on pagehide", async () => {
+    const secret = "fixture-one-time-secret";
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (init?.method === "POST") {
+        return Promise.resolve(Response.json({ client: fixtureClient, client_secret: secret }));
+      }
+      return Promise.resolve(Response.json(url.pathname === endpoint + "grants" ? { grants: [] } : { clients: [] }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    const writeText = vi.fn().mockRejectedValue(new Error("fixture clipboard blocked"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    mountMcpPanel(root, { admin: true });
+    const form = q<HTMLFormElement>(root, "form");
+    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+    form.requestSubmit();
+    const panel = q<HTMLElement>(root, ".mcp-secret");
+
+    await vi.waitFor(() => { expect(panel.textContent).toContain(secret); });
+    actions("Copy secret", panel)[0]?.click();
+    await vi.waitFor(() => { expect(panel.textContent).toContain("Select and copy it manually"); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(secret);
+    expect(panel.textContent).toContain(secret);
+
+    window.dispatchEvent(new Event("pagehide"));
+    expect(panel.childElementCount).toBe(0);
+    expect(root.textContent).not.toContain(secret);
+    expect(q<HTMLFieldSetElement>(form, "fieldset").disabled).toBe(false);
+  });
+
+  it("confirms client revocation and refreshes both the clients and connected apps", async () => {
+    let revoked = false;
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      switch (url.pathname) {
+        case endpoint + "clients":
+          return Promise.resolve(Response.json({ clients: [{ ...fixtureClient, revoked_at: revoked ? 2 : null }] }));
+        case endpoint + "grants":
+          return Promise.resolve(Response.json({ grants: revoked ? [] : [fixtureGrant] }));
+        default:
+          expect(url.pathname).toBe(endpoint + "clients/revoke");
+          expectMutation(init);
+          expect(init?.body).toBe(JSON.stringify({ client_id: fixtureClient.client_id }));
+          revoked = true;
+          return Promise.resolve(Response.json({ ok: true }));
+      }
+    });
+    vi.stubGlobal("fetch", fetch);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const { refresh } = mountMcpPanel(root, { admin: true });
+
+    await refresh();
+    expect(root.textContent).toContain(fixtureGrant.username);
+    expect(actions("Revoke")).toHaveLength(2);
+    actions("Revoke")[0]?.click();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(fixtureClient.name));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    actions("Revoke")[0]?.click();
+    await vi.waitFor(() => { expect(root.textContent).toContain("Revoked"); });
+    expect(root.textContent).toContain("No active connections");
+    expect(actions("Revoke")).toHaveLength(0);
+  });
+
+  it("lists and revokes only the signed-in member's own connections", async () => {
+    let revoked = false;
+    const otherGrant = { ...fixtureGrant, id: "fixture-grant-other", client_name: "Another synthetic app", username: "fixture-other" };
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (url.pathname === endpoint + "grants") {
+        return Promise.resolve(Response.json({ grants: revoked ? [otherGrant] : [fixtureGrant, otherGrant] }));
+      }
+      expect(url.pathname).toBe(endpoint + "grants/revoke");
+      expectMutation(init);
+      expect(init?.body).toBe(JSON.stringify({ grant_id: fixtureGrant.id }));
+      revoked = true;
+      return Promise.resolve(Response.json({ ok: true }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const dialog = document.createElement("dialog");
+    dialog.showModal = () => { dialog.open = true; };
+    root.append(dialog);
+    const apps = mountConnectedAiApps(dialog, fixtureGrant.username);
+
+    expect(await apps.available).toBe(true);
+    apps.open();
+    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => { expect(fetch).toHaveBeenCalledTimes(2); });
+    expect(dialog.textContent).toContain("Connected AI apps");
+    expect(dialog.textContent).toContain(fixtureGrant.client_name);
+    expect(dialog.textContent).not.toContain(otherGrant.client_name);
+    expect(dialog.querySelector("form")).toBeNull();
+    actions("Revoke", dialog)[0]?.click();
+    await vi.waitFor(() => { expect(dialog.textContent).toContain("No active connections"); });
+  });
+
+  it("shows a revoke failure and re-enables the button for a retry", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ grants: [fixtureGrant] }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { refresh } = mountMcpPanel(root, { admin: false, username: fixtureGrant.username });
+
+    expect(await refresh()).toBe(true);
+    const revoke = actions("Revoke")[0];
+    expect(revoke).toBeDefined();
+    revoke?.click();
+    expect(revoke?.disabled).toBe(true);
+    await vi.waitFor(() => { expect(revoke?.disabled).toBe(false); });
+    expect(root.textContent).toContain("Something went wrong");
+    expect(root.textContent).toContain(fixtureGrant.client_name);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides the surfaces when the connector is disabled", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+    const admin = mountMcpPanel(root, { admin: true });
+    expect(await admin.refresh()).toBe(false);
+    expect(root.hidden).toBe(true);
+    expect(await mountConnectedAiApps(document.createElement("dialog"), "fixture-member").available).toBe(false);
+  });
+
+  it.each([401, 403, 503])("requires a successful grants response to offer Connected AI apps (%s)", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+    const apps = mountConnectedAiApps(document.createElement("dialog"), fixtureGrant.username);
+    expect(await apps.available).toBe(false);
+  });
+});

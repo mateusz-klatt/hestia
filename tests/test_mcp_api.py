@@ -27,6 +27,18 @@ def basic(client_id, secret):
 
 
 class GatingTests(McpHttpBase):
+    async def test_authorize_document_disallows_framing(self):
+        with TemporaryDirectory() as directory:
+            Path(directory, "index.html").write_text("<!doctype html><title>Synthetic shell</title>")
+            with mock.patch.dict(os.environ, {"HESTIA_UI_DIST": directory}):
+                for method in ("GET", "HEAD"):
+                    with self.subTest(method=method):
+                        response = await self.client.request(method, mcp_oauth.CONSENT_PAGE)
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+                        self.assertEqual(response.headers["Content-Security-Policy"], "frame-ancestors 'none'")
+                        self.assertNotIn("Strict-Transport-Security", response.headers)
+
     async def test_every_connector_path_is_an_empty_404_while_off(self):
         paths = ("/api/mcp/token", "/.well-known/oauth-authorization-server/api/mcp", "/api/mcp-oauth/consent",
                  "/api/mcp/authorize", mcp_oauth.CONSENT_PAGE)

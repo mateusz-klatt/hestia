@@ -49,6 +49,8 @@ import { applyStaticI18n, initLocale, t } from "./i18n";
 import { applyKlimaState, renderIrButtons, renderKlima } from "./klima";
 import { LiveController } from "./live";
 import { renderLogin, renderUser } from "./login";
+import { mountConnectedAiApps, mountMcpPanel } from "./mcp-admin";
+import { mountMcpConsent, takeMcpRequest } from "./mcp-consent";
 import { bindRow, bindSubRow } from "./registry";
 import { renderRf433 } from "./rf433";
 import { createRoomsView } from "./rooms";
@@ -210,6 +212,9 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         currentUser: () => currentUsername,
       })
     : null;
+  const mcp = canManageUsers && currentUsername !== null
+    ? mountMcpPanel(el("mcp-admin"), { admin: true })
+    : null;
   alarmHandle = canViewAlarm
     ? mountAlarm(
       { banner: el("alarm-banner"), home: el("alarm-home"), panel: el("alarm-panel") },
@@ -255,6 +260,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
           void dbStats.refresh();
         }
         void users?.refresh();
+        void mcp?.refresh();
         void alarmHandle?.refresh();
       }
     },
@@ -394,6 +400,13 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
 // boot the app; when a username is present (auth on), show the logged-in indicator + a logout button.
 // `whoami` returns {user: null} when auth is OFF, so loopback/dev boots straight through with no login UI.
 void (async () => {
+  if (location.pathname.endsWith("/oauth/authorize")) {
+    const request = takeMcpRequest();
+    el("app").hidden = true;
+    await initLocale(navigator.languages);
+    mountMcpConsent(el("mcp-consent"), el("login"), request);
+    return;
+  }
   if (import.meta.env.DEV && new URLSearchParams(location.search).has("mock")) {
     (await import("./dev/mock")).installMock(); // frontend-only dev: render the app from fixtures, no backend
   }
@@ -475,6 +488,9 @@ void (async () => {
       await saveUserSettings(settings);
     },
     changePassword: changeOwnPassword, // 🔑 in the ⚙ menu — verifies the current password server-side
+    ...(me.user !== null && !canManageUsers ? {
+      connectedAiApps: mountConnectedAiApps(el("mcp-own-apps") as HTMLDialogElement, me.user),
+    } : {}),
   };
   renderUser(el("auth"), me.user, me.user !== null ? authedUserOpts : userOpts);
   startApp(canEditCalendar, onLogout);
