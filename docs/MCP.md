@@ -142,6 +142,19 @@ In workspaces still on the legacy Apps flow, enable developer mode, create a new
 settings, and enter the same URL, OAuth choice and credentials. OAuth, and with it the Hestia
 consent page, starts during **Scan Tools**.
 
+### Gemini
+
+Gemini has no preset: its callback is specific to the account and connector, so register it as a
+**Custom** client with `client_secret_basic`.
+
+1. In the Gemini web app: Connectors → **Custom**, or **Connect to an MCP server** in Developer Mode
+   (if Developer Mode does not open, switch the interface to English).
+2. MCP server URL: `https://hestia.example/api/mcp`. Under **Additional settings** → **Show more**,
+   select **Copy redirect URI**.
+3. In Hestia, create a **Custom** client with exactly that URI and `client_secret_basic`.
+4. Enter its client ID and secret in the same Gemini form and connect.
+5. Approve on the Hestia consent page as above.
+
 ## Consent
 
 The consent page shows the client name, the requested scopes, the host you return to, and
