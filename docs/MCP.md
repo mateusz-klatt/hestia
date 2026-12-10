@@ -153,6 +153,8 @@ Gemini has no preset: its callback is specific to the account and connector, so 
    select **Copy redirect URI**.
 3. In Hestia, create a **Custom** client with exactly that URI and `client_secret_basic`.
 4. Enter its client ID and secret in the same Gemini form and connect.
+   If the token request fails with `401 invalid_client`, Gemini may be sending the secret in the
+   form body: register a new client with `client_secret_post`.
 5. Approve on the Hestia consent page as above.
 
 ## Consent
