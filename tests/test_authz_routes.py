@@ -15,7 +15,7 @@ from unittest import mock
 from aiohttp import web as aiohttp_web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from sqlalchemy import select
-from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
+from hestia import alarm, alarm_api, api_contract, auth, authz, db, mcp_api, proxy, store_sql, web
 from hestia.budget import device_token, household
 
 
@@ -359,7 +359,8 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
                             method, path, headers=headers,
                             **({"json": {}} if method == "POST" else {}),
                         )
-                        self.assertEqual(response.status, 401)
+                        # The remote MCP connector is off here: its paths 404 before any credential check.
+                        self.assertEqual(response.status, 404 if mcp_api.gated_path(path) else 401)
                         await response.read()
         for headers, expected in ((unknown_token, 401), (disabled_token, 401)):
             response = await self.client.get("/api/does-not-exist", headers=headers)

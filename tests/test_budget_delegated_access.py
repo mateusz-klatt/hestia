@@ -17,7 +17,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, func, select
 
-from hestia import alarm, api_contract, auth, authz, db, store_sql, web
+from hestia import alarm, api_contract, auth, authz, db, mcp_api, store_sql, web
 from hestia.budget import (analytics_api, api, delegated_audit, device_token, ingress_credential, payslip_api,
                            receipt_api, receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search,
                            views)
@@ -246,7 +246,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:  # a raw self-only row stays ignored
             session.add(db.PermissionGrant(username="member", permission_id="budget.edit", target_owner="owner"))
         closed = {web._OWNER_ONLY, web._DEVICE_ADMIN, authz.PAYSLIPS_MANAGE, "budget.edit", "system.manage_users"}
-        routes = sorted(route for route, requirement in web._ROUTE_REQUIREMENTS.items() if requirement in closed)
+        routes = sorted(route for route, requirement in web._ROUTE_REQUIREMENTS.items()
+                        if requirement in closed and not mcp_api.gated_path(route[1]))
         self.assertIn(("GET", "/api/budget/limits"), routes)
         self.assertEqual(len([route for route in routes if route[1].startswith(analytics_api.PREFIX + "/")
                               and web._ROUTE_REQUIREMENTS[route] == "budget.edit"]), 19)
