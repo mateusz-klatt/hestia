@@ -39,10 +39,6 @@ def register(app, read_json_body) -> None:
             return None
         return context.username
 
-    def is_admin(username) -> bool:
-        with store_sql.authorization_snapshot() as session:
-            return mcp_oauth.user_admin(session, username)
-
     def browser(request) -> "mcp_oauth.BrowserSession":
         return mcp_oauth.browser_session(request["hestia_session_context"])
 
@@ -60,10 +56,16 @@ def register(app, read_json_body) -> None:
         except ValidationError:
             return None, None, _fail(400, "mcp_invalid_request")
 
+    def legacy_session(request) -> bool:
+        """Consent needs a v2 session: a legacy cookie survives a password reset (no generation)."""
+        return request["hestia_session_context"].session_phase != store_sql.SESSION_PHASE_V2
+
     async def consent(request):
         user, _, refused = await session_body(request, None)
         if refused is not None:
             return refused
+        if legacy_session(request):
+            return _fail(403, "mcp_sign_in_again")
         values = request.headers.getall(REQUEST_HEADER, [])
         if len(values) != 1:
             return _fail(400, "mcp_invalid_request")
@@ -77,6 +79,8 @@ def register(app, read_json_body) -> None:
             user, parsed, refused = await session_body(request, api_contract.McpConsentDecisionRequest)
             if refused is not None:
                 return refused
+            if legacy_session(request):
+                return _fail(403, "mcp_sign_in_again")
             try:
                 redirect_to, grant_id, client_id = await asyncio.to_thread(
                     lambda: mcp_oauth.decide(parsed.request, username=user, approve=approve, browser=browser(request)))
@@ -125,18 +129,25 @@ def register(app, read_json_body) -> None:
         return _json({"ok": True})
 
     async def grants(request):
-        user, _, refused = await session_body(request, None)
+        _, _, refused = await session_body(request, None)
         if refused is not None:
             return refused
-        admin = await asyncio.to_thread(is_admin, user)
-        return _json({"grants": await asyncio.to_thread(mcp_oauth.list_grants, None if admin else user)})
+        try:
+            listed = await asyncio.to_thread(lambda: mcp_oauth.list_grants(browser=browser(request)))
+        except OAuthError as exc:
+            return _fail(exc.status, exc.code)
+        return _json({"grants": listed})
 
     async def grant_revoke(request):
         user, parsed, refused = await session_body(request, api_contract.McpGrantRevokeRequest)
         if refused is not None:
             return refused
-        admin = await asyncio.to_thread(is_admin, user)
-        if not await asyncio.to_thread(lambda: mcp_oauth.revoke_grant(parsed.grant_id, actor=user, admin=admin)):
+        try:
+            revoked = await asyncio.to_thread(lambda: mcp_oauth.revoke_grant(parsed.grant_id,
+                                                                             browser=browser(request)))
+        except OAuthError as exc:
+            return _fail(exc.status, exc.code)
+        if not revoked:
             return _fail(404, "mcp_grant_not_found")
         _record(request, user, "mcp_grant_revoke", target=parsed.grant_id, result="ok")
         return _json({"ok": True})

@@ -72,8 +72,7 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(api_contract.MCP_REQUEST_HEADER, mcp_admin_api.REQUEST_HEADER)
         for path in mcp_paths:
             for operation in paths[path].values():
-                self.assertEqual(operation["responses"]["404"]["description"],
-                                 "connector disabled (empty body), or not found")
+                self.assertEqual(operation["responses"]["404"], {"description": api_contract._MCP_DISABLED_404})
         for path in mcp_paths:
             for operation in paths.pop(path).values():
                 self.assertIn("0.93.0", operation["description"])

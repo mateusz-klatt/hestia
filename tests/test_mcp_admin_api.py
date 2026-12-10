@@ -38,7 +38,42 @@ class _Base(McpHttpBase):
                                       headers={**self.cookie(user), **JSON, **(headers or {})})
 
 
+class LegacyConsentHttpTests(_Base):
+    async def test_legacy_sessions_cannot_consent_before_or_after_a_reset(self):
+        """Review r2 (P1): a legacy cookie carries nothing a reset could invalidate, so it never consents."""
+        raw = self.pending(self.client_id)
+        headers = {**self.cookie("viewer"), **JSON, mcp_admin_api.REQUEST_HEADER: raw}
+        refusal = (403, {"ok": False, "error": "mcp_sign_in_again"})
+        for reset in (False, True):
+            if reset:
+                self.assertTrue(store_sql.set_user_password("viewer", "synthetic-new-hash", path=self.path))
+            with self.subTest(reset=reset):
+                shown = await self.client.get(mcp_admin_api.PATH_CONSENT, headers=headers)
+                self.assertEqual((shown.status, await shown.json()), refusal)
+                for path in (mcp_admin_api.PATH_CONSENT_APPROVE, mcp_admin_api.PATH_CONSENT_DENY):
+                    response = await self.client.post(path, data=json.dumps({"request": raw}), headers=headers)
+                    self.assertEqual((response.status, await response.json()), refusal)
+        self.assertEqual(mcp_oauth.list_grants(), [])
+        self.assertEqual(mcp_oauth.consent_view(raw)["client_name"], "Synthetic assistant")
+        bearer = {"Authorization": "Bearer " + auth.make_session("viewer", now=web._now(), secret=SECRET)}
+        refused = await self.client.get(mcp_admin_api.PATH_CONSENT, headers={**bearer, **headers})
+        self.assertEqual((refused.status, await refused.json()), (403, {"ok": False, "error": "browser_session_required"}))
+
+
 class ConsentHttpTests(_Base):
+    v2 = True
+
+    async def test_the_same_v2_cookie_stops_at_a_real_reset(self):
+        raw = self.pending(self.client_id)
+        headers = {**self.cookie("viewer"), **JSON, mcp_admin_api.REQUEST_HEADER: raw}
+        self.assertEqual((await self.client.get(mcp_admin_api.PATH_CONSENT, headers=headers)).status, 200)
+        self.assertTrue(store_sql.set_user_password("viewer", "synthetic-new-hash", path=self.path))
+        self.assertEqual((await self.client.get(mcp_admin_api.PATH_CONSENT, headers=headers)).status, 401)
+        approved = await self.client.post(mcp_admin_api.PATH_CONSENT_APPROVE, data=json.dumps({"request": raw}),
+                                          headers=headers)
+        self.assertEqual(approved.status, 401)
+        self.assertEqual(mcp_oauth.list_grants(), [])
+
     async def test_consent_view_and_decisions(self):
         raw = self.pending(self.client_id)
         header = {mcp_admin_api.REQUEST_HEADER: raw}
@@ -155,13 +190,44 @@ class AdminHttpTests(_Base):
             ("revoke_client", "admin", mcp_admin_api.PATH_CLIENT_REVOKE, {"client_id": self.client_id}),
         )
         for name, user, path, body in cases:
+            expected = (401, {"ok": False, "error": "mcp_session_invalid"})
+            if name == "decide" and not self.v2:
+                expected = (403, {"ok": False, "error": "mcp_sign_in_again"})  # never reaches the store
             with self.subTest(name=name), mock.patch.object(mcp_oauth, name, racing(name, user)):
                 response = await self.post(path, body, user)
-                self.assertEqual((response.status, await response.json()),
-                                 (401, {"ok": False, "error": "mcp_session_invalid"}))
+                self.assertEqual((response.status, await response.json()), expected)
         self.assertEqual(mcp_oauth.list_grants(), [])
         self.assertEqual([client["revoked_at"] for client in mcp_oauth.list_clients()], [None])
         self.assertEqual(mcp_oauth.consent_view(raw)["client_name"], "Synthetic assistant")
+
+
+    async def test_grant_admin_is_decided_in_the_store_transaction(self):
+        """Review r2: an administrator demoted between ingress and the store call is a plain user there."""
+        _, mine = self.tokens(self.client_id, self.secret, user="admin")
+        _, theirs = self.tokens(self.client_id, self.secret, user="viewer")
+        originals = {name: getattr(mcp_oauth, name) for name in ("list_grants", "revoke_grant")}
+
+        def demoting(name):
+            def call(*args, **kwargs):
+                self.assertEqual(store_sql.set_user_role("admin", "viewer", path=self.path), "ok")
+                try:
+                    return originals[name](*args, **kwargs)
+                finally:
+                    self.assertEqual(store_sql.set_user_role("admin", "admin", path=self.path), "ok")
+            return call
+
+        with mock.patch.object(mcp_oauth, "list_grants", demoting("list_grants")):
+            listed = await (await self.get(mcp_admin_api.PATH_GRANTS)).json()
+        self.assertEqual([grant["id"] for grant in listed["grants"]], [mine])
+        with mock.patch.object(mcp_oauth, "revoke_grant", demoting("revoke_grant")):
+            refused = await self.post(mcp_admin_api.PATH_GRANT_REVOKE, {"grant_id": theirs})
+        self.assertEqual((refused.status, await refused.json()), (404, {"ok": False, "error": "mcp_grant_not_found"}))
+        self.assertEqual({grant["id"] for grant in mcp_oauth.list_grants()}, {mine, theirs})
+        with mock.patch.object(mcp_oauth, "user_admin", side_effect=mcp_oauth.OAuthError("mcp_session_invalid", 401)):
+            for response in (await self.get(mcp_admin_api.PATH_GRANTS),
+                             await self.post(mcp_admin_api.PATH_GRANT_REVOKE, {"grant_id": theirs})):
+                self.assertEqual((response.status, await response.json()),
+                                 (401, {"ok": False, "error": "mcp_session_invalid"}))
 
 
 class CatalogAdminHttpTests(AdminHttpTests):

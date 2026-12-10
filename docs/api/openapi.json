@@ -36669,17 +36669,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "List connector clients",
@@ -36738,17 +36731,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "Register a connector client",
@@ -36809,17 +36795,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "Revoke a connector client and its grants",
@@ -36882,17 +36861,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "Show a pending connector authorization request",
@@ -36953,17 +36925,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "Approve a connector authorization request",
@@ -37024,17 +36989,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "Deny a connector authorization request",
@@ -37085,17 +37043,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "List active connector grants",
@@ -37156,17 +37107,10 @@
                 }
               }
             },
-            "description": "not a browser session, or forbidden"
+            "description": "not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session"
           },
           "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlError"
-                }
-              }
-            },
-            "description": "connector disabled (empty body), or not found"
+            "description": "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly."
           }
         },
         "summary": "Revoke a connector grant",

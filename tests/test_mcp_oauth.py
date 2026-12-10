@@ -218,14 +218,30 @@ class BrowserSessionRecheckTests(McpServiceBase):
                                   path=self.path)
         self.refused(lambda: mcp_oauth.decide(raw, username="viewer", approve=False, browser=current), 401)
         self.refused(lambda: mcp_oauth.decide(raw, username="gone", approve=True,
-                                              browser=mcp_oauth.BrowserSession("gone")), 401)
+                                              browser=mcp_oauth.BrowserSession("gone", 0)), 401)
         self.refused(lambda: mcp_oauth.decide(raw, username="nobody", approve=True,
-                                              browser=mcp_oauth.BrowserSession("nobody")), 401)
+                                              browser=mcp_oauth.BrowserSession("nobody", 0)), 401)
+        self.refused(lambda: mcp_oauth.decide(raw, username="viewer", approve=True,
+                                              browser=mcp_oauth.BrowserSession("viewer")), 403)  # legacy phase
         self.assertEqual(self.grants(), [])
         # the request was never decided: a current session still can
         _, grant_id, _ = mcp_oauth.decide(raw, username="viewer", approve=True,
                                           browser=mcp_oauth.BrowserSession("viewer", 1, "synthetic-session-jti1"))
         self.assertEqual(self.grants(), [grant_id])
+
+    def test_grant_administration_decides_admin_inside_the_transaction(self):
+        """Review r2: the administrator decision for grant list and revoke is taken in the store's snapshot."""
+        client_id, secret = self.new_client()
+        viewer_grant = self.tokens(client_id, secret, user="viewer")[1]
+        admin_grant = self.tokens(client_id, secret, user="admin")[1]
+        admin, viewer = mcp_oauth.BrowserSession("admin", 0), mcp_oauth.BrowserSession("viewer", 0)
+        self.assertEqual({g["id"] for g in mcp_oauth.list_grants(browser=admin)}, {viewer_grant, admin_grant})
+        self.assertEqual([g["id"] for g in mcp_oauth.list_grants(browser=viewer)], [viewer_grant])
+        self.assertFalse(mcp_oauth.revoke_grant(admin_grant, browser=viewer))
+        self.bump_generation("viewer")
+        self.refused(lambda: mcp_oauth.list_grants(browser=viewer), 401)
+        self.refused(lambda: mcp_oauth.revoke_grant(viewer_grant, browser=viewer), 401)
+        self.assertTrue(mcp_oauth.revoke_grant(viewer_grant, browser=admin))
 
     def test_client_administration_rechecks_session_and_permission(self):
         create = dict(name="Synthetic", preset="custom", redirect_uris=[CALLBACK], auth_method="client_secret_post",

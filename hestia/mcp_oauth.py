@@ -145,12 +145,16 @@ def user_admin(session, username) -> bool:
     return authz.authorize(session, username, "system.manage_users")
 
 
-def _require_browser(session, browser, *, admin=False) -> None:
-    """Inside the write transaction: ``browser`` is still current and, with ``admin``, may manage users.
+def _require_browser(session, browser, *, admin=False, v2=False) -> None:
+    """Inside the transaction: ``browser`` is still current and, with ``admin``, may manage users.
 
-    ``None`` (internal callers) checks nothing; the HTTP layer always passes the session."""
+    With ``v2`` a legacy-phase session (no generation, no revocation id: nothing a password reset
+    could invalidate) is refused with ``mcp_sign_in_again``. ``None`` (internal callers) checks
+    nothing; the HTTP layer always passes the session."""
     if browser is None:
         return
+    if v2 and browser.generation is None:
+        raise OAuthError("mcp_sign_in_again", 403)
     from . import store_sql
 
     row = session.get(User, browser.username)
@@ -306,21 +310,33 @@ def revoke_user_grants(session, username) -> None:
     _revoke_grants(session, McpOAuthGrant.username == username, REASON_CREDENTIALS, _clock())
 
 
-def list_grants(username=None) -> list:
-    """Active grants, newest first: one user's, or everyone's when ``username`` is ``None``."""
+def list_grants(username=None, *, browser=None) -> list:
+    """Active grants, newest first: one user's, or everyone's when ``username`` is ``None``.
+
+    With ``browser`` the session and the user-administrator decision are taken in the same read
+    snapshot: an administrator sees every grant, anyone else only their own."""
     query = (select(McpOAuthGrant, McpOAuthClient.name).join(McpOAuthClient)
              .where(McpOAuthGrant.revoked_at.is_(None)).order_by(McpOAuthGrant.created_at.desc()).limit(500))
-    if username is not None:
-        query = query.where(McpOAuthGrant.username == username)
     with _read() as session:
+        if browser is not None:
+            _require_browser(session, browser)
+            username = None if user_admin(session, browser.username) else browser.username
+        if username is not None:
+            query = query.where(McpOAuthGrant.username == username)
         return [{"id": grant.id, "client_id": grant.client_id, "client_name": name, "username": grant.username,
                  "scopes": _scopes(grant.scopes), "created_at": grant.created_at,
                  "last_used_at": grant.last_used_at} for grant, name in session.execute(query)]
 
 
-def revoke_grant(grant_id, *, actor, admin) -> bool:
-    """Revoke one active grant the actor owns (an administrator: any). ``False`` when not found."""
+def revoke_grant(grant_id, *, actor=None, admin=False, browser=None) -> bool:
+    """Revoke one active grant the actor owns (an administrator: any). ``False`` when not found.
+
+    With ``browser`` the actor is its user, and the session and the user-administrator decision are
+    re-checked inside the write transaction."""
     with _write() as session:
+        if browser is not None:
+            _require_browser(session, browser)
+            actor, admin = browser.username, user_admin(session, browser.username)
         row = session.get(McpOAuthGrant, grant_id)
         if row is None or row.revoked_at is not None or not (admin or row.username == actor):
             return False
@@ -429,7 +445,7 @@ def decide(raw, *, username, approve, browser=None) -> tuple:
     ``browser`` (the deciding session, for ``username``) is re-checked in the same transaction."""
     now = _clock()
     with _write() as session:
-        _require_browser(session, browser)
+        _require_browser(session, browser, v2=True)
         row, client = _pending(session, raw, now)
         if not _user_live(session, username):
             raise OAuthError("mcp_user_disabled", 403)

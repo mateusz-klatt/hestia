@@ -22581,7 +22581,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22590,14 +22590,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22641,7 +22639,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22650,14 +22648,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22701,7 +22697,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22710,14 +22706,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22760,7 +22754,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22769,14 +22763,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22820,7 +22812,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22829,14 +22821,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22880,7 +22870,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22889,14 +22879,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22936,7 +22924,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22945,14 +22933,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };
@@ -22996,7 +22982,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a browser session, or forbidden */
+            /** @description not a browser session, or forbidden; consent also answers mcp_sign_in_again to a legacy-phase session */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23005,14 +22991,12 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled (empty body), or not found */
+            /** @description Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the request, grant or client was not found and the body is the usual {ok: false, error} object; no body is declared, so read it tolerantly. */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ControlError"];
-                };
+                content?: never;
             };
         };
     };

@@ -6010,7 +6010,10 @@ def build_openapi() -> dict:
 
 
 MCP_REQUEST_HEADER = "X-Hestia-MCP-Request"
-_MCP_DISABLED_404 = "connector disabled (empty body), or not found"
+_MCP_DISABLED_404 = (
+    "Connector disabled (HESTIA_MCP_ENABLED off): an empty body, like any unknown route. Otherwise the "
+    "request, grant or client was not found and the body is the usual {ok: false, error} object; no "
+    "body is declared, so read it tolerantly.")
 
 
 def _mcp_operation(operation_id, summary, description, model, err, *, request=None, extra=None, parameters=None):
@@ -6022,9 +6025,10 @@ def _mcp_operation(operation_id, summary, description, model, err, *, request=No
             "200": {"description": "ok", "content": {_APP_JSON: {"schema": _ref(model)}}},
             "400": {"description": "invalid request", **err},
             "401": {"description": "not signed in", **err},
-            "403": {"description": "not a browser session, or forbidden", **err},
-            # HESTIA_MCP_ENABLED off: the 404 has an empty body (no error object); otherwise the JSON error.
-            "404": {"description": _MCP_DISABLED_404, **err},
+            "403": {"description": "not a browser session, or forbidden; consent also answers "
+                                   "mcp_sign_in_again to a legacy-phase session", **err},
+            # Two bodies share this status (empty when disabled, JSON when not found): declare none.
+            "404": {"description": _MCP_DISABLED_404},
             **(extra or {}),
         },
     }
