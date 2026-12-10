@@ -167,9 +167,18 @@ from .db import PAYSLIP_COMPONENT_CODES
 #         the bound device credential. No migration.
 # 0.93.0: remote MCP connector consent and administration endpoints under /api/mcp-oauth/ (new paths
 #         only, default off behind HESTIA_MCP_ENABLED; migration 0047).
+# 0.94.0: manager presence-device list and unenroll (GET /api/alarm/devices, POST
+#         /api/alarm/devices/unenroll) and the negotiated silent_device_threshold_s alarm setting
+#         (migration 0048).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
+ALARM_DEVICES_VERSION_LABEL = "0.94.0"
+ALARM_DEVICES_VERSION = tuple(int(part) for part in ALARM_DEVICES_VERSION_LABEL.split("."))
+_ALARM_SILENT_NOTE = (
+    f" From {ALARM_DEVICES_VERSION_LABEL}, silent_device_threshold_s is negotiated with "
+    "X-Hestia-Contract-Version."
+)
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
@@ -204,6 +213,8 @@ _P_ALARM_SETTINGS = "/api/alarm/settings"
 _P_ALARM_EVENTS = "/api/alarm/events"
 _P_ALARM_ACK = "/api/alarm/events/ack"
 ALARM_PUSH_PATH = "/api/alarm/push-token"
+ALARM_DEVICES_PATH = "/api/alarm/devices"
+ALARM_DEVICES_UNENROLL_PATH = "/api/alarm/devices/unenroll"
 _P_BUDGET = "/api/budget/"
 _P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
@@ -891,6 +902,12 @@ class AlarmSettingsRequest(BaseModel):
     quiet_hours: Annotated[AlarmQuietHours, Field(default=None, json_schema_extra=_OMIT)] = None
     presence_stale_s: Annotated[int, Field(default=None, ge=60, le=604800, json_schema_extra=_OMIT)] = None
     enabled_sensors: Annotated[list[AlarmSensor], Field(default=None, json_schema_extra=_OMIT)] = None
+    silent_device_threshold_s: Annotated[int, Field(
+        default=None, ge=86400, le=7776000, json_schema_extra=_OMIT,
+        description="Seconds without a report (or since enrollment) after which a device is silent and "
+                    f"leaves the presence quorum: 1 to 90 days. Accepted from {ALARM_DEVICES_VERSION_LABEL}; "
+                    "an older negotiated version gets 400 alarm_invalid_request.",
+    )] = None
 
 
 class AlarmAckRequest(BaseModel):
@@ -932,6 +949,11 @@ class AlarmSettings(BaseModel):
     quiet_hours: AlarmQuietHours
     presence_stale_s: int
     enabled_sensors: list[AlarmSensor]
+    silent_device_threshold_s: Annotated[int, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Seconds without a report (or since enrollment) after which a device is silent and "
+                    f"leaves the presence quorum (default 604800 = 7 days). Omitted before {ALARM_DEVICES_VERSION_LABEL}.",
+    )] = None
 
 
 class AlarmEventsPage(BaseModel):
@@ -969,12 +991,55 @@ class AlarmSettingsResult(BaseModel):
     quiet_hours: AlarmQuietHours
     presence_stale_s: int
     enabled_sensors: list[AlarmSensor]
+    silent_device_threshold_s: Annotated[int, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Seconds without a report (or since enrollment) after which a device is silent and "
+                    f"leaves the presence quorum (default 604800 = 7 days). Omitted before {ALARM_DEVICES_VERSION_LABEL}.",
+    )] = None
 
 
 class AlarmAckResult(BaseModel):
     model_config = _READ
     ok: Literal[True]
     event: AlarmEventRecord
+
+
+class AlarmPresenceDevice(BaseModel):
+    """One enrolled presence device (contract 0.94.0). No coordinates; no credential material."""
+
+    model_config = _READ
+    device_id: Annotated[str, Field(description="The hdt1 credential id the device reports with.")]
+    username: Annotated[str, Field(description="The household member whose presence the device reports.")]
+    device_name: str
+    platform: Annotated[Literal["ios", "android"] | None, Field(
+        description="From the install's live alarm push registration; null when it has none.",
+    )]
+    state: Annotated[Literal["home", "away"] | None, Field(description="Last report; null before the first.")]
+    last_seen_at: Annotated[float | None, Field(description="Epoch seconds of the last report; null if never.")]
+    enrolled_at: Annotated[float, Field(description="Epoch seconds the credential was issued.")]
+    silent: Annotated[bool, Field(
+        description="No report for at least silent_device_threshold_s since last_seen_at (or enrolled_at "
+                    "when it never reported); a silent device is left out of the quorum until it reports.",
+    )]
+
+
+class AlarmDevicesPage(BaseModel):
+    model_config = _READ
+    devices: list[AlarmPresenceDevice]
+    silent_device_threshold_s: int
+
+
+class AlarmDeviceUnenrollRequest(BaseModel):
+    model_config = _STRICT
+    device_id: Annotated[str, Field(min_length=1, max_length=128)]
+
+
+class AlarmDeviceUnenrollResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    device_id: str
+    username: str
+    effective_armed: bool
 
 
 class AlarmPushUnregisterRequest(BaseModel):
@@ -1005,6 +1070,7 @@ _ALARM_MODELS = (
     AlarmSettings, AlarmEventsPage, AlarmOk, AlarmPresenceResult, AlarmModeResult,
     AlarmSettingsResult, AlarmAckResult,
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
+    AlarmPresenceDevice, AlarmDevicesPage, AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
 )
 
 class McpConsentDecisionRequest(BaseModel):
@@ -5130,6 +5196,8 @@ _PATH_ROLES = {
     ("POST", _P_ALARM_ACK): "admin",
     ("POST", ALARM_PUSH_PATH): "admin",
     ("DELETE", ALARM_PUSH_PATH): "admin",
+    ("GET", ALARM_DEVICES_PATH): "admin",
+    ("POST", ALARM_DEVICES_UNENROLL_PATH): "admin",
     ("GET", _P_BUDGET_CONNECTIONS): "admin",
     ("GET", _P_BUDGET_ACCOUNTS): "admin",
     ("GET", _P_BUDGET_STATUS): "admin",
@@ -5445,7 +5513,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "getAlarmSettings",
                     "summary": "Entry delay, quiet hours, stale window, and watched sensors",
-                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0.",
+                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0." + _ALARM_SILENT_NOTE,
                     "responses": {
                         "200": {"description": "alarm settings",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettings")}}},
@@ -5455,7 +5523,7 @@ def build_openapi() -> dict:
                 "put": {
                     "operationId": "setAlarmSettings",
                     "summary": "Update alarm settings (partial)",
-                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0.",
+                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0." + _ALARM_SILENT_NOTE,
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmSettingsRequest")}}},
                     "responses": {
@@ -5529,6 +5597,54 @@ def build_openapi() -> dict:
                     ("delete", "unregisterAlarmPushToken", "Unregister this installation from alarm push",
                      "AlarmPushUnregisterRequest"),
                 )
+            },
+            ALARM_DEVICES_PATH: {
+                "get": {
+                    "operationId": "listAlarmPresenceDevices",
+                    "summary": "Enrolled presence devices with last report and silent flag",
+                    "description": "Manager session with alarm.control (and account administration) required; "
+                    "device tokens and delegates are refused. Includes silent enrollments. "
+                    f"Available from {ALARM_DEVICES_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {ALARM_DEVICES_VERSION_LABEL}.",
+                    }],
+                    "responses": {
+                        "200": {"description": "enrolled devices",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmDevicesPage")}}},
+                        "400": {"description": "invalid contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission denied", **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            ALARM_DEVICES_UNENROLL_PATH: {
+                "post": {
+                    "operationId": "unenrollAlarmPresenceDevice",
+                    "summary": "Remove a device from the presence quorum",
+                    "description": "Manager session with alarm.control required; a cookie session also needs a "
+                    "same-origin Origin header. Withdraws presence.report from the device credential (a "
+                    "presence-only credential is revoked), so the device rejoins only through a fresh opt-in. "
+                    "Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. "
+                    f"Available from {ALARM_DEVICES_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {ALARM_DEVICES_VERSION_LABEL}.",
+                    }],
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmDeviceUnenrollRequest")}}},
+                    "responses": {
+                        "200": {"description": "unenrolled",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmDeviceUnenrollResult")}}},
+                        "400": {"description": "invalid request or contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission or origin denied", **err},
+                        "404": {"description": "device not enrolled", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
             },
             "/api/login": {
                 "post": {

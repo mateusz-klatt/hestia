@@ -344,6 +344,8 @@ _ROUTE_MIN_ROLE = {
     ("POST", _PATH_ALARM_ACK): _ADMIN,
     ("POST", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
+    ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
+    ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH): _ADMIN,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -495,7 +497,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         path == _PATH_ALARM_SETTINGS and method == "GET"
     ):
         return "alarm.view"
-    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK) or (
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, api_contract.ALARM_DEVICES_PATH,
+                api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "PUT"
     ):
         return "alarm.control"
@@ -934,6 +937,8 @@ async def _auth_middleware(request, handler):
                 return origin_err
     elif carrier == "cookie" and (route in _MCP_MUTATION_ROUTES or route in {
         ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
+        # Native bearer sessions may unenroll too, so this stays outside the browser-only routes.
+        ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
     }):
         origin_err = _check_core_origin(request)
         if origin_err is not None:

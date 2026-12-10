@@ -4,6 +4,46 @@
  */
 
 export interface paths {
+    "/api/alarm/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Enrolled presence devices with last report and silent flag
+         * @description Manager session with alarm.control (and account administration) required; device tokens and delegates are refused. Includes silent enrollments. Available from 0.94.0.
+         */
+        get: operations["listAlarmPresenceDevices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/devices/unenroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a device from the presence quorum
+         * @description Manager session with alarm.control required; a cookie session also needs a same-origin Origin header. Withdraws presence.report from the device credential (a presence-only credential is revoked), so the device rejoins only through a fresh opt-in. Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. Available from 0.94.0.
+         */
+        post: operations["unenrollAlarmPresenceDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/events": {
         parameters: {
             query?: never;
@@ -117,12 +157,12 @@ export interface paths {
         };
         /**
          * Entry delay, quiet hours, stale window, and watched sensors
-         * @description Requires the admin role. Manager-only. Available from 0.90.0.
+         * @description Requires the admin role. Manager-only. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
          */
         get: operations["getAlarmSettings"];
         /**
          * Update alarm settings (partial)
-         * @description Requires the admin role. Manager-only. Available from 0.90.0.
+         * @description Requires the admin role. Manager-only. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
          */
         put: operations["setAlarmSettings"];
         post?: never;
@@ -3124,6 +3164,32 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** AlarmDeviceUnenrollRequest */
+        AlarmDeviceUnenrollRequest: {
+            /** Device Id */
+            device_id: string;
+        };
+        /** AlarmDeviceUnenrollResult */
+        AlarmDeviceUnenrollResult: {
+            /** Device Id */
+            device_id: string;
+            /** Effective Armed */
+            effective_armed: boolean;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /** Username */
+            username: string;
+        };
+        /** AlarmDevicesPage */
+        AlarmDevicesPage: {
+            /** Devices */
+            devices: components["schemas"]["AlarmPresenceDevice"][];
+            /** Silent Device Threshold S */
+            silent_device_threshold_s: number;
+        };
         /** AlarmEventRecord */
         AlarmEventRecord: {
             /** Acked At */
@@ -3240,6 +3306,49 @@ export interface components {
             ok: true;
         };
         /**
+         * AlarmPresenceDevice
+         * @description One enrolled presence device (contract 0.94.0). No coordinates; no credential material.
+         */
+        AlarmPresenceDevice: {
+            /**
+             * Device Id
+             * @description The hdt1 credential id the device reports with.
+             */
+            device_id: string;
+            /** Device Name */
+            device_name: string;
+            /**
+             * Enrolled At
+             * @description Epoch seconds the credential was issued.
+             */
+            enrolled_at: number;
+            /**
+             * Last Seen At
+             * @description Epoch seconds of the last report; null if never.
+             */
+            last_seen_at: number | null;
+            /**
+             * Platform
+             * @description From the install's live alarm push registration; null when it has none.
+             */
+            platform: ("ios" | "android") | null;
+            /**
+             * Silent
+             * @description No report for at least silent_device_threshold_s since last_seen_at (or enrolled_at when it never reported); a silent device is left out of the quorum until it reports.
+             */
+            silent: boolean;
+            /**
+             * State
+             * @description Last report; null before the first.
+             */
+            state: ("home" | "away") | null;
+            /**
+             * Username
+             * @description The household member whose presence the device reports.
+             */
+            username: string;
+        };
+        /**
          * AlarmPresenceRequest
          * @description POST /api/alarm/presence. Coordinates are forbidden.
          */
@@ -3305,6 +3414,11 @@ export interface components {
             /** Presence Stale S */
             presence_stale_s: number;
             quiet_hours: components["schemas"]["AlarmQuietHours"];
+            /**
+             * Silent Device Threshold S
+             * @description Seconds without a report (or since enrollment) after which a device is silent and leaves the presence quorum (default 604800 = 7 days). Omitted before 0.94.0.
+             */
+            silent_device_threshold_s?: number;
         };
         /**
          * AlarmSettingsRequest
@@ -3318,6 +3432,11 @@ export interface components {
             /** Presence Stale S */
             presence_stale_s?: number;
             quiet_hours?: components["schemas"]["AlarmQuietHours"];
+            /**
+             * Silent Device Threshold S
+             * @description Seconds without a report (or since enrollment) after which a device is silent and leaves the presence quorum: 1 to 90 days. Accepted from 0.94.0; an older negotiated version gets 400 alarm_invalid_request.
+             */
+            silent_device_threshold_s?: number;
         };
         /** AlarmSettingsResult */
         AlarmSettingsResult: {
@@ -3333,6 +3452,11 @@ export interface components {
             /** Presence Stale S */
             presence_stale_s: number;
             quiet_hours: components["schemas"]["AlarmQuietHours"];
+            /**
+             * Silent Device Threshold S
+             * @description Seconds without a report (or since enrollment) after which a device is silent and leaves the presence quorum (default 604800 = 7 days). Omitted before 0.94.0.
+             */
+            silent_device_threshold_s?: number;
         };
         /** AlarmStatus */
         AlarmStatus: {
@@ -10492,6 +10616,148 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAlarmPresenceDevices: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.94.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description enrolled devices */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmDevicesPage"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    unenrollAlarmPresenceDevice: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.94.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmDeviceUnenrollRequest"];
+            };
+        };
+        responses: {
+            /** @description unenrolled */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmDeviceUnenrollResult"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description device not enrolled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
     listAlarmEvents: {
         parameters: {
             query?: {

@@ -1,6 +1,8 @@
 import { AlarmAccessError } from "../alarm";
 import type {
   AlarmAckResult,
+  AlarmDevicesPage,
+  AlarmDeviceUnenrollResult,
   AlarmEventsPage,
   AlarmModeResult,
   AlarmSettings,
@@ -45,6 +47,8 @@ const CONTRACT_HEADER = "X-Hestia-Contract-Version";
 export const DISCOVERY_CONTRACT_VERSION = "0.62.0";
 /** SSE + alarm HTTP opt-in. Alarm frames are omitted below this version. */
 export const ALARM_CONTRACT_VERSION = "0.90.0";
+/** Alarm settings with silent_device_threshold_s, plus the presence-device list and unenroll. */
+export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -459,20 +463,15 @@ export function resetUserPassword(username: string, newPassword: string): Promis
   return postUser("users/reset-password", { username, new: newPassword });
 }
 
-const ALARM_JSON_HEADERS = {
-  "Content-Type": "application/json",
-  [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION,
-} as const;
-
 function throwIfAlarmDenied(response: Response): void {
   if (response.status === 401 || response.status === 403) {
     throw new AlarmAccessError(response.status);
   }
 }
 
-async function alarmGet<T>(path: string): Promise<T | null> {
+async function alarmGet<T>(path: string, version: string = ALARM_CONTRACT_VERSION): Promise<T | null> {
   try {
-    const response = await fetch(apiUrl(path), { headers: { [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION } });
+    const response = await fetch(apiUrl(path), { headers: { [CONTRACT_HEADER]: version } });
     throwIfAlarmDenied(response);
     return response.ok ? ((await response.json()) as T) : null;
   } catch (err) {
@@ -481,11 +480,13 @@ async function alarmGet<T>(path: string): Promise<T | null> {
   }
 }
 
-async function alarmMutate<T>(path: string, method: "PUT" | "POST", body: unknown): Promise<T | null> {
+async function alarmMutate<T>(
+  path: string, method: "PUT" | "POST", body: unknown, version: string = ALARM_CONTRACT_VERSION,
+): Promise<T | null> {
   try {
     const response = await fetch(apiUrl(path), {
       method,
-      headers: ALARM_JSON_HEADERS,
+      headers: { "Content-Type": "application/json", [CONTRACT_HEADER]: version },
       body: JSON.stringify(body),
     });
     return response.ok ? ((await response.json()) as T) : null;
@@ -506,12 +507,24 @@ export function setAlarmMode(mode: "auto" | "armed" | "disarmed"): Promise<Alarm
 
 /** GET `/api/alarm/settings`. */
 export function fetchAlarmSettings(): Promise<AlarmSettings | null> {
-  return alarmGet<AlarmSettings>("alarm/settings");
+  return alarmGet<AlarmSettings>("alarm/settings", ALARM_DEVICES_CONTRACT_VERSION);
 }
 
 /** PUT `/api/alarm/settings` — partial on the wire; the UI sends the full form. */
 export function saveAlarmSettings(body: AlarmSettingsRequest): Promise<AlarmSettingsResult | null> {
-  return alarmMutate<AlarmSettingsResult>("alarm/settings", "PUT", body);
+  return alarmMutate<AlarmSettingsResult>("alarm/settings", "PUT", body, ALARM_DEVICES_CONTRACT_VERSION);
+}
+
+/** GET `/api/alarm/devices` — enrolled presence devices (alarm.control managers). */
+export function fetchAlarmDevices(): Promise<AlarmDevicesPage | null> {
+  return alarmGet<AlarmDevicesPage>("alarm/devices", ALARM_DEVICES_CONTRACT_VERSION);
+}
+
+/** POST `/api/alarm/devices/unenroll` — remove a device from the presence quorum. */
+export function unenrollAlarmDevice(deviceId: string): Promise<AlarmDeviceUnenrollResult | null> {
+  return alarmMutate<AlarmDeviceUnenrollResult>(
+    "alarm/devices/unenroll", "POST", { device_id: deviceId }, ALARM_DEVICES_CONTRACT_VERSION,
+  );
 }
 
 /** GET `/api/alarm/events` — newest-first page. */

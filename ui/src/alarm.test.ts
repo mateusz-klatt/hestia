@@ -14,7 +14,9 @@ import {
   type AlarmMode,
 } from "./alarm";
 import { ackAlarmEvent, saveAlarmSettings, setAlarmMode } from "./api/client";
-import type { AlarmEventRecord, AlarmEventsPage, AlarmModeResult, AlarmSettings, AlarmSettingsRequest, AlarmStatus } from "./api/types";
+import type {
+  AlarmDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmModeResult, AlarmSettings, AlarmSettingsRequest, AlarmStatus,
+} from "./api/types";
 import { device } from "./fixtures";
 
 const flush = async (): Promise<void> => {
@@ -346,6 +348,119 @@ describe("mountAlarm", () => {
     armed?.click();
     await flush();
     expect(setMode).toHaveBeenCalledWith("armed");
+  });
+
+  it("shows presence device details and removes a device only after confirmation", async () => {
+    const els = harness();
+    const enrolled: AlarmDevicesPage["devices"] = [
+      {
+        device_id: "test-phone", username: "test-owner", device_name: "Synthetic Phone",
+        platform: "ios", state: "away", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: true,
+      },
+      {
+        device_id: "test-tablet", username: "test-guest", device_name: "Synthetic Tablet",
+        platform: null, state: null, last_seen_at: null, enrolled_at: 1_800_000_000, silent: false,
+      },
+    ];
+    let remaining = enrolled;
+    const fetchDevices = vi.fn(() => Promise.resolve({ devices: remaining, silent_device_threshold_s: 604800 }));
+    const unenrollDevice = vi.fn((deviceId: string) => {
+      remaining = remaining.filter((device) => device.device_id !== deviceId);
+      return Promise.resolve({ ok: true as const, device_id: deviceId, username: "test-owner", effective_armed: false });
+    });
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const alarmApi = api({ fetchDevices, unenrollDevice, confirm });
+    const readOnly = harness();
+    mounted(readOnly, alarmApi, false);
+    await flush();
+    expect(readOnly.panel.querySelector(".alarm-devices")).toBeNull();
+    expect(fetchDevices).not.toHaveBeenCalled();
+
+    mounted(els, alarmApi);
+    await flush();
+    const phone = els.panel.querySelector('.alarm-device[data-id="test-phone"]');
+    expect(phone?.textContent).toContain("Synthetic Phone");
+    expect(phone?.textContent).toContain("test-owner");
+    expect(phone?.textContent).toContain("iOS");
+    expect(phone?.querySelector("time")?.dateTime).toBe("2027-01-15T08:00:00.000Z");
+    expect(phone?.querySelector(".alarm-device-silent")?.textContent).toBe("Silent");
+    expect(els.panel.querySelector('.alarm-device[data-id="test-tablet"]')?.textContent).toContain("Never reported");
+    const remove = phone?.querySelector<HTMLButtonElement>(".alarm-device-remove");
+    remove?.click();
+    expect(unenrollDevice).not.toHaveBeenCalled();
+    remove?.click();
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("Synthetic Phone (test-owner)"));
+    expect(remove?.disabled).toBe(true);
+    await flush();
+    expect(unenrollDevice).toHaveBeenCalledExactlyOnceWith("test-phone");
+    expect(els.panel.querySelector('.alarm-device[data-id="test-phone"]')).toBeNull();
+    expect(els.panel.querySelector(".alarm-devices .status")?.textContent).toContain("Removed Synthetic Phone");
+  });
+
+  it("reports device load and removal failures and recovers through the refresh button", async () => {
+    const els = harness();
+    const page: AlarmDevicesPage = {
+      devices: [{
+        device_id: "test-phone", username: "test-owner", device_name: "Synthetic Phone",
+        platform: "android", state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+      }],
+      silent_device_threshold_s: 604800,
+    };
+    const fetchDevices = vi.fn((): Promise<AlarmDevicesPage | null> => Promise.resolve(page));
+    fetchDevices.mockResolvedValueOnce(null);
+    mounted(els, api({ fetchDevices, unenrollDevice: () => Promise.resolve(null), confirm: () => true }));
+    await flush();
+    const message = els.panel.querySelector(".alarm-devices .status");
+    const retry = els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button");
+    expect(message?.className).toBe("status err");
+    expect(retry?.hidden).toBe(false);
+    expect(retry?.textContent).toBe("Refresh");
+    retry?.click();
+    await flush();
+    expect(message?.textContent).toBe("");
+    expect(retry?.hidden).toBe(true);
+
+    els.panel.querySelector<HTMLButtonElement>(".alarm-device-remove")?.click();
+    await flush();
+    expect(message?.textContent).toContain("remove the device");
+    const remove = els.panel.querySelector<HTMLButtonElement>('.alarm-device[data-id="test-phone"] .alarm-device-remove');
+    expect(remove?.disabled).toBe(false);
+  });
+
+  it("hides only the device section when device access is denied", async () => {
+    const els = harness();
+    mounted(els, api({
+      fetchDevices: () => Promise.reject(new AlarmAccessError(403)),
+      unenrollDevice: () => Promise.resolve(null),
+    }));
+    await flush();
+    expect(els.panel.querySelector<HTMLElement>(".alarm-devices")?.hidden).toBe(true);
+    expect(els.panel.hidden).toBe(false);
+    expect(els.panel.querySelector("form")).not.toBeNull();
+  });
+
+  it("submits a whole-day threshold in seconds and keeps existing fractional days on unrelated edits", async () => {
+    const els = harness();
+    const saveSettings = vi.fn((body: AlarmSettingsRequest) => Promise.resolve({ ok: true as const, ...settings(), ...body }));
+    mounted(els, api({
+      fetchSettings: () => Promise.resolve(settings({ silent_device_threshold_s: 604_801 })),
+      saveSettings,
+    }));
+    await flush();
+    const form = els.panel.querySelector("form");
+    const threshold = form?.querySelector<HTMLInputElement>('input[min="1"][max="90"]');
+    expect(threshold?.value).toBe("7");
+    form?.requestSubmit();
+    await flush();
+    expect(saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ silent_device_threshold_s: 604_801 }));
+    if (threshold === undefined || threshold === null) throw new Error("Missing silent-device threshold");
+    threshold.value = "91";
+    form?.requestSubmit();
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+    threshold.value = "3";
+    form?.requestSubmit();
+    await flush();
+    expect(saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ silent_device_threshold_s: 259_200 }));
   });
 
   it("lists door and motion sensors from discovery, saves settings, and pages events", async () => {

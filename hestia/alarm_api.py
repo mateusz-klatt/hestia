@@ -25,6 +25,7 @@ _RATE_PRESENCE_IP = 10
 _RATE_MODE = 20
 _RATE_SETTINGS = 20
 _RATE_ACK = 20
+_RATE_UNENROLL = 20
 _RATE_WINDOW = 60.0
 
 
@@ -139,6 +140,27 @@ def _engine(request) -> alarm_mod.AlarmEngine:
     return engine
 
 
+def _version(request) -> tuple:
+    """The negotiated contract version; an invalid header reads as unversioned, like the other optional fields."""
+    from . import web as webmod
+    try:
+        return webmod._contract_version(request)
+    except ValueError:
+        return (0, 0, 0)
+
+
+def _settings_response(payload: dict, version: tuple) -> dict:
+    if version < api_contract.ALARM_DEVICES_VERSION:
+        payload.pop("silent_device_threshold_s")
+    return payload
+
+
+def _require_devices_contract(request) -> "web.Response | None":
+    if _version(request) < api_contract.ALARM_DEVICES_VERSION:
+        return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+    return None
+
+
 async def _body(request, read_json_body, model):
     payload, err = await read_json_body(request)
     if err:
@@ -207,7 +229,7 @@ def register(app, read_json_body) -> None:
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
-        return _json(HTTPStatus.OK, _engine(request).get_settings())
+        return _json(HTTPStatus.OK, _settings_response(_engine(request).get_settings(), _version(request)))
 
     async def settings_put(request):
         denied = _require_permission(request, "alarm.control")
@@ -216,15 +238,20 @@ def register(app, read_json_body) -> None:
         parsed, err = await _body(request, read_json_body, api_contract.AlarmSettingsRequest)
         if err:
             return parsed
+        version = _version(request)
+        body = parsed.model_dump(exclude_unset=True)
+        if "silent_device_threshold_s" in body and version < api_contract.ALARM_DEVICES_VERSION:
+            # Before the field existed the strict DTO refused it; an older client keeps that answer.
+            return _fail(HTTPStatus.BAD_REQUEST, "alarm_invalid_request")
         actor = _actor(request)
         wait = alarm_mod.take_quota(("settings", actor), _RATE_SETTINGS, _RATE_WINDOW, time.time())
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).put_settings(parsed.model_dump(exclude_unset=True), actor)
+            result = _engine(request).put_settings(body, actor)
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
-        return _json(HTTPStatus.OK, {"ok": True, **result})
+        return _json(HTTPStatus.OK, {"ok": True, **_settings_response(result, version)})
 
     async def events(request):
         denied = _require_permission(request, "alarm.view")
@@ -259,6 +286,29 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.CONFLICT, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, "event": result})
 
+    async def devices(request):
+        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
+        if denied is not None:
+            return denied
+        return _json(HTTPStatus.OK, _engine(request).list_devices())
+
+    async def unenroll(request):
+        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
+        if denied is not None:
+            return denied
+        parsed, err = await _body(request, read_json_body, api_contract.AlarmDeviceUnenrollRequest)
+        if err:
+            return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("unenroll", actor), _RATE_UNENROLL, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        try:
+            result = _engine(request).remove_device(parsed.device_id, actor)
+        except KeyError:
+            return _fail(HTTPStatus.NOT_FOUND, "alarm_device_missing")
+        return _json(HTTPStatus.OK, {"ok": True, **result})
+
     app.router.add_post(alarm_mod.PATH_PRESENCE, presence)
     app.router.add_get(alarm_mod.PATH_STATUS, status, allow_head=False)
     app.router.add_put(alarm_mod.PATH_MODE, mode)
@@ -266,3 +316,5 @@ def register(app, read_json_body) -> None:
     app.router.add_put(alarm_mod.PATH_SETTINGS, settings_put)
     app.router.add_get(alarm_mod.PATH_EVENTS, events, allow_head=False)
     app.router.add_post(alarm_mod.PATH_ACK, ack)
+    app.router.add_get(alarm_mod.PATH_DEVICES, devices, allow_head=False)
+    app.router.add_post(alarm_mod.PATH_DEVICES_UNENROLL, unenroll)

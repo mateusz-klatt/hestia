@@ -349,7 +349,7 @@ td.sub-label {
   margin-block: 0 0.9rem;
 }
 
-.alarm-field {
+.alarm-field:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -385,6 +385,51 @@ td.sub-label {
   gap: 0.35rem 0.75rem;
   padding-block: 0.35rem;
   border-block-end: 1px solid var(--border);
+}
+
+.alarm-devices {
+  margin-block: 0 0.9rem;
+}
+
+.alarm-device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.alarm-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding-block: 0.35rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.alarm-device-name {
+  font-weight: 600;
+}
+
+.alarm-device-user,
+.alarm-device-meta,
+.alarm-device-seen {
+  color: var(--fg-soft);
+}
+
+.alarm-device-seen time {
+  unicode-bidi: isolate;
+}
+
+.alarm-device-silent {
+  padding-block: 0.05rem;
+  padding-inline: 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--err);
+  color: var(--err);
+}
+
+.alarm-device-remove {
+  margin-inline-start: auto;
 }
 
 .panel {

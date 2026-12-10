@@ -1553,21 +1553,28 @@ def open_audit_engine():
 
 def append_audit(engine, *, actor, action, target=None, detail=None, result=None, ts,
                  max_rows=AUDIT_MAX_ROWS, max_age_s=AUDIT_MAX_AGE_S) -> None:
-    """Append one audit row, then prune to the newest ``max_rows`` and drop anything older than
-    ``max_age_s`` (so the table stays bounded). One transaction. Connector tool calls are capped
+    """Append and prune one audit row in its own transaction (see :func:`append_audit_in_session`)."""
+    with Session(engine) as session, session.begin():
+        append_audit_in_session(session, actor=actor, action=action, target=target, detail=detail, result=result,
+                                ts=ts, max_rows=max_rows, max_age_s=max_age_s)
+
+
+def append_audit_in_session(session, *, actor, action, target=None, detail=None, result=None, ts,
+                            max_rows=AUDIT_MAX_ROWS, max_age_s=AUDIT_MAX_AGE_S) -> None:
+    """Append one audit row in the caller's transaction, then prune to the newest ``max_rows`` and drop
+    anything older than ``max_age_s`` (so the table stays bounded). Connector tool calls are capped
     apart from everything else (:data:`TOOL_CALL_MAX_ROWS`)."""
     tool_call = action == AUDIT_TOOL_CALL
     same_budget = Audit.action == AUDIT_TOOL_CALL if tool_call else Audit.action.is_distinct_from(AUDIT_TOOL_CALL)
-    with Session(engine) as session, session.begin():
-        session.add(Audit(ts=ts, actor=actor, action=action, target=target, detail=detail, result=result))
-        session.flush()
-        session.execute(delete(Audit).where(Audit.ts < ts - max(max_age_s, 0.0)))
-        # row cap: the id at offset max_rows (newest-first) is the first to drop — delete it + older.
-        oldest_kept = session.execute(
-            select(Audit.id).where(same_budget).order_by(Audit.id.desc()).limit(1)
-            .offset(TOOL_CALL_MAX_ROWS if tool_call else max_rows)).scalar()
-        if oldest_kept is not None:
-            session.execute(delete(Audit).where(same_budget, Audit.id <= oldest_kept))
+    session.add(Audit(ts=ts, actor=actor, action=action, target=target, detail=detail, result=result))
+    session.flush()
+    session.execute(delete(Audit).where(Audit.ts < ts - max(max_age_s, 0.0)))
+    # row cap: the id at offset max_rows (newest-first) is the first to drop — delete it + older.
+    oldest_kept = session.execute(
+        select(Audit.id).where(same_budget).order_by(Audit.id.desc()).limit(1)
+        .offset(TOOL_CALL_MAX_ROWS if tool_call else max_rows)).scalar()
+    if oldest_kept is not None:
+        session.execute(delete(Audit).where(same_budget, Audit.id <= oldest_kept))
 
 
 def recent_audit(engine, limit=AUDIT_FEED_ROWS) -> list:

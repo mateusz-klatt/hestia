@@ -1,10 +1,13 @@
 import type {
   AlarmAckResult,
+  AlarmDevicesPage,
+  AlarmDeviceUnenrollResult,
   AlarmEventRecord,
   AlarmEventsPage,
   AlarmLiveEvent,
   AlarmMemberPresence,
   AlarmModeResult,
+  AlarmPresenceDevice,
   AlarmSensor,
   AlarmSettings,
   AlarmSettingsRequest,
@@ -40,7 +43,16 @@ export interface AlarmApi {
   saveSettings: (body: AlarmSettingsRequest) => Promise<AlarmSettingsResult | null>;
   fetchEvents: (limit?: number, cursor?: string) => Promise<AlarmEventsPage | null>;
   ackEvent: (id: string) => Promise<AlarmAckResult | null>;
+  /** Contract 0.94.0 presence-device management; the section is omitted without both. */
+  fetchDevices?: () => Promise<AlarmDevicesPage | null>;
+  unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
+  /** Confirms an unenroll; defaults to `window.confirm`. */
+  confirm?: (message: string) => boolean;
 }
+
+export const DAY_S = 86_400;
+export const SILENT_MIN_DAYS = 1;
+export const SILENT_MAX_DAYS = 90;
 
 export interface AlarmEls {
   banner: HTMLElement;
@@ -339,6 +351,11 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   stale.max = "604800";
   stale.step = "1";
   stale.required = true;
+  const silent = el("input");
+  silent.type = "number";
+  silent.min = String(SILENT_MIN_DAYS);
+  silent.max = String(SILENT_MAX_DAYS);
+  silent.step = "1";
   const sensorBox = el("fieldset", "alarm-sensors");
   sensorBox.disabled = true;
   const sensorLegend = el("legend");
@@ -358,7 +375,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     { caption: "alarm.settings.quietStart", input: quietStart },
     { caption: "alarm.settings.quietEnd", input: quietEnd },
     { caption: "alarm.settings.stale", input: stale },
+    { caption: "alarm.settings.silentThreshold", input: silent },
   ];
+  // The silent threshold is shown only once the server returns it (contract 0.94.0).
+  let silentLabel: HTMLLabelElement | null = null;
   const markDirty = (): void => {
     if (canEditSettings()) settingsDirty = true;
   };
@@ -370,6 +390,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     field.input.addEventListener("input", markDirty);
     label.append(caption, field.input);
     form.appendChild(label);
+    if (field.input === silent) {
+      silentLabel = label;
+      label.hidden = true;
+    }
   }
   form.append(sensorBox, saveBtn, retryBtn, formStatus);
 
@@ -385,7 +409,31 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   loadMore.type = "button";
   loadMore.textContent = t("alarm.events.loadMore");
   loadMore.hidden = true;
-  els.panel.replaceChildren(panelTitle, form, eventsTitle, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore);
+  const devicesApi = canControl && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
+    ? { fetch: api.fetchDevices, unenroll: api.unenrollDevice }
+    : null;
+  const confirmUnenroll = api.confirm ?? ((message: string): boolean => window.confirm(message));
+  const devicesSection = el("section", "alarm-devices");
+  const devicesTitle = el("h3");
+  devicesTitle.textContent = t("alarm.devices.title");
+  const devicesList = el("ul", "alarm-device-list");
+  const devicesEmpty = el("p", "alarm-devices-empty");
+  devicesEmpty.textContent = t("alarm.devices.empty");
+  devicesEmpty.hidden = true;
+  const devicesStatus = statusRegion();
+  const devicesRetry = el("button");
+  devicesRetry.type = "button";
+  devicesRetry.textContent = t("common.refresh");
+  devicesRetry.hidden = true;
+  devicesRetry.addEventListener("click", () => { void refreshDevices(); });
+  devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, devicesRetry);
+  devicesSection.hidden = true;
+  let devicesGen = 0;
+  const removing = new Set<string>();
+  els.panel.replaceChildren(
+    panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
+    eventsTitle, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
+  );
 
   const bannerTitle = el("strong", "alarm-banner-title");
   const bannerSensor = el("span", "alarm-banner-sensor");
@@ -641,6 +689,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     quietStart.value = settings.quiet_hours.start;
     quietEnd.value = settings.quiet_hours.end;
     stale.value = String(settings.presence_stale_s);
+    const threshold = settings.silent_device_threshold_s;
+    silent.value = threshold === undefined ? "" : String(Math.round(threshold / DAY_S));
+    silent.required = threshold !== undefined;
+    if (silentLabel !== null) silentLabel.hidden = threshold === undefined;
     renderSensors(settings);
     lastSettings = settings;
   }
@@ -767,7 +819,103 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     if (stopped) return;
     await refreshStatus();
     if (isStopped()) return;
-    await Promise.all([refreshSettings(), recover ? restartRecovery() : refreshEvents(false)]);
+    await Promise.all([
+      refreshSettings(), refreshDevices(), recover ? restartRecovery() : refreshEvents(false),
+    ]);
+  }
+
+  function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
+    const row = el("li", "alarm-device");
+    row.dataset.id = device.device_id;
+    row.dataset.silent = device.silent ? "true" : "false";
+    const name = el("bdi", "alarm-device-name");
+    name.textContent = device.device_name;
+    const user = el("bdi", "alarm-device-user");
+    user.textContent = device.username;
+    const meta = el("span", "alarm-device-meta");
+    meta.textContent = device.platform === null ? "—" : device.platform === "ios" ? "iOS" : "Android";
+    const seen = el("span", "alarm-device-seen");
+    if (device.last_seen_at === null) {
+      seen.textContent = t("alarm.devices.neverSeen");
+    } else {
+      const when = el("time");
+      when.dateTime = new Date(device.last_seen_at * 1000).toISOString();
+      when.dir = "ltr";
+      when.textContent = formatTs(device.last_seen_at);
+      const [before = "", after = ""] = t("alarm.devices.lastSeen", { time: "\u0000" }).split("\u0000");
+      seen.append(before, when, after);
+    }
+    row.append(name, user, meta, seen);
+    if (device.silent) {
+      const badge = el("span", "alarm-device-silent");
+      badge.textContent = t("alarm.devices.silent");
+      row.appendChild(badge);
+    }
+    const remove = el("button", "alarm-device-remove");
+    remove.type = "button";
+    remove.textContent = t("alarm.devices.unenroll");
+    remove.disabled = removing.has(device.device_id);
+    remove.addEventListener("click", () => {
+      void unenroll(device, remove);
+    });
+    row.appendChild(remove);
+    return row;
+  }
+
+  function paintDevices(page: AlarmDevicesPage): void {
+    devicesList.replaceChildren(...page.devices.map(deviceRow));
+    devicesEmpty.hidden = page.devices.length !== 0;
+  }
+
+  async function refreshDevices(): Promise<void> {
+    if (stopped || devicesApi === null) return;
+    const gen = ++devicesGen;
+    let page: AlarmDevicesPage | null;
+    try {
+      page = await devicesApi.fetch();
+    } catch (err) {
+      // Losing device management must not hide the rest of the alarm panel.
+      if (err instanceof AlarmAccessError && !isStopped() && gen === devicesGen) devicesSection.hidden = true;
+      return;
+    }
+    if (isStopped() || gen !== devicesGen) return;
+    devicesSection.hidden = false;
+    if (page === null) {
+      devicesStatus.textContent = t("alarm.devices.loadError");
+      devicesStatus.className = "status err";
+      devicesRetry.hidden = false;
+      return;
+    }
+    devicesRetry.hidden = true;
+    if (devicesStatus.textContent === t("alarm.devices.loadError")) {
+      devicesStatus.textContent = "";
+      devicesStatus.className = "status";
+    }
+    paintDevices(page);
+  }
+
+  async function unenroll(device: AlarmPresenceDevice, button: HTMLButtonElement): Promise<void> {
+    if (devicesApi === null || stopped || removing.has(device.device_id)) return;
+    if (!confirmUnenroll(t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username }))) {
+      return;
+    }
+    removing.add(device.device_id);
+    button.disabled = true;
+    const result = await callApi("write", () => devicesApi.unenroll(device.device_id));
+    removing.delete(device.device_id);
+    if (isStopped()) return;
+    if (result === null) {
+      devicesStatus.textContent = t("alarm.devices.unenrollError");
+      devicesStatus.className = "status err";
+    } else {
+      devicesStatus.textContent = t("alarm.devices.unenrolled", { device: device.device_name });
+      devicesStatus.className = "status ok";
+      void refreshStatus();
+    }
+    await refreshDevices();
+    for (const remove of devicesList.querySelectorAll<HTMLButtonElement>(".alarm-device-remove")) {
+      if (remove.closest<HTMLElement>(".alarm-device")?.dataset.id === device.device_id) remove.disabled = false;
+    }
   }
 
   async function writeMode(mode: AlarmMode): Promise<void> {
@@ -795,7 +943,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!canEditSettings()) return;
+    if (!canEditSettings() || !silent.checkValidity()) return;
     void (async () => {
       const sensors: AlarmSensor[] = [...sensorBox.querySelectorAll<HTMLInputElement>("input[type=checkbox]")]
         .filter((box) => box.checked)
@@ -811,6 +959,13 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
         presence_stale_s: Number(stale.value),
         enabled_sensors: sensors,
       };
+      const threshold = lastSettings?.silent_device_threshold_s;
+      if (threshold !== undefined) {
+        // An untouched field keeps the exact stored seconds, even when they are not whole days.
+        body.silent_device_threshold_s = silent.value === String(Math.round(threshold / DAY_S))
+          ? threshold
+          : Number(silent.value) * DAY_S;
+      }
       settingsSaving = true;
       settingsGen += 1;
       updateSettingsLock();
@@ -823,6 +978,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
         populateSettings(saved);
         settingsDirty = false;
         retryBtn.hidden = true;
+        void refreshDevices();
       }
       updateSettingsLock();
     })();
@@ -843,6 +999,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   function refreshOnFocus(): void {
     void refreshStatus();
+    void refreshDevices();
   }
 
   function refreshOnVisible(): void {

@@ -24,7 +24,7 @@ from sqlalchemy import delete, select, text
 from . import authz
 from .budget.ingress_credential import verify_request_binding
 from .db import (
-    AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, BudgetReceiptDeviceToken, PermissionGrant, User,
+    AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, BudgetReceiptDeviceToken, PermissionGrant, PushToken, User,
     db_path, init_db,
 )
 
@@ -49,7 +49,10 @@ DEFAULT_TZ = "Europe/Warsaw"
 DEFAULT_ENTRY_DELAY_S = 30
 DEFAULT_STALE_S = 86400
 # A live device silent this long (no report since enrollment or its last report) leaves the quorum.
-INACTIVE_AFTER_S = 7 * 86400
+# Managers tune it through ``silent_device_threshold_s`` within these bounds (contract 0.94.0).
+DEFAULT_SILENT_DEVICE_S = 7 * 86400
+MIN_SILENT_DEVICE_S = 86400
+MAX_SILENT_DEVICE_S = 90 * 86400
 DEFAULT_QUIET_START = "23:00"
 DEFAULT_QUIET_END = "06:00"
 DEFAULT_QUIET_START_MIN = 23 * 60
@@ -68,6 +71,8 @@ PATH_MODE = "/api/alarm/mode"
 PATH_SETTINGS = "/api/alarm/settings"
 PATH_EVENTS = "/api/alarm/events"
 PATH_ACK = "/api/alarm/events/ack"
+PATH_DEVICES = "/api/alarm/devices"
+PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 DEVICE_TOKEN_ROUTES = frozenset({
     ("POST", PATH_PRESENCE),
 })
@@ -301,10 +306,10 @@ def device_token_live(token, now: float) -> bool:
             and token.expires_at > now and token.hard_expires_at > now)
 
 
-def device_inactive(row, token, now: float) -> bool:
-    """Whether the enrollment has been silent since its last report or issuance for at least seven days."""
+def device_inactive(row, token, now: float, silent_s: int) -> bool:
+    """Whether the enrollment has been silent since its last report or issuance for at least ``silent_s``."""
     last = row.reported_at if row.reported_at is not None else token.created_at
-    return now - last >= INACTIVE_AFTER_S
+    return now - last >= silent_s
 
 
 def household_member_clause(phase: str):
@@ -319,6 +324,15 @@ def household_member_clause(phase: str):
             PermissionGrant.target_owner.is_(None),
         ).exists()
     return clause
+
+
+def _presence_enrollments(phase: str):
+    return (
+        select(AlarmPresence, BudgetReceiptDeviceToken)
+        .join(User, User.username == AlarmPresence.username)
+        .join(BudgetReceiptDeviceToken, BudgetReceiptDeviceToken.id == AlarmPresence.device_id)
+        .where(household_member_clause(phase), BudgetReceiptDeviceToken.revoked_at.is_(None))
+    )
 
 
 def effective_armed(mode: str, household: str) -> bool:
@@ -341,12 +355,26 @@ def event_payload(row: AlarmEventRow) -> dict:
     }
 
 
+def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
+    return {
+        "device_id": row.device_id,
+        "username": row.username,
+        "device_name": token.device_name,
+        "platform": platform,
+        "state": row.state,
+        "last_seen_at": row.reported_at,
+        "enrolled_at": token.created_at,
+        "silent": device_inactive(row, token, now, silent_s),
+    }
+
+
 def settings_payload(row: AlarmSettings, sensors: list[dict[str, object]]) -> dict:
     return {
         "entry_delay_s": row.entry_delay_s,
         "quiet_hours": {"start": format_hhmm(row.quiet_start), "end": format_hhmm(row.quiet_end)},
         "presence_stale_s": row.presence_stale_s,
         "enabled_sensors": sensors,
+        "silent_device_threshold_s": row.silent_device_threshold_s,
     }
 
 
@@ -405,6 +433,7 @@ class AlarmEngine:
             row = AlarmSettings(
                 id=1, entry_delay_s=DEFAULT_ENTRY_DELAY_S, quiet_start=DEFAULT_QUIET_START_MIN,
                 quiet_end=DEFAULT_QUIET_END_MIN, presence_stale_s=DEFAULT_STALE_S, enabled_sensors=None,
+                silent_device_threshold_s=DEFAULT_SILENT_DEVICE_S,
             )
             session.add(row)
             session.flush()
@@ -423,17 +452,24 @@ class AlarmEngine:
             session.flush()
         return row
 
-    def occupancy(self, session, *, now: "float | None" = None, stale_s: "int | None" = None) -> dict:
+    def occupancy(
+        self, session, *, now: "float | None" = None, settings: "AlarmSettings | None" = None,
+    ) -> dict:
         """Evaluate the current quorum and remove ineligible enrollments in the caller's transaction."""
-        if stale_s is None:
+        if settings is None:
             settings, _sensors = self.load_settings(session, seed_registry=False)
-            stale_s = settings.presence_stale_s
         now = self._clock() if now is None else now
-        return self._evaluate_occupancy(session, now, stale_s, lambda device_id: unenroll_device(session, device_id))
+        return self._evaluate_occupancy(session, now, settings, lambda device_id: unenroll_device(session, device_id))
 
-    def _evaluate_occupancy(self, session, now: float, stale_s: int, withdraw: Callable[[str], None]) -> dict:
+    def _evaluate_occupancy(
+        self, session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[str], None],
+    ) -> dict:
         """The quorum; ``withdraw`` is called for each ineligible, withdrawn or superseded enrollment
         (:meth:`occupancy` removes it, the read-only projection ignores it)."""
+        if settings is None:
+            stale_s, silent_s = DEFAULT_STALE_S, DEFAULT_SILENT_DEVICE_S
+        else:
+            stale_s, silent_s = settings.presence_stale_s, settings.silent_device_threshold_s
         phase = authz.require_supported_policy_phase(session)
         enrollments = []
         for row, eligible, token in session.execute(
@@ -444,7 +480,8 @@ class AlarmEngine:
             if not eligible or device_token_withdrawn(token):
                 withdraw(row.device_id)
             else:
-                enrollments.append((row, device_token_live(token, now), device_inactive(row, token, now)))
+                silent = device_inactive(row, token, now, silent_s)
+                enrollments.append((row, device_token_live(token, now), silent))
         # A live, non-dormant device supersedes its member's expired enrollments.
         live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
         reports, inactive = [], False
@@ -462,7 +499,7 @@ class AlarmEngine:
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)
         mode_row = self.load_mode(session)
-        occ = self.occupancy(session, now=now, stale_s=settings.presence_stale_s)
+        occ = self.occupancy(session, now=now, settings=settings)
         return effective_armed(mode_row.mode, occ["household"]), occ, settings, mode_row
 
     def enroll(self, device_id: str, username: str) -> None:
@@ -473,13 +510,74 @@ class AlarmEngine:
         with self._factory().begin() as session:
             unenroll_device(session, device_id)
 
+    def list_devices(self) -> dict:
+        """Read enrollments, including silent devices, from one snapshot."""
+        now = self._clock()
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN"))
+            silent_s = session.scalar(select(AlarmSettings.silent_device_threshold_s)) or DEFAULT_SILENT_DEVICE_S
+            phase = authz.require_supported_policy_phase(session)
+            platform = (
+                select(PushToken.platform)
+                .where(PushToken.username == AlarmPresence.username,
+                       PushToken.device_install_id == AlarmPresence.device_id, PushToken.revoked_at.is_(None))
+                .order_by(PushToken.last_seen_at.desc(), PushToken.id.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+            devices = [
+                device_payload(row, token, platform_name, now, silent_s)
+                for row, token, platform_name in session.execute(
+                    _presence_enrollments(phase).add_columns(platform)
+                    .order_by(AlarmPresence.username, AlarmPresence.device_id)
+                )
+            ]
+        return {"devices": devices, "silent_device_threshold_s": silent_s}
+
+    def remove_device(self, device_id: str, actor: str) -> dict:
+        """Manager unenroll: drop the device from the quorum and withdraw its presence scope.
+
+        The credential keeps any budget scope; a presence-only credential is revoked. The device can only
+        rejoin through a fresh opt-in exchange, never by rotating the narrowed credential.
+        """
+        from .budget.device_token import _issued_mask, update_issued_permissions
+        from .store_sql import append_audit_in_session
+
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            now = self._clock()
+            phase = authz.require_supported_policy_phase(session)
+            enrollment = session.execute(
+                _presence_enrollments(phase).where(AlarmPresence.device_id == device_id)
+            ).one_or_none()
+            if enrollment is None:
+                raise KeyError("alarm_device_missing")
+            row, token = enrollment
+            armed_before, _occ, _settings, _mode = self._arming(session, now)
+            username = row.username
+            remaining = _issued_mask(token) - {PERMISSION_REPORT}
+            if token.issued_permissions is not None and remaining:
+                update_issued_permissions(session, token, remaining)
+            else:
+                if token.issued_permissions is not None:
+                    token.revoked_at = now
+                unenroll_device(session, device_id)
+            session.flush()
+            armed, _occ, _settings, _mode = self._arming(session, now)
+            cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
+            append_audit_in_session(
+                session, actor=actor, action="alarm_device_unenrolled", target=device_id, detail=username, ts=now,
+            )
+        self._finish_arming_change(armed_before, armed, cancelled, actor)
+        return {"device_id": device_id, "username": username, "effective_armed": armed}
+
     def status(self) -> dict:
         now = self._clock()
         with self._factory().begin() as session:
             self._prune_events(session, now)
             settings, _sensors = self.load_settings(session)
             mode_row = self.load_mode(session)
-            occ = self.occupancy(session, now=now, stale_s=settings.presence_stale_s)
+            occ = self.occupancy(session, now=now, settings=settings)
             armed = effective_armed(mode_row.mode, occ["household"])
             cancelled = self._cancel_pending_locked(session, armed=armed)
             last = session.execute(
@@ -514,8 +612,7 @@ class AlarmEngine:
                     check(session)
                 settings = session.get(AlarmSettings, 1)
                 mode_row = session.get(AlarmMode, 1)
-                stale_s = DEFAULT_STALE_S if settings is None else settings.presence_stale_s
-                occ = self._evaluate_occupancy(session, now, stale_s, lambda _device_id: None)
+                occ = self._evaluate_occupancy(session, now, settings, lambda _device_id: None)
                 mode = MODE_AUTO if mode_row is None else mode_row.mode
                 armed = effective_armed(mode, occ["household"])
                 last = session.execute(
@@ -618,6 +715,11 @@ class AlarmEngine:
                 if type(stale) is not int or isinstance(stale, bool) or not 60 <= stale <= 604800:
                     raise ValueError("alarm_settings_invalid")
                 row.presence_stale_s = stale
+            if "silent_device_threshold_s" in body:
+                silent = body["silent_device_threshold_s"]
+                if type(silent) is not int or not MIN_SILENT_DEVICE_S <= silent <= MAX_SILENT_DEVICE_S:
+                    raise ValueError("alarm_settings_invalid")
+                row.silent_device_threshold_s = silent
             if "enabled_sensors" in body:
                 parsed = parse_sensors(body["enabled_sensors"])
                 if not isinstance(body["enabled_sensors"], list) or len(parsed) != len(body["enabled_sensors"]):
