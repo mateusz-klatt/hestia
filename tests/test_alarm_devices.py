@@ -249,12 +249,7 @@ _OLD_SETTINGS = (
 
 class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
     # Reuse the alarm API fixture without importing the TestCase (unittest would run it twice).
-    async def asyncSetUp(self):
-        await test_alarm_api.AlarmApiTests.asyncSetUp(self)
-        patch = mock.patch.object(web, "_CURRENT_CONTRACT_VERSION", api_contract.ALARM_DEVICES_VERSION)
-        patch.start()
-        self.addCleanup(patch.stop)
-
+    asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp
     headers = test_alarm_api.AlarmApiTests.headers
     _hdt1 = test_alarm_api.AlarmApiTests._hdt1
     _auth_device = test_alarm_api.AlarmApiTests._auth_device

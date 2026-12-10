@@ -191,7 +191,7 @@ _GROUP_PAYMENT_SUMMARY_NOTE = (
     "when budget.view and budget.receipts.match still hold."
 )
 MCP_CONNECTOR_VERSION_LABEL = "0.93.0"
-CONTRACT_VERSION = MCP_CONNECTOR_VERSION_LABEL
+CONTRACT_VERSION = ALARM_DEVICES_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
