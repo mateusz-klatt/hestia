@@ -528,6 +528,56 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         store.revoke("admin", device["token_id"])
         self.assertEqual(self.rt.alarm_engine.status()["members"], [])
 
+    async def test_presence_rejects_token_rotated_after_ingress(self):
+        device = self._hdt1()
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        engine = self.rt.alarm_engine
+        report = engine.report_presence
+        rotated = {}
+
+        def rotate_then_report(*args):
+            rotated.update(store.exchange("admin", "Vesta", device["token"], generation=0, presence_opt_in=True))
+            return report(*args)
+
+        with mock.patch.object(engine, "report_presence", side_effect=rotate_then_report):
+            denied = await self.client.post(
+                "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(device),
+            )
+        self.assertEqual(denied.status, 403)
+        self.assertEqual((await denied.json())["error"], "alarm_device_forbidden")
+        self.assertEqual(rotated["token_id"], device["token_id"])
+        with self.sessions() as session:
+            row = session.get(db.AlarmPresence, device["token_id"])
+            self.assertEqual((row.state, row.reported_at), (None, None))
+
+        accepted = await self.client.post(
+            "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(rotated),
+        )
+        self.assertEqual(accepted.status, 200)
+
+    async def test_presence_rechecks_issued_scope_after_ingress(self):
+        device = self._hdt1()
+        engine = self.rt.alarm_engine
+        report = engine.report_presence
+
+        def narrow_then_report(*args):
+            with self.sessions.begin() as session:
+                token = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+                permissions = set(json.loads(token.issued_permissions)) - {alarm.PERMISSION_REPORT}
+                # Leave the enrollment in place to exercise the scope check independently.
+                token.issued_permissions = json.dumps(sorted(permissions))
+            return report(*args)
+
+        with mock.patch.object(engine, "report_presence", side_effect=narrow_then_report):
+            denied = await self.client.post(
+                "/api/alarm/presence", json={"state": "away"}, headers=self._auth_device(device),
+            )
+        self.assertEqual(denied.status, 403)
+        self.assertEqual((await denied.json())["error"], "alarm_device_forbidden")
+        with self.sessions() as session:
+            row = session.get(db.AlarmPresence, device["token_id"])
+            self.assertEqual((row.state, row.reported_at), (None, None))
+
     async def test_account_revocation_unenrolls_devices(self):
         device = self._hdt1()
         self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])

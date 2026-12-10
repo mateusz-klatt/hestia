@@ -123,24 +123,24 @@ class HelperTests(unittest.TestCase):
     def test_occupancy_quorum_per_person(self):
         now = 1000.0
         stale = 100
-        owner_home = SimpleNamespace(username="owner", state="home", reported_at=now)
-        owner_away = SimpleNamespace(username="owner", state="away", reported_at=now)
-        spouse_away = SimpleNamespace(username="spouse", state="away", reported_at=now)
+        owner_home = ("owner", "home", now)
+        owner_away = ("owner", "away", now)
+        spouse_away = ("spouse", "away", now)
         # owner iPhone home + owner Android away = owner away; spouse away → empty.
-        occ = alarm.occupancy_from_rows([owner_home, owner_away, spouse_away], now=now, stale_s=stale)
+        occ = alarm.occupancy_from_reports([owner_home, owner_away, spouse_away], now=now, stale_s=stale)
         self.assertEqual(occ["household"], "empty")
         self.assertEqual({row["username"]: row["presence"] for row in occ["members"]},
                          {"owner": "away", "spouse": "away"})
-        stale_row = SimpleNamespace(username="owner", state="home", reported_at=now - 200)
-        occ = alarm.occupancy_from_rows([stale_row], now=now, stale_s=stale)
+        stale_home = ("owner", "home", now - 200)
+        occ = alarm.occupancy_from_reports([stale_home], now=now, stale_s=stale)
         self.assertEqual(occ["household"], "unknown")
         self.assertEqual(occ["members"][0]["presence"], "unknown")
-        occ = alarm.occupancy_from_rows([owner_home, spouse_away], now=now, stale_s=stale)
+        occ = alarm.occupancy_from_reports([owner_home, spouse_away], now=now, stale_s=stale)
         self.assertEqual(occ["household"], "occupied")
-        self.assertEqual(alarm.occupancy_from_rows([], now=now, stale_s=stale)["household"], "empty")
+        self.assertEqual(alarm.occupancy_from_reports([], now=now, stale_s=stale)["household"], "empty")
         self.assertEqual(alarm._person_presence([("maybe", now)], now=now, stale_s=stale), "unknown")
-        enrolled = SimpleNamespace(username="owner", state=None, reported_at=None)
-        occ = alarm.occupancy_from_rows([enrolled, spouse_away], now=now, stale_s=stale)
+        enrolled = ("owner", None, None)
+        occ = alarm.occupancy_from_reports([enrolled, spouse_away], now=now, stale_s=stale)
         self.assertEqual(occ["household"], "unknown")
         self.assertEqual({row["username"]: row["presence"] for row in occ["members"]},
                          {"owner": "unknown", "spouse": "away"})
@@ -255,7 +255,23 @@ class EngineTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.engine.report_presence("owner-phone", "owner", "home")
 
-    def test_expired_device_report_ages_out_instead_of_vanishing(self):
+    def test_expired_device_away_becomes_unknown_while_fresh(self):
+        self._enroll("owner-phone")
+        self._enroll("spouse-phone", "spouse")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        self.assertTrue(self.engine.status()["effective_armed"])
+
+        with self.sessions.begin() as session:
+            token = session.get(db.BudgetReceiptDeviceToken, "owner-phone")
+            token.expires_at = self.clock()
+
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["effective_armed"]), ("unknown", False))
+        self.assertEqual({row["username"]: row["presence"] for row in status["members"]},
+                         {"owner": "unknown", "spouse": "away"})
+
+    def test_expired_device_home_counts_until_stale(self):
         self._enroll("spouse-phone", "spouse")
         self.engine.report_presence("spouse-phone", "spouse", "away")
         for name, fields in (("expired", ("expires_at",)), ("hard-expired", ("expires_at", "hard_expires_at"))):
@@ -268,6 +284,7 @@ class EngineTests(unittest.TestCase):
                         setattr(token, key, self.clock() - 1)
                 status = self.engine.status()
                 self.assertEqual((status["household"], status["effective_armed"]), ("occupied", False))
+                self.assertEqual(status["members"][0], {"username": "owner", "presence": "home"})
                 with self.assertRaises(ValueError):
                     self.engine.report_presence("owner-phone", "owner", "away")
                 self.clock.advance(alarm.DEFAULT_STALE_S + 1)
@@ -303,12 +320,16 @@ class EngineTests(unittest.TestCase):
         self._enroll("spouse-phone", "spouse")
         self.engine.report_presence("spouse-phone", "spouse", "away")
         self._enroll("lost-phone")
-        self.assertEqual(self.engine.status()["household"], "unknown")
-        self.clock.advance(alarm.INACTIVE_AFTER_S + 1)
-        self.engine.report_presence("spouse-phone", "spouse", "away")
-        status = self.engine.status()
-        self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
-        self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
+        self.clock.advance(alarm.INACTIVE_AFTER_S - 1)
+        for offset, members, household in (
+            (-1, ["owner", "spouse"], "unknown"), (0, ["spouse"], "empty"), (1, ["spouse"], "empty"),
+        ):
+            with self.subTest(seconds_from_cutoff=offset):
+                self.engine.report_presence("spouse-phone", "spouse", "away")
+                status = self.engine.status()
+                self.assertEqual((status["household"], status["effective_armed"]), (household, offset >= 0))
+                self.assertEqual([row["username"] for row in status["members"]], members)
+                self.clock.advance(1)
         with self.sessions() as session:
             self.assertIsNotNone(session.get(db.AlarmPresence, "lost-phone"))
         self.engine.report_presence("lost-phone", "owner", "home")
@@ -707,6 +728,21 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+
+    async def test_queued_trigger_completes_after_armed_refresh_fails(self):
+        self.addAsyncCleanup(self.engine.shutdown)
+        self.engine._last_effective = None  # Force the post-commit arming refresh.
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
+        with mock.patch.object(self.engine, "_current_armed", side_effect=failure) as refresh:
+            with self.assertLogs("hestia.alarm", level="ERROR"):
+                await self.engine.queue_state(18, {"door": "open"})
+        refresh.assert_called_once_with()
+        event = self.engine.status()["last_event"]
+        self.assertEqual(event["state"], "pending")
+        self.hold.set()
+        await asyncio.wait_for(self.engine._pending[event["id"]], 2)
+        completed = self.engine.status()["last_event"]
+        self.assertEqual((completed["id"], completed["state"]), (event["id"], "fired"))
 
     async def test_entry_delay_converts_when_mode_disarmed_in_db(self):
         event_id = self.engine.consider_trigger(18, "door")
