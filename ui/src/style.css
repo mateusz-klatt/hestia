@@ -1233,3 +1233,94 @@ td.seen.fresh {
 .grant-save {
   justify-self: start;
 }
+
+/* ---- AI connectors ---------------------------------------------------- */
+#mcp-consent:not([hidden]) {
+  display: grid;
+  place-items: center;
+  min-height: 80vh;
+  padding: 1rem;
+}
+
+.mcp-consent-card {
+  max-width: 34rem;
+  overflow-wrap: anywhere;
+}
+
+.mcp-consent-card h1 {
+  margin: 0;
+}
+
+.mcp-consent-card .mcp-sign-out {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.mcp-panel,
+.mcp-dialog {
+  overflow-wrap: anywhere;
+}
+
+.mcp-dialog {
+  max-width: min(36rem, calc(100vw - 2rem));
+  max-height: 85vh;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  padding: 1rem;
+}
+
+.mcp-actions,
+.mcp-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.mcp-actions {
+  justify-content: flex-end;
+}
+
+.mcp-list {
+  list-style: none;
+  padding: 0;
+}
+
+.mcp-row {
+  align-items: start;
+  justify-content: space-between;
+  padding: 0.5rem 0;
+  border-block-end: 1px solid var(--border);
+}
+
+.mcp-row > div {
+  min-width: 0;
+}
+
+.mcp-row p {
+  margin: 0;
+}
+
+.mcp-fields:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.6rem;
+}
+
+.mcp-fields label {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.mcp-secret:not(:empty) {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  margin-block: 0.75rem;
+  padding: 0.75rem;
+}

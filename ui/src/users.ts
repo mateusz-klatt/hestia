@@ -107,7 +107,7 @@ function userRow(u: UserAccount, me: string | null, api: UsersApi, refresh: () =
           await refresh();
         } else {
           toggle.disabled = false;
-          setStatus(status, result.error ?? t("modal.error"), true);
+          setStatus(status, result.error ?? t("common.error"), true);
         }
       })();
     });
@@ -158,7 +158,7 @@ export function renderUsersPanel(container: HTMLElement, api: UsersApi): UsersPa
   head.className = "users-head";
   const title = document.createElement("h3");
   title.textContent = t("users.title");
-  const refreshBtn = button("", t("users.refresh"));
+  const refreshBtn = button("", t("common.refresh"));
   head.append(title, refreshBtn);
 
   const addForm = document.createElement("form");
@@ -231,7 +231,7 @@ export function renderUsersPanel(container: HTMLElement, api: UsersApi): UsersPa
         addPass.value = "";
         await refresh();
       } else {
-        setStatus(addStatus, result.error ?? t("modal.error"), true);
+        setStatus(addStatus, result.error ?? t("common.error"), true);
       }
     })();
   });

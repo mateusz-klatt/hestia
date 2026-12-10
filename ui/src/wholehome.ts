@@ -175,7 +175,7 @@ export function openWholeHomeConfig(deps: WholeHomeConfigDeps): () => void {
   const done = document.createElement("button");
   done.type = "button";
   done.className = "modal-cancel"; // changes already saved per-toggle → this just closes
-  done.textContent = t("wholeHome.done");
+  done.textContent = t("common.done");
   actions.appendChild(done);
 
   let closed = false;

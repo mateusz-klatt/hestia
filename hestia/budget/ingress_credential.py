@@ -28,6 +28,10 @@ HMAC. :func:`verify_request_binding` is the one in-transaction choke point for d
 reads, writes, and audits: the credential is still current (a rotated device token fails
 on its HMAC), the transaction targets exactly the bound owner, and the caller still holds
 the permission on that owner. Every mismatch raises before any private data is returned.
+
+Remote MCP connector: a tool call binds a credential with ``mcp_grant_id``, ``mcp_token_hash`` and
+the scope-derived ``mcp_ceiling``. The re-check then also requires the access token, its grant, the
+client and the user to be live, and the live permissions are intersected with the ceiling.
 """
 from __future__ import annotations
 
@@ -60,6 +64,9 @@ class IngressCredential:
     owner: str | None = None
     device_id: str | None = None
     credential_hmac: str | None = None
+    mcp_grant_id: str | None = None
+    mcp_token_hash: str | None = None
+    mcp_ceiling: frozenset | None = None
 
 
 _BOUND: ContextVar[IngressCredential | None] = ContextVar("hestia_budget_ingress_credential", default=None)
@@ -112,13 +119,21 @@ def verify_ingress_credential(session, credential: IngressCredential) -> None:
         _verify_device(session, credential)
     row = session.get(User, credential.username)
     if (
-        row is None
+        (credential.mcp_grant_id is not None and not _mcp_live(session, credential))
+        or row is None
         or row.disabled
         or (credential.generation is not None and int(row.credential_generation) != credential.generation)
         or store_sql.is_session_revoked(session, credential.jti)
     ):
         from .views import BudgetAccessDenied
         raise BudgetAccessDenied(401)
+
+
+def _mcp_live(session, credential: IngressCredential) -> bool:
+    from ..mcp_oauth import is_live
+
+    return is_live(session, grant_id=credential.mcp_grant_id, token_hash=credential.mcp_token_hash,
+                   username=credential.username)
 
 
 def _verify_device(session, credential: IngressCredential) -> None:
@@ -171,6 +186,11 @@ def verify_request_binding(session, owner: str, permission: str | Iterable[str] 
 
 
 def _live_permissions(session, credential: IngressCredential, owner: str) -> frozenset[str]:
+    live = _held_permissions(session, credential, owner)
+    return live if credential.mcp_ceiling is None else live & credential.mcp_ceiling
+
+
+def _held_permissions(session, credential: IngressCredential, owner: str) -> frozenset[str]:
     from .. import authz
     from ..db import BudgetReceiptDeviceToken as DeviceToken
     from .device_token import live_permissions

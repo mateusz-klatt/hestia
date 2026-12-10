@@ -41,7 +41,7 @@ from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
 
-from . import api_contract, auth, auth_qr, authz, mcp_api, mcp_oauth, store_sql
+from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, mcp_rpc, store_sql
 from .budget import api as budget_api
 from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
@@ -380,6 +380,15 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/users/role"): _ADMIN,
     ("POST", "/api/users/disabled"): _ADMIN,
     ("POST", "/api/users/reset-password"): _ADMIN,
+    # remote MCP connector: consent and own grants for any signed-in user, client registry for user admins
+    ("GET", mcp_admin_api.PATH_CONSENT): _VIEWER,
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE): _VIEWER,
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY): _VIEWER,
+    ("GET", mcp_admin_api.PATH_GRANTS): _VIEWER,
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE): _VIEWER,
+    ("GET", mcp_admin_api.PATH_CLIENTS): _ADMIN,
+    ("POST", mcp_admin_api.PATH_CLIENTS): _ADMIN,
+    ("POST", mcp_admin_api.PATH_CLIENT_REVOKE): _ADMIN,
 }
 _AUTHENTICATED = "authenticated"
 _OWNER_ONLY = "owner_only"
@@ -413,10 +422,15 @@ _AUTHENTICATED_ROUTES = frozenset({
     ("GET", _PATH_SETTINGS),
     ("POST", _PATH_SETTINGS),
     ("POST", "/api/me/password"),
+    ("GET", mcp_admin_api.PATH_CONSENT),
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE),
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY),
+    ("GET", mcp_admin_api.PATH_GRANTS),
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE),
 })
 _USER_ADMIN_ROUTES = frozenset({
     (method, path) for (method, path) in _ROUTE_MIN_ROLE
-    if path == _PATH_USERS or path.startswith(_PATH_USERS + "/")
+    if path == _PATH_USERS or path.startswith(_PATH_USERS + "/") or path.startswith(mcp_admin_api.PATH_CLIENTS)
 })
 _OWNER_ONLY_ROUTES = frozenset({
     (method, path) for (method, path) in _ROUTE_MIN_ROLE
@@ -501,6 +515,17 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _CORE_BROWSER_READ_ROUTES = frozenset({
     ("GET", _PATH_USERS),
     ("GET", _PATH_USER_GRANTS),
+    ("GET", mcp_admin_api.PATH_CONSENT),
+    ("GET", mcp_admin_api.PATH_GRANTS),
+    ("GET", mcp_admin_api.PATH_CLIENTS),
+})
+# Remote MCP connector mutations: the configured public Origin is required in both session phases.
+_MCP_MUTATION_ROUTES = frozenset({
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE),
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY),
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE),
+    ("POST", mcp_admin_api.PATH_CLIENTS),
+    ("POST", mcp_admin_api.PATH_CLIENT_REVOKE),
 })
 _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", _PATH_USERS),
@@ -518,7 +543,7 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("PUT", _PATH_ALARM_MODE),
     ("PUT", _PATH_ALARM_SETTINGS),
     ("POST", _PATH_ALARM_ACK),
-})
+}) | _MCP_MUTATION_ROUTES
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
 }
@@ -768,6 +793,9 @@ async def _auth_middleware(request, handler):
         # Before any credential check: with the connector off nobody learns that the routes exist.
         if not (_AUTH_ENABLED and mcp_oauth.enabled()):
             return mcp_api.disabled_response()
+        refused = mcp_rpc.encoded_body(request)  # before any credential check or body read
+        if refused is not None:
+            return refused
         if mcp_api.own_auth_path(request.path):
             return await mcp_api.own_auth(request, handler)
     if device_token.receipts_path(request.path) and not device_token.receipts_enabled():
@@ -904,9 +932,9 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
-    elif carrier == "cookie" and route in {
+    elif carrier == "cookie" and (route in _MCP_MUTATION_ROUTES or route in {
         ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
-    }:
+    }):
         origin_err = _check_core_origin(request)
         if origin_err is not None:
             return origin_err
@@ -1979,6 +2007,8 @@ async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must b
     response.headers["X-Content-Type-Options"] = "nosniff"
     if consent:
         mcp_api.no_store(response)   # the page reads a one-time request id from its fragment
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
     return response
 
 
@@ -2436,6 +2466,8 @@ def make_app(rt):
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
     mcp_api.register(app, login_limiter=app[_LOGIN_LIMITER_KEY])
+    mcp_admin_api.register(app, _read_json_body)
+    mcp_rpc.register(app, _read_json_body, session_secret=lambda: _SESSION_SECRET)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /
@@ -2498,7 +2530,9 @@ async def start_web(rt, host: str = None, port: int = None):
     _require_safe_web_bind(host)
     if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite":
         store_sql.check_supported_policy_phase()
-    runner = web.AppRunner(make_app(rt), shutdown_timeout=2.0, access_log=None)
+    # No route or client sends a compressed request body: never inflate one (the MCP endpoint's 415
+    # and the drain of an unread body then cost no decompression work).
+    runner = web.AppRunner(make_app(rt), shutdown_timeout=2.0, access_log=None, auto_decompress=False)
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()

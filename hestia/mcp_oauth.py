@@ -113,6 +113,59 @@ class AccessGrant:
     scopes: frozenset
 
 
+@dataclass(frozen=True)
+class BrowserSession:
+    """The browser session the middleware accepted for a consent or administration request.
+
+    Re-checked inside the write transaction (:func:`_require_browser`), so a password reset, disable
+    or logout that commits while the request body is still being read cannot be outlived by a grant
+    or a client change. ``generation`` and ``jti`` are ``None`` in the legacy session phase.
+    """
+
+    username: str
+    generation: "int | None" = None
+    jti: "str | None" = None
+
+
+def browser_session(context) -> BrowserSession:
+    """Build the credential from the middleware's ``ValidatedSessionContext``."""
+    from . import store_sql
+
+    v2 = context.session_phase == store_sql.SESSION_PHASE_V2
+    return BrowserSession(username=context.username, generation=context.generation if v2 else None,
+                          jti=context.jti if v2 else None)
+
+
+def user_admin(session, username) -> bool:
+    """In ``session``: the user may administer users (legacy phase: the projected ``admin`` role)."""
+    from . import authz
+
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return authz.project_legacy_role(session, username) == "admin"
+    return authz.authorize(session, username, "system.manage_users")
+
+
+def _require_browser(session, browser, *, admin=False, v2=False) -> None:
+    """Inside the transaction: ``browser`` is still current and, with ``admin``, may manage users.
+
+    With ``v2`` a legacy-phase session (no generation, no revocation id: nothing a password reset
+    could invalidate) is refused with ``mcp_sign_in_again``. ``None`` (internal callers) checks
+    nothing; the HTTP layer always passes the session."""
+    if browser is None:
+        return
+    if v2 and browser.generation is None:
+        raise OAuthError("mcp_sign_in_again", 403)
+    from . import store_sql
+
+    row = session.get(User, browser.username)
+    if (row is None or row.disabled
+            or (browser.generation is not None and int(row.credential_generation) != browser.generation)
+            or store_sql.is_session_revoked(session, browser.jti)):
+        raise OAuthError("mcp_session_invalid", 401)
+    if admin and not user_admin(session, browser.username):
+        raise OAuthError("mcp_forbidden", 403)
+
+
 def public_origin():
     from . import web
 
@@ -202,7 +255,7 @@ def _client_view(row: McpOAuthClient) -> dict:
     }
 
 
-def create_client(*, name, preset, redirect_uris, auth_method, actor) -> tuple:
+def create_client(*, name, preset, redirect_uris, auth_method, actor, browser=None) -> tuple:
     """Register a client and return ``(client view, secret)``; the secret is never stored or shown again."""
     if _CONTROL.search(name) or not name.strip():
         raise OAuthError("mcp_client_invalid")
@@ -216,6 +269,7 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor) -> tuple:
         scopes=" ".join(SCOPES_SUPPORTED), created_by=actor, created_at=_clock(), revoked_at=None,
     )
     with _write() as session:
+        _require_browser(session, browser, admin=True)
         session.add(row)
         session.flush()
         view = _client_view(row)
@@ -238,10 +292,11 @@ def _revoke_grants(session, condition, reason, now) -> list:
     return ids
 
 
-def revoke_client(client_id) -> bool:
+def revoke_client(client_id, *, browser=None) -> bool:
     """Revoke a client and all its grants. ``False`` when unknown or already revoked."""
     now = _clock()
     with _write() as session:
+        _require_browser(session, browser, admin=True)
         row = session.get(McpOAuthClient, client_id)
         if row is None or row.revoked_at is not None:
             return False
@@ -255,21 +310,33 @@ def revoke_user_grants(session, username) -> None:
     _revoke_grants(session, McpOAuthGrant.username == username, REASON_CREDENTIALS, _clock())
 
 
-def list_grants(username=None) -> list:
-    """Active grants, newest first: one user's, or everyone's when ``username`` is ``None``."""
+def list_grants(username=None, *, browser=None) -> list:
+    """Active grants, newest first: one user's, or everyone's when ``username`` is ``None``.
+
+    With ``browser`` the session and the user-administrator decision are taken in the same read
+    snapshot: an administrator sees every grant, anyone else only their own."""
     query = (select(McpOAuthGrant, McpOAuthClient.name).join(McpOAuthClient)
              .where(McpOAuthGrant.revoked_at.is_(None)).order_by(McpOAuthGrant.created_at.desc()).limit(500))
-    if username is not None:
-        query = query.where(McpOAuthGrant.username == username)
     with _read() as session:
+        if browser is not None:
+            _require_browser(session, browser)
+            username = None if user_admin(session, browser.username) else browser.username
+        if username is not None:
+            query = query.where(McpOAuthGrant.username == username)
         return [{"id": grant.id, "client_id": grant.client_id, "client_name": name, "username": grant.username,
                  "scopes": _scopes(grant.scopes), "created_at": grant.created_at,
                  "last_used_at": grant.last_used_at} for grant, name in session.execute(query)]
 
 
-def revoke_grant(grant_id, *, actor, admin) -> bool:
-    """Revoke one active grant the actor owns (an administrator: any). ``False`` when not found."""
+def revoke_grant(grant_id, *, actor=None, admin=False, browser=None) -> bool:
+    """Revoke one active grant the actor owns (an administrator: any). ``False`` when not found.
+
+    With ``browser`` the actor is its user, and the session and the user-administrator decision are
+    re-checked inside the write transaction."""
     with _write() as session:
+        if browser is not None:
+            _require_browser(session, browser)
+            actor, admin = browser.username, user_admin(session, browser.username)
         row = session.get(McpOAuthGrant, grant_id)
         if row is None or row.revoked_at is not None or not (admin or row.username == actor):
             return False
@@ -372,10 +439,13 @@ def _user_live(session, username) -> bool:
     return row is not None and not row.disabled
 
 
-def decide(raw, *, username, approve) -> tuple:
-    """Record the user's decision. Returns ``(redirect_to, grant_id or None, client_id)``."""
+def decide(raw, *, username, approve, browser=None) -> tuple:
+    """Record the user's decision. Returns ``(redirect_to, grant_id or None, client_id)``.
+
+    ``browser`` (the deciding session, for ``username``) is re-checked in the same transaction."""
     now = _clock()
     with _write() as session:
+        _require_browser(session, browser, v2=True)
         row, client = _pending(session, raw, now)
         if not _user_live(session, username):
             raise OAuthError("mcp_user_disabled", 403)

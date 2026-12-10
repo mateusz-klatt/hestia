@@ -117,6 +117,7 @@ export function renderUser(
     onEditIcons?: () => void;
     onConfigureWholeHome?: () => void;
     changePassword?: (current: string, newPassword: string) => Promise<MutationResult>;
+    connectedAiApps?: { open: () => void; available: Promise<boolean> };
   },
 ): void {
   const reload = opts.reload ?? ((): void => {
@@ -263,6 +264,21 @@ export function renderUser(
     menu.append(pwBtn);
   }
 
+  const connectedAiApps = opts.connectedAiApps;
+  if (connectedAiApps !== undefined) {
+    const appsButton = document.createElement("button");
+    appsButton.type = "button";
+    appsButton.className = "menu-action";
+    appsButton.textContent = t("mcp.connectedApps");
+    appsButton.hidden = true;
+    appsButton.addEventListener("click", () => {
+      setOpen(false);
+      connectedAiApps.open();
+    });
+    menu.append(appsButton);
+    void connectedAiApps.available.then((available) => { appsButton.hidden = !available; });
+  }
+
   // Logout only when there's a session user (auth-off has no one to log out).
   if (user !== null) {
     const logoutBtn = document.createElement("button");
@@ -284,7 +300,7 @@ export function renderUser(
           opts.onLogout();
           return;
         }
-        logoutStatus.textContent = t("user.logoutFailed");
+        logoutStatus.textContent = t("common.logoutFailed");
         logoutStatus.hidden = false;
         logoutBtn.disabled = false;
       });
