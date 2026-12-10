@@ -19840,6 +19840,333 @@
         "title": "LoginSuccess",
         "type": "object"
       },
+      "McpClient": {
+        "properties": {
+          "auth_method": {
+            "enum": [
+              "client_secret_basic",
+              "client_secret_post"
+            ],
+            "title": "Auth Method",
+            "type": "string"
+          },
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Redirect Uris",
+            "type": "array"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "client_id",
+          "name",
+          "auth_method",
+          "redirect_uris",
+          "scopes",
+          "created_by",
+          "created_at",
+          "revoked_at"
+        ],
+        "title": "McpClient",
+        "type": "object"
+      },
+      "McpClientCreateRequest": {
+        "additionalProperties": false,
+        "description": "POST /api/mcp-oauth/clients. ``preset`` adds the assistant's callback; ``redirect_uris`` adds more.",
+        "properties": {
+          "auth_method": {
+            "enum": [
+              "client_secret_basic",
+              "client_secret_post"
+            ],
+            "title": "Auth Method",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "preset": {
+            "enum": [
+              "claude",
+              "chatgpt",
+              "custom"
+            ],
+            "title": "Preset",
+            "type": "string"
+          },
+          "redirect_uris": {
+            "items": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Redirect Uris",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "preset",
+          "auth_method"
+        ],
+        "title": "McpClientCreateRequest",
+        "type": "object"
+      },
+      "McpClientCreated": {
+        "description": "The new client and its secret. The secret is shown once and only its hash is stored.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/McpClient"
+          },
+          "client_secret": {
+            "title": "Client Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client",
+          "client_secret"
+        ],
+        "title": "McpClientCreated",
+        "type": "object"
+      },
+      "McpClientRevokeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "McpClientRevokeRequest",
+        "type": "object"
+      },
+      "McpClients": {
+        "properties": {
+          "clients": {
+            "items": {
+              "$ref": "#/components/schemas/McpClient"
+            },
+            "title": "Clients",
+            "type": "array"
+          }
+        },
+        "required": [
+          "clients"
+        ],
+        "title": "McpClients",
+        "type": "object"
+      },
+      "McpConsentDecision": {
+        "description": "Where the browser goes next: the client's callback with a code, or with error=access_denied.",
+        "properties": {
+          "redirect_to": {
+            "title": "Redirect To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect_to"
+        ],
+        "title": "McpConsentDecision",
+        "type": "object"
+      },
+      "McpConsentDecisionRequest": {
+        "additionalProperties": false,
+        "description": "POST /api/mcp-oauth/consent/approve and /deny: the opaque pending request id from the page fragment.",
+        "properties": {
+          "request": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "title": "McpConsentDecisionRequest",
+        "type": "object"
+      },
+      "McpConsentRequestView": {
+        "description": "GET /api/mcp-oauth/consent: what the signed-in user is asked to approve.",
+        "properties": {
+          "client_name": {
+            "title": "Client Name",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "number"
+          },
+          "redirect_host": {
+            "title": "Redirect Host",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/McpConsentScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "client_name",
+          "scopes",
+          "redirect_host",
+          "expires_at"
+        ],
+        "title": "McpConsentRequestView",
+        "type": "object"
+      },
+      "McpConsentScope": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "description"
+        ],
+        "title": "McpConsentScope",
+        "type": "object"
+      },
+      "McpGrant": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "client_name": {
+            "title": "Client Name",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "client_id",
+          "client_name",
+          "username",
+          "scopes",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "McpGrant",
+        "type": "object"
+      },
+      "McpGrantRevokeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Grant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id"
+        ],
+        "title": "McpGrantRevokeRequest",
+        "type": "object"
+      },
+      "McpGrants": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/McpGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          }
+        },
+        "required": [
+          "grants"
+        ],
+        "title": "McpGrants",
+        "type": "object"
+      },
       "MeCapabilities": {
         "description": "Effective permissions for the authenticated actor; delegated responses never name an owner.",
         "properties": {
@@ -36297,6 +36624,542 @@
         "summary": "Clear the session cookie",
         "x-required-permission": "public",
         "x-required-role": "public"
+      }
+    },
+    "/api/mcp-oauth/clients": {
+      "get": {
+        "description": "Requires system.manage_users. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpClients",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpClients"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "List connector clients",
+        "x-required-permission": "system.manage_users",
+        "x-required-role": "admin"
+      },
+      "post": {
+        "description": "Requires system.manage_users. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpClientCreate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpClientCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpClientCreated"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "Register a connector client",
+        "x-required-permission": "system.manage_users",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/mcp-oauth/clients/revoke": {
+      "post": {
+        "description": "Requires system.manage_users. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpClientRevoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpClientRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResult"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "Revoke a connector client and its grants",
+        "x-required-permission": "system.manage_users",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/mcp-oauth/consent": {
+      "get": {
+        "description": "The opaque request id is sent in the X-Hestia-MCP-Request header. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpConsentRequest",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConsentRequestView"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "Show a pending connector authorization request",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/mcp-oauth/consent/approve": {
+      "post": {
+        "description": "Decide the pending connector authorization request named by the page fragment. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpConsentApprove",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConsentDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConsentDecision"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "Approve a connector authorization request",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/mcp-oauth/consent/deny": {
+      "post": {
+        "description": "Decide the pending connector authorization request named by the page fragment. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpConsentDeny",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpConsentDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpConsentDecision"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "Deny a connector authorization request",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/mcp-oauth/grants": {
+      "get": {
+        "description": "Your own grants; a user administrator sees all. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpGrants",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpGrants"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "List active connector grants",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
+      }
+    },
+    "/api/mcp-oauth/grants/revoke": {
+      "post": {
+        "description": "Your own grant; a user administrator any grant. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "operationId": "mcpGrantRevoke",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpGrantRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResult"
+                }
+              }
+            },
+            "description": "ok"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not signed in"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "not a browser session, or forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "connector disabled, or not found"
+          }
+        },
+        "summary": "Revoke a connector grant",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
       }
     },
     "/api/me/capabilities": {

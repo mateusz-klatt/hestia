@@ -61,6 +61,13 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        mcp_paths = [path for path in paths if path.startswith("/api/mcp-oauth/")]
+        self.assertEqual(len(mcp_paths), 7)
+        for path in mcp_paths:
+            for operation in paths.pop(path).values():
+                self.assertIn("0.93.0", operation["description"])
+        for name in [name for name in schemas if name.startswith("Mcp")]:
+            schemas.pop(name)
         group_schema = schemas["BudgetReceiptGroupDetailResult"]
         self.assertNotIn("payment_summary", group_schema["required"])
         payment_summary = group_schema["properties"].pop("payment_summary")
@@ -1539,6 +1546,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "SetDisabledRequest", "SetRoleRequest", "SettingsUpdate", "WholeHomeRequest",
         "CalendarCreateRequest", "CalendarUpdateRequest", "CalendarDeleteRequest",
         "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest",
+        "McpConsentDecisionRequest", "McpClientCreateRequest", "McpClientRevokeRequest", "McpGrantRevokeRequest",
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
         "BudgetConnectionStateRequest",

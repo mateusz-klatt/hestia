@@ -41,7 +41,7 @@ from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
 
-from . import api_contract, auth, auth_qr, authz, mcp_api, mcp_oauth, store_sql
+from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, store_sql
 from .budget import api as budget_api
 from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
@@ -380,6 +380,15 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/users/role"): _ADMIN,
     ("POST", "/api/users/disabled"): _ADMIN,
     ("POST", "/api/users/reset-password"): _ADMIN,
+    # remote MCP connector: consent and own grants for any signed-in user, client registry for user admins
+    ("GET", mcp_admin_api.PATH_CONSENT): _VIEWER,
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE): _VIEWER,
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY): _VIEWER,
+    ("GET", mcp_admin_api.PATH_GRANTS): _VIEWER,
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE): _VIEWER,
+    ("GET", mcp_admin_api.PATH_CLIENTS): _ADMIN,
+    ("POST", mcp_admin_api.PATH_CLIENTS): _ADMIN,
+    ("POST", mcp_admin_api.PATH_CLIENT_REVOKE): _ADMIN,
 }
 _AUTHENTICATED = "authenticated"
 _OWNER_ONLY = "owner_only"
@@ -413,10 +422,15 @@ _AUTHENTICATED_ROUTES = frozenset({
     ("GET", _PATH_SETTINGS),
     ("POST", _PATH_SETTINGS),
     ("POST", "/api/me/password"),
+    ("GET", mcp_admin_api.PATH_CONSENT),
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE),
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY),
+    ("GET", mcp_admin_api.PATH_GRANTS),
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE),
 })
 _USER_ADMIN_ROUTES = frozenset({
     (method, path) for (method, path) in _ROUTE_MIN_ROLE
-    if path == _PATH_USERS or path.startswith(_PATH_USERS + "/")
+    if path == _PATH_USERS or path.startswith(_PATH_USERS + "/") or path.startswith(mcp_admin_api.PATH_CLIENTS)
 })
 _OWNER_ONLY_ROUTES = frozenset({
     (method, path) for (method, path) in _ROUTE_MIN_ROLE
@@ -501,6 +515,9 @@ _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _CORE_BROWSER_READ_ROUTES = frozenset({
     ("GET", _PATH_USERS),
     ("GET", _PATH_USER_GRANTS),
+    ("GET", mcp_admin_api.PATH_CONSENT),
+    ("GET", mcp_admin_api.PATH_GRANTS),
+    ("GET", mcp_admin_api.PATH_CLIENTS),
 })
 _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", _PATH_USERS),
@@ -518,6 +535,11 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("PUT", _PATH_ALARM_MODE),
     ("PUT", _PATH_ALARM_SETTINGS),
     ("POST", _PATH_ALARM_ACK),
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE),
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY),
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE),
+    ("POST", mcp_admin_api.PATH_CLIENTS),
+    ("POST", mcp_admin_api.PATH_CLIENT_REVOKE),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
@@ -2428,6 +2450,7 @@ def make_app(rt):
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
     mcp_api.register(app, login_limiter=app[_LOGIN_LIMITER_KEY])
+    mcp_admin_api.register(app, _read_json_body)
     app.router.add_get("/", _ui_index, allow_head=False)                          # the TS app (Vite build)
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /
