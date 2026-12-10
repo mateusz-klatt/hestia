@@ -3,18 +3,19 @@
 Responses are ``application/json`` (no SSE, no ``Mcp-Session-Id``); GET and DELETE answer 405. A
 present ``Origin`` must be the public origin (DNS-rebinding guard). Every request is charged to its
 client source (the trusted-proxy resolved address, 1200/min) before the bearer access token is
-looked up; all connector quotas live in a bucket table of their own (:data:`LIMITS`), so public
-noise cannot crowd out the alarm's quotas; a missing or rejected token gets 401 with the RFC 9728 ``resource_metadata``
+looked up. Connector quotas live in bucket tables of their own, so public noise cannot crowd out
+the alarm's quotas, and the unauthenticated source buckets (:data:`SOURCE_LIMITS`) have a capacity
+separate from the authenticated grant buckets (:data:`GRANT_LIMITS`), so a full source table never
+refuses a valid grant its first bucket; a missing or rejected token gets 401 with the RFC 9728 ``resource_metadata``
 challenge. An authenticated request is charged to its grant (600/min) before the body is read,
 whatever it turns out to be (notification, batch, invalid); ``tools/call`` is also limited per
 grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (else 400).
 
 A ``Content-Encoding`` other than ``identity`` is refused with 415 by the web middleware
-(:func:`encoded_body`), before authentication and before the handler touches the body, so the size
-cap holds for the bytes parsed. Residual risk: aiohttp's parser may inflate the first bytes that
-arrive with the headers before any application code runs; aiohttp 3.14 inflates incrementally
-(at most 256 KiB per step, paused by stream flow control) and the unread body is discarded with
-the 415, so that work stays bounded. Methods: ``initialize``, ``ping``, ``tools/list``, ``tools/call`` and notifications (202).
+(:func:`encoded_body`), before authentication and before the handler touches the body. The listener
+itself never inflates request bodies (``auto_decompress=False`` in :func:`hestia.web.start_web`; no
+Hestia route or client sends a compressed request body), so neither the 415 nor draining the unread
+body does any decompression work.
 """
 from __future__ import annotations
 
@@ -36,11 +37,13 @@ CALL_LIMIT = 60
 HANDSHAKE_LIMIT = 600
 SOURCE_LIMIT = 1200
 PROTOCOL_HEADER = "MCP-Protocol-Version"
-LIMITS = QuotaTable()
+SOURCE_LIMITS = QuotaTable()
+GRANT_LIMITS = QuotaTable()
 
 
 def reset_limits() -> None:
-    LIMITS.reset()
+    SOURCE_LIMITS.reset()
+    GRANT_LIMITS.reset()
 
 
 def encoded_body(request) -> "web.Response | None":
@@ -81,8 +84,8 @@ def register(app, read_json_body, *, session_secret) -> None:
             return str(address.ipv4_mapped or ipaddress.ip_network((address, 64), strict=False))
         return str(address)
 
-    def rate_limited(key, limit) -> "web.Response | None":
-        wait = LIMITS.take(key, limit, RATE_WINDOW, time.time())
+    def rate_limited(table, key, limit) -> "web.Response | None":
+        wait = table.take(key, limit, RATE_WINDOW, time.time())
         return None if wait is None else _json({"error": "rate_limited"}, 429, {"Retry-After": str(wait)})
 
     def framing_error(request) -> "web.Response | None":
@@ -127,7 +130,7 @@ def register(app, read_json_body, *, session_secret) -> None:
             name = params.get("name")
             if not isinstance(name, str) or name not in mcp_tools.TOOLS:
                 return rpc(rid, code=_INVALID_PARAMS, message="Unknown tool")
-            limited = rate_limited(("mcp", "call", access.grant_id), CALL_LIMIT)
+            limited = rate_limited(GRANT_LIMITS, ("mcp", "call", access.grant_id), CALL_LIMIT)
             if limited is not None:
                 return limited
             result = await mcp_tools.call(access, name, params.get("arguments"), secret=session_secret,
@@ -141,7 +144,7 @@ def register(app, read_json_body, *, session_secret) -> None:
         source = source_key(request)
         if source is None:
             return _json({"error": "invalid_request"}, 400)
-        limited = rate_limited(("mcp", "source", source), SOURCE_LIMIT)
+        limited = rate_limited(SOURCE_LIMITS, ("mcp", "source", source), SOURCE_LIMIT)
         if limited is not None:
             return limited
         headers = request.headers.getall("Authorization", [])
@@ -151,7 +154,8 @@ def register(app, read_json_body, *, session_secret) -> None:
         access = await asyncio.to_thread(mcp_oauth.authenticate_access, raw[7:])
         if access is None:
             return unauthorized(True)
-        limited = rate_limited(("mcp", "handshake", access.grant_id), HANDSHAKE_LIMIT) or framing_error(request)
+        limited = (rate_limited(GRANT_LIMITS, ("mcp", "handshake", access.grant_id), HANDSHAKE_LIMIT)
+                   or framing_error(request))
         if limited is not None:
             return limited
         message, error = await read_json_body(request, MAX_BODY, reject_duplicates=True)

@@ -234,7 +234,7 @@ class TransportReviewTests(_Rpc, McpHttpBase):
 
     async def test_source_table_is_separate_from_the_alarm_quotas(self):
         """Review r2: saturating the MCP source table leaves alarm mode/ack quotas alone, and vice versa."""
-        with mock.patch.object(mcp_rpc.LIMITS, "max_buckets", 2), \
+        with mock.patch.object(mcp_rpc.SOURCE_LIMITS, "max_buckets", 2), \
                 mock.patch.object(mcp_rpc.consent_context, "login_ip",
                                   side_effect=["198.51.100.1", "198.51.100.2", "198.51.100.3"]):
             for _ in range(2):
@@ -248,6 +248,55 @@ class TransportReviewTests(_Rpc, McpHttpBase):
         with mock.patch.object(alarm, "_MAX_BUCKETS", 0):
             self.assertIsNotNone(alarm.take_quota(("mode", "other"), 10, 60.0, moment))
             self.assertEqual((await self.rpc("ping")).status, 200)
+
+    async def test_a_full_source_table_still_gives_a_grant_its_first_bucket(self):
+        """Review r3: source and grant buckets have independent capacity."""
+        moment = time.time()
+        with mock.patch.object(mcp_rpc.SOURCE_LIMITS, "max_buckets", 2), \
+                mock.patch.object(mcp_rpc.GRANT_LIMITS, "max_buckets", 1), \
+                mock.patch.object(mcp_rpc.consent_context, "login_ip", return_value="198.51.100.9"):
+            for source in ("198.51.100.9", "198.51.100.10"):  # the caller's source, then public noise
+                self.assertIsNone(mcp_rpc.SOURCE_LIMITS.take(("mcp", "source", source), 10, 60.0, moment))
+            self.assertIsNotNone(mcp_rpc.SOURCE_LIMITS.take(("mcp", "source", "198.51.100.11"), 10, 60.0, moment))
+            fresh = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
+            self.assertEqual((await self.rpc("ping", token=fresh)).status, 200)  # its first grant bucket
+            self.assertEqual((await self.rpc("ping")).status, 429)  # the grant table holds 1 bucket here
+        self.assertIsNone(alarm.take_quota(("mode", "owner"), 10, 60.0, moment))
+
+    async def test_listener_never_inflates_request_bodies(self):
+        """Review r3: start_web disables decompression, so a gzip body is never inflated (and the 415 holds)."""
+        import gzip
+
+        from aiohttp import ClientSession, http_parser
+
+        from hestia import web
+
+        inflated = []
+        original = http_parser.DeflateBuffer.feed_data
+
+        def spy(buffer, chunk, size):
+            inflated.append(size)
+            return original(buffer, chunk, size)
+
+        bomb = gzip.compress(b"[" + b" " * (4 * 1024 * 1024) + b"]")
+        headers = {"Authorization": "Bearer " + self.access_token, **JSON, "Content-Encoding": "gzip"}
+        with mock.patch.object(http_parser.DeflateBuffer, "feed_data", spy):
+            response = await self.client.post("/api/mcp", data=bomb, headers=headers)  # default test server
+            self.assertEqual(response.status, 415)
+            self.assertTrue(inflated)  # the spy sees aiohttp's default inflation
+            inflated.clear()
+            handle = await web.start_web(self.rt, "127.0.0.1", 0)
+            try:
+                url = "http://127.0.0.1:%d" % handle.address[1]
+                async with ClientSession() as session:
+                    for path in ("/api/mcp", "/api/name"):
+                        async with session.post(url + path, data=bomb, headers=headers) as live:
+                            self.assertIn(live.status, (400, 401, 403, 415), path)
+                            if path == "/api/mcp":
+                                self.assertEqual(live.status, 415)
+            finally:
+                await web.stop_web(handle)
+        self.assertEqual(inflated, [])
 
     async def test_grant_quota_is_charged_before_parsing(self):
         with mock.patch.object(mcp_rpc, "HANDSHAKE_LIMIT", 3):

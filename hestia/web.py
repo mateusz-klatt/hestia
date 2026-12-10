@@ -2520,7 +2520,9 @@ async def start_web(rt, host: str = None, port: int = None):
     _require_safe_web_bind(host)
     if os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite":
         store_sql.check_supported_policy_phase()
-    runner = web.AppRunner(make_app(rt), shutdown_timeout=2.0, access_log=None)
+    # No route or client sends a compressed request body: never inflate one (the MCP endpoint's 415
+    # and the drain of an unread body then cost no decompression work).
+    runner = web.AppRunner(make_app(rt), shutdown_timeout=2.0, access_log=None, auto_decompress=False)
     await runner.setup()
     site = web.TCPSite(runner, host, port)
     await site.start()
