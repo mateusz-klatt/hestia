@@ -36679,7 +36679,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "List connector clients",
@@ -36748,7 +36748,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "Register a connector client",
@@ -36819,7 +36819,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "Revoke a connector client and its grants",
@@ -36829,8 +36829,20 @@
     },
     "/api/mcp-oauth/consent": {
       "get": {
-        "description": "The opaque request id is sent in the X-Hestia-MCP-Request header. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "description": "The opaque request id is sent in the X-Hestia-MCP-Request header (exactly once). Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
         "operationId": "mcpConsentRequest",
+        "parameters": [
+          {
+            "description": "The opaque pending request id from the consent page fragment.",
+            "in": "header",
+            "name": "X-Hestia-MCP-Request",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -36880,7 +36892,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "Show a pending connector authorization request",
@@ -36951,7 +36963,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "Approve a connector authorization request",
@@ -37022,7 +37034,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "Deny a connector authorization request",
@@ -37083,7 +37095,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "List active connector grants",
@@ -37154,7 +37166,7 @@
                 }
               }
             },
-            "description": "connector disabled, or not found"
+            "description": "connector disabled (empty body), or not found"
           }
         },
         "summary": "Revoke a connector grant",

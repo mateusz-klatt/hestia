@@ -2665,7 +2665,7 @@ export interface paths {
         };
         /**
          * Show a pending connector authorization request
-         * @description The opaque request id is sent in the X-Hestia-MCP-Request header. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description The opaque request id is sent in the X-Hestia-MCP-Request header (exactly once). Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         get: operations["mcpConsentRequest"];
         put?: never;
@@ -22590,7 +22590,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -22650,7 +22650,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -22710,7 +22710,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -22724,7 +22724,10 @@ export interface operations {
     mcpConsentRequest: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description The opaque pending request id from the consent page fragment. */
+                "X-Hestia-MCP-Request": string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -22766,7 +22769,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -22826,7 +22829,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -22886,7 +22889,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -22942,7 +22945,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -23002,7 +23005,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description connector disabled, or not found */
+            /** @description connector disabled (empty body), or not found */
             404: {
                 headers: {
                     [name: string]: unknown;

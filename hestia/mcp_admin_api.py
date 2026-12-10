@@ -12,7 +12,7 @@ import asyncio
 
 from pydantic import ValidationError
 
-from . import api_contract, authz, mcp_oauth, store_sql
+from . import api_contract, mcp_oauth, store_sql
 from .budget import device_token
 from .mcp_api import SESSION_PREFIX, _json, _record
 from .mcp_oauth import OAuthError
@@ -24,7 +24,7 @@ PATH_CLIENTS = SESSION_PREFIX + "clients"
 PATH_CLIENT_REVOKE = PATH_CLIENTS + "/revoke"
 PATH_GRANTS = SESSION_PREFIX + "grants"
 PATH_GRANT_REVOKE = PATH_GRANTS + "/revoke"
-REQUEST_HEADER = "X-Hestia-MCP-Request"
+REQUEST_HEADER = api_contract.MCP_REQUEST_HEADER
 MAX_SESSION_BODY = 4096
 
 
@@ -41,9 +41,10 @@ def register(app, read_json_body) -> None:
 
     def is_admin(username) -> bool:
         with store_sql.authorization_snapshot() as session:
-            if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
-                return authz.project_legacy_role(session, username) == "admin"
-            return authz.authorize(session, username, "system.manage_users")
+            return mcp_oauth.user_admin(session, username)
+
+    def browser(request) -> "mcp_oauth.BrowserSession":
+        return mcp_oauth.browser_session(request["hestia_session_context"])
 
     async def session_body(request, model):
         user = browser_user(request)
@@ -78,7 +79,7 @@ def register(app, read_json_body) -> None:
                 return refused
             try:
                 redirect_to, grant_id, client_id = await asyncio.to_thread(
-                    mcp_oauth.decide, parsed.request, username=user, approve=approve)
+                    lambda: mcp_oauth.decide(parsed.request, username=user, approve=approve, browser=browser(request)))
             except OAuthError as exc:
                 return _fail(exc.status, exc.code)
             if approve:
@@ -102,7 +103,8 @@ def register(app, read_json_body) -> None:
             client, secret = await asyncio.to_thread(
                 lambda: mcp_oauth.create_client(name=parsed.name, preset=parsed.preset,
                                                 redirect_uris=parsed.redirect_uris or [],
-                                                auth_method=parsed.auth_method, actor=user))
+                                                auth_method=parsed.auth_method, actor=user,
+                                                browser=browser(request)))
         except OAuthError as exc:
             return _fail(exc.status, exc.code)
         _record(request, user, "mcp_client_create", target=client["client_id"], result="ok")
@@ -112,7 +114,12 @@ def register(app, read_json_body) -> None:
         user, parsed, refused = await session_body(request, api_contract.McpClientRevokeRequest)
         if refused is not None:
             return refused
-        if not await asyncio.to_thread(mcp_oauth.revoke_client, parsed.client_id):
+        try:
+            revoked = await asyncio.to_thread(lambda: mcp_oauth.revoke_client(parsed.client_id,
+                                                                              browser=browser(request)))
+        except OAuthError as exc:
+            return _fail(exc.status, exc.code)
+        if not revoked:
             return _fail(404, "mcp_client_not_found")
         _record(request, user, "mcp_client_revoke", target=parsed.client_id, result="ok")
         return _json({"ok": True})

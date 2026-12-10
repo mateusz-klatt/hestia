@@ -6009,7 +6009,11 @@ def build_openapi() -> dict:
     return doc
 
 
-def _mcp_operation(operation_id, summary, description, model, err, *, request=None, extra=None):
+MCP_REQUEST_HEADER = "X-Hestia-MCP-Request"
+_MCP_DISABLED_404 = "connector disabled (empty body), or not found"
+
+
+def _mcp_operation(operation_id, summary, description, model, err, *, request=None, extra=None, parameters=None):
     op = {
         "operationId": operation_id, "summary": summary,
         "description": description + " Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. "
@@ -6019,10 +6023,13 @@ def _mcp_operation(operation_id, summary, description, model, err, *, request=No
             "400": {"description": "invalid request", **err},
             "401": {"description": "not signed in", **err},
             "403": {"description": "not a browser session, or forbidden", **err},
-            "404": {"description": "connector disabled, or not found", **err},
+            # HESTIA_MCP_ENABLED off: the 404 has an empty body (no error object); otherwise the JSON error.
+            "404": {"description": _MCP_DISABLED_404, **err},
             **(extra or {}),
         },
     }
+    if parameters is not None:
+        op["parameters"] = parameters
     if request is not None:
         op["requestBody"] = {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}}
     return op
@@ -6037,7 +6044,12 @@ def _mcp_paths(err):
     return {
         _P_MCP_CONSENT: {"get": _mcp_operation(
             "mcpConsentRequest", "Show a pending connector authorization request",
-            "The opaque request id is sent in the X-Hestia-MCP-Request header.", "McpConsentRequestView", err)},
+            f"The opaque request id is sent in the {MCP_REQUEST_HEADER} header (exactly once).",
+            "McpConsentRequestView", err, parameters=[{
+                "name": MCP_REQUEST_HEADER, "in": "header", "required": True,
+                "description": "The opaque pending request id from the consent page fragment.",
+                "schema": {"type": "string", "minLength": 1},
+            }])},
         _P_MCP_CONSENT + "/approve": {"post": _mcp_operation(
             "mcpConsentApprove", "Approve a connector authorization request", decision, "McpConsentDecision", err,
             request="McpConsentDecisionRequest")},

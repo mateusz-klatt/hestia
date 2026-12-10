@@ -519,6 +519,14 @@ _CORE_BROWSER_READ_ROUTES = frozenset({
     ("GET", mcp_admin_api.PATH_GRANTS),
     ("GET", mcp_admin_api.PATH_CLIENTS),
 })
+# Remote MCP connector mutations: the configured public Origin is required in both session phases.
+_MCP_MUTATION_ROUTES = frozenset({
+    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE),
+    ("POST", mcp_admin_api.PATH_CONSENT_DENY),
+    ("POST", mcp_admin_api.PATH_GRANT_REVOKE),
+    ("POST", mcp_admin_api.PATH_CLIENTS),
+    ("POST", mcp_admin_api.PATH_CLIENT_REVOKE),
+})
 _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", _PATH_USERS),
     ("POST", _PATH_USER_GRANTS),
@@ -535,12 +543,7 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("PUT", _PATH_ALARM_MODE),
     ("PUT", _PATH_ALARM_SETTINGS),
     ("POST", _PATH_ALARM_ACK),
-    ("POST", mcp_admin_api.PATH_CONSENT_APPROVE),
-    ("POST", mcp_admin_api.PATH_CONSENT_DENY),
-    ("POST", mcp_admin_api.PATH_GRANT_REVOKE),
-    ("POST", mcp_admin_api.PATH_CLIENTS),
-    ("POST", mcp_admin_api.PATH_CLIENT_REVOKE),
-})
+}) | _MCP_MUTATION_ROUTES
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
 }
@@ -926,9 +929,9 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
-    elif carrier == "cookie" and route in {
+    elif carrier == "cookie" and (route in _MCP_MUTATION_ROUTES or route in {
         ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
-    }:
+    }):
         origin_err = _check_core_origin(request)
         if origin_err is not None:
             return origin_err

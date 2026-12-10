@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from hestia import api_contract
+from hestia import api_contract, mcp_admin_api
 from hestia.automations import rule_vocab
 from hestia.proxy import _discovery_entry, globals_snapshot
 from hestia.state import State
@@ -63,6 +63,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
         mcp_paths = [path for path in paths if path.startswith("/api/mcp-oauth/")]
         self.assertEqual(len(mcp_paths), 7)
+        consent = paths["/api/mcp-oauth/consent"]["get"]
+        self.assertEqual(consent["parameters"], [{
+            "name": "X-Hestia-MCP-Request", "in": "header", "required": True,
+            "description": "The opaque pending request id from the consent page fragment.",
+            "schema": {"type": "string", "minLength": 1},
+        }])
+        self.assertEqual(api_contract.MCP_REQUEST_HEADER, mcp_admin_api.REQUEST_HEADER)
+        for path in mcp_paths:
+            for operation in paths[path].values():
+                self.assertEqual(operation["responses"]["404"]["description"],
+                                 "connector disabled (empty body), or not found")
         for path in mcp_paths:
             for operation in paths.pop(path).values():
                 self.assertIn("0.93.0", operation["description"])

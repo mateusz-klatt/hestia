@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 from unittest import mock
 
-from hestia import api_contract, auth, mcp_admin_api, mcp_oauth, store_sql, web
-from tests.mcp_fixture import ORIGIN, SECRET, McpHttpBase, query_value
+from hestia import api_contract, auth, db, mcp_admin_api, mcp_oauth, store_sql, web
+from tests.mcp_fixture import CALLBACK, ORIGIN, SECRET, McpHttpBase, query_value
 
 JSON = {"Content-Type": "application/json"}
 
@@ -15,13 +15,18 @@ class _Base(McpHttpBase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        with self.sessions.begin() as session:  # disabling the last admin is refused: keep a spare one
+            session.add(db.User(username="spare", password_hash="unused", role="admin"))
         if self.v2:
             store_sql.activate_catalog_compat(path=self.path)
             store_sql.activate_sessions_v2(path=self.path)
         self.client_id, self.secret = self.new_client()
 
     def cookie(self, user):
-        extra = {"generation": 0, "purpose": "browser"} if self.v2 else {}
+        extra = {}
+        if self.v2:
+            with self.sessions() as session:
+                extra = {"generation": session.get(db.User, user).credential_generation, "purpose": "browser"}
         token = auth.make_session(user, now=web._now(), secret=SECRET, **extra)
         return {"Cookie": "hestia_session=" + token, "Origin": ORIGIN}
 
@@ -58,7 +63,7 @@ class ConsentHttpTests(_Base):
             approved = await self.post(mcp_admin_api.PATH_CONSENT_APPROVE, {"request": raw}, "viewer")
             self.assertEqual(approved.status, 200)
             decision = api_contract.McpConsentDecision.model_validate(await approved.json())
-            self.assertTrue(decision.redirect_to.startswith("https://claude.ai/api/mcp/auth_callback?code=hmcc1."))
+            self.assertTrue(decision.redirect_to.startswith(CALLBACK + "?code=hmcc1."))
             again = await self.post(mcp_admin_api.PATH_CONSENT_DENY, {"request": raw}, "viewer")
             self.assertEqual(again.status, 404)
             denied = await self.post(mcp_admin_api.PATH_CONSENT_DENY, {"request": self.pending(self.client_id)},
@@ -109,10 +114,55 @@ class AdminHttpTests(_Base):
         self.assertEqual(mcp_oauth.list_grants(), [])
 
 
+    async def test_mutations_need_the_public_origin(self):
+        """Review r1 #7: in both session phases, a foreign or missing Origin is refused before the handler."""
+        routes = (mcp_admin_api.PATH_CONSENT_APPROVE, mcp_admin_api.PATH_CONSENT_DENY,
+                  mcp_admin_api.PATH_GRANT_REVOKE, mcp_admin_api.PATH_CLIENTS, mcp_admin_api.PATH_CLIENT_REVOKE)
+        raw = self.pending(self.client_id)
+        for path in routes:
+            for origin in ("https://other.example.test", None):
+                headers = {**self.cookie("admin"), **JSON}
+                if origin is None:
+                    del headers["Origin"]
+                else:
+                    headers["Origin"] = origin
+                with self.subTest(path=path, origin=origin), mock.patch.object(mcp_oauth, "decide") as decide:
+                    response = await self.client.post(path, data=json.dumps({"request": raw}), headers=headers)
+                    self.assertEqual((response.status, await response.json()),
+                                     (403, {"ok": False, "error": "origin_required"}))
+                    decide.assert_not_called()
+        self.assertEqual(mcp_oauth.consent_view(raw)["client_name"], "Synthetic assistant")
+
+    async def test_session_revoked_while_the_body_is_read_changes_nothing(self):
+        """Review r1 #2: a disable/reset that commits after ingress refuses the write with 401."""
+        raw = self.pending(self.client_id)
+        originals = {name: getattr(mcp_oauth, name) for name in ("decide", "create_client", "revoke_client")}
+
+        def racing(name, user):
+            def call(*args, **kwargs):
+                self.assertIsInstance(kwargs["browser"], mcp_oauth.BrowserSession)
+                self.assertEqual(store_sql.set_user_disabled(user, True, path=self.path), "ok")
+                try:
+                    return originals[name](*args, **kwargs)
+                finally:
+                    self.assertEqual(store_sql.set_user_disabled(user, False, path=self.path), "ok")
+            return call
+
+        cases = (
+            ("decide", "viewer", mcp_admin_api.PATH_CONSENT_APPROVE, {"request": raw}),
+            ("create_client", "admin", mcp_admin_api.PATH_CLIENTS,
+             {"name": "Synthetic", "preset": "claude", "auth_method": "client_secret_post"}),
+            ("revoke_client", "admin", mcp_admin_api.PATH_CLIENT_REVOKE, {"client_id": self.client_id}),
+        )
+        for name, user, path, body in cases:
+            with self.subTest(name=name), mock.patch.object(mcp_oauth, name, racing(name, user)):
+                response = await self.post(path, body, user)
+                self.assertEqual((response.status, await response.json()),
+                                 (401, {"ok": False, "error": "mcp_session_invalid"}))
+        self.assertEqual(mcp_oauth.list_grants(), [])
+        self.assertEqual([client["revoked_at"] for client in mcp_oauth.list_clients()], [None])
+        self.assertEqual(mcp_oauth.consent_view(raw)["client_name"], "Synthetic assistant")
+
+
 class CatalogAdminHttpTests(AdminHttpTests):
     v2 = True
-
-    async def test_mutations_need_the_public_origin(self):
-        response = await self.post(mcp_admin_api.PATH_GRANT_REVOKE, {"grant_id": "x"}, "viewer",
-                                   {"Origin": "https://other.example.test"})
-        self.assertEqual(response.status, 403)

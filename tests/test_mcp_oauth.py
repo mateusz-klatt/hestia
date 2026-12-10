@@ -178,6 +178,73 @@ class ConsentTests(McpServiceBase):
             mcp_oauth.decide(revoked, username="admin", approve=True)
 
 
+class BrowserSessionRecheckTests(McpServiceBase):
+    """Review r1 #2: the deciding browser session is re-checked inside the write transaction."""
+
+    def setUp(self):
+        super().setUp()
+        self.client_id, _ = self.new_client()
+
+    def bump_generation(self, username):
+        with self.sessions.begin() as session:
+            row = session.get(db.User, username)
+            row.credential_generation = int(row.credential_generation) + 1
+
+    def refused(self, call, status):
+        with self.assertRaises(OAuthError) as raised:
+            call()
+        self.assertEqual(raised.exception.status, status)
+
+    def grants(self):
+        with self.sessions() as session:
+            return list(session.scalars(select(db.McpOAuthGrant.id)))
+
+    def test_browser_session_from_the_middleware_context(self):
+        from types import SimpleNamespace
+
+        v2 = SimpleNamespace(username="viewer", session_phase=store_sql.SESSION_PHASE_V2, generation=3, jti="j")
+        self.assertEqual(mcp_oauth.browser_session(v2), mcp_oauth.BrowserSession("viewer", 3, "j"))
+        legacy = SimpleNamespace(username="viewer", session_phase="legacy", generation=0, jti=None)
+        self.assertEqual(mcp_oauth.browser_session(legacy), mcp_oauth.BrowserSession("viewer"))
+
+    def test_a_reset_committed_before_the_decision_mints_no_grant(self):
+        browser = mcp_oauth.BrowserSession("viewer", 0, "synthetic-session-jti0")
+        raw = self.pending(self.client_id)
+        self.bump_generation("viewer")
+        self.refused(lambda: mcp_oauth.decide(raw, username="viewer", approve=True, browser=browser), 401)
+        self.assertEqual(self.grants(), [])
+        current = mcp_oauth.BrowserSession("viewer", 1, "synthetic-session-jti0")
+        store_sql.revoke_sessions([("synthetic-session-jti0", "viewer", mcp_oauth._clock() + 60)], now=mcp_oauth._clock(),
+                                  path=self.path)
+        self.refused(lambda: mcp_oauth.decide(raw, username="viewer", approve=False, browser=current), 401)
+        self.refused(lambda: mcp_oauth.decide(raw, username="gone", approve=True,
+                                              browser=mcp_oauth.BrowserSession("gone")), 401)
+        self.refused(lambda: mcp_oauth.decide(raw, username="nobody", approve=True,
+                                              browser=mcp_oauth.BrowserSession("nobody")), 401)
+        self.assertEqual(self.grants(), [])
+        # the request was never decided: a current session still can
+        _, grant_id, _ = mcp_oauth.decide(raw, username="viewer", approve=True,
+                                          browser=mcp_oauth.BrowserSession("viewer", 1, "synthetic-session-jti1"))
+        self.assertEqual(self.grants(), [grant_id])
+
+    def test_client_administration_rechecks_session_and_permission(self):
+        create = dict(name="Synthetic", preset="custom", redirect_uris=[CALLBACK], auth_method="client_secret_post",
+                      actor="admin")
+        self.refused(lambda: mcp_oauth.create_client(**create, browser=mcp_oauth.BrowserSession("viewer")), 403)
+        self.refused(lambda: mcp_oauth.revoke_client(self.client_id, browser=mcp_oauth.BrowserSession("viewer")), 403)
+        self.bump_generation("admin")
+        stale = mcp_oauth.BrowserSession("admin", 0)
+        self.refused(lambda: mcp_oauth.create_client(**create, browser=stale), 401)
+        self.refused(lambda: mcp_oauth.revoke_client(self.client_id, browser=stale), 401)
+        self.assertEqual(len(mcp_oauth.list_clients()), 1)
+        current = mcp_oauth.BrowserSession("admin", 1)
+        view, _ = mcp_oauth.create_client(**create, browser=current)
+        self.assertTrue(mcp_oauth.revoke_client(view["client_id"], browser=current))
+        store_sql.activate_catalog_compat(path=self.path)
+        self.refused(lambda: mcp_oauth.revoke_client(self.client_id, browser=mcp_oauth.BrowserSession("viewer")), 403)
+        self.assertTrue(mcp_oauth.revoke_client(self.client_id, browser=current))
+
+
 class TokenTests(McpServiceBase):
     def setUp(self):
         super().setUp()
