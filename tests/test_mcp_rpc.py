@@ -1,6 +1,7 @@
 """The remote MCP JSON-RPC endpoint, its read-only tools, and the MCP ingress-credential binding."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -425,8 +426,10 @@ class AuditTests(_Rpc, McpHttpBase):
         await self.call("alarm_status", {"extra": 1})
         unknown = await self.rpc("tools/call", {"name": "synthetic_unknown_tool", "arguments": {"x": 1}})
         self.assertEqual((await unknown.json())["error"]["code"], -32602)
-        with mock.patch.object(mcp_tools, "call", side_effect=RuntimeError("synthetic")):
+        with mock.patch.object(mcp_tools, "call", side_effect=RuntimeError("synthetic")), \
+                self.assertLogs("hestia.mcp_rpc", "ERROR") as logs:
             crashed = await self.call("alarm_status")
+        self.assertEqual([record.getMessage() for record in logs.records], ["MCP tool alarm_status failed (RuntimeError)"])
         self.assertEqual(crashed["structuredContent"]["error"]["code"], "internal_error")
         with mock.patch.object(mcp_rpc, "CALL_LIMIT", 0):
             self.assertEqual((await self.rpc("tools/call", {"name": "alarm_status"})).status, 429)
@@ -435,6 +438,50 @@ class AuditTests(_Rpc, McpHttpBase):
             self.row("invalid_arguments"), self.row("invalid_params", tool="unknown"), self.row("internal_error"),
             self.row("rate_limited")])
         self.assertNotIn("synthetic_unknown_tool", json.dumps(self.audit_rows()))
+
+    async def test_refusals_over_the_quota_write_one_row_a_minute(self):
+        with mock.patch.object(mcp_rpc, "CALL_LIMIT", 1):
+            await self.rpc("tools/call", {"name": "synthetic_unknown_tool"})  # unknown names spend the quota too
+            for name in ("synthetic_unknown_tool", "alarm_status", "alarm_status"):
+                self.assertEqual((await self.rpc("tools/call", {"name": name})).status, 429)
+        self.assertEqual(self.audit_rows(), [self.row("invalid_params", tool="unknown"),
+                                             self.row("rate_limited", tool="unknown")])
+
+    async def test_the_feed_shows_your_own_calls_and_everybodys_to_an_administrator(self):
+        viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
+        await self.call("alarm_status")
+        await self.call("alarm_status", token=viewer)
+        store_sql.append_audit(self.audit_engine, actor="system", action="boot", ts=web._now())
+        for user, expected in (("admin", ["system", "viewer", "admin"]), ("viewer", ["system", "viewer"])):
+            cookie = {"Cookie": "hestia_session=" + auth.make_session(user, now=web._now(), secret=SECRET)}
+            feed = await (await self.client.get("/api/audit", headers=cookie)).json()
+            self.assertEqual([event["actor"] for event in feed["events"]], expected)
+
+    async def test_a_cancelled_call_still_reaches_its_audit_row(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+            return mcp_tools.error_result("unavailable")
+
+        with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", 0.01):
+            request = asyncio.ensure_future(self.rpc("tools/call", {"name": "alarm_status"}))
+            await started.wait()
+            handlers = [task for task in asyncio.all_tasks() if "RequestHandler.start" in repr(task)]
+            self.assertTrue(handlers)
+            for task in handlers:  # what the server's shutdown does past its grace period
+                task.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+            drain = self.client.app.on_cleanup[-1]
+            with self.assertLogs("hestia.mcp_rpc", "WARNING") as logs:
+                await drain(self.client.app)
+            self.assertIn("1 MCP tool call(s) unfinished", logs.output[0])
+            self.assertEqual(self.audit_rows(), [])
+            release.set()
+            with mock.patch.object(mcp_rpc, "AUDIT_DRAIN", 5.0):
+                await drain(self.client.app)
+        self.assertEqual(self.audit_rows(), [self.row("unavailable")])
 
     async def test_unauthenticated_and_protocol_requests_are_not_audited(self):
         self.assertEqual((await self.rpc("tools/call", {"name": "alarm_status"}, token="hmcp1.unknown")).status, 401)

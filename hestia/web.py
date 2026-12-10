@@ -1441,6 +1441,9 @@ async def _audit_feed(request):
             return _incompatible_bridge_response()
         if not manager:
             events = [event for event in events if event["action"] != "user_grants"]
+        # connector tool calls: your own, or everybody's for a user administrator
+        calls = await asyncio.to_thread(store_sql.recent_tool_calls, rt.audit_engine, actor=None if manager else actor)
+        events = sorted(events + calls, key=lambda event: event["id"], reverse=True)
     if not can_alarm:
         events = [event for event in events if not str(event.get("action", "")).startswith("alarm_")]
     return _json(HTTPStatus.OK, {"events": events})

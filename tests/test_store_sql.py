@@ -573,6 +573,20 @@ class AuditLogTests(unittest.TestCase):
         store_sql.append_audit(self.engine, actor="new", action="a", ts=200.0, max_age_s=10)  # cutoff 190 → old gone
         self.assertEqual([r["actor"] for r in store_sql.recent_audit(self.engine)], ["new"])
 
+    def test_tool_calls_have_their_own_budget_and_feed(self):
+        store_sql.append_audit(self.engine, actor="tata", action="ir", ts=1.0)
+        with mock.patch.object(store_sql, "TOOL_CALL_MAX_ROWS", 2):
+            for actor in ("a", "b", "a"):
+                store_sql.append_audit(self.engine, actor=actor, action=store_sql.AUDIT_TOOL_CALL, ts=2.0,
+                                       max_rows=0, max_age_s=-10)
+        self.assertEqual([r["actor"] for r in store_sql.recent_audit(self.engine)], [])   # aged out, not evicted
+        self.assertEqual([r["actor"] for r in store_sql.recent_tool_calls(self.engine)], ["a", "b"])
+        self.assertEqual([r["actor"] for r in store_sql.recent_tool_calls(self.engine, actor="b")], ["b"])
+        for i in range(3):   # and the other way round: ordinary rows never evict tool calls
+            store_sql.append_audit(self.engine, actor="u", action=None, ts=3.0 + i, max_rows=1)
+        self.assertEqual(len(store_sql.recent_audit(self.engine)), 1)
+        self.assertEqual(len(store_sql.recent_tool_calls(self.engine)), 2)
+
     def test_open_audit_engine_has_table(self):
         with mock.patch.dict(os.environ, {"HESTIA_DB": str(self.dir / "fresh.db")}):
             engine = store_sql.open_audit_engine()

@@ -11,9 +11,10 @@ challenge. An authenticated request is charged to its grant (600/min) before the
 whatever it turns out to be (notification, batch, invalid); ``tools/call`` is also limited per
 grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (else 400).
 
-Every ``tools/call`` that reaches dispatch writes exactly one ``mcp_tool_call`` audit row (see
-:func:`register`'s ``audited``); the handshake methods, notifications and unauthenticated requests
-do not.
+Every ``tools/call`` within its quota writes exactly one ``mcp_tool_call`` audit row (see
+:func:`register`'s ``audited``), and the refusals over the quota write one per grant and minute; the
+handshake methods, notifications and unauthenticated requests write none. A call runs to its audit
+row even when the request is cancelled (shutdown).
 
 A ``Content-Encoding`` other than ``identity`` is refused with 415 by the web middleware
 (:func:`encoded_body`), before authentication and before the handler touches the body. The listener
@@ -63,11 +64,21 @@ RATE_WINDOW = 60.0
 _INSTRUCTIONS = ("Hestia is a private household server. Tools are read-only: budget reports for the "
                  "signed-in user's ledger and the away-alarm status. Amounts are decimal strings.")
 _INVALID_REQUEST, _METHOD_NOT_FOUND, _INVALID_PARAMS, _INTERNAL_ERROR = -32600, -32601, -32602, -32603
-AUDIT_ACTION = "mcp_tool_call"
+AUDIT_DRAIN = 5.0  # seconds shutdown waits for tool calls that still owe their audit row
 _log = logging.getLogger(__name__)
 
 
 def register(app, read_json_body, *, session_secret) -> None:
+    calls = set()  # tool calls in progress: each runs to its audit row, even if its request is cancelled
+
+    async def drain(_app) -> None:
+        if calls:
+            _done, late = await asyncio.wait(calls, timeout=AUDIT_DRAIN)
+            if late:  # their results were never sent
+                _log.warning("%d MCP tool call(s) unfinished at shutdown", len(late))
+
+    app.on_cleanup.append(drain)
+
     def unauthorized(presented: bool) -> web.Response:
         metadata = mcp_oauth.public_origin() + PATH_RESOURCE_METADATA
         error = 'error="invalid_token", ' if presented else ""
@@ -134,8 +145,8 @@ def register(app, read_json_body, *, session_secret) -> None:
         try:
             if engine is None:
                 raise LookupError("no audit backend")
-            await asyncio.to_thread(store_sql.append_audit, engine, actor=access.username, action=AUDIT_ACTION,
-                                    target=access.grant_id, detail=f"client={access.client_id} tool={tool}",
+            await asyncio.to_thread(store_sql.append_audit, engine, actor=access.username,
+                                    action=store_sql.AUDIT_TOOL_CALL, target=access.grant_id, detail=f"client={access.client_id} tool={tool}",
                                     result=outcome, ts=time.time())
         except Exception as exc:
             _log.warning("MCP tool-call audit failed (%s)", type(exc).__name__)
@@ -162,22 +173,34 @@ def register(app, read_json_body, *, session_secret) -> None:
             tools = mcp_tools.visible(access, permissions)
             return rpc(rid, result={"tools": [tool.descriptor() for tool in tools]})
         if method == "tools/call":
-            name = params.get("name")
-            if not isinstance(name, str) or name not in mcp_tools.TOOLS:
-                # an unknown name is client-chosen text: it is not recorded
-                return await audited(request, access, rid, "unknown", "invalid_params",
-                                     rpc(rid, code=_INVALID_PARAMS, message="Unknown tool"))
-            limited = rate_limited(GRANT_LIMITS, ("mcp", "call", access.grant_id), CALL_LIMIT)
-            if limited is not None:
-                return await audited(request, access, rid, name, "rate_limited", limited)
-            try:
-                result = await mcp_tools.call(access, name, params.get("arguments"), secret=session_secret,
-                                              alarm_engine=lambda: alarm_engine(request))
-            except Exception:
-                result = mcp_tools.error_result("internal_error")
-            outcome = result["structuredContent"]["error"]["code"] if result["isError"] else "ok"
-            return await audited(request, access, rid, name, outcome, rpc(rid, result=result))
+            task = asyncio.ensure_future(tool_call(request, access, rid, params))
+            calls.add(task)
+            task.add_done_callback(calls.discard)
+            return await asyncio.shield(task)
         return rpc(rid, code=_METHOD_NOT_FOUND, message="Method not found")
+
+    async def tool_call(request, access, rid, params):
+        name = params.get("name")
+        known = isinstance(name, str) and name in mcp_tools.TOOLS
+        limited = rate_limited(GRANT_LIMITS, ("mcp", "call", access.grant_id), CALL_LIMIT)
+        if limited is not None:
+            if rate_limited(GRANT_LIMITS, ("mcp", "limited", access.grant_id), 1) is not None:
+                return limited  # this minute's refusals are already on record
+            return await audited(request, access, rid, name if known else "unknown", "rate_limited", limited)
+        if not known:
+            # an unknown name is client-chosen text: it is not recorded
+            return await audited(request, access, rid, "unknown", "invalid_params",
+                                 rpc(rid, code=_INVALID_PARAMS, message="Unknown tool"))
+        try:
+            result = await mcp_tools.call(access, name, params.get("arguments"), secret=session_secret,
+                                          alarm_engine=lambda: alarm_engine(request))
+            outcome = result["structuredContent"]["error"]["code"] if result["isError"] else "ok"
+            response = rpc(rid, result=result)
+        except Exception as exc:
+            _log.error("MCP tool %s failed (%s)", name, type(exc).__name__)
+            outcome = "internal_error"
+            response = rpc(rid, result=mcp_tools.error_result(outcome))
+        return await audited(request, access, rid, name, outcome, response)
 
     async def mcp(request):
         if not origin_allowed(request):

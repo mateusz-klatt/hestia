@@ -1532,6 +1532,10 @@ def db_stats(path=None) -> dict:
 
 AUDIT_MAX_ROWS = int(os.environ.get("HESTIA_AUDIT_MAX_ROWS", "50000"))
 AUDIT_MAX_AGE_S = float(os.environ.get("HESTIA_AUDIT_MAX_AGE_DAYS", "365")) * 86400.0
+# Connector tool calls have their own row cap and feed budget: a busy (or hostile) connector can
+# never evict the household's history, and HESTIA_AUDIT_MAX_ROWS cannot drop the row of the call being served.
+AUDIT_TOOL_CALL = "mcp_tool_call"
+TOOL_CALL_MAX_ROWS = 20000
 
 
 def open_audit_engine():
@@ -1549,22 +1553,37 @@ def open_audit_engine():
 def append_audit(engine, *, actor, action, target=None, detail=None, result=None, ts,
                  max_rows=AUDIT_MAX_ROWS, max_age_s=AUDIT_MAX_AGE_S) -> None:
     """Append one audit row, then prune to the newest ``max_rows`` and drop anything older than
-    ``max_age_s`` (so the table stays bounded). One transaction."""
+    ``max_age_s`` (so the table stays bounded). One transaction. Connector tool calls are capped
+    apart from everything else (:data:`TOOL_CALL_MAX_ROWS`)."""
+    tool_call = action == AUDIT_TOOL_CALL
+    same_budget = Audit.action == AUDIT_TOOL_CALL if tool_call else Audit.action.is_distinct_from(AUDIT_TOOL_CALL)
     with Session(engine) as session, session.begin():
         session.add(Audit(ts=ts, actor=actor, action=action, target=target, detail=detail, result=result))
         session.flush()
-        session.execute(delete(Audit).where(Audit.ts < ts - max_age_s))
+        session.execute(delete(Audit).where(Audit.ts < ts - max(max_age_s, 0.0)))
         # row cap: the id at offset max_rows (newest-first) is the first to drop — delete it + older.
         oldest_kept = session.execute(
-            select(Audit.id).order_by(Audit.id.desc()).limit(1).offset(max_rows)).scalar()
+            select(Audit.id).where(same_budget).order_by(Audit.id.desc()).limit(1)
+            .offset(TOOL_CALL_MAX_ROWS if tool_call else max_rows)).scalar()
         if oldest_kept is not None:
-            session.execute(delete(Audit).where(Audit.id <= oldest_kept))
+            session.execute(delete(Audit).where(same_budget, Audit.id <= oldest_kept))
 
 
 def recent_audit(engine, limit=200) -> list:
-    """The most recent audit rows (newest first) as plain dicts for the feed endpoint."""
+    """The most recent audit rows (newest first) as plain dicts for the feed endpoint, without the
+    connector tool calls (see :func:`recent_tool_calls`)."""
+    return _audit_rows(engine, limit, Audit.action.is_distinct_from(AUDIT_TOOL_CALL))
+
+
+def recent_tool_calls(engine, *, actor=None, limit=50) -> list:
+    """The most recent connector tool calls (newest first), only ``actor``'s own when given."""
+    own = () if actor is None else (Audit.actor == actor,)
+    return _audit_rows(engine, limit, Audit.action == AUDIT_TOOL_CALL, *own)
+
+
+def _audit_rows(engine, limit, *where) -> list:
     with Session(engine) as session:
-        rows = session.execute(select(Audit).order_by(Audit.id.desc()).limit(limit)).scalars().all()
+        rows = session.execute(select(Audit).where(*where).order_by(Audit.id.desc()).limit(limit)).scalars().all()
     return [{"id": r.id, "ts": r.ts, "actor": r.actor, "action": r.action,
              "target": r.target, "detail": r.detail, "result": r.result} for r in rows]
 
