@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "未回報",
   "alarm.devices.unenroll": "移除",
   "alarm.devices.unenrollConfirm": "要將 {device}（{user}）從在家偵測中移除嗎？如要重新加入，請在裝置上重新啟用在家狀態分享。",
-  "alarm.devices.unenrollArmWarning": "在 Auto 模式下，移除裝置可能會立即啟動警報系統，或將其關閉。",
+  "alarm.devices.unenrollArmWarning": "在 Auto 模式下，移除裝置可能會使警報立即佈防或解除佈防。",
   "alarm.devices.unenrollError": "無法移除裝置，請再試一次。",
   "alarm.devices.unenrolled": "✓ 已移除 {device}",
   "rf433.title": "433 MHz 裝置",
