@@ -99,6 +99,28 @@ describe("MCP administration", () => {
     expect(root.querySelector("fieldset")?.disabled).toBe(false);
   });
 
+  it.each([
+    { status: 400, message: "valid HTTPS redirect URI" },
+    { status: 500, message: "Something went wrong" },
+  ])("reports a $status create failure and re-enables the form", async ({ status, message }) => {
+    const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (init?.method === "POST") {
+        return Promise.resolve(Response.json({ ok: false, error: "fixture_failure" }, { status }));
+      }
+      return Promise.resolve(Response.json(url.pathname === endpoint + "grants" ? { grants: [] } : { clients: [] }));
+    });
+    vi.stubGlobal("fetch", fetch);
+    mountMcpPanel(root, { admin: true });
+    const form = q<HTMLFormElement>(root, "form");
+    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+    form.requestSubmit();
+
+    await vi.waitFor(() => { expect(q<HTMLElement>(form, "[role=status]").textContent).toContain(message); });
+    expect(q<HTMLFieldSetElement>(form, "fieldset").disabled).toBe(false);
+    expect(q<HTMLInputElement>(form, "input").value).toBe(fixtureClient.name);
+    expect(root.querySelector(".mcp-secret")?.childElementCount ?? 0).toBe(0);
+  });
+
   it("reports clipboard failure and clears the secret on pagehide", async () => {
     const secret = "fixture-one-time-secret";
     const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
