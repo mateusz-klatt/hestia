@@ -219,6 +219,88 @@ describe("mountAlarm", () => {
     expect(acked.banner.hidden).toBe(true);
   });
 
+  it.each([
+    ["mount", "acked", record({ acked_by: "partner", acked_at: 1_800_000_010 })],
+    ["mount", "cancelled", record({ state: "cancelled" })],
+    ["reconnect", "acked", record({ acked_by: "partner", acked_at: 1_800_000_010 })],
+    ["reconnect", "cancelled", record({ state: "cancelled" })],
+  ] as const)("restores older fires on %s when the latest event is %s", async (trigger, _resolution, latest) => {
+    const older = record({ id: "evt-older", occurred_at: latest.occurred_at - 10 });
+    const oldest = record({ id: "evt-oldest", occurred_at: latest.occurred_at - 20 });
+    const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>().mockResolvedValue(status({ last_event: latest }));
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>((_limit, cursor) => Promise.resolve(cursor === "older"
+      ? { events: [older, oldest], next_cursor: null }
+      : { events: [latest], next_cursor: "older" }));
+    const ackEvent = vi.fn(api().ackEvent);
+    if (trigger === "reconnect") {
+      // These fires occurred after the last observed disarm.
+      fetchStatus.mockResolvedValueOnce(status({
+        mode: "disarmed", mode_set_at: oldest.occurred_at - 1,
+      }));
+      fetchEvents.mockResolvedValueOnce({ events: [], next_cursor: null });
+    }
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents, ackEvent }));
+    await flush();
+    if (trigger === "reconnect") {
+      expect(els.banner.hidden).toBe(true);
+      handle.onReconnect();
+      await flush();
+    }
+
+    expect(fetchEvents).toHaveBeenCalledWith(20, "older");
+    const ack = (): HTMLButtonElement | null => els.banner.querySelector(".alarm-banner-ack");
+    expect(els.banner.hidden).toBe(false);
+    ack()?.click();
+    await flush();
+    expect(els.banner.hidden).toBe(false);
+    ack()?.click();
+    await flush();
+    expect(ackEvent.mock.calls).toEqual([[older.id], [oldest.id]]);
+    expect(els.banner.hidden).toBe(true);
+  });
+
+  it("resumes a bounded history recovery on the next poll even before finding a fire", async () => {
+    vi.useFakeTimers();
+    const latest = record({ state: "cancelled" });
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>((_limit, cursor) => {
+      const offset = Number(cursor ?? "0");
+      const event = offset === 4 ? record({ id: "evt-deep", occurred_at: latest.occurred_at - offset })
+        : { ...latest, id: `evt-${String(offset)}`, occurred_at: latest.occurred_at - offset };
+      return Promise.resolve({ events: [event], next_cursor: offset < 4 ? String(offset + 1) : null });
+    });
+    const els = harness();
+    mounted(els, api({ fetchEvents, fetchStatus: () => Promise.resolve(status({ last_event: latest })) }));
+    await flush();
+    expect(fetchEvents.mock.calls.map(([, cursor]) => cursor)).toEqual([undefined, "1", "2"]);
+    expect(els.banner.hidden).toBe(true);
+    fetchEvents.mockClear();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchEvents.mock.calls.map(([, cursor]) => cursor)).toEqual(["3", "4"]);
+    expect(els.banner.classList.contains("fired")).toBe(true);
+  });
+
+  it("retries reconnect recovery after a failed status read while last known disarmed", async () => {
+    vi.useFakeTimers();
+    const older = record();
+    const latest = record({ state: "cancelled", id: "evt-latest", occurred_at: older.occurred_at + 1 });
+    const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>()
+      .mockResolvedValueOnce(status({ mode: "disarmed", mode_set_at: older.occurred_at - 1 }))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(status({ mode: "armed", last_event: latest }));
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>((_limit, cursor) => Promise.resolve(cursor === "older"
+      ? { events: [older], next_cursor: null }
+      : { events: [latest], next_cursor: "older" }));
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
+    await flush();
+    handle.onReconnect();
+    await flush();
+    expect(els.banner.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS);
+    expect(els.banner.classList.contains("fired")).toBe(true);
+  });
+
   it("paints a fired SSE alarm and acks it", async () => {
     const ackEvent = vi.fn((id: string) => Promise.resolve({
       ok: true as const,
@@ -313,6 +395,23 @@ describe("mountAlarm", () => {
     await flush();
     expect(fetchEvents).toHaveBeenCalledWith(20, "c1");
     expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
+  });
+
+  it("keeps the configured watch when discovery reports a different kind for the same node", async () => {
+    const saveSettings = vi.fn(api().saveSettings);
+    const els = harness();
+    const handle = mounted(els, api({ saveSettings }));
+    handle.setDevices({ "11": device({ type: "motion", name: "Hall PIR" }) });
+    await flush();
+    const boxes = [...els.panel.querySelectorAll<HTMLInputElement>('input[data-node="11"]')];
+    expect(boxes.map((box) => [box.dataset.kind, box.checked])).toEqual([["motion", false], ["door", true]]);
+    expect(boxes[0]?.parentElement?.textContent).not.toBe(boxes[1]?.parentElement?.textContent);
+
+    els.panel.querySelector("form")?.requestSubmit();
+    await flush();
+    expect(saveSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      enabled_sensors: [{ node: 11, kind: "door" }],
+    }));
   });
 
   it("hides Ack and mode when the viewer cannot control", async () => {
@@ -455,6 +554,50 @@ describe("mountAlarm", () => {
     expect(fetchStatus).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes status immediately on visible, focus and reconnect", async () => {
+    const fetchStatus = vi.fn(api().fetchStatus);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const handle = mounted(harness(), api({ fetchStatus }));
+    try {
+      await flush();
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(fetchStatus).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(fetchStatus).toHaveBeenCalledTimes(2);
+      window.dispatchEvent(new Event("focus"));
+      expect(fetchStatus).toHaveBeenCalledTimes(3);
+      handle.onReconnect();
+      expect(fetchStatus).toHaveBeenCalledTimes(4);
+      handle.dispose();
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      expect(fetchStatus).toHaveBeenCalledTimes(4);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("clears the Disarmed selection when a status read fails after a remote arm", async () => {
+    let remoteMode: AlarmMode = "disarmed";
+    const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve(status({ mode: remoteMode })));
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus }));
+    await flush();
+    expect(els.home.querySelector(".alarm-mode-btn.active")?.textContent).toBe("Disarmed");
+    remoteMode = "armed";
+    fetchStatus.mockResolvedValueOnce(null);
+    window.dispatchEvent(new Event("focus"));
+    await flush();
+    expect(els.home.querySelector(".alarm-chip")?.textContent).toBe("Could not load alarm status");
+    expect(els.home.querySelector(".alarm-mode-btn.active")).toBeNull();
+    expect(els.home.querySelectorAll('.alarm-mode-btn[aria-pressed="false"]')).toHaveLength(3);
+
+    handle.onReconnect();
+    await flush();
+    expect(els.home.querySelector('.alarm-mode-btn.active[aria-pressed="true"]')?.textContent).toBe("Armed");
+  });
+
   it("clears the banner on confirmed disarm and applies ack by event id", async () => {
     const ackEvent = vi.fn((id: string) => Promise.resolve({
       ok: true as const,
@@ -492,13 +635,12 @@ describe("mountAlarm", () => {
     const fetchSettings = vi.fn()
       .mockResolvedValueOnce(settings({ entry_delay_s: 30 }))
       .mockResolvedValue(settings({ entry_delay_s: 15 }));
-    const fetchEvents = vi.fn()
-      .mockResolvedValueOnce({ events: [record({ state: "pending" })], next_cursor: "c1" })
-      .mockResolvedValueOnce({
+    let latest = record({ state: "pending" });
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>((_limit, cursor) => Promise.resolve(cursor === "c1"
+      ? {
         events: [record({ id: "evt-2", node: 16, kind: "motion", occurred_at: 1_799_999_999 })],
         next_cursor: null,
-      })
-      .mockResolvedValue({ events: [record({ state: "cancelled" })], next_cursor: "c1" });
+      } : { events: [latest], next_cursor: "c1" }));
     const els = harness();
     const handle = mounted(els, api({ fetchSettings, fetchEvents }), true);
     await flush();
@@ -513,6 +655,7 @@ describe("mountAlarm", () => {
     });
     await flush();
     expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
+    latest = record({ state: "cancelled" });
     await handle.refresh();
     expect(delay?.value).toBe("45");
     expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
@@ -685,7 +828,8 @@ describe("mountAlarm", () => {
           : old;
       return Promise.resolve({ events: [event], next_cursor: n < 10 ? `c${String(n + 1)}` : null });
     };
-    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>(history(newest));
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>(history(newest))
+      .mockResolvedValueOnce({ events: [], next_cursor: null });
     const els = harness();
     const handle = mounted(els, api({ fetchStatus, fetchEvents }));
     await flush();
@@ -714,7 +858,8 @@ describe("mountAlarm", () => {
         : deep;
       return Promise.resolve({ events: [event], next_cursor: n < 4 ? `c${String(n + 1)}` : null });
     };
-    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>(history(fired));
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>(history(fired))
+      .mockResolvedValueOnce({ events: [], next_cursor: null });
     const els = harness();
     const handle = mounted(els, api({ fetchStatus, fetchEvents }));
     await flush();
@@ -767,13 +912,16 @@ describe("mountAlarm", () => {
     const armed = status({ mode: "armed", last_event: record() });
     const fetchStatus = vi.fn().mockResolvedValue(armed);
     const els = harness();
-    const handle = mounted(els, api({ fetchStatus }));
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>().mockResolvedValue({ events: [record()], next_cursor: null });
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
     await flush();
     fetchStatus.mockResolvedValueOnce({ ...armed, mode: "disarmed" });
     els.home.querySelector<HTMLButtonElement>('[data-mode="disarmed"]')?.click();
     await flush();
     expect(els.banner.hidden).toBe(true);
     els.home.querySelector<HTMLButtonElement>('[data-mode="armed"]')?.click();
+    await flush();
+    handle.onReconnect();
     await flush();
     expect(els.banner.hidden).toBe(true);
     fire(handle);
@@ -824,21 +972,20 @@ describe("mountAlarm", () => {
   it("refreshes history on reconnect and fired frames while retaining loaded pages", async () => {
     const first = record({ state: "pending" });
     const older = record({ id: "evt-older", occurred_at: first.occurred_at - 10 });
-    const fetchEvents = vi.fn()
-      .mockResolvedValueOnce({ events: [first], next_cursor: "older" })
-      .mockResolvedValueOnce({ events: [older], next_cursor: null })
-      .mockResolvedValueOnce({ events: [record()], next_cursor: "older" })
-      .mockResolvedValueOnce({
-        events: [record({ id: "evt-2", occurred_at: first.occurred_at + 1 }), record()], next_cursor: "older",
-      });
+    let latest = [first];
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>((_limit, cursor) => Promise.resolve(cursor === "older"
+      ? { events: [older], next_cursor: null }
+      : { events: latest, next_cursor: "older" }));
     const els = harness();
     const handle = mounted(els, api({ fetchEvents }));
     await flush();
     [...els.panel.querySelectorAll("button")].find((button) => button.textContent === "Load more")?.click();
     await flush();
+    latest = [record()];
     handle.onReconnect();
     await flush();
     expect(els.panel.querySelector('[data-id="evt-1"] .alarm-event-state')?.textContent).toBe("Fired");
+    latest = [record({ id: "evt-2", occurred_at: first.occurred_at + 1 }), record()];
     fire(handle, record({ id: "evt-2" }));
     await flush();
     expect([...els.panel.querySelectorAll<HTMLElement>(".alarm-event")].map((row) => row.dataset.id))
@@ -855,6 +1002,7 @@ describe("mountAlarm", () => {
     await flush();
     const retry = [...els.panel.querySelectorAll("button")].find((button) => button.textContent === "Retry");
     const more = [...els.panel.querySelectorAll("button")].find((button) => button.textContent === "Load more");
+    const eventReads = fetchEvents.mock.calls.length;
     fetchStatus.mockRejectedValue(new AlarmAccessError(code));
     await handle.refresh();
     expect(els.banner.hidden && els.home.hidden && els.panel.hidden).toBe(true);
@@ -866,7 +1014,7 @@ describe("mountAlarm", () => {
     await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS * 2);
     expect(fetchStatus).toHaveBeenCalledTimes(2);
     expect.soft(fetchSettings).toHaveBeenCalledTimes(1);
-    expect.soft(fetchEvents).toHaveBeenCalledTimes(1);
+    expect.soft(fetchEvents).toHaveBeenCalledTimes(eventReads);
   });
 
   it.each([
@@ -937,11 +1085,12 @@ describe("mountAlarm", () => {
     const older = deferred<AlarmEventsPage>();
     const fetchEvents = vi.fn()
       .mockResolvedValueOnce({ events: [pending], next_cursor: "older" })
-      .mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce({ events: [], next_cursor: null })
       .mockResolvedValue({ events: [record()], next_cursor: "older" });
     const els = harness();
     const handle = mounted(els, api({ fetchEvents }));
     await flush();
+    fetchEvents.mockReturnValueOnce(older.promise);
     [...els.panel.querySelectorAll("button")].find((button) => button.textContent === "Load more")?.click();
     fire(handle);
     await flush();
