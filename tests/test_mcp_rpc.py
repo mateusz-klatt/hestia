@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from aiohttp import web as aioweb
+from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -457,7 +458,17 @@ class AuditTests(_Rpc, McpHttpBase):
             feed = await (await self.client.get("/api/audit", headers=cookie)).json()
             self.assertEqual([event["actor"] for event in feed["events"]], expected)
 
-    async def test_a_cancelled_call_still_reaches_its_audit_row(self):
+    async def test_the_feed_keeps_its_published_cap(self):
+        for action in ("boot", store_sql.AUDIT_TOOL_CALL):  # 60 tool calls are the newest rows
+            for _ in range(200 if action == "boot" else 60):
+                store_sql.append_audit(self.audit_engine, actor="admin", action=action, ts=web._now())
+        cookie = {"Cookie": "hestia_session=" + auth.make_session("admin", now=web._now(), secret=SECRET)}
+        events = (await (await self.client.get("/api/audit", headers=cookie)).json())["events"]
+        actions = [event["action"] for event in events]
+        self.assertEqual((len(actions), actions.count(store_sql.AUDIT_TOOL_CALL)), (200, 50))
+
+    async def shut_down_mid_call(self, *, drain, release_after):
+        """Stop a server whose earlier cleanup fails while it serves a tool call its shutdown cancels."""
         started, release = asyncio.Event(), asyncio.Event()
 
         async def slow(*_args, **_kwargs):
@@ -465,23 +476,36 @@ class AuditTests(_Rpc, McpHttpBase):
             await release.wait()
             return mcp_tools.error_result("unavailable")
 
-        with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", 0.01):
+        async def broken(_app):
+            yield
+            raise RuntimeError("synthetic cleanup failure")
+
+        app = web.make_app(self.rt)
+        app.cleanup_ctx.insert(0, broken)
+        self.client = TestClient(TestServer(app))
+        await self.client.server.start_server(shutdown_timeout=0.05)
+        await self.client.start_server()
+        self.wire_audit()
+        with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", drain):
             request = asyncio.ensure_future(self.rpc("tools/call", {"name": "alarm_status"}))
             await started.wait()
-            handlers = [task for task in asyncio.all_tasks() if "RequestHandler.start" in repr(task)]
-            self.assertTrue(handlers)
-            for task in handlers:  # what the server's shutdown does past its grace period
-                task.cancel()
+            asyncio.get_running_loop().call_later(release_after, release.set)
+            with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
+                await self.client.server.close()
+            rows = self.audit_rows()
+            await self.client.session.close()
             await asyncio.gather(request, return_exceptions=True)
-            drain = self.client.app.on_cleanup[-1]
-            with self.assertLogs("hestia.mcp_rpc", "WARNING") as logs:
-                await drain(self.client.app)
-            self.assertIn("1 MCP tool call(s) unfinished", logs.output[0])
-            self.assertEqual(self.audit_rows(), [])
-            release.set()
-            with mock.patch.object(mcp_rpc, "AUDIT_DRAIN", 5.0):
-                await drain(self.client.app)
-        self.assertEqual(self.audit_rows(), [self.row("unavailable")])
+            await release.wait()
+        return rows
+
+    async def test_a_call_cancelled_by_shutdown_still_reaches_its_audit_row(self):
+        self.assertEqual(await self.shut_down_mid_call(drain=5.0, release_after=0.5), [self.row("unavailable")])
+
+    async def test_shutdown_reports_the_calls_it_stops_waiting_for(self):
+        with self.assertLogs("hestia.mcp_rpc", "WARNING") as logs:
+            rows = await self.shut_down_mid_call(drain=0.01, release_after=1.0)
+        self.assertIn("1 MCP tool call(s) unfinished", logs.output[0])
+        self.assertEqual(rows, [])
 
     async def test_unauthenticated_and_protocol_requests_are_not_audited(self):
         self.assertEqual((await self.rpc("tools/call", {"name": "alarm_status"}, token="hmcp1.unknown")).status, 401)

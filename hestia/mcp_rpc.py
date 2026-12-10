@@ -71,13 +71,14 @@ _log = logging.getLogger(__name__)
 def register(app, read_json_body, *, session_secret) -> None:
     calls = set()  # tool calls in progress: each runs to its audit row, even if its request is cancelled
 
-    async def drain(_app) -> None:
+    async def drain(_app):
+        yield
         if calls:
             _done, late = await asyncio.wait(calls, timeout=AUDIT_DRAIN)
             if late:  # their results were never sent
                 _log.warning("%d MCP tool call(s) unfinished at shutdown", len(late))
 
-    app.on_cleanup.append(drain)
+    app.cleanup_ctx.append(drain)  # registered last, so it exits first: no failing cleanup can skip it
 
     def unauthorized(presented: bool) -> web.Response:
         metadata = mcp_oauth.public_origin() + PATH_RESOURCE_METADATA

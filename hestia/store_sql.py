@@ -1536,6 +1536,7 @@ AUDIT_MAX_AGE_S = float(os.environ.get("HESTIA_AUDIT_MAX_AGE_DAYS", "365")) * 86
 # never evict the household's history, and HESTIA_AUDIT_MAX_ROWS cannot drop the row of the call being served.
 AUDIT_TOOL_CALL = "mcp_tool_call"
 TOOL_CALL_MAX_ROWS = 20000
+AUDIT_FEED_ROWS = 200  # the published cap of GET /api/audit
 
 
 def open_audit_engine():
@@ -1569,13 +1570,13 @@ def append_audit(engine, *, actor, action, target=None, detail=None, result=None
             session.execute(delete(Audit).where(same_budget, Audit.id <= oldest_kept))
 
 
-def recent_audit(engine, limit=200) -> list:
+def recent_audit(engine, limit=AUDIT_FEED_ROWS) -> list:
     """The most recent audit rows (newest first) as plain dicts for the feed endpoint, without the
     connector tool calls (see :func:`recent_tool_calls`)."""
     return _audit_rows(engine, limit, Audit.action.is_distinct_from(AUDIT_TOOL_CALL))
 
 
-def recent_tool_calls(engine, *, actor=None, limit=50) -> list:
+def recent_tool_calls(engine, *, actor=None, limit=AUDIT_FEED_ROWS // 4) -> list:
     """The most recent connector tool calls (newest first), only ``actor``'s own when given."""
     own = () if actor is None else (Audit.actor == actor,)
     return _audit_rows(engine, limit, Audit.action == AUDIT_TOOL_CALL, *own)
