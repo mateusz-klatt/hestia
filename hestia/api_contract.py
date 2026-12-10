@@ -1012,9 +1012,8 @@ class AlarmPresenceDevice(BaseModel):
     username: Annotated[str, Field(description="The household member whose presence the device reports.")]
     device_name: str
     platform: Annotated[Literal["ios", "android"] | None, Field(
-        description="Known only when the install registered for alarm push with this device's hdt1 credential "
-                    "(device_install_id equals device_id); null otherwise, including for push registered "
-                    "from a manager session.",
+        description="From the most recently seen active alarm push registration with the same username and "
+                    "a device_install_id equal to device_id; null when there is none.",
     )]
     state: Annotated[Literal["home", "away"] | None, Field(description="Last report; null before the first.")]
     last_seen_at: Annotated[float | None, Field(description="Epoch seconds of the last report; null if never.")]

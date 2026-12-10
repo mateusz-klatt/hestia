@@ -394,7 +394,7 @@ describe("mountAlarm", () => {
     await flush();
     expect(unenrollDevice).toHaveBeenCalledExactlyOnceWith("test-phone");
     expect(els.panel.querySelector('.alarm-device[data-id="test-phone"]')).toBeNull();
-    expect(els.panel.querySelector(".alarm-devices .status")?.textContent).toContain("Removed Synthetic Phone");
+    expect(els.panel.querySelector(".alarm-devices .status.ok")?.textContent).toContain("Removed Synthetic Phone");
   });
 
   it("warns that removing the only device at home can arm Auto mode", async () => {
@@ -441,40 +441,97 @@ describe("mountAlarm", () => {
     expect(els.home.querySelector(".alarm-chip")?.textContent).not.toBe(before);
   });
 
-  it("refreshes the device list with the status poll without disturbing unchanged rows", async () => {
+  it("reloads devices only on request and keeps focus and removals stable", async () => {
     vi.useFakeTimers();
     const els = harness();
-    const base: AlarmDevicesPage["devices"][number] = {
+    const phone: AlarmDevicesPage["devices"][number] = {
       device_id: "test-phone", username: "test-owner", device_name: "Synthetic Phone", platform: "ios",
       state: null, last_seen_at: null, enrolled_at: 1_790_000_000, silent: true,
     };
-    let devices = [base];
-    const pending = deferred<null>();
+    const tablet = { ...phone, device_id: "test-tablet", device_name: "Synthetic Tablet" };
+    let devices = [phone, tablet];
+    const gate = deferred<{ ok: true; device_id: string; username: string; effective_armed: boolean } | null>();
+    const fetchDevices = vi.fn((): Promise<AlarmDevicesPage | null> =>
+      Promise.resolve({ devices: structuredClone(devices), silent_device_threshold_s: 604800 }));
+    const unenrollDevice = vi.fn(() => gate.promise);
     const confirm = vi.fn(() => true);
+    mounted(els, api({ fetchDevices, unenrollDevice, confirm }));
+    await flush();
+    const button = (id: string): HTMLButtonElement | null =>
+      els.panel.querySelector(`[data-id="${id}"] .alarm-device-remove`);
+    const refresh = els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button");
+    expect(refresh?.hidden).toBe(false);
+    expect(refresh?.textContent).toBe("Refresh");
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS * 3);
+    expect(fetchDevices).toHaveBeenCalledTimes(1);
+
+    // A report that arrived after mount shows on Refresh; the focused row keeps the focus.
+    button("test-tablet")?.focus();
+    devices = [{ ...phone, state: "home", last_seen_at: 1_800_000_000, silent: false }, tablet];
+    refresh?.click();
+    await flush();
+    expect(els.panel.querySelector('[data-id="test-phone"]')?.textContent).toContain("Last seen");
+    expect(document.activeElement).toBe(button("test-tablet"));
+
+    // One removal at a time, also across a reload that repaints the rows.
+    button("test-tablet")?.click();
+    expect(button("test-phone")?.disabled).toBe(true);
+    devices = [{ ...phone, state: "away", last_seen_at: 1_800_000_100, silent: false }, tablet];
+    refresh?.click();
+    await flush();
+    expect([button("test-phone")?.disabled, button("test-tablet")?.disabled]).toEqual([true, true]);
+    els.panel.querySelector('[data-id="test-phone"] .alarm-device-remove')?.dispatchEvent(new MouseEvent("click"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(unenrollDevice).toHaveBeenCalledExactlyOnceWith("test-tablet");
+
+    // The reload after the removal fails: its error does not erase the removal outcome.
+    fetchDevices.mockResolvedValueOnce(null);
+    gate.resolve({ ok: true, device_id: "test-tablet", username: "test-owner", effective_armed: false });
+    await flush();
+    const messages = (): (string | null)[] =>
+      [...els.panel.querySelectorAll(".alarm-devices > .status")].map((node) => node.textContent);
+    expect(messages()).toEqual(["Couldn’t load presence devices — try again", "✓ Removed Synthetic Tablet"]);
+    expect(button("test-phone")?.disabled).toBe(false);
+
+    // Focus moves to Refresh once the focused row is gone.
+    button("test-tablet")?.focus();
+    devices = [phone];
+    refresh?.click();
+    await flush();
+    expect(messages()).toEqual(["", "✓ Removed Synthetic Tablet"]);
+    expect(document.activeElement).toBe(refresh);
+  });
+
+  it("returns keyboard focus after a removal, unless it moved elsewhere", async () => {
+    const els = harness();
+    const phone: AlarmDevicesPage["devices"][number] = {
+      device_id: "test-phone", username: "test-owner", device_name: "Synthetic Phone", platform: null,
+      state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+    };
+    let result = deferred<null>();
     mounted(els, api({
-      fetchDevices: () => Promise.resolve({ devices: structuredClone(devices), silent_device_threshold_s: 604800 }),
-      unenrollDevice: () => pending.promise,
-      confirm,
+      fetchDevices: () => Promise.resolve({ devices: [phone], silent_device_threshold_s: 604800 }),
+      unenrollDevice: () => result.promise,
+      confirm: () => true,
     }));
     await flush();
-    const button = (): HTMLButtonElement | null => els.panel.querySelector(".alarm-device-remove");
-    const row = els.panel.querySelector(".alarm-device");
-    expect(row?.textContent).toContain("Never reported");
-    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
-    expect(els.panel.querySelector(".alarm-device")).toBe(row);
-
-    // A confirmed removal stays locked while a newly reported row is painted.
-    button()?.click();
-    devices = [{ ...base, state: "home", last_seen_at: 1_800_000_000, silent: false }];
-    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
-    expect(els.panel.querySelector(".alarm-device")?.textContent).not.toContain("Never reported");
-    expect(els.panel.querySelector(".alarm-device-silent")).toBeNull();
-    expect(button()?.disabled).toBe(true);
-    button()?.click();
-    expect(confirm).toHaveBeenCalledTimes(1);
-    pending.resolve(null);
+    const button = els.panel.querySelector<HTMLButtonElement>(".alarm-device-remove");
+    button?.focus();
+    button?.click();
+    button?.blur();   // browsers drop the focus of a button that becomes disabled
+    result.resolve(null);
     await flush();
-    expect(button()?.disabled).toBe(false);
+    expect(document.activeElement).toBe(button);
+
+    result = deferred<null>();
+    const refresh = els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button");
+    const field = els.panel.querySelector("input");
+    button?.click();
+    field?.focus();
+    result.resolve(null);
+    await flush();
+    expect(document.activeElement).toBe(field);
+    expect(document.activeElement).not.toBe(refresh);
   });
 
   it("reports device load and removal failures and recovers through the refresh button", async () => {
@@ -490,7 +547,7 @@ describe("mountAlarm", () => {
     fetchDevices.mockResolvedValueOnce(null);
     mounted(els, api({ fetchDevices, unenrollDevice: () => Promise.resolve(null), confirm: () => true }));
     await flush();
-    const message = els.panel.querySelector(".alarm-devices .status");
+    const [message, removal] = els.panel.querySelectorAll(".alarm-devices > .status");
     const retry = els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button");
     expect(message?.className).toBe("status err");
     expect(retry?.hidden).toBe(false);
@@ -498,11 +555,11 @@ describe("mountAlarm", () => {
     retry?.click();
     await flush();
     expect(message?.textContent).toBe("");
-    expect(retry?.hidden).toBe(true);
+    expect(retry?.hidden).toBe(false);
 
     els.panel.querySelector<HTMLButtonElement>(".alarm-device-remove")?.click();
     await flush();
-    expect(message?.textContent).toContain("remove the device");
+    expect(removal?.textContent).toContain("remove the device");
     const remove = els.panel.querySelector<HTMLButtonElement>('.alarm-device[data-id="test-phone"] .alarm-device-remove');
     expect(remove?.disabled).toBe(false);
   });

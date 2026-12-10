@@ -3329,7 +3329,7 @@ export interface components {
             last_seen_at: number | null;
             /**
              * Platform
-             * @description Known only when the install registered for alarm push with this device's hdt1 credential (device_install_id equals device_id); null otherwise, including for push registered from a manager session.
+             * @description From the most recently seen active alarm push registration with the same username and a device_install_id equal to device_id; null when there is none.
              */
             platform: ("ios" | "android") | null;
             /**

@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, store_sql, web
 from hestia.alarm import AlarmEngine
@@ -404,6 +404,66 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             with self.sessions.begin() as session:   # restore the manager for the next case
                 if name in (alarm.PERMISSION_CONTROL, "system.manage_users"):
                     session.add(db.PermissionGrant(username="manager", permission_id=name))
+
+    async def test_unenroll_applies_current_expiry_and_session_phase(self):
+        now = web._now
+        later = mock.patch.object(web, "_now", lambda: now() + 400 * DAY)
+        self.addCleanup(later.stop)
+
+        at_lock = []
+
+        async def expire_during_body():
+            later.start()
+
+        async def expire_at_lock():
+            @event.listens_for(self.engine_db, "after_cursor_execute")
+            def locked(_conn, _cursor, statement, *_args):
+                if statement == "BEGIN IMMEDIATE" and web._now is now:
+                    later.start()
+            at_lock.append(locked)
+
+        async def cut_over_and_bump():
+            store_sql.activate_catalog_compat(path=self.path)
+            store_sql.activate_sessions_v2(path=self.path)
+            with self.sessions.begin() as session:
+                session.get(db.User, "admin").credential_generation += 1
+
+        async def roll_back_phase():
+            with self.sessions.begin() as session:
+                session.get(db.AppMeta, "auth_session_phase").value = store_sql.SESSION_PHASE_LEGACY
+
+        store_sql.set_user_password("admin", auth.hash_password("adminpw12345"), path=self.path)
+        _live_token(self.sessions, "legacy-phone", "admin", web._now())
+        self.rt.alarm_engine.enroll("legacy-phone", "admin")
+        with self.sessions() as session:
+            scope = session.get(db.BudgetReceiptDeviceToken, "legacy-phone").issued_permissions
+            audit = len(store_sql.recent_audit(self.engine_db))
+            self.assertEqual(store_sql.auth_session_phase(session), store_sql.SESSION_PHASE_LEGACY)
+        for name, change in (("expired waiting for the body", expire_during_body),
+                             ("expired waiting for the lock", expire_at_lock),
+                             ("legacy to v2 with a generation bump", cut_over_and_bump),
+                             ("v2 to legacy", roll_back_phase)):
+            with self.subTest(name):
+                if change is roll_back_phase:
+                    login = await self.client.post("/api/login", json={
+                        "user": "admin", "password": "adminpw12345", "bearer": True,
+                    })
+                    self.client.session.cookie_jar.clear()
+                    headers = {"Authorization": "Bearer " + (await login.json())["token"]}
+                else:
+                    headers = self.headers("admin")
+                refused = await self._unenroll_revoked_during_body("legacy-phone", headers, change)
+                for listener in at_lock:
+                    event.remove(self.engine_db, "after_cursor_execute", listener)
+                at_lock.clear()
+                if web._now is not now:
+                    later.stop()
+                self.assertEqual((refused.status, (await refused.json())["error"]), (401, "auth_unauthenticated"))
+                with self.sessions() as session:
+                    self.assertIsNotNone(session.get(db.AlarmPresence, "legacy-phone"))
+                    token = session.get(db.BudgetReceiptDeviceToken, "legacy-phone")
+                    self.assertEqual((token.issued_permissions, token.revoked_at), (scope, None))
+                self.assertEqual(len(store_sql.recent_audit(self.engine_db)), audit)
 
     async def test_device_routes_report_outages_as_json_503(self):
         device = self._hdt1()

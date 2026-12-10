@@ -421,16 +421,16 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   devicesEmpty.textContent = t("alarm.devices.empty");
   devicesEmpty.hidden = true;
   const devicesStatus = statusRegion();
-  const devicesRetry = el("button");
-  devicesRetry.type = "button";
-  devicesRetry.textContent = t("common.refresh");
-  devicesRetry.hidden = true;
-  devicesRetry.addEventListener("click", () => { void refreshDevices(); });
-  devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, devicesRetry);
+  const removalStatus = statusRegion();
+  const devicesRefresh = el("button");
+  devicesRefresh.type = "button";
+  devicesRefresh.textContent = t("common.refresh");
+  devicesRefresh.addEventListener("click", () => { void refreshDevices(); });
+  devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, removalStatus, devicesRefresh);
   devicesSection.hidden = true;
   let devicesGen = 0;
   let devicesPaintKey: string | null = null;
-  const removing = new Set<string>();
+  let removing = false;
   els.panel.replaceChildren(
     panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
     eventsTitle, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
@@ -745,7 +745,6 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   async function pollActivity(): Promise<void> {
     await refreshStatus();
-    void refreshDevices();
     if (statusConfirmed) void recoverFires();
     if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
     checkingRemoteAcks = true;
@@ -857,21 +856,37 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     const remove = el("button", "alarm-device-remove");
     remove.type = "button";
     remove.textContent = t("alarm.devices.unenroll");
-    remove.disabled = removing.has(device.device_id);
+    remove.disabled = removing;
     remove.addEventListener("click", () => {
-      void unenroll(device, remove);
+      void unenroll(device);
     });
     row.appendChild(remove);
     return row;
   }
 
+  function removeButtons(): HTMLButtonElement[] {
+    return [...devicesList.querySelectorAll<HTMLButtonElement>(".alarm-device-remove")];
+  }
+
+  function rowButton(deviceId: string | undefined): HTMLButtonElement | undefined {
+    return removeButtons().find((button) => button.closest<HTMLElement>(".alarm-device")?.dataset.id === deviceId);
+  }
+
   function paintDevices(page: AlarmDevicesPage): void {
-    // The poll repeats every few seconds: keep unchanged rows so clicks and focus survive it.
+    // Keep unchanged rows, so clicks and focus survive a reload that brings nothing new.
     const key = JSON.stringify(page.devices);
     if (key === devicesPaintKey) return;
     devicesPaintKey = key;
+    const focused = removeButtons().find((button) => button === document.activeElement);
+    const focusedId = focused?.closest<HTMLElement>(".alarm-device")?.dataset.id;
     devicesList.replaceChildren(...page.devices.map(deviceRow));
     devicesEmpty.hidden = page.devices.length !== 0;
+    if (focused !== undefined) (rowButton(focusedId) ?? devicesRefresh).focus();
+  }
+
+  function setRemoving(active: boolean): void {
+    removing = active;
+    for (const button of removeButtons()) button.disabled = active;
   }
 
   async function refreshDevices(): Promise<void> {
@@ -890,38 +905,39 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     if (page === null) {
       devicesStatus.textContent = t("alarm.devices.loadError");
       devicesStatus.className = "status err";
-      devicesRetry.hidden = false;
       return;
     }
-    devicesRetry.hidden = true;
-    if (devicesStatus.textContent === t("alarm.devices.loadError")) {
-      devicesStatus.textContent = "";
-      devicesStatus.className = "status";
-    }
+    devicesStatus.textContent = "";
+    devicesStatus.className = "status";
     paintDevices(page);
   }
 
-  async function unenroll(device: AlarmPresenceDevice, button: HTMLButtonElement): Promise<void> {
-    if (devicesApi === null || stopped || removing.has(device.device_id)) return;
+  async function unenroll(device: AlarmPresenceDevice): Promise<void> {
+    if (devicesApi === null || stopped || removing) return;
     const question = t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username });
-    // Always warn: occupancy can change between the last poll and the write.
+    // Always warn: occupancy can change between the last reload and the write.
     if (!confirmUnenroll(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
-    removing.add(device.device_id);
-    button.disabled = true;
+    const hadFocus = rowButton(device.device_id) === document.activeElement;
+    removalStatus.textContent = "";
+    removalStatus.className = "status";
+    setRemoving(true);
     const result = await callApi("write", () => devicesApi.unenroll(device.device_id));
-    removing.delete(device.device_id);
     if (isStopped()) return;
     if (result === null) {
-      devicesStatus.textContent = t("alarm.devices.unenrollError");
-      devicesStatus.className = "status err";
+      removalStatus.textContent = t("alarm.devices.unenrollError");
+      removalStatus.className = "status err";
     } else {
-      devicesStatus.textContent = t("alarm.devices.unenrolled", { device: device.device_name });
-      devicesStatus.className = "status ok";
+      removalStatus.textContent = t("alarm.devices.unenrolled", { device: device.device_name });
+      removalStatus.className = "status ok";
       void refreshStatus();
     }
     await refreshDevices();
-    for (const remove of devicesList.querySelectorAll<HTMLButtonElement>(".alarm-device-remove")) {
-      if (remove.closest<HTMLElement>(".alarm-device")?.dataset.id === device.device_id) remove.disabled = false;
+    if (isStopped()) return;
+    setRemoving(false);
+    // Disabling or removing the row's button drops keyboard focus; hand it back unless it moved elsewhere.
+    const active = document.activeElement;
+    if (hadFocus && (active === document.body || devicesList.contains(active))) {
+      (rowButton(device.device_id) ?? devicesRefresh).focus();
     }
   }
 

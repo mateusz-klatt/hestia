@@ -1,6 +1,7 @@
 """HTTP routes for the away-alarm surface under ``/api/alarm``."""
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 import os
@@ -13,7 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import alarm as alarm_mod
-from . import api_contract, authz, store_sql
+from . import api_contract, auth, authz, store_sql
 from .budget import device_token, ingress_credential
 from .budget.views import BudgetAccessDenied
 from .proxy import _audit
@@ -167,13 +168,20 @@ def _require_devices_contract(request) -> "web.Response | None":
 
 
 def _manager_check(request):
-    """Re-check the ingress session and the manager permissions in the caller's transaction (#410 pattern)."""
+    """Re-check the session and the manager permissions in the caller's transaction (#410 pattern).
+
+    Unlike the budget re-check, this also re-applies expiry and the session phase as they are now: the
+    request may have waited for its body or the write lock across an expiry or a phase cutover."""
     from . import web as webmod
     context = request[webmod._SESSION_CONTEXT_KEY]
-    credential = ingress_credential.from_session_context(context)
 
     def check(session) -> None:
-        ingress_credential.verify_ingress_credential(session, credential)
+        current = dataclasses.replace(context, session_phase=store_sql.auth_session_phase(session))
+        envelope = auth.decode_session(context.raw_token, now=webmod._now(), secret=webmod._SESSION_SECRET)
+        # The envelope's own generation is compared with the account row by verify_ingress_credential.
+        if envelope is None or not webmod._envelope_matches_state(context.carrier, envelope, current):
+            raise BudgetAccessDenied(HTTPStatus.UNAUTHORIZED)
+        ingress_credential.verify_ingress_credential(session, ingress_credential.from_session_context(current))
         if not _permitted(session, context.username, alarm_mod.PERMISSION_CONTROL):
             raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
 
