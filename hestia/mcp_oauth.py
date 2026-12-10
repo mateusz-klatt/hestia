@@ -28,7 +28,7 @@ import secrets
 import time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import and_, delete, func, not_, select, text, update
 from sqlalchemy.orm import Session
 
 from .db import McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken, User, init_db
@@ -77,6 +77,8 @@ _MAX_NAME = 80
 _CHALLENGE = re.compile(r"[A-Za-z0-9._~-]{43,128}\Z", re.ASCII)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _DUMMY_HASH = hashlib.sha256(b"hestia/mcp/no-such-client").hexdigest()
+# Authorization response parameters: a registered callback may not carry them in its own query.
+RESPONSE_KEYS = frozenset({"code", "state", "iss", "error", "error_description", "error_uri"})
 REASON_USER = "user_revoked"
 REASON_ADMIN = "admin_revoked"
 REASON_CLIENT = "client_revoked"
@@ -166,11 +168,11 @@ def _read():
 
 
 def _with_query(uri: str, params: dict) -> str:
-    """Append non-empty parameters while keeping the registered query intact."""
+    """Append non-empty parameters after the registered query, whose bytes are kept as they are."""
     parts = urlsplit(uri)
-    query = parse_qsl(parts.query, keep_blank_values=True)
-    query.extend((key, value) for key, value in params.items() if value is not None)
-    return urlunsplit(parts._replace(query=urlencode(query)))
+    added = urlencode([(key, value) for key, value in params.items() if value is not None])
+    query = "&".join(part for part in (parts.query, added) if part)
+    return urlunsplit(parts._replace(query=query))
 
 
 def _scopes(value) -> list:
@@ -178,7 +180,8 @@ def _scopes(value) -> list:
 
 
 def valid_redirect_uri(uri) -> bool:
-    """An absolute https URI with a host and no fragment or userinfo, at most 2048 characters."""
+    """An absolute https URI with a host and no fragment or userinfo, at most 2048 characters, whose
+    query does not already carry an authorization response parameter (:data:`RESPONSE_KEYS`)."""
     if not isinstance(uri, str) or not uri or len(uri) > _MAX_URI or _CONTROL.search(uri) or " " in uri:
         return False
     try:
@@ -186,8 +189,9 @@ def valid_redirect_uri(uri) -> bool:
         _ = parts.port
     except ValueError:
         return False
+    reserved = any(key in RESPONSE_KEYS for key, _ in parse_qsl(parts.query, keep_blank_values=True))
     return (parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
-            and not parts.fragment and "#" not in uri)
+            and not parts.fragment and "#" not in uri and not reserved)
 
 
 def _client_view(row: McpOAuthClient) -> dict:
@@ -275,9 +279,18 @@ def revoke_grant(grant_id, *, actor, admin) -> bool:
 
 
 def _prune(session, now) -> None:
+    """Delete expired rows, but keep a spent refresh token while its family still has a live one.
+
+    Rotation gives the successor a fresh lifetime, so a predecessor can expire first; keeping its
+    digest makes a late replay still a detected reuse (RFC 9700 §4.14.2), not an unknown token.
+    """
     session.execute(delete(McpOAuthRequest).where(McpOAuthRequest.expires_at < now))
     session.execute(delete(McpOAuthCode).where(McpOAuthCode.expires_at < now))
-    session.execute(delete(McpOAuthToken).where(McpOAuthToken.expires_at < now))
+    live_families = select(McpOAuthToken.family_id).where(McpOAuthToken.kind == "refresh",
+                                                          McpOAuthToken.expires_at >= now)
+    session.execute(delete(McpOAuthToken).where(
+        McpOAuthToken.expires_at < now,
+        not_(and_(McpOAuthToken.kind == "refresh", McpOAuthToken.family_id.in_(live_families)))))
 
 
 def _live_client(session, client_id):
@@ -337,7 +350,7 @@ def authorize(pairs) -> str:
 def _pending(session, raw, now):
     row = session.get(McpOAuthRequest, digest(raw)) if isinstance(raw, str) and raw.startswith(_REQUEST_PREFIX) else None
     client = None if row is None else _live_client(session, row.client_id)
-    if client is None or row.decided_at is not None or row.expires_at <= now:
+    if client is None or row.decided_at is not None or row.expires_at <= now or row.resource != resource():
         raise OAuthError("mcp_request_not_found", 404)
     return row, client
 
@@ -371,8 +384,8 @@ def decide(raw, *, username, approve) -> tuple:
         if not approve:
             return _with_query(row.redirect_uri, {"error": "access_denied", **params}), None, client.client_id
         grant = McpOAuthGrant(id=secrets.token_urlsafe(16), client_id=client.client_id, username=username,
-                              scopes=row.scopes, created_at=now, last_used_at=None, revoked_at=None,
-                              revoked_reason=None)
+                              scopes=row.scopes, resource=row.resource, created_at=now, last_used_at=None,
+                              revoked_at=None, revoked_reason=None)
         code = _CODE_PREFIX + secrets.token_urlsafe(32)
         session.add(grant)
         session.flush()
@@ -389,12 +402,15 @@ def _authenticate_client(session, client_id, secret, method):
     return row
 
 
-def _issue(session, grant, family_id, now) -> tuple:
+def _issue(session, grant, family_id, now, access_scopes=None) -> tuple:
+    """An access token for ``access_scopes`` (default: the grant's) and, with ``offline_access`` on the
+    grant, a refresh token that always carries the grant's full scope (RFC 6749 §6)."""
+    scopes = grant.scopes if access_scopes is None else access_scopes
     access = _ACCESS_PREFIX + secrets.token_urlsafe(32)
     session.add(McpOAuthToken(token_hash=digest(access), grant_id=grant.id, kind="access", family_id=family_id,
-                              scopes=grant.scopes, created_at=now, expires_at=now + ACCESS_TTL, used_at=None,
+                              scopes=scopes, created_at=now, expires_at=now + ACCESS_TTL, used_at=None,
                               replaced_by=None, revoked_at=None))
-    body = {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL, "scope": grant.scopes}
+    body = {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL, "scope": scopes}
     refresh_hash = None
     if SCOPE_OFFLINE in _scopes(grant.scopes):
         refresh = _REFRESH_PREFIX + secrets.token_urlsafe(32)
@@ -422,7 +438,8 @@ def _exchange_code(session, client, form, now) -> dict:
         revoked = _revoke_grants(session, McpOAuthGrant.id == grant.id, REASON_CODE_REUSE, now)
         raise OAuthError("invalid_grant", commit=bool(revoked), audit="mcp_code_reuse" if revoked else None,
                          grant_id=grant.id)
-    if (code.expires_at <= now or grant.revoked_at is not None or form.get("redirect_uri") != code.redirect_uri
+    if (code.expires_at <= now or grant.revoked_at is not None or grant.resource != resource()
+            or form.get("redirect_uri") != code.redirect_uri
             or not _verifier_matches(form.get("code_verifier"), code.code_challenge)
             or not _user_live(session, grant.username)):
         raise OAuthError("invalid_grant")
@@ -441,12 +458,17 @@ def _exchange_refresh(session, client, form, now) -> dict:
         raise OAuthError("invalid_grant", commit=bool(revoked), audit="mcp_refresh_reuse" if revoked else None,
                          grant_id=grant.id)
     if (row.revoked_at is not None or row.expires_at <= now or grant.revoked_at is not None
-            or SCOPE_OFFLINE not in _scopes(grant.scopes) or not _user_live(session, grant.username)):
+            or grant.resource != resource() or SCOPE_OFFLINE not in _scopes(grant.scopes)
+            or not _user_live(session, grant.username)):
         raise OAuthError("invalid_grant")
-    if "scope" in form and not set(_scopes(form["scope"])) <= set(_scopes(grant.scopes)):
-        raise OAuthError("invalid_scope")
+    access_scopes = None
+    if "scope" in form:
+        requested = _scopes(form["scope"])
+        if not requested or not set(requested) <= set(_scopes(grant.scopes)):
+            raise OAuthError("invalid_scope")
+        access_scopes = " ".join(dict.fromkeys(requested))
     row.used_at = now
-    body, replacement = _issue(session, grant, row.family_id, now)
+    body, replacement = _issue(session, grant, row.family_id, now, access_scopes)
     row.replaced_by = replacement
     return body
 
@@ -468,26 +490,32 @@ def token(form, *, client_id, secret, method) -> dict:
 
 
 def revoke_token(raw, *, client_id, secret, method) -> "str | None":
-    """RFC 7009: revoke the grant behind an access or refresh token of this client. Returns its id."""
+    """RFC 7009: revoke the grant behind an access or refresh token of this client. Returns its id.
+
+    An expired token is already invalid: like an unknown one it is answered without touching the
+    grant, whether or not its row has been pruned yet (§2.2), so it cannot end a live refresh family.
+    """
+    now = _clock()
     with _write() as session:
         client = _authenticate_client(session, client_id, secret, method)
         row = session.get(McpOAuthToken, digest(raw))
-        grant = None if row is None else session.get(McpOAuthGrant, row.grant_id)
+        grant = None if row is None or row.expires_at <= now else session.get(McpOAuthGrant, row.grant_id)
         if grant is None or grant.client_id != client.client_id:
             return None
         return grant.id if _revoke_grants(session, McpOAuthGrant.id == grant.id, REASON_CLIENT_REQUEST,
-                                          _clock()) else None
+                                          now) else None
 
 
 def _live_token(session, token_hash, now):
+    """``(token, grant)`` of a live access token bound to the current resource, else ``None``."""
     row = session.get(McpOAuthToken, token_hash)
     if row is None or row.kind != "access" or row.revoked_at is not None or row.expires_at <= now:
         return None
     grant = session.get(McpOAuthGrant, row.grant_id)
-    if (grant.revoked_at is not None or _live_client(session, grant.client_id) is None
-            or not _user_live(session, grant.username)):
+    if (grant.revoked_at is not None or grant.resource != resource()
+            or _live_client(session, grant.client_id) is None or not _user_live(session, grant.username)):
         return None
-    return grant
+    return row, grant
 
 
 def authenticate_access(raw) -> "AccessGrant | None":
@@ -497,11 +525,13 @@ def authenticate_access(raw) -> "AccessGrant | None":
     now = _clock()
     token_hash = digest(raw)
     with _read() as session:
-        grant = _live_token(session, token_hash, now)
-        if grant is None:
+        live = _live_token(session, token_hash, now)
+        if live is None:
             return None
+        row, grant = live
+        scopes = frozenset(_scopes(row.scopes)) & frozenset(_scopes(grant.scopes))
         access = AccessGrant(username=grant.username, grant_id=grant.id, client_id=grant.client_id,
-                             token_hash=token_hash, scopes=frozenset(_scopes(grant.scopes)))
+                             token_hash=token_hash, scopes=scopes)
         stale = grant.last_used_at is None or now - grant.last_used_at >= _LAST_USED_RESOLUTION
     if stale:
         with _write() as session:
@@ -511,5 +541,5 @@ def authenticate_access(raw) -> "AccessGrant | None":
 
 def is_live(session, *, grant_id, token_hash, username) -> bool:
     """In the caller's transaction: the bound access token, grant, client and user are all still live."""
-    grant = _live_token(session, token_hash, _clock())
-    return grant is not None and grant.id == grant_id and grant.username == username
+    live = _live_token(session, token_hash, _clock())
+    return live is not None and live[1].id == grant_id and live[1].username == username

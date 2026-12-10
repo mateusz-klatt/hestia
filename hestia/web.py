@@ -769,7 +769,7 @@ async def _auth_middleware(request, handler):
         if not (_AUTH_ENABLED and mcp_oauth.enabled()):
             return mcp_api.disabled_response()
         if mcp_api.own_auth_path(request.path):
-            return await handler(request)
+            return await mcp_api.own_auth(request, handler)
     if device_token.receipts_path(request.path) and not device_token.receipts_enabled():
         return device_token.disabled_response()
     if request.path.startswith(payslip_api.PREFIX + "/") and not payslip_api.enabled():

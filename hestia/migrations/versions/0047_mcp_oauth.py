@@ -57,6 +57,7 @@ def upgrade() -> None:
         sa.Column("client_id", sa.String(), sa.ForeignKey(_CLIENT_FK, ondelete="CASCADE"), nullable=False),
         sa.Column("username", sa.String(), sa.ForeignKey("users.username", ondelete="CASCADE"), nullable=False),
         sa.Column("scopes", sa.String(), nullable=False),
+        sa.Column("resource", sa.String(), nullable=False),
         sa.Column("created_at", sa.Float(), nullable=False),
         sa.Column("last_used_at", sa.Float(), nullable=True),
         sa.Column("revoked_at", sa.Float(), nullable=True),

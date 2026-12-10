@@ -18,7 +18,7 @@ from hestia import db, mcp_oauth, store_sql, web
 ORIGIN = "https://hestia.example.test"
 RESOURCE = ORIGIN + "/api/mcp"
 SECRET = b"mcp-synthetic-session-secret"
-CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+CALLBACK = "https://assistant.example.test/oauth/callback"
 VERIFIER = "v" * 43
 CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
 ALL_SCOPES = "hestia.budget.read hestia.home.read offline_access"
@@ -64,7 +64,7 @@ class McpServiceBase(unittest.TestCase):
             session.add(db.User(username="viewer", password_hash="unused", role="viewer"))
             session.add(db.User(username="gone", password_hash="unused", role="admin", disabled=True))
 
-    def new_client(self, *, method="client_secret_post", preset="claude", uris=()):
+    def new_client(self, *, method="client_secret_post", preset="custom", uris=(CALLBACK,)):
         view, secret = mcp_oauth.create_client(name="Synthetic assistant", preset=preset, redirect_uris=list(uris),
                                                auth_method=method, actor="admin")
         return view["client_id"], secret

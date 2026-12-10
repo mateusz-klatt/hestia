@@ -36,7 +36,8 @@ class McpOAuth0047MigrationTests(unittest.TestCase):
                       "auth_method": "client_secret_post", "redirect_uris": "[]", "scopes": "offline_access",
                       "created_by": "test-user", "created_at": 1.0}
             grant = {"id": "test-grant", "client_id": "test-client", "username": "test-user",
-                     "scopes": "offline_access", "created_at": 1.0}
+                     "scopes": "offline_access", "resource": "https://hestia.example.test/api/mcp",
+                     "created_at": 1.0}
             token = {"token_hash": "1" * 64, "grant_id": "test-grant", "kind": "access", "family_id": "f",
                      "scopes": "offline_access", "created_at": 1.0, "expires_at": 2.0}
             with sessions.begin() as session:

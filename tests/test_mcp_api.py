@@ -3,15 +3,20 @@ from __future__ import annotations
 
 import base64
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 from urllib.parse import quote_plus, urlencode
 
-from hestia import mcp_api, mcp_oauth, web
+from sqlalchemy import text
+
+from hestia import auth, db, mcp_api, mcp_oauth, web
 from hestia.budget import consent_context
 from tests.mcp_fixture import (ALL_SCOPES, CALLBACK, ORIGIN, RESOURCE, VERIFIER, McpHttpBase, authorize_params,
                                query_value)
 
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+_RESERVED_SECRET = "hmcs1.a+b:c%d&e=f/g hé"
 
 
 def basic(client_id, secret):
@@ -22,15 +27,33 @@ def basic(client_id, secret):
 class GatingTests(McpHttpBase):
     async def test_every_connector_path_is_an_empty_404_while_off(self):
         paths = ("/api/mcp/token", "/.well-known/oauth-authorization-server/api/mcp", "/api/mcp-oauth/consent",
-                 "/api/mcp/authorize")
-        for changes in ({mcp_oauth.FLAG: "0"}, {"HESTIA_PUBLIC_ORIGIN": "http://hestia.example.test"}):
-            with mock.patch.dict(os.environ, changes):
-                for path in paths:
-                    with self.subTest(changes=changes, path=path):
-                        response = await self.client.get(path)
-                        self.assertEqual((response.status, await response.read()), (404, b""))
+                 "/api/mcp/authorize", mcp_oauth.CONSENT_PAGE)
+        credentials = {"Authorization": "Bearer hmcp1.synthetic", "Cookie": "hestia_session=synthetic"}
+        with TemporaryDirectory() as directory:
+            Path(directory, "index.html").write_text("<!doctype html><title>synthetic shell</title>")
+            with mock.patch.dict(os.environ, {"HESTIA_UI_DIST": directory}):
+                shell = await self.client.get(mcp_oauth.CONSENT_PAGE)
+                self.assertEqual(shell.status, 200)
+                self.assertIn("synthetic shell", await shell.text())
+                for changes in ({mcp_oauth.FLAG: "0"}, {"HESTIA_PUBLIC_ORIGIN": "http://hestia.example.test"}):
+                    with mock.patch.dict(os.environ, changes):
+                        for path in paths:
+                            for headers in ({}, credentials):
+                                with self.subTest(changes=changes, path=path, headers=headers):
+                                    response = await self.client.get(path, headers=headers)
+                                    self.assertEqual((response.status, await response.read()), (404, b""))
+                                    self.assertEqual(response.headers["Cache-Control"], "no-store")
         with mock.patch.object(web, "_AUTH_ENABLED", False):
             self.assertEqual((await self.client.get(paths[1])).status, 404)
+
+    async def test_router_fallbacks_on_own_auth_paths_are_no_store(self):
+        for method, path, status in (("GET", "/api/mcp/token", 405), ("GET", "/api/mcp/unknown", 404),
+                                     ("PUT", mcp_api.PATH_SERVER_METADATA, 405)):
+            with self.subTest(method=method, path=path):
+                response = await self.client.request(method, path)
+                self.assertEqual(response.status, status)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.headers["Pragma"], "no-cache")
 
     async def test_session_prefix_still_needs_a_session_when_on(self):
         response = await self.client.get("/api/mcp-oauth/unknown")
@@ -42,6 +65,8 @@ class GatingTests(McpHttpBase):
             self.assertTrue(web._is_public_route("POST", path), path)
         self.assertFalse(mcp_api.own_auth_path("/api/mcp-oauth/consent"))
         self.assertTrue(mcp_api.gated_path("/api/mcp-oauth/consent"))
+        self.assertTrue(mcp_api.gated_path(mcp_oauth.CONSENT_PAGE))
+        self.assertFalse(mcp_api.own_auth_path(mcp_oauth.CONSENT_PAGE))
         self.assertFalse(mcp_api.gated_path("/api/mcpx"))
         self.assertEqual(web._PUBLIC_DOCUMENTS[mcp_oauth.CONSENT_PAGE], "index.html")
 
@@ -101,6 +126,21 @@ class AuthorizeHttpTests(McpHttpBase):
             response = await self.authorize(query)
         self.assertEqual((response.status, await response.json()), (400, {"error": "invalid_request"}))
 
+    async def test_store_failure_is_sanitized(self):
+        with db.init_db(self.path)[0].begin() as conn:
+            conn.execute(text("CREATE TRIGGER synthetic_full BEFORE INSERT ON mcp_oauth_requests "
+                              "BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END"))
+        state = "synthetic-confidential-state"
+        with self.assertLogs(level="DEBUG") as logs:
+            response = await self.authorize(urlencode(authorize_params(self.client_id, state=state)))
+        self.assertEqual((response.status, await response.json()), (500, {"error": "server_error"}))
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        # The production runner has no access log (web.main: access_log=None); the test server's is skipped.
+        captured = "\n".join(record.getMessage() for record in logs.records if record.name != "aiohttp.access")
+        self.assertIn("MCP OAuth store failure: IntegrityError", captured)
+        for secret in (state, CALLBACK, "INSERT"):
+            self.assertNotIn(secret, captured)
+
 
 class TokenHttpTests(McpHttpBase):
     async def asyncSetUp(self):
@@ -137,6 +177,9 @@ class TokenHttpTests(McpHttpBase):
         self.assertNotIn("WWW-Authenticate", posted.headers)
 
     async def test_malformed_requests(self):
+        unlimited = mock.patch.object(auth.LoginLimiter, "take", return_value=None)
+        unlimited.start()
+        self.addCleanup(unlimited.stop)
         form = {"client_id": self.client_id, "client_secret": self.secret, "grant_type": "authorization_code"}
         cases = [
             (urlencode(form), {"Content-Type": "application/json"}, 400, "invalid_request"),
@@ -151,6 +194,7 @@ class TokenHttpTests(McpHttpBase):
              "invalid_client"),
             (urlencode({"grant_type": "x"}), {"Authorization": "Basic " + base64.b64encode(b"nosep").decode()},
              401, "invalid_client"),
+            (urlencode({"grant_type": "x"}), {"Authorization": "Basic été"}, 401, "invalid_client"),
             (urlencode({"grant_type": "x"}), basic("", "x"), 401, "invalid_client"),
             (urlencode({"grant_type": "x", "client_id": "other"}), basic(self.client_id, self.secret), 401,
              "invalid_client"),
@@ -167,6 +211,41 @@ class TokenHttpTests(McpHttpBase):
                                        headers=[("Content-Type", FORM["Content-Type"]), ("Authorization", "a"),
                                                 ("Authorization", "b")])
         self.assertEqual(await twice.json(), {"error": "invalid_request"})
+
+    async def test_non_ascii_basic_credentials_are_invalid_client(self):
+        for value in ("Basic été", "Basic ąYWJj"):
+            with self.subTest(value=value):
+                response = await self.post("/api/mcp/token", {"grant_type": "authorization_code"},
+                                           {"Authorization": value})
+                self.assertEqual((response.status, await response.json()), (401, {"error": "invalid_client"}))
+                self.assertEqual(response.headers["WWW-Authenticate"], 'Basic realm="hestia-mcp"')
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    async def test_form_encoded_credentials_with_reserved_characters(self):
+        basic_id, _ = self.new_client(method="client_secret_basic")
+        with db.init_db(self.path)[1].begin() as session:
+            for client_id in (self.client_id, basic_id):
+                session.get(db.McpOAuthClient, client_id).secret_hash = mcp_oauth.digest(_RESERVED_SECRET)
+        posted = await self.post("/api/mcp/revoke", {"client_id": self.client_id, "client_secret": _RESERVED_SECRET,
+                                                     "token": "unknown"})
+        self.assertEqual((posted.status, await posted.json()), (200, {}))
+        header = await self.post("/api/mcp/revoke", {"token": "unknown"}, basic(basic_id, _RESERVED_SECRET))
+        self.assertEqual((header.status, await header.json()), (200, {}))
+        unencoded = base64.b64encode(f"{basic_id}:{_RESERVED_SECRET}".encode()).decode()
+        raw = await self.post("/api/mcp/revoke", {"token": "unknown"}, {"Authorization": "Basic " + unencoded})
+        self.assertEqual(raw.status, 401)
+
+    async def test_bogus_client_ids_cannot_block_password_login(self):
+        with db.init_db(self.path)[1].begin() as session:
+            session.get(db.User, "viewer").password_hash = auth.hash_password("synthetic-password")
+        statuses = set()
+        for number in range(80):
+            response = await self.post("/api/mcp/token", {"client_id": f"bogus-{number}", "client_secret": "x",
+                                                          "grant_type": "authorization_code"})
+            statuses.add(response.status)
+        self.assertEqual(statuses, {401, 429})
+        login = await self.client.post("/api/login", json={"user": "viewer", "password": "synthetic-password"})
+        self.assertEqual(login.status, 200, await login.text())
 
     async def test_rate_limit_and_source(self):
         form = {"client_id": self.client_id, "client_secret": "wrong", "grant_type": "authorization_code"}

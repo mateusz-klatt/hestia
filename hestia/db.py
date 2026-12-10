@@ -1779,7 +1779,8 @@ class McpOAuthRequest(Base):
 
 
 class McpOAuthGrant(Base):
-    """One user's consent to one client for a scope set; revoking it kills every token it issued."""
+    """One user's consent to one client for a scope set and one RFC 8707 resource; revoking it kills
+    every token it issued."""
 
     __tablename__ = "mcp_oauth_grants"
     __table_args__ = (
@@ -1790,6 +1791,7 @@ class McpOAuthGrant(Base):
     client_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_clients.client_id", ondelete="CASCADE"))
     username: Mapped[str] = mapped_column(ForeignKey("users.username", ondelete="CASCADE"))
     scopes: Mapped[str]
+    resource: Mapped[str]
     created_at: Mapped[float]
     last_used_at: Mapped[float | None]
     revoked_at: Mapped[float | None]

@@ -7,20 +7,24 @@ token and revocation endpoints authenticate the client. The consent and administ
 under ``/api/mcp-oauth/`` are ordinary session routes, accepted only from a browser cookie session
 (:mod:`hestia.mcp_admin_api`); the JSON-RPC transport is :mod:`hestia.mcp_rpc`.
 With ``HESTIA_MCP_ENABLED`` off (or no canonical https ``HESTIA_PUBLIC_ORIGIN``, or app login off)
-every one of these paths answers an empty 404 before any credential is read.
+every one of these paths, and the consent page, answers an empty ``no-store`` 404 before any
+credential is read.
 
-Query strings and bodies of these paths are never logged. The authorization and token endpoints
-share the login rate limiter (per client IP, and per client id on the token endpoint).
+Query strings and bodies of these paths are never logged, and a store failure is logged by its
+exception class only (no SQL parameters). The authorization, token and revocation endpoints share
+the login rate limiter, each with one fixed bucket per client IP taken before any credential is
+parsed, so unauthenticated client ids cannot allocate limiter buckets.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
+import logging
 import time
 from urllib.parse import parse_qsl, unquote_plus
 
 from aiohttp import web
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import mcp_oauth
 from .budget import consent_context
@@ -37,6 +41,10 @@ _NOT_FOUND = (_OIDC, _OIDC + MCP, MCP + _OIDC, MCP + "/register")
 SESSION_PREFIX = "/api/mcp-oauth/"
 MAX_FORM = 8192
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
+# Login-limiter bucket names; the NUL keeps them apart from every username.
+_BUCKET_AUTHORIZE = "\0mcp/authorize"
+_BUCKET_CLIENT = "\0mcp/client"
+_log = logging.getLogger(__name__)
 
 
 def own_auth_path(path: str) -> bool:
@@ -45,12 +53,19 @@ def own_auth_path(path: str) -> bool:
 
 
 def gated_path(path: str) -> bool:
-    """Every connector path: answered with an empty 404 while the connector is off."""
-    return own_auth_path(path) or path.startswith(SESSION_PREFIX)
+    """Every connector path, the consent page included: an empty 404 while the connector is off."""
+    return own_auth_path(path) or path.startswith(SESSION_PREFIX) or path == mcp_oauth.CONSENT_PAGE
 
 
 def disabled_response() -> web.Response:
-    return web.Response(status=404, body=b"", headers={"Content-Length": "0"})
+    return web.Response(status=404, body=b"", headers={"Content-Length": "0", **_NO_STORE})
+
+
+async def own_auth(request, handler):
+    """Run an own-auth path's handler; the router's empty 404/405 answers get the no-store policy too."""
+    response = await handler(request)
+    response.headers.update(_NO_STORE)
+    return response
 
 
 def _json(payload, status=200, headers=None) -> web.Response:
@@ -98,6 +113,15 @@ async def _not_found(_request):  # NOSONAR S7503: aiohttp route handlers must be
 
 # --- OAuth endpoints -------------------------------------------------------------------------------
 
+async def _store(function, *args, **kwargs):
+    """Run a store call in a worker thread; a database failure becomes a sanitized ``server_error``."""
+    try:
+        return await asyncio.to_thread(function, *args, **kwargs)
+    except SQLAlchemyError as exc:
+        _log.error("MCP OAuth store failure: %s", type(exc).__name__)
+        raise OAuthError("server_error", 500) from None
+
+
 def _limited(request, limiter, key) -> "int | None":
     try:
         source = consent_context.login_ip(request)
@@ -138,7 +162,7 @@ def _credentials(request, form) -> tuple:
             raise OAuthError("invalid_request")
         try:
             decoded = base64.b64decode(headers[0][6:], validate=True).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError):
+        except ValueError:  # binascii.Error, UnicodeDecodeError and non-ASCII header text alike
             raise OAuthError("invalid_client", 401) from None
         raw_id, separator, raw_secret = decoded.partition(":")
         client_id = unquote_plus(raw_id)
@@ -160,10 +184,10 @@ def _oauth_error(request, exc: OAuthError, basic: bool) -> web.Response:
 def register(app, *, login_limiter) -> None:
     async def authorize(request):
         try:
-            retry = _limited(request, login_limiter, "mcp/authorize")
+            retry = _limited(request, login_limiter, _BUCKET_AUTHORIZE)
             if retry is not None:
                 return _rate_limited(retry)
-            location = await asyncio.to_thread(mcp_oauth.authorize, list(request.query.items()))
+            location = await _store(mcp_oauth.authorize, list(request.query.items()))
         except OAuthError as exc:
             return _json({"error": exc.code}, exc.status)
         return web.Response(status=302, headers={"Location": location, **_NO_STORE})
@@ -171,12 +195,12 @@ def register(app, *, login_limiter) -> None:
     async def token(request):
         basic = _basic(request)
         try:
-            form = await _form(request)
-            client_id, secret, method = _credentials(request, form)
-            retry = _limited(request, login_limiter, "mcp/token/" + client_id)
+            retry = _limited(request, login_limiter, _BUCKET_CLIENT)
             if retry is not None:
                 return _rate_limited(retry)
-            body = await asyncio.to_thread(mcp_oauth.token, form, client_id=client_id, secret=secret, method=method)
+            form = await _form(request)
+            client_id, secret, method = _credentials(request, form)
+            body = await _store(mcp_oauth.token, form, client_id=client_id, secret=secret, method=method)
         except OAuthError as exc:
             return _oauth_error(request, exc, basic)
         return _json(body)
@@ -184,15 +208,15 @@ def register(app, *, login_limiter) -> None:
     async def revoke(request):
         basic = _basic(request)
         try:
-            form = await _form(request)
-            client_id, secret, method = _credentials(request, form)
-            retry = _limited(request, login_limiter, "mcp/token/" + client_id)
+            retry = _limited(request, login_limiter, _BUCKET_CLIENT)
             if retry is not None:
                 return _rate_limited(retry)
+            form = await _form(request)
+            client_id, secret, method = _credentials(request, form)
             if "token" not in form:
                 raise OAuthError("invalid_request")
-            grant_id = await asyncio.to_thread(mcp_oauth.revoke_token, form["token"], client_id=client_id,
-                                               secret=secret, method=method)
+            grant_id = await _store(mcp_oauth.revoke_token, form["token"], client_id=client_id, secret=secret,
+                                    method=method)
         except OAuthError as exc:
             return _oauth_error(request, exc, basic)
         if grant_id is not None:

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from hestia import db, mcp_oauth, store_sql
 from hestia.mcp_oauth import OAuthError
 from tests.mcp_fixture import (ALL_SCOPES, CALLBACK, ORIGIN, RESOURCE, VERIFIER, McpServiceBase,
-                               query_value)
+                               authorize_params, query_value)
 
 
 class FlagAndHelperTests(McpServiceBase):
@@ -37,16 +37,29 @@ class FlagAndHelperTests(McpServiceBase):
         self.assertEqual(mcp_oauth._with_query("https://a.example.test/cb?keep=1", {"code": "c", "state": None}),
                          "https://a.example.test/cb?keep=1&code=c")
 
+    def test_registered_query_is_kept_byte_exact_and_may_not_carry_response_keys(self):
+        signed = "https://a.example.test/cb?sig=a%2Bb%3D&x=%7e&flag&empty="
+        self.assertEqual(mcp_oauth._with_query(signed, {"code": "c d", "iss": RESOURCE}),
+                         signed + "&code=c+d&iss=https%3A%2F%2Fhestia.example.test%2Fapi%2Fmcp")
+        self.assertTrue(mcp_oauth.valid_redirect_uri(signed))
+        for key in sorted(mcp_oauth.RESPONSE_KEYS):
+            with self.subTest(key=key):
+                uri = f"https://a.example.test/cb?keep=1&{key}=x"
+                self.assertFalse(mcp_oauth.valid_redirect_uri(uri))
+                with self.assertRaises(OAuthError) as raised:
+                    mcp_oauth.create_client(name="Ok", preset="custom", redirect_uris=[uri],
+                                            auth_method="client_secret_post", actor="admin")
+                self.assertEqual(raised.exception.code, "mcp_client_invalid")
+
 
 class ClientTests(McpServiceBase):
     def test_create_list_and_revoke_clients(self):
         view, secret = mcp_oauth.create_client(
-            name="  Synthetic  ", preset="chatgpt", redirect_uris=["https://chatgpt.com/connector/oauth/callback"],
+            name="  Synthetic  ", preset="chatgpt", redirect_uris=["https://assistant.example.test/second"],
             auth_method="client_secret_basic", actor="admin")
         self.assertTrue(secret.startswith("hmcs1."))
         self.assertEqual(view["name"], "Synthetic")
-        self.assertEqual(view["redirect_uris"], ["https://chatgpt.com/connector_platform_oauth_redirect",
-                                                 "https://chatgpt.com/connector/oauth/callback"])
+        self.assertEqual(view["redirect_uris"], [*mcp_oauth.PRESETS["chatgpt"], "https://assistant.example.test/second"])
         self.assertEqual(view["scopes"], list(mcp_oauth.SCOPES_SUPPORTED))
         with self.sessions() as session:
             row = session.get(db.McpOAuthClient, view["client_id"])
@@ -86,7 +99,7 @@ class AuthorizeTests(McpServiceBase):
 
         pairs = list(authorize_params(self.client_id).items())
         for case in (pairs + [("state", "again")], [("client_id", "unknown"), ("redirect_uri", CALLBACK)],
-                     [("client_id", self.client_id), ("redirect_uri", "https://claude.ai/other")],
+                     [("client_id", self.client_id), ("redirect_uri", "https://assistant.example.test/other")],
                      [("redirect_uri", CALLBACK)]):
             with self.subTest(case=case), self.assertRaises(OAuthError) as raised:
                 mcp_oauth.authorize(case)
@@ -121,6 +134,11 @@ class AuthorizeTests(McpServiceBase):
             with self.assertRaises(OAuthError) as raised:
                 self.authorize()
             self.assertEqual((raised.exception.code, raised.exception.status), ("temporarily_unavailable", 429))
+            existing = query_value(first.replace("#", "?"), "request")
+            self.assertEqual(mcp_oauth.consent_view(existing)["client_name"], "Synthetic assistant")
+            redirect, grant_id, _ = mcp_oauth.decide(existing, username="admin", approve=True)
+            self.assertIsNotNone(grant_id)
+            self.assertIsNotNone(query_value(redirect, "code"))
             later = mcp_oauth._clock() + mcp_oauth.REQUEST_TTL + 1
             with mock.patch.object(mcp_oauth, "_clock", return_value=later):
                 self.authorize()
@@ -137,7 +155,7 @@ class ConsentTests(McpServiceBase):
         raw = self.pending(self.client_id)
         view = mcp_oauth.consent_view(raw)
         self.assertEqual(view["client_name"], "Synthetic assistant")
-        self.assertEqual(view["redirect_host"], "claude.ai")
+        self.assertEqual(view["redirect_host"], "assistant.example.test")
         self.assertEqual([scope["scope"] for scope in view["scopes"]], ALL_SCOPES.split())
         with self.assertRaises(OAuthError) as raised:
             mcp_oauth.decide(raw, username="gone", approve=True)
@@ -192,7 +210,7 @@ class TokenTests(McpServiceBase):
 
     def test_code_exchange_rules(self):
         code, grant_id = self.code(self.client_id)
-        for changes in ({"code": "unknown"}, {"redirect_uri": "https://claude.ai/other"},
+        for changes in ({"code": "unknown"}, {"redirect_uri": "https://assistant.example.test/other"},
                         {"code_verifier": "w" * 43}, {"code_verifier": "bad"}, {"code_verifier": None}):
             with self.subTest(changes=changes):
                 form = {key: value for key, value in self.code_form(code, **changes).items() if value is not None}
@@ -235,7 +253,7 @@ class TokenTests(McpServiceBase):
         first, grant_id = self.tokens(self.client_id, self.secret)
         refresh = {"grant_type": "refresh_token", "refresh_token": first["refresh_token"]}
         self.assert_refused("invalid_scope", {**refresh, "scope": "hestia.admin"})
-        second = self.exchange({**refresh, "scope": "hestia.budget.read"})
+        second = self.exchange(refresh)
         self.assertNotEqual(second["refresh_token"], first["refresh_token"])
         with self.sessions() as session:
             old = session.get(db.McpOAuthToken, mcp_oauth.digest(first["refresh_token"]))
@@ -273,6 +291,80 @@ class TokenTests(McpServiceBase):
             session.get(db.McpOAuthToken, mcp_oauth.digest(body["refresh_token"])).revoked_at = None
             session.get(db.McpOAuthGrant, grant_id).revoked_at = 1.0
         self.assert_refused("invalid_grant", refresh)
+
+    def test_refresh_scope_subset_narrows_only_the_access_token(self):
+        first, _ = self.tokens(self.client_id, self.secret)
+        refresh = {"grant_type": "refresh_token", "refresh_token": first["refresh_token"]}
+        for scope in ("", " ", "hestia.budget.read hestia.admin"):
+            with self.subTest(scope=scope):
+                self.assert_refused("invalid_scope", {**refresh, "scope": scope})
+        narrowed = self.exchange({**refresh, "scope": "hestia.budget.read hestia.budget.read"})
+        self.assertEqual(narrowed["scope"], "hestia.budget.read")
+        self.assertEqual(mcp_oauth.authenticate_access(narrowed["access_token"]).scopes,
+                         frozenset({"hestia.budget.read"}))
+        with self.sessions() as session:
+            successor = session.get(db.McpOAuthToken, mcp_oauth.digest(narrowed["refresh_token"]))
+            self.assertEqual(successor.scopes, ALL_SCOPES)
+        full = self.exchange({"grant_type": "refresh_token", "refresh_token": narrowed["refresh_token"]})
+        self.assertEqual(full["scope"], ALL_SCOPES)
+        self.assertEqual(mcp_oauth.authenticate_access(full["access_token"]).scopes, frozenset(ALL_SCOPES.split()))
+
+    def test_replay_after_predecessor_expiry_with_live_successor_is_reuse(self):
+        first, grant_id = self.tokens(self.client_id, self.secret)
+        start = mcp_oauth._clock()
+        refresh = {"grant_type": "refresh_token", "refresh_token": first["refresh_token"]}
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start + mcp_oauth.REFRESH_TTL - 10):
+            successor = self.exchange(refresh)
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start + mcp_oauth.REFRESH_TTL + 10):
+            mcp_oauth.authorize(list(authorize_params(self.client_id).items()))  # prunes expired rows
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthToken, mcp_oauth.digest(first["refresh_token"])))
+                self.assertIsNone(session.get(db.McpOAuthToken, mcp_oauth.digest(first["access_token"])))
+            reused = self.assert_refused("invalid_grant", refresh)
+            self.assertEqual((reused.audit, reused.grant_id, reused.commit), ("mcp_refresh_reuse", grant_id, True))
+            self.assert_refused("invalid_grant", {"grant_type": "refresh_token",
+                                                  "refresh_token": successor["refresh_token"]})
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start + 2 * mcp_oauth.REFRESH_TTL + 10):
+            mcp_oauth.authorize(list(authorize_params(self.client_id).items()))
+        with self.sessions() as session:
+            self.assertEqual(session.scalars(select(db.McpOAuthToken)).all(), [])
+
+    def test_origin_change_invalidates_codes_tokens_and_pending_requests(self):
+        body, _ = self.tokens(self.client_id, self.secret)
+        code, _ = self.code(self.client_id)
+        pending = self.pending(self.client_id)
+        moved = "https://moved.example.test"
+        with mock.patch.dict(os.environ, {"HESTIA_PUBLIC_ORIGIN": moved}):
+            self.assertIsNone(mcp_oauth.authenticate_access(body["access_token"]))
+            for form in (self.code_form(code), {"grant_type": "refresh_token", "refresh_token": body["refresh_token"]}):
+                with self.subTest(grant_type=form["grant_type"]):
+                    self.assert_refused("invalid_grant", {**form, "resource": moved + "/api/mcp"})
+            for action in (lambda: mcp_oauth.consent_view(pending),
+                           lambda: mcp_oauth.decide(pending, username="admin", approve=True)):
+                with self.assertRaises(OAuthError) as raised:
+                    action()
+                self.assertEqual(raised.exception.status, 404)
+        self.assertIsNotNone(mcp_oauth.authenticate_access(body["access_token"]))
+        self.assertEqual(mcp_oauth.consent_view(pending)["client_name"], "Synthetic assistant")
+        self.assertIn("access_token", self.exchange(self.code_form(code)))
+        with self.sessions() as session:
+            self.assertEqual({row.resource for row in session.scalars(select(db.McpOAuthGrant))}, {RESOURCE})
+
+    def test_revoking_an_expired_access_token_keeps_the_grant(self):
+        body, grant_id = self.tokens(self.client_id, self.secret)
+        kwargs = {"client_id": self.client_id, "secret": self.secret, "method": "client_secret_post"}
+        later = mcp_oauth._clock() + mcp_oauth.ACCESS_TTL + 1
+        with mock.patch.object(mcp_oauth, "_clock", return_value=later):
+            self.assertIsNone(mcp_oauth.revoke_token(body["access_token"], **kwargs))  # row not yet pruned
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthToken, mcp_oauth.digest(body["access_token"])))
+            refreshed = self.exchange({"grant_type": "refresh_token", "refresh_token": body["refresh_token"]})
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthToken, mcp_oauth.digest(body["access_token"])))
+            self.assertIsNone(mcp_oauth.revoke_token(body["access_token"], **kwargs))  # after pruning
+            self.assertIsNotNone(mcp_oauth.authenticate_access(refreshed["access_token"]))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.McpOAuthGrant, grant_id).revoked_at)
 
     def test_revocation_endpoint_service(self):
         body, grant_id = self.tokens(self.client_id, self.secret)
