@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Bez hlášení",
   "alarm.devices.unenroll": "Odebrat",
   "alarm.devices.unenrollConfirm": "Odebrat {device} ({user}) z vyhodnocování přítomnosti? Pro opětovné připojení je nutné na zařízení znovu povolit hlášení přítomnosti.",
+  "alarm.devices.unenrollArmWarning": "V režimu Auto může odebrání okamžitě zapnout střežení.",
   "alarm.devices.unenrollError": "Zařízení se nepodařilo odebrat. Zkuste to znovu.",
   "alarm.devices.unenrolled": "✓ Zařízení {device} bylo odebráno",
   "rf433.title": "Zařízení 433 MHz",

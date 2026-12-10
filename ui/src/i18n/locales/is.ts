@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Án tilkynninga",
   "alarm.devices.unenroll": "Fjarlægja",
   "alarm.devices.unenrollConfirm": "Fjarlægja {device} ({user}) úr viðverugreiningu? Til að skrá tækið aftur þarf að virkja deilingu viðveru á því á ný.",
+  "alarm.devices.unenrollArmWarning": "Í Auto-stillingu getur fjarlæging sett viðvörunarkerfið á vörð strax.",
   "alarm.devices.unenrollError": "Ekki tókst að fjarlægja tækið. Reyndu aftur.",
   "alarm.devices.unenrolled": "✓ {device} fjarlægt",
   "rf433.title": "433 MHz tæki",

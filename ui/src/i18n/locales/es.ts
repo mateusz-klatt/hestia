@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Sin informes",
   "alarm.devices.unenroll": "Eliminar",
   "alarm.devices.unenrollConfirm": "¿Eliminar {device} ({user}) de la detección de presencia? Para volver a añadirlo, hay que reactivar el uso compartido de presencia en el dispositivo.",
+  "alarm.devices.unenrollArmWarning": "En el modo Auto, eliminarlo puede armar la alarma de inmediato.",
   "alarm.devices.unenrollError": "No se pudo eliminar el dispositivo. Inténtalo de nuevo.",
   "alarm.devices.unenrolled": "✓ Se eliminó {device}",
   "rf433.title": "Dispositivos 433 MHz",

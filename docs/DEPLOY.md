@@ -96,7 +96,8 @@ APNs variable is set. For FCM, grant the service account permission to send FCM 
 
 The API registers installations at `/api/alarm/push-token` with `X-Hestia-Contract-Version: 0.91.0`.
 Manager sessions with alarm read permission can register using the installation UUID. A presence-scoped
-device credential uses its bound device ID as the installation UUID. A `DELETE` with `device_install_id`
+device credential uses its bound device ID as the installation UUID. The presence-device list shows a
+platform only for those credential-bound registrations, and `null` otherwise. A `DELETE` with `device_install_id`
 removes the caller's registrations for that installation. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 The journal records delivery counts.

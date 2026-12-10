@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "صامت",
   "alarm.devices.unenroll": "إزالة",
   "alarm.devices.unenrollConfirm": "هل تريد إزالة {device} ({user}) من حساب الحضور؟ للانضمام مجددًا، يجب تفعيل مشاركة الحضور على الجهاز مرة أخرى.",
+  "alarm.devices.unenrollArmWarning": "في وضع Auto، قد تؤدي إزالته إلى تفعيل الإنذار فورًا.",
   "alarm.devices.unenrollError": "تعذّرت إزالة الجهاز. حاول مرة أخرى.",
   "alarm.devices.unenrolled": "✓ تمت إزالة {device}",
   "rf433.title": "أجهزة 433 MHz",

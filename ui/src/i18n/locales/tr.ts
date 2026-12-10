@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Bildirim yok",
   "alarm.devices.unenroll": "Kaldır",
   "alarm.devices.unenrollConfirm": "{device} ({user}) varlık algılamadan kaldırılsın mı? Tekrar eklemek için cihazda varlık paylaşımını yeniden etkinleştirin.",
+  "alarm.devices.unenrollArmWarning": "Auto modunda, kaldırma işlemi alarmı hemen devreye alabilir.",
   "alarm.devices.unenrollError": "Cihaz kaldırılamadı. Tekrar deneyin.",
   "alarm.devices.unenrolled": "✓ {device} kaldırıldı",
   "rf433.title": "433 MHz cihazları",

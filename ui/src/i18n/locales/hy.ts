@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Լուռ",
   "alarm.devices.unenroll": "Հեռացնել",
   "alarm.devices.unenrollConfirm": "Հեռացնե՞լ {device} ({user})-ը ներկայության ստուգումից։ Նորից միանալու համար սարքում պետք է կրկին միացնել ներկայության մասին տեղեկությունների փոխանցումը։",
+  "alarm.devices.unenrollArmWarning": "Auto ռեժիմում հեռացնելը կարող է անմիջապես միացնել ահազանգման համակարգը։",
   "alarm.devices.unenrollError": "Չհաջողվեց հեռացնել սարքը։ Կրկին փորձեք։",
   "alarm.devices.unenrolled": "✓ Հեռացվել է {device}",
   "rf433.title": "433 MHz սարքեր",

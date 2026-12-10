@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Pa raportim",
   "alarm.devices.unenroll": "Hiq",
   "alarm.devices.unenrollConfirm": "Ta heqësh {device} ({user}) nga kontrolli i pranisë? Për ta shtuar përsëri, duhet të riaktivizosh ndarjen e pranisë në pajisje.",
+  "alarm.devices.unenrollArmWarning": "Në modalitetin Auto, heqja mund ta aktivizojë alarmin menjëherë.",
   "alarm.devices.unenrollError": "Pajisja nuk u hoq. Provo përsëri.",
   "alarm.devices.unenrolled": "✓ U hoq {device}",
   "rf433.title": "Pajisje 433 MHz",

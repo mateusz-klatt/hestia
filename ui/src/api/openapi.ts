@@ -3329,7 +3329,7 @@ export interface components {
             last_seen_at: number | null;
             /**
              * Platform
-             * @description From the install's live alarm push registration; null when it has none.
+             * @description Known only when the install registered for alarm push with this device's hdt1 credential (device_install_id equals device_id); null otherwise, including for push registered from a manager session.
              */
             platform: ("ios" | "android") | null;
             /**
@@ -10631,6 +10631,7 @@ export interface operations {
             /** @description enrolled devices */
             200: {
                 headers: {
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {

@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Χωρίς αναφορά",
   "alarm.devices.unenroll": "Αφαίρεση",
   "alarm.devices.unenrollConfirm": "Να αφαιρεθεί η συσκευή {device} ({user}) από τον έλεγχο παρουσίας; Για να συμμετάσχει ξανά, ενεργοποιήστε εκ νέου την κοινή χρήση παρουσίας στη συσκευή.",
+  "alarm.devices.unenrollArmWarning": "Στη λειτουργία Auto, η αφαίρεση μπορεί να οπλίσει αμέσως τον συναγερμό.",
   "alarm.devices.unenrollError": "Δεν ήταν δυνατή η αφαίρεση της συσκευής. Δοκιμάστε ξανά.",
   "alarm.devices.unenrolled": "✓ Αφαιρέθηκε η συσκευή {device}",
   "rf433.title": "Συσκευές 433 MHz",

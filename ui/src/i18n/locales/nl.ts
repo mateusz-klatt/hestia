@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Geen melding",
   "alarm.devices.unenroll": "Verwijderen",
   "alarm.devices.unenrollConfirm": "{device} ({user}) uit de aanwezigheidsdetectie verwijderen? Schakel op het apparaat het delen van aanwezigheid opnieuw in om het weer toe te voegen.",
+  "alarm.devices.unenrollArmWarning": "In de modus Auto kan verwijderen het alarm direct inschakelen.",
   "alarm.devices.unenrollError": "Apparaat kon niet worden verwijderd. Probeer het opnieuw.",
   "alarm.devices.unenrolled": "✓ {device} is verwijderd",
   "rf433.title": "433 MHz-apparaten",

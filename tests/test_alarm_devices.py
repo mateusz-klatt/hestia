@@ -1,6 +1,7 @@
 """Manager presence-device list, unenroll, and the configurable silent-device threshold."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,9 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from hestia import alarm, api_contract, auth, authz, db, store_sql, web
+from sqlalchemy import text
+
+from hestia import alarm, alarm_api, api_contract, auth, authz, db, store_sql, web
 from hestia.alarm import AlarmEngine
 from tests.test_alarm import _Clock, _live_token, _Registry
 from tests import test_alarm_api
@@ -270,6 +273,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         device = self._hdt1()
         listed = await self._list()
         self.assertEqual(listed.status, 200, await listed.text())
+        self.assertEqual(listed.headers["Cache-Control"], "no-store")
         page = api_contract.AlarmDevicesPage.model_validate(await listed.json())
         self.assertEqual(page.silent_device_threshold_s, alarm.DEFAULT_SILENT_DEVICE_S)
         row, = page.devices
@@ -326,6 +330,94 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self._list()).status, 200)
         with self.sessions() as session:
             self.assertIsNotNone(session.get(db.AlarmPresence, device["token_id"]))
+
+    async def _unenroll_revoked_during_body(self, device_id, headers, revoke):
+        """Unenroll with the body held back until ``revoke`` ran, after the ingress permission check."""
+        payload = json.dumps({"device_id": device_id}).encode()
+        checked, release = asyncio.Event(), asyncio.Event()
+        real = alarm_api._require_permission
+
+        def require(*args):
+            result = real(*args)
+            checked.set()
+            return result
+
+        async def body():
+            yield payload[:1]
+            await release.wait()
+            yield payload[1:]
+
+        with mock.patch.object(alarm_api, "_require_permission", side_effect=require):
+            request = asyncio.create_task(self.client.post(
+                alarm.PATH_DEVICES_UNENROLL, data=body(),
+                headers={**headers, **NEW, "Content-Type": "application/json", "Content-Length": str(len(payload))},
+            ))
+            await asyncio.wait_for(checked.wait(), 10)
+        await revoke()
+        release.set()
+        return await asyncio.wait_for(request, 10)
+
+    async def test_unenroll_rechecks_session_and_permissions_before_mutating(self):
+        store_sql.add_user("manager", auth.hash_password("managerpw12345"), "admin", path=self.path)
+        device = self._hdt1()
+        device_id = device["token_id"]
+        with self.sessions() as session:
+            scope = session.get(db.BudgetReceiptDeviceToken, device_id).issued_permissions
+
+        async def login():
+            response = await self.client.post("/api/login", json={
+                "user": "manager", "password": "managerpw12345", "bearer": True,
+            })
+            self.assertEqual(response.status, 200, await response.text())
+            self.client.session.cookie_jar.clear()
+            return {"Authorization": "Bearer " + (await response.json())["token"]}
+
+        def drop_grant(permission):
+            async def revoke():
+                with self.sessions.begin() as session:
+                    session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+                    session.query(db.PermissionGrant).filter_by(username="manager", permission_id=permission).delete()
+            return revoke
+
+        async def disable():
+            self.assertEqual(store_sql.set_user_disabled("manager", True, path=self.path), "ok")
+
+        for name, status in (("logout", 401), (alarm.PERMISSION_CONTROL, 403), ("system.manage_users", 403),
+                             ("disabled", 401)):
+            with self.subTest(revoked=name):
+                headers = await login()
+
+                async def logout():
+                    self.assertEqual((await self.client.post(
+                        "/api/logout", headers={**headers, "Content-Type": "application/json"},
+                    )).status, 200)
+
+                revoke = {"logout": logout, "disabled": disable}.get(name) or drop_grant(name)
+                refused = await self._unenroll_revoked_during_body(device_id, headers, revoke)
+                self.assertEqual((refused.status, (await refused.json())["error"]),
+                                 (status, "auth_unauthenticated" if status == 401 else "auth_forbidden"))
+                with self.sessions() as session:
+                    self.assertIsNotNone(session.get(db.AlarmPresence, device_id))
+                    token = session.get(db.BudgetReceiptDeviceToken, device_id)
+                    self.assertEqual((token.issued_permissions, token.revoked_at), (scope, None))
+                self.assertEqual(store_sql.recent_audit(self.engine_db), [])
+            with self.sessions.begin() as session:   # restore the manager for the next case
+                if name in (alarm.PERMISSION_CONTROL, "system.manage_users"):
+                    session.add(db.PermissionGrant(username="manager", permission_id=name))
+
+    async def test_device_routes_report_outages_as_json_503(self):
+        device = self._hdt1()
+        with mock.patch.object(self.rt.alarm_engine, "list_devices", side_effect=authz.PolicyPhaseUnsupported("x")):
+            unsupported = await self._list()
+        self.assertEqual((unsupported.status, (await unsupported.json())["error"]),
+                         (503, "authorization_bridge_incompatible"))
+        with self.sessions.begin() as session:
+            session.execute(text("ALTER TABLE alarm_presence RENAME TO alarm_presence_moved"))
+        for request in (self._list, lambda: self._unenroll(device["token_id"])):
+            with self.assertLogs("hestia.alarm_api", "WARNING"):
+                response = await request()
+            self.assertEqual((response.status, await response.json()),
+                             (503, {"ok": False, "error": "alarm_unavailable"}))
 
     async def test_device_routes_require_the_negotiated_contract(self):
         device = self._hdt1()

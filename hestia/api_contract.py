@@ -1012,7 +1012,9 @@ class AlarmPresenceDevice(BaseModel):
     username: Annotated[str, Field(description="The household member whose presence the device reports.")]
     device_name: str
     platform: Annotated[Literal["ios", "android"] | None, Field(
-        description="From the install's live alarm push registration; null when it has none.",
+        description="Known only when the install registered for alarm push with this device's hdt1 credential "
+                    "(device_install_id equals device_id); null otherwise, including for push registered "
+                    "from a manager session.",
     )]
     state: Annotated[Literal["home", "away"] | None, Field(description="Last report; null before the first.")]
     last_seen_at: Annotated[float | None, Field(description="Epoch seconds of the last report; null if never.")]
@@ -5611,6 +5613,7 @@ def build_openapi() -> dict:
                     }],
                     "responses": {
                         "200": {"description": "enrolled devices",
+                                "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
                                 "content": {_APP_JSON: {"schema": _ref("AlarmDevicesPage")}}},
                         "400": {"description": "invalid contract version", **err},
                         "401": {"description": "authentication required", **err},

@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Без отчётов",
   "alarm.devices.unenroll": "Удалить",
   "alarm.devices.unenrollConfirm": "Удалить {device} ({user}) из проверки присутствия? Чтобы подключить устройство снова, включите на нём передачу данных о присутствии.",
+  "alarm.devices.unenrollArmWarning": "В режиме Auto удаление может сразу поставить систему на охрану.",
   "alarm.devices.unenrollError": "Не удалось удалить устройство. Попробуйте ещё раз.",
   "alarm.devices.unenrolled": "✓ Удалено устройство {device}",
   "rf433.title": "Устройства 433 MHz",

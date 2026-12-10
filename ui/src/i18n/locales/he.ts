@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "ללא דיווח",
   "alarm.devices.unenroll": "הסרה",
   "alarm.devices.unenrollConfirm": "להסיר את {device} ({user}) מזיהוי הנוכחות? כדי לצרף אותו מחדש, יש להפעיל שוב את שיתוף הנוכחות בהתקן.",
+  "alarm.devices.unenrollArmWarning": "במצב Auto, ההסרה עלולה לדרוך את האזעקה באופן מיידי.",
   "alarm.devices.unenrollError": "לא ניתן להסיר את ההתקן. יש לנסות שוב.",
   "alarm.devices.unenrolled": "✓ {device} הוסר",
   "rf433.title": "התקני 433 MHz",

@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Без звітів",
   "alarm.devices.unenroll": "Вилучити",
   "alarm.devices.unenrollConfirm": "Вилучити {device} ({user}) із перевірки присутності? Щоб додати пристрій знову, повторно ввімкніть на ньому обмін даними про присутність.",
+  "alarm.devices.unenrollArmWarning": "У режимі Auto вилучення може одразу поставити систему на охорону.",
   "alarm.devices.unenrollError": "Не вдалося вилучити пристрій. Спробуйте ще раз.",
   "alarm.devices.unenrolled": "✓ Вилучено пристрій {device}",
   "rf433.title": "Пристрої 433 MHz",

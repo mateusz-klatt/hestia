@@ -429,6 +429,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, devicesRetry);
   devicesSection.hidden = true;
   let devicesGen = 0;
+  let devicesPaintKey: string | null = null;
   const removing = new Set<string>();
   els.panel.replaceChildren(
     panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
@@ -690,7 +691,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     quietEnd.value = settings.quiet_hours.end;
     stale.value = String(settings.presence_stale_s);
     const threshold = settings.silent_device_threshold_s;
-    silent.value = threshold === undefined ? "" : String(Math.round(threshold / DAY_S));
+    silent.defaultValue = threshold === undefined ? "" : String(Math.round(threshold / DAY_S));
+    silent.value = silent.defaultValue;
     silent.required = threshold !== undefined;
     if (silentLabel !== null) silentLabel.hidden = threshold === undefined;
     renderSensors(settings);
@@ -743,6 +745,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   async function pollActivity(): Promise<void> {
     await refreshStatus();
+    void refreshDevices();
     if (statusConfirmed) void recoverFires();
     if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
     checkingRemoteAcks = true;
@@ -863,6 +866,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   function paintDevices(page: AlarmDevicesPage): void {
+    // The poll repeats every few seconds: keep unchanged rows so clicks and focus survive it.
+    const key = JSON.stringify(page.devices);
+    if (key === devicesPaintKey) return;
+    devicesPaintKey = key;
     devicesList.replaceChildren(...page.devices.map(deviceRow));
     devicesEmpty.hidden = page.devices.length !== 0;
   }
@@ -896,9 +903,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   async function unenroll(device: AlarmPresenceDevice, button: HTMLButtonElement): Promise<void> {
     if (devicesApi === null || stopped || removing.has(device.device_id)) return;
-    if (!confirmUnenroll(t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username }))) {
-      return;
-    }
+    const question = t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username });
+    // Always warn: occupancy can change between the last poll and the write.
+    if (!confirmUnenroll(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
     removing.add(device.device_id);
     button.disabled = true;
     const result = await callApi("write", () => devicesApi.unenroll(device.device_id));
@@ -959,12 +966,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
         presence_stale_s: Number(stale.value),
         enabled_sensors: sensors,
       };
-      const threshold = lastSettings?.silent_device_threshold_s;
-      if (threshold !== undefined) {
-        // An untouched field keeps the exact stored seconds, even when they are not whole days.
-        body.silent_device_threshold_s = silent.value === String(Math.round(threshold / DAY_S))
-          ? threshold
-          : Number(silent.value) * DAY_S;
+      // Sent only when edited, so an unrelated save never overwrites a newer stored value.
+      if (lastSettings?.silent_device_threshold_s !== undefined && silent.value !== silent.defaultValue) {
+        body.silent_device_threshold_s = Number(silent.value) * DAY_S;
       }
       settingsSaving = true;
       settingsGen += 1;

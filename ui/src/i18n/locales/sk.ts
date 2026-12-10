@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Bez hlásenia",
   "alarm.devices.unenroll": "Odstrániť",
   "alarm.devices.unenrollConfirm": "Odstrániť {device} ({user}) zo zisťovania prítomnosti? Ak chcete zariadenie znova pridať, znova na ňom povoľte zdieľanie prítomnosti.",
+  "alarm.devices.unenrollArmWarning": "V režime Auto môže odstránenie okamžite zapnúť stráženie.",
   "alarm.devices.unenrollError": "Zariadenie sa nepodarilo odstrániť. Skúste to znova.",
   "alarm.devices.unenrolled": "✓ Zariadenie {device} bolo odstránené",
   "rf433.title": "Zariadenia 433 MHz",

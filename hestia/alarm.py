@@ -534,17 +534,24 @@ class AlarmEngine:
             ]
         return {"devices": devices, "silent_device_threshold_s": silent_s}
 
-    def remove_device(self, device_id: str, actor: str) -> dict:
+    def remove_device(
+        self, device_id: str, actor: str, check: "Callable[[object], None] | None" = None,
+    ) -> dict:
         """Manager unenroll: drop the device from the quorum and withdraw its presence scope.
 
         The credential keeps any budget scope; a presence-only credential is revoked. The device can only
         rejoin through a fresh opt-in exchange, never by rotating the narrowed credential.
+
+        ``check`` runs first in the write transaction, so a caller whose access was revoked since
+        ingress is refused before anything changes.
         """
         from .budget.device_token import _issued_mask, update_issued_permissions
         from .store_sql import append_audit_in_session
 
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
             now = self._clock()
             phase = authz.require_supported_policy_phase(session)
             enrollment = session.execute(

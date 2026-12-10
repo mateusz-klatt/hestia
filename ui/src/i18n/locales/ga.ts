@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Gan tuairisc",
   "alarm.devices.unenroll": "Bain",
   "alarm.devices.unenrollConfirm": "An mbainfear {device} ({user}) den bhrath láithreachta? Chun é a chlárú arís, cumasaigh comhroinnt láithreachta ar an ngléas arís.",
+  "alarm.devices.unenrollArmWarning": "Sa mhód Auto, d’fhéadfadh a bhaint an t-aláram a chur i bhfeidhm láithreach.",
   "alarm.devices.unenrollError": "Níorbh fhéidir an gléas a bhaint. Bain triail eile as.",
   "alarm.devices.unenrolled": "✓ Baineadh {device}",
   "rf433.title": "Gléasanna 433 MHz",

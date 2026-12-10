@@ -209,6 +209,7 @@ const pl: Partial<Messages> = {
   "alarm.devices.silent": "Nieaktywne",
   "alarm.devices.unenroll": "Usuń",
   "alarm.devices.unenrollConfirm": "Usunąć {device} ({user}) z wykrywania obecności? Aby dodać urządzenie ponownie, trzeba na nim ponownie włączyć udostępnianie obecności.",
+  "alarm.devices.unenrollArmWarning": "W trybie Auto usunięcie może natychmiast uzbroić alarm.",
   "alarm.devices.unenrollError": "Nie udało się usunąć urządzenia. Spróbuj ponownie.",
   "alarm.devices.unenrolled": "✓ Usunięto {device}",
   "rf433.title": "Urządzenia 433 MHz",

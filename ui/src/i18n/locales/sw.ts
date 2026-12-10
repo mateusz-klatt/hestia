@@ -207,6 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Hakuna ripoti",
   "alarm.devices.unenroll": "Ondoa",
   "alarm.devices.unenrollConfirm": "Uondoe {device} ({user}) kwenye utambuzi wa uwepo? Ili kijiunge tena, washa kushiriki taarifa za uwepo kwenye kifaa hicho tena.",
+  "alarm.devices.unenrollArmWarning": "Katika hali ya Auto, kukiondoa kunaweza kuwasha ulinzi wa kengele mara moja.",
   "alarm.devices.unenrollError": "Imeshindikana kuondoa kifaa. Jaribu tena.",
   "alarm.devices.unenrolled": "✓ {device} kimeondolewa",
   "rf433.title": "Vifaa vya 433 MHz",
