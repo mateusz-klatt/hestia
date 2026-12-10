@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "선택을 마치면 {host}(으)로 돌아갑니다.",
   "mcp.consent.restart": "AI 앱에서 연결을 다시 시작하세요.",
   "mcp.consent.signOut": "본인 계정이 아닌가요? 로그아웃",
+  "mcp.consent.signInAgain": "보안을 위해 AI 앱을 연결하려면 다시 로그인하세요.",
+  "mcp.consent.signInAgainAction": "다시 로그인",
   "mcp.consent.signedInAs": "{user}(으)로 로그인됨",
   "mcp.consent.title": "AI 앱 연결",
   "mcp.copied": "비밀 키를 복사했습니다.",

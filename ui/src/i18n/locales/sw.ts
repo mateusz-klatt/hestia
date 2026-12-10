@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Baada ya kuchagua, utarudi kwenye {host}.",
   "mcp.consent.restart": "Anzisha muunganisho tena kutoka kwenye programu yako ya AI.",
   "mcp.consent.signOut": "Si wewe? Ondoka",
+  "mcp.consent.signInAgain": "Kwa usalama wako, ingia tena ili kuunganisha programu ya AI.",
+  "mcp.consent.signInAgainAction": "Ingia tena",
   "mcp.consent.signedInAs": "Umeingia kama {user}",
   "mcp.consent.title": "Unganisha programu ya AI",
   "mcp.copied": "Siri imenakiliwa.",

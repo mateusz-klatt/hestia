@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "پس از انتخاب به {host} بازمی‌گردید.",
   "mcp.consent.restart": "اتصال را دوباره از برنامهٔ هوش مصنوعی خود آغاز کنید.",
   "mcp.consent.signOut": "شما نیستید؟ خارج شوید",
+  "mcp.consent.signInAgain": "برای حفظ امنیت حساب خود، برای اتصال یک برنامهٔ هوش مصنوعی دوباره وارد شوید.",
+  "mcp.consent.signInAgainAction": "ورود دوباره",
   "mcp.consent.signedInAs": "با حساب {user} وارد شده‌اید",
   "mcp.consent.title": "اتصال یک برنامهٔ هوش مصنوعی",
   "mcp.copied": "رمز محرمانه کپی شد.",

@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Pasirinkę grįšite į {host}.",
   "mcp.consent.restart": "Pradėkite jungimą iš naujo savo DI programėlėje.",
   "mcp.consent.signOut": "Tai ne jūs? Atsijunkite",
+  "mcp.consent.signInAgain": "Saugumo sumetimais prisijunkite iš naujo, kad galėtumėte prijungti DI programą.",
+  "mcp.consent.signInAgainAction": "Prisijungti iš naujo",
   "mcp.consent.signedInAs": "Prisijungta kaip {user}",
   "mcp.consent.title": "Prijungti DI programą",
   "mcp.copied": "Slaptasis raktas nukopijuotas.",

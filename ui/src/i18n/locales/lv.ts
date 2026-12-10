@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Pēc izvēles atgriezīsieties vietnē {host}.",
   "mcp.consent.restart": "Sāciet savienošanu no jauna savā MI lietotnē.",
   "mcp.consent.signOut": "Tas nav jūsu konts? Izrakstieties",
+  "mcp.consent.signInAgain": "Drošības nolūkos pierakstieties vēlreiz, lai savienotu MI lietotni.",
+  "mcp.consent.signInAgainAction": "Pierakstīties vēlreiz",
   "mcp.consent.signedInAs": "Pierakstījāties kā {user}",
   "mcp.consent.title": "Savienot MI lietotni",
   "mcp.copied": "Noslēpums ir nokopēts.",

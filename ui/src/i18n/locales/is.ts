@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Eftir að þú velur ferðu aftur á {host}.",
   "mcp.consent.restart": "Byrjaðu tenginguna aftur úr gervigreindarforritinu þínu.",
   "mcp.consent.signOut": "Ert þetta ekki þú? Skráðu þig út",
+  "mcp.consent.signInAgain": "Öryggis þíns vegna skaltu skrá þig inn aftur til að tengja gervigreindarforrit.",
+  "mcp.consent.signInAgainAction": "Skráðu þig inn aftur",
   "mcp.consent.signedInAs": "Skráð inn sem {user}",
   "mcp.consent.title": "Tengja gervigreindarforrit",
   "mcp.copied": "Leyndarmálið var afritað.",

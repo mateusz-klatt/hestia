@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Después de elegir, volverás a {host}.",
   "mcp.consent.restart": "Vuelve a iniciar la conexión desde tu aplicación de IA.",
   "mcp.consent.signOut": "¿No eres tú? Cierra sesión",
+  "mcp.consent.signInAgain": "Por tu seguridad, vuelve a iniciar sesión para conectar una aplicación de IA.",
+  "mcp.consent.signInAgainAction": "Volver a iniciar sesión",
   "mcp.consent.signedInAs": "Sesión iniciada como {user}",
   "mcp.consent.title": "Conectar una aplicación de IA",
   "mcp.copied": "Se ha copiado el secreto.",

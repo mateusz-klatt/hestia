@@ -61,14 +61,33 @@ export function mountMcpConsent(
     });
   }
 
-  function showError(result: Extract<McpResult<unknown>, { ok: false }>): void {
-    if (result.status === 401) {
+  async function signOutAndShowLogin(controls: HTMLButtonElement[]): Promise<void> {
+    controls.forEach((button) => { button.disabled = true; });
+    status.textContent = t("common.loading");
+    if (await logout()) {
+      showLogin();
+    } else {
+      status.textContent = t("common.logoutFailed");
+      controls.forEach((button) => { button.disabled = false; });
+    }
+  }
+
+  function showError(result: Extract<McpResult<unknown>, { ok: false }>, retryLoad = false): void {
+    if (result.error === "mcp_sign_in_again") {
+      const signInAgain = document.createElement("button");
+      signInAgain.type = "button";
+      signInAgain.textContent = t("mcp.consent.signInAgainAction");
+      signInAgain.addEventListener("click", () => { void signOutAndShowLogin([signInAgain]); });
+      content.replaceChildren(signInAgain);
+      status.textContent = t("mcp.consent.signInAgain");
+    } else if (result.status === 401) {
       showLogin();
     } else if (result.error === "mcp_request_not_found") {
       content.replaceChildren();
       status.textContent = t("mcp.consent.expired");
     } else {
       status.textContent = t(result.status === 404 ? "mcp.unavailable" : "common.error");
+      if (retryLoad && result.status !== 404) offerRetry();
     }
   }
 
@@ -85,8 +104,7 @@ export function mountMcpConsent(
     status.textContent = t("common.loading");
     const result = await mcpApi.consent(id);
     if (!result.ok) {
-      showError(result);
-      if (result.status !== 401 && result.status !== 404) offerRetry();
+      showError(result, true);
       return;
     }
     const session = await whoami();
@@ -113,18 +131,7 @@ export function mountMcpConsent(
     signOut.textContent = t("mcp.consent.signOut");
     identity.append(t("mcp.consent.signedInAs", { user: `\u2068${session.user}\u2069` }), " ", signOut);
     const controls = [signOut];
-    signOut.addEventListener("click", () => {
-      controls.forEach((button) => { button.disabled = true; });
-      status.textContent = t("common.loading");
-      void logout().then((ok) => {
-        if (ok) {
-          showLogin();
-        } else {
-          status.textContent = t("common.logoutFailed");
-          controls.forEach((button) => { button.disabled = false; });
-        }
-      });
-    });
+    signOut.addEventListener("click", () => { void signOutAndShowLogin(controls); });
     const prompt = document.createElement("p");
     prompt.textContent = t("mcp.consent.prompt", { client: `\u2068${client_name}\u2069` });
     const callback = document.createElement("p");

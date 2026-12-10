@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "A választás után ide térsz vissza: {host}.",
   "mcp.consent.restart": "Indítsd újra a csatlakozást az AI-alkalmazásodból.",
   "mcp.consent.signOut": "Nem te vagy? Jelentkezz ki",
+  "mcp.consent.signInAgain": "A biztonságod érdekében jelentkezz be újra az MI-alkalmazás csatlakoztatásához.",
+  "mcp.consent.signInAgainAction": "Bejelentkezés újra",
   "mcp.consent.signedInAs": "Bejelentkezve mint {user}",
   "mcp.consent.title": "MI-alkalmazás csatlakoztatása",
   "mcp.copied": "A titkos kulcs a vágólapra került.",

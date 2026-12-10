@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Pagkatapos mong pumili, babalik ka sa {host}.",
   "mcp.consent.restart": "Simulan ulit ang pagkonekta mula sa iyong AI app.",
   "mcp.consent.signOut": "Hindi ikaw? Mag-sign out",
+  "mcp.consent.signInAgain": "Para sa seguridad mo, mag-sign in ulit para makapagkonekta ng AI app.",
+  "mcp.consent.signInAgainAction": "Mag-sign in ulit",
   "mcp.consent.signedInAs": "Naka-sign in bilang {user}",
   "mcp.consent.title": "Magkonekta ng AI app",
   "mcp.copied": "Nakopya na ang lihim na susi.",

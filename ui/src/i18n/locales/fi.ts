@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Valinnan jälkeen palaat osoitteeseen {host}.",
   "mcp.consent.restart": "Aloita yhdistäminen uudelleen tekoälysovelluksestasi.",
   "mcp.consent.signOut": "Etkö ole tämä käyttäjä? Kirjaudu ulos",
+  "mcp.consent.signInAgain": "Kirjaudu turvallisuussyistä uudelleen sisään, jotta voit yhdistää tekoälysovelluksen.",
+  "mcp.consent.signInAgainAction": "Kirjaudu uudelleen",
   "mcp.consent.signedInAs": "Kirjautuneena käyttäjänä {user}",
   "mcp.consent.title": "Yhdistä tekoälysovellus",
   "mcp.copied": "Salaisuus kopioitu.",

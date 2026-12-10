@@ -46,6 +46,10 @@ function sessionResponse(user = member): Response {
   return Response.json({ user, role: "viewer" });
 }
 
+function signInAgainResponse(): Response {
+  return Response.json({ ok: false, error: "mcp_sign_in_again" }, { status: 403 });
+}
+
 function submitLogin(user = member): void {
   q<HTMLInputElement>(login, "#login-user").value = user;
   q<HTMLInputElement>(login, "#login-pass").value = "fixture-password";
@@ -113,6 +117,80 @@ describe("MCP consent", () => {
     expect(login.hidden).toBe(true);
     expect(login.children.length).toBe(0);
     expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("signs in again after a consent load is refused and reloads the same request", async () => {
+    const fetch = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(signInAgainResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json(consentView))
+      .mockResolvedValueOnce(sessionResponse());
+    vi.stubGlobal("fetch", fetch);
+
+    mountMcpConsent(page, login, takeMcpRequest());
+    await vi.waitFor(() => {
+      expect(page.textContent).toContain("For your security, sign in again to connect an AI app.");
+    });
+    expect(action("Refresh")).toBeUndefined();
+    expect(login.hidden).toBe(true);
+    const signInAgain = action("Sign in again");
+    signInAgain?.click();
+    expect(signInAgain?.disabled).toBe(true);
+    await vi.waitFor(() => { expect(login.hidden).toBe(false); });
+    expect(page.hidden).toBe(true);
+    submitLogin();
+    await vi.waitFor(() => { expect(action("Approve")?.disabled).toBe(false); });
+    expect(login.hidden).toBe(true);
+    expect(page.hidden).toBe(false);
+    expect(location.hash).toBe("");
+    expect(fetch.mock.calls.map(([url, init]) => [url.pathname, init?.method ?? "GET"])).toEqual([
+      [consentApi, "GET"],
+      ["/api/logout", "POST"],
+      ["/api/login", "POST"],
+      [consentApi, "GET"],
+      ["/api/whoami", "GET"],
+    ]);
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("X-Hestia-MCP-Request")).toBe(requestId);
+    expect(new Headers(fetch.mock.calls[3]?.[1]?.headers).get("X-Hestia-MCP-Request")).toBe(requestId);
+  });
+
+  it.each(["Approve", "Deny"])("offers sign-in again when %s is refused", async (label) => {
+    const fetch = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(consentView))
+      .mockResolvedValueOnce(sessionResponse())
+      .mockResolvedValueOnce(signInAgainResponse());
+    vi.stubGlobal("fetch", fetch);
+    const navigate = vi.fn();
+
+    mountMcpConsent(page, login, takeMcpRequest(), navigate);
+    await vi.waitFor(() => { expect(action(label)).toBeDefined(); });
+    action(label)?.click();
+    await vi.waitFor(() => { expect(action("Sign in again")?.disabled).toBe(false); });
+    expect(page.textContent).toContain("For your security, sign in again to connect an AI app.");
+    expect(page.textContent).not.toContain(consentView.client_name);
+    expect(page.querySelectorAll("button")).toHaveLength(1);
+    expect(fetch.mock.calls[2]?.[0].pathname).toBe(`${consentApi}/${label.toLowerCase()}`);
+    expect(fetch.mock.calls[2]?.[1]?.method).toBe("POST");
+    expect(login.hidden).toBe(true);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("re-enables sign-in again when logout fails", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(signInAgainResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetch);
+
+    mountMcpConsent(page, login, takeMcpRequest());
+    await vi.waitFor(() => { expect(action("Sign in again")).toBeDefined(); });
+    action("Sign in again")?.click();
+    await vi.waitFor(() => { expect(page.textContent).toContain("Could not log out"); });
+    expect(action("Sign in again")?.disabled).toBe(false);
+    expect(action("Refresh")).toBeUndefined();
+    expect(login.hidden).toBe(true);
+    expect(page.hidden).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("signs out and shows the same request for the newly signed-in account", async () => {

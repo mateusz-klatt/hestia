@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "ستعود إلى {host} بعد إجراء اختيارك.",
   "mcp.consent.restart": "ابدأ الربط من جديد من تطبيق الذكاء الاصطناعي.",
   "mcp.consent.signOut": "أليس هذا حسابك؟ سجّل الخروج",
+  "mcp.consent.signInAgain": "حرصًا على أمانك، سجّل الدخول مجددًا لربط تطبيق ذكاء اصطناعي.",
+  "mcp.consent.signInAgainAction": "سجّل الدخول مجددًا",
   "mcp.consent.signedInAs": "تم تسجيل الدخول باسم {user}",
   "mcp.consent.title": "ربط تطبيق ذكاء اصطناعي",
   "mcp.copied": "تم نسخ المفتاح السري.",

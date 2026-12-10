@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Αφού επιλέξετε, θα επιστρέψετε στο {host}.",
   "mcp.consent.restart": "Ξεκινήστε ξανά τη σύνδεση από την εφαρμογή AI σας.",
   "mcp.consent.signOut": "Δεν είστε εσείς; Αποσυνδεθείτε",
+  "mcp.consent.signInAgain": "Για την ασφάλειά σας, συνδεθείτε ξανά για να συνδέσετε μια εφαρμογή ΤΝ.",
+  "mcp.consent.signInAgainAction": "Συνδεθείτε ξανά",
   "mcp.consent.signedInAs": "Έχετε συνδεθεί ως {user}",
   "mcp.consent.title": "Σύνδεση εφαρμογής ΤΝ",
   "mcp.copied": "Το μυστικό αντιγράφηκε.",

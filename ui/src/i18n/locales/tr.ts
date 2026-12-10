@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Seçiminizden sonra {host} adresine döneceksiniz.",
   "mcp.consent.restart": "Bağlantıyı yapay zekâ uygulamanızdan yeniden başlatın.",
   "mcp.consent.signOut": "Siz değil misiniz? Oturumu kapatın",
+  "mcp.consent.signInAgain": "Güvenliğiniz için, bir yapay zekâ uygulamasını bağlamadan önce yeniden oturum açın.",
+  "mcp.consent.signInAgainAction": "Yeniden oturum aç",
   "mcp.consent.signedInAs": "{user} olarak oturum açıldı",
   "mcp.consent.title": "Yapay zekâ uygulaması bağla",
   "mcp.copied": "Gizli anahtar kopyalandı.",

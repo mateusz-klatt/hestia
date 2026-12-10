@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "সিদ্ধান্ত নেওয়ার পর আপনি {host}-এ ফিরে যাবেন।",
   "mcp.consent.restart": "আপনার এআই অ্যাপ থেকে আবার সংযোগ শুরু করুন।",
   "mcp.consent.signOut": "এটি আপনার অ্যাকাউন্ট নয়? লগ আউট করুন",
+  "mcp.consent.signInAgain": "আপনার নিরাপত্তার জন্য, একটি এআই অ্যাপ সংযুক্ত করতে আবার লগইন করুন।",
+  "mcp.consent.signInAgainAction": "আবার লগইন করুন",
   "mcp.consent.signedInAs": "{user} হিসেবে লগইন করেছেন",
   "mcp.consent.title": "একটি এআই অ্যাপ সংযুক্ত করুন",
   "mcp.copied": "গোপন কী কপি করা হয়েছে।",

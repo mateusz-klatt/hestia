@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "ရွေးချယ်ပြီးနောက် {host} သို့ ပြန်သွားမည်။",
   "mcp.consent.restart": "သင့် AI အက်ပ်မှ ချိတ်ဆက်မှုကို ပြန်စပါ။",
   "mcp.consent.signOut": "သင့်အကောင့် မဟုတ်ဘူးလား။ ထွက်ပါ",
+  "mcp.consent.signInAgain": "သင့်လုံခြုံရေးအတွက် AI အက်ပ်ကို ချိတ်ဆက်ရန် ထပ်မံဝင်ရောက်ပါ။",
+  "mcp.consent.signInAgainAction": "ထပ်မံဝင်ရောက်ရန်",
   "mcp.consent.signedInAs": "{user} အဖြစ် ဝင်ထားသည်",
   "mcp.consent.title": "AI အက်ပ် ချိတ်ဆက်ရန်",
   "mcp.copied": "လျှို့ဝှက်သော့ကို ကူးယူပြီးပါပြီ။",

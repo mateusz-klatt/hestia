@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Ընտրությունից հետո կվերադառնաք {host}։",
   "mcp.consent.restart": "Նորից սկսեք միացումը ձեր ԱԲ հավելվածից։",
   "mcp.consent.signOut": "Դուք չե՞ք։ Դուրս եկեք",
+  "mcp.consent.signInAgain": "Ձեր անվտանգության համար կրկին մուտք գործեք՝ ԱԲ հավելվածը միացնելու համար։",
+  "mcp.consent.signInAgainAction": "Կրկին մուտք գործել",
   "mcp.consent.signedInAs": "Մուտք եք գործել որպես {user}",
   "mcp.consent.title": "Միացնել ԱԲ հավելված",
   "mcp.copied": "Գաղտնիքը պատճենվել է։",

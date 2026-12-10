@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Nach deiner Auswahl kehrst du zu {host} zurück.",
   "mcp.consent.restart": "Starte die Verbindung erneut aus deiner KI-App.",
   "mcp.consent.signOut": "Nicht du? Abmelden",
+  "mcp.consent.signInAgain": "Melde dich zu deiner Sicherheit erneut an, um eine KI-App zu verbinden.",
+  "mcp.consent.signInAgainAction": "Erneut anmelden",
   "mcp.consent.signedInAs": "Angemeldet als {user}",
   "mcp.consent.title": "KI-App verbinden",
   "mcp.copied": "Clientgeheimnis kopiert.",

@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Після вибору ви повернетеся до {host}.",
   "mcp.consent.restart": "Почніть підключення знову у своєму застосунку ШІ.",
   "mcp.consent.signOut": "Це не ви? Вийти",
+  "mcp.consent.signInAgain": "Задля вашої безпеки увійдіть знову, щоб підключити застосунок ШІ.",
+  "mcp.consent.signInAgainAction": "Увійти знову",
   "mcp.consent.signedInAs": "Ви ввійшли як {user}",
   "mcp.consent.title": "Підключити застосунок ШІ",
   "mcp.copied": "Секрет скопійовано.",

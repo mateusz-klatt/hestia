@@ -80,6 +80,8 @@ const en = {
   "mcp.consent.returnTo": "You’ll return to {host} after making your choice.",
   "mcp.consent.restart": "Start the connection again from your AI app.",
   "mcp.consent.signOut": "Not you? Sign out",
+  "mcp.consent.signInAgain": "For your security, sign in again to connect an AI app.",
+  "mcp.consent.signInAgainAction": "Sign in again",
   "mcp.consent.signedInAs": "Signed in as {user}",
   "mcp.consent.title": "Connect an AI app",
   "mcp.copied": "Secret copied.",

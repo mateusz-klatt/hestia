@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Tar éis duit rogha a dhéanamh, fillfidh tú ar {host}.",
   "mcp.consent.restart": "Tosaigh an nasc arís ó d’aip IS.",
   "mcp.consent.signOut": "Nach tusa é? Sínigh amach",
+  "mcp.consent.signInAgain": "Ar mhaithe le do shlándáil, sínigh isteach arís chun aip IS a nascadh.",
+  "mcp.consent.signInAgainAction": "Sínigh isteach arís",
   "mcp.consent.signedInAs": "Sínithe isteach mar {user}",
   "mcp.consent.title": "Nasc aip IS",
   "mcp.copied": "Cóipeáladh an rún.",

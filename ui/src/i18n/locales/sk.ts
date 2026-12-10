@@ -78,6 +78,8 @@ const messages: Partial<Messages> = {
   "mcp.consent.returnTo": "Po výbere sa vrátite na {host}.",
   "mcp.consent.restart": "Spustite pripájanie znova zo svojej aplikácie AI.",
   "mcp.consent.signOut": "Nie ste to vy? Odhláste sa",
+  "mcp.consent.signInAgain": "V záujme vašej bezpečnosti sa znova prihláste, aby ste mohli pripojiť aplikáciu AI.",
+  "mcp.consent.signInAgainAction": "Prihlásiť sa znova",
   "mcp.consent.signedInAs": "Prihlásené ako {user}",
   "mcp.consent.title": "Pripojiť aplikáciu AI",
   "mcp.copied": "Tajný kľúč bol skopírovaný.",
