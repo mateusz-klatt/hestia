@@ -1,0 +1,333 @@
+# Remote MCP connector
+
+Hestia can act as a remote Model Context Protocol (MCP) server for Claude custom connectors and
+ChatGPT apps. The assistant gets **read-only** tools: budget reports for the signed-in user's ledger
+and the away-alarm status. No tool changes budget or alarm data. The connector does record grant
+bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
+
+The connector is off by default. This guide uses `https://hestia.example` as the public origin.
+
+Sources: `hestia/mcp_oauth.py` (authorization server), `hestia/mcp_api.py` (gating, discovery,
+OAuth endpoints), `hestia/mcp_admin_api.py` (consent and administration), `hestia/mcp_rpc.py`
+(JSON-RPC transport), `hestia/mcp_tools.py` (tools), `ui/src/mcp-admin.ts` and
+`ui/src/mcp-consent.ts` (UI). Migration `0047_mcp_oauth` adds the tables.
+
+## Architecture
+
+- **OAuth 2.1 authorization code flow with PKCE.** Only `response_type=code` and
+  `code_challenge_method=S256` are accepted.
+- **Pre-registered confidential clients.** An administrator registers each client. There is no
+  dynamic client registration: `/api/mcp/register` and the OpenID configuration paths return 404.
+  Clients authenticate at the token and revocation endpoints with `client_secret_basic` or
+  `client_secret_post`, whichever was registered (exactly one method per request).
+- **RFC 8707 resource.** The resource and the issuer are both the *normalized* public origin plus
+  `/api/mcp`, without a trailing slash (lowercase host, default port 443 dropped). The authorization
+  and token requests must send exactly this `resource`, and grants are bound to it. Copy the value
+  of `resource` from the protected-resource discovery document instead of typing it.
+- **Discovery documents** (GET only):
+
+  | Path | Content |
+  |---|---|
+  | `/.well-known/oauth-protected-resource/api/mcp` (also `/api/mcp/.well-known/oauth-protected-resource`) | RFC 9728 resource metadata: `resource`, `authorization_servers`, `scopes_supported`, `bearer_methods_supported: ["header"]` |
+  | `/.well-known/oauth-authorization-server/api/mcp` (also `/api/mcp/.well-known/oauth-authorization-server`) | RFC 8414 server metadata: `authorize`, `token` and `revoke` endpoints under `/api/mcp`, S256 only, no `registration_endpoint`, `authorization_response_iss_parameter_supported: true` |
+
+- **Endpoints.** `GET /api/mcp/authorize` validates the request and redirects to the consent page
+  `/oauth/authorize`, with a one-time request id in the URL fragment. `POST /api/mcp/token` handles
+  `authorization_code` and `refresh_token`. `POST /api/mcp/revoke` implements RFC 7009.
+- **Stateless JSON-RPC transport.** `POST /api/mcp` (or `/api/mcp/`) takes one JSON-RPC 2.0 message
+  and answers `application/json`. There is no SSE and no `Mcp-Session-Id`. GET and DELETE return 405.
+  Batches are refused. Notifications get `202` with an empty body. Supported methods are
+  `initialize`, `ping`, `tools/list` and `tools/call`. Supported protocol versions are `2025-03-26`,
+  `2025-06-18` and `2025-11-25`.
+- **Request checks on `/api/mcp`, in order:** (1) any `Content-Encoding` other than `identity` gets
+  `415 unsupported_content_encoding` (the listener runs with `auto_decompress=False` and never
+  inflates a body); (2) a present `Origin` must equal the public origin after normalization, else
+  `403 origin_forbidden`; (3) the per-source rate limit; (4) the bearer token, else 401 with a
+  `resource_metadata` challenge; (5) the per-grant rate limit; (6) a present `MCP-Protocol-Version`
+  must be a supported version, else 400; (7) the JSON body.
+- **Cache headers.** Own-auth responses (`/api/mcp`, `/api/mcp/…` and discovery), disabled-connector 404s and the
+  consent page carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Rejections from
+  the shared session middleware and JSON framing on the consent and administration API may not.
+
+## Enabling
+
+The connector answers only when all of these hold:
+
+1. `HESTIA_MCP_ENABLED=1` (exactly `1`).
+2. `HESTIA_PUBLIC_ORIGIN` is an `https` origin, for example `https://hestia.example`. A trailing
+   slash is tolerated. The resource becomes `https://hestia.example/api/mcp`.
+3. App login is on (`HESTIA_SESSION_SECRET` is set).
+
+New connections additionally need:
+
+- a built UI (`ui/dist/`); without it the consent page returns 404;
+- `HESTIA_PERSIST=sqlite` with the users store cut over to SQLite (authoritative users);
+- the v2 session phase activated with `python -m hestia.auth activate-sessions-v2`. Before that,
+  every browser session is legacy and consent keeps answering "sign in again", even after a fresh
+  sign-in.
+
+Budget tools additionally need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`,
+`HESTIA_BUDGET_HTTP_ENABLED=1` and `HESTIA_PERSIST=sqlite`. Otherwise they are hidden from `tools/list`.
+
+While the connector is disabled, every connector path returns an empty `404` with `no-store`, before
+any credential is read: `/api/mcp` and everything under it, the discovery documents, the consent
+and administration API under `/api/mcp-oauth/`, and the consent page `/oauth/authorize`. The UI then
+hides the AI connector panel and the "Connected AI apps" menu entry.
+
+Checks after enabling and restarting:
+
+```sh
+curl -sS https://hestia.example/.well-known/oauth-protected-resource/api/mcp     # 200, resource == https://hestia.example/api/mcp
+curl -sS https://hestia.example/.well-known/oauth-authorization-server/api/mcp   # 200, S256, no registration_endpoint
+curl -sS -i -X POST https://hestia.example/api/mcp -H 'Content-Type: application/json' -d '{}'
+# 401 with WWW-Authenticate: Bearer resource_metadata="https://hestia.example/.well-known/oauth-protected-resource/api/mcp"
+curl -sS -i https://hestia.example/api/mcp                                       # 405
+```
+
+## Registering clients
+
+A user who may manage users (`system.manage_users`; in the legacy policy phase, the `admin` role)
+sees **AI connectors** below the Users panel. It shows the MCP server URL, the registered clients,
+a form to create one, and the active connections.
+
+| Preset | Redirect URI | Token endpoint authentication |
+|---|---|---|
+| Claude | built-in Claude callback | `client_secret_post` |
+| ChatGPT | built-in ChatGPT callback | `client_secret_basic` |
+| Custom | one URI you enter | chosen in the form |
+
+The exact preset callbacks are in `PRESETS` in `hestia/mcp_oauth.py`. A redirect URI must be
+absolute `https` with a host, at most 2048 characters, with no fragment, no userinfo, and none of
+the query keys `code`, `state`, `iss`, `error`, `error_description` or `error_uri`. A client has at
+most 5 redirect URIs. Names are at most 80 characters.
+
+After **Create client**, the panel shows the client ID (`hmcpc_…`) and the client secret
+(`hmcs1.…`) **once**. Hestia stores only a SHA-256 digest of the secret. Copy it straight into the
+assistant's form, and do not paste it into chats, tickets, logs or screenshots. The secret view is
+cleared on **Done** or when the page is left. A lost secret cannot be recovered: revoke the client
+and create a new one.
+
+Every client may request all supported scopes.
+
+## Connecting
+
+Menu names in the assistants change over time, and app creation may depend on the plan, workspace
+settings and the user's role there.
+
+### Claude
+
+Claude needs the server on public HTTPS at port 443.
+
+1. Customize → Connectors (or, for an organization, the organization's connector settings) →
+   **Add custom connector**.
+2. Name: `Hestia`. URL: `https://hestia.example/api/mcp`.
+3. Choose **Your own OAuth client** (Hestia clients are pre-registered) and enter the client ID and
+   secret of the Claude client.
+4. Add the connector, then select **Connect** when prompted.
+5. The Hestia consent page opens. Sign in if asked, check **Signed in as**, then **Approve**.
+
+To change the URL or the client credentials, remove the connector and add it again.
+
+### ChatGPT
+
+1. Plugins → **Add custom MCP server** (where the workspace and role allow custom servers).
+2. MCP server URL: `https://hestia.example/api/mcp`. Authentication: OAuth, with the client ID and
+   secret of the ChatGPT client.
+3. If ChatGPT shows a callback URL other than the preset's, register a **Custom** client with
+   exactly that URI and `client_secret_basic`.
+4. Acknowledge the warning, then select **Create as a plugin**.
+5. Approve on the Hestia consent page as above.
+
+In workspaces still on the legacy Apps flow, enable developer mode, create a new app in the
+settings, and enter the same URL, OAuth choice and credentials. OAuth, and with it the Hestia
+consent page, starts during **Scan Tools**.
+
+### Gemini
+
+Gemini has no preset: its callback is specific to the account and connector, so register it as a
+**Custom** client with `client_secret_basic`.
+
+1. In the Gemini web app: Connectors → **Custom**, or **Connect to an MCP server** in Developer Mode
+   (if Developer Mode does not open, switch the interface to English).
+2. MCP server URL: `https://hestia.example/api/mcp`. Under **Additional settings** → **Show more**,
+   select **Copy redirect URI**.
+3. In Hestia, create a **Custom** client with exactly that URI and `client_secret_basic`.
+4. Enter its client ID and secret in the same Gemini form and connect.
+   If the token request fails with `401 invalid_client`, Gemini may be sending the secret in the
+   form body: register a new client with `client_secret_post`.
+5. Approve on the Hestia consent page as above.
+
+## Consent
+
+The consent page shows the client name, the requested scopes, the host you return to, and
+**Signed in as `<user>`** with a **Not you? Sign out** button. The grant is created for the signed-in
+user, so check the name before approving. **Deny** returns `access_denied` to the assistant. A
+pending request expires after 5 minutes ("This request is unknown or has expired").
+
+Consent requires a v2 browser session, because a legacy session has no credential generation and a
+password reset could not invalidate it. There are two cases:
+
+- **The session phase is still legacy.** Consent answers `mcp_sign_in_again`, and the page offers
+  **Sign in again**. Signing in again cannot help: activate the v2 phase (see [Enabling](#enabling)).
+- **The v2 phase is active but the cookie predates it.** The session middleware answers 401, and the
+  page shows the login form directly. After sign-in, it reloads the same request.
+
+Consent and grant revocation are refused outside
+a browser cookie session (no bearer sessions or device tokens), and the mutations require the
+configured public `Origin`.
+
+## Scopes and permissions
+
+| Scope | Permission ceiling | Tools |
+|---|---|---|
+| `hestia.budget.read` | `budget.view` | `budget_*` |
+| `hestia.home.read` | `alarm.view` | `alarm_status` |
+| `offline_access` | none | (enables refresh tokens) |
+
+A tool is listed and callable only when the token carries its scope **and** the user holds the
+permission **now**, by the same rules as the matching HTTP route:
+
+- **Catalog policy:** budget tools need `budget.view` on the user's sole budget target (their own
+  ledger or a delegated one). `alarm_status` needs `alarm.view` **and** `system.manage_users`.
+- **Legacy policy:** both tool families need the `admin` role.
+
+Permissions are re-read on each `tools/list` and `tools/call`, so removing a permission takes effect
+at once without revoking the grant. Each call re-checks token, grant, client and user liveness in
+the same database snapshot that serves the data.
+
+## Tools
+
+All tools are annotated `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `budget_overview` | `period` (required, `YYYY` or `YYYY-MM`), `currency` | Income, expenses and category totals |
+| `budget_month` | `period` (`YYYY-MM`, default current month), `currency` | Planned versus actual, pace, remaining |
+| `budget_transactions` | `period` (required), `currency`, `query`, `category_id`, `kind`, `limit` (1–100), `cursor` | Categorised transactions, newest first; page with `next_cursor` |
+| `budget_recurring` | `currency` | Recurring payments and income with cadence |
+| `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |
+| `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event |
+
+`currency` must be three uppercase ASCII letters; only the format is checked. Unknown arguments are rejected.
+Amounts are decimal strings. Results are sanitized: control characters are stripped (tab and newline
+are kept) and strings are clipped to 4096 characters, except `cursor` and `next_cursor`. If the
+sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool returns `too_large`. The
+wire response can exceed this payload cap. Errors use a closed vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
+`too_large`, `unavailable`, `internal_error`.
+
+## Tokens
+
+| Item | Lifetime | Notes |
+|---|---|---|
+| Pending authorization request | 300 s | At most 20 undecided per client, then `429 temporarily_unavailable` (no `Retry-After`) |
+| Authorization code (`hmcc1.`) | 120 s | Single use, bound to redirect URI and PKCE challenge |
+| Access token (`hmcp1.`) | 900 s | Bearer in the `Authorization` header only |
+| Refresh token (`hmcr1.`) | 90 days | Only when `offline_access` was granted |
+
+Tokens are opaque. Only their SHA-256 digests are stored. Each refresh rotates: the old refresh
+token is spent, and the new one gets a fresh 90-day lifetime. A refresh request may narrow the
+access token's scope, but the new refresh token keeps the full grant scope.
+
+Replay detection: presenting a used authorization code (`code_reuse`) or a spent refresh token
+(`refresh_reuse`) revokes the whole grant with all its tokens. This needs the record to still be
+stored and the request to come from the grant's client for the current resource. Expired codes are
+pruned, so a code replayed after pruning is just `invalid_grant`. Spent refresh tokens are kept
+while their family still has a live one, so a late refresh replay is still detected.
+
+## Revocation
+
+Revoking a grant revokes all its tokens immediately. The next MCP call gets 401.
+
+- **By the user:** account menu → **Connected AI apps** → **Revoke** (reason `user_revoked`).
+- **By an administrator:** AI connectors → active connections → **Revoke** on any user's grant
+  (`admin_revoked`; an administrator revoking their own grant records `user_revoked`). The panels list only the newest 500 active grants; to end grants beyond that,
+  revoke the client.
+- **By the client:** RFC 7009 at `/api/mcp/revoke` with an access or refresh token revokes the grant
+  behind it (`client_revocation`). Expired or unknown tokens are answered `200 {}` without effect.
+- **On account changes:** a password change or reset, or disabling the user, revokes all of that
+  user's grants (`account_credentials`). A disabled user's tokens are also refused at once.
+- **On client revoke:** AI connectors → **Revoke** on a client ("disconnect everyone using it")
+  revokes the client and all its grants, for every user (`client_revoked`). A revoked client cannot
+  be re-enabled.
+
+## Rate limits
+
+| What | Limit | Key |
+|---|---|---|
+| `POST /api/mcp`, before the token check | 1200 / min | Client source |
+| `POST /api/mcp`, authenticated (any message) | 600 / min | Grant |
+| `tools/call` with a known tool name | 60 / min | Grant |
+| `/api/mcp/authorize` | 10 / 60 s | Client source (login limiter, own bucket) |
+| `/api/mcp/token` and `/api/mcp/revoke` | 10 / 60 s shared | Client source (login limiter, own bucket) |
+
+A client source is an IPv4 address or an IPv6 /64, resolved through
+`HESTIA_BUDGET_TRUSTED_PROXY_CIDRS` as for receipt pairing (see
+[DEPLOY.md](DEPLOY.md#receipt-device-pairing-behind-apache-and-cloudflare)). An unverifiable
+forwarded chain gets 400. Limited MCP calls get `429 rate_limited`, and limited OAuth calls get
+`429 slow_down`, both with `Retry-After`. Body caps: 64 KiB for JSON-RPC, 8 KiB for token and
+revocation forms, 4 KiB for consent and administration requests.
+
+## Logging and privacy
+
+- Hestia's web listener runs without an access log, and the connector code does not log query
+  strings or bodies. Reverse proxies in front of Hestia keep their own logs.
+- A database failure in the authorize, token and revocation endpoints is logged by its exception
+  class only and answered `server_error`. Other paths (bearer lookup, consent and administration)
+  have no such wrapper.
+- Secrets, codes and tokens are stored only as SHA-256 digests. The consent request id travels in the
+  URL fragment and is removed from the address bar on load. The consent page sets
+  `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
+- The audit log records, best-effort, `mcp_client_create`, `mcp_client_revoke`,
+  `mcp_grant_approve`, `mcp_grant_deny`, `mcp_grant_revoke` (user, admin or `mcp-client:<id>`),
+  `mcp_code_reuse` and `mcp_refresh_reuse`. MCP-specific tool-call auditing is added by a follow-up
+  change.
+- An authenticated MCP request updates the grant's `last_used_at`, throttled to about once a minute
+  (best-effort; parallel requests can both write).
+- A delegate's budget tool call goes through the existing owner-private delegated-read audit,
+  labelled as a browser read. It writes at most one row per owner, actor, operation and channel per
+  minute, so the rows do not reconstruct individual calls.
+- Tool results contain household financial data, and `alarm_status` includes each member's
+  presence. Results go to the assistant provider, which handles them under its own terms.
+
+## Troubleshooting
+
+- **Cloudflare blocks the assistant.** Server-side clients send non-browser user agents. Browser
+  Integrity Check or WAF challenges produce Cloudflare error pages (for example 1010) instead of
+  Hestia's JSON. Test through the public origin:
+
+  ```sh
+  curl -sS -A 'python-httpx/0.28' https://hestia.example/.well-known/oauth-protected-resource/api/mcp   # expect 200 JSON
+  curl -sS -X POST -A 'node' https://hestia.example/api/mcp -H 'Content-Type: application/json' -d '{}'  # expect 401 from Hestia
+  ```
+
+  If either is blocked, add a Cloudflare rule that skips Browser Integrity Check and challenges for
+  `/api/mcp`, `/api/mcp/…`, `/.well-known/oauth-*` and `/oauth/authorize`.
+- **`invalid_target`.** The `resource` sent by the assistant differs from the normalized
+  `<HESTIA_PUBLIC_ORIGIN>/api/mcp`. Use the `resource` value from the discovery document as the
+  connector URL. Grants are bound to the normalized resource: changing only the spelling of
+  `HESTIA_PUBLIC_ORIGIN` (case, a trailing slash, an explicit `:443`) keeps them valid. Reconnect
+  the assistants only when the discovered `resource` actually changes.
+- **`origin_forbidden` (403).** A request carried an `Origin` other than the public origin.
+- **`invalid_client` (401).** Wrong secret, revoked client, or the wrong authentication method (the
+  Claude preset needs `client_secret_post`, ChatGPT `client_secret_basic`).
+- **"Sign in again" keeps coming back.** The session phase is still legacy; see [Consent](#consent).
+- **New tools do not appear in ChatGPT.** Use the app's refresh-tools action after a deploy, where
+  the workspace role allows it.
+- **Claude refuses to add the connector.** If it reports that a connector with this URL already
+  exists in the organization, remove the existing one first, or use it.
+- **415 `unsupported_content_encoding`.** The client or a proxy compressed the request body. Send
+  bodies uncompressed.
+- **Budget tools missing.** Check `HESTIA_BUDGET_ANALYTICS_ENABLED=1`, `HESTIA_BUDGET_HTTP_ENABLED=1` and
+  `HESTIA_PERSIST=sqlite`, that the grant has
+  `hestia.budget.read`, and that the user currently holds `budget.view`.
+
+## Rollback
+
+- **Fast:** unset `HESTIA_MCP_ENABLED` and restart. Every connector path returns 404 and no token
+  works. Grants and unexpired tokens stay stored and work again if the flag returns; revoke them
+  first if that is not wanted.
+- **Targeted:** revoke the client in AI connectors (revokes all its grants), or revoke single grants.
+- **Code:** reverting the connector code while keeping a build that knows migration `0047` is safe,
+  because `0047` only adds tables. An image older than `0047` cannot start on that database: startup
+  runs `alembic upgrade head` and cannot resolve the newer revision. For such a rollback, restore or
+  downgrade the schema first, following [the deploy runbook](DEPLOY.md).
