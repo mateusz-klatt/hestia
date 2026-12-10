@@ -42,6 +42,7 @@ class TransportTests(_Rpc, McpHttpBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.addCleanup(alarm.reset_limits)
+        self.addCleanup(mcp_rpc.reset_limits)
         self.client_id, self.secret = self.new_client()
         self.access_token = self.tokens(self.client_id, self.secret)[0]["access_token"]
 
@@ -200,6 +201,7 @@ class TransportReviewTests(_Rpc, McpHttpBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.addCleanup(alarm.reset_limits)
+        self.addCleanup(mcp_rpc.reset_limits)
         self.client_id, self.secret = self.new_client()
         self.access_token = self.tokens(self.client_id, self.secret)[0]["access_token"]
 
@@ -220,15 +222,32 @@ class TransportReviewTests(_Rpc, McpHttpBase):
         self.assertEqual((refused.status, await refused.json()), (400, {"error": "invalid_request"}))
         with mock.patch.object(mcp_rpc, "SOURCE_LIMIT", 1):
             for first, second in (("2001:db8::1", "2001:db8::2"), ("::ffff:192.0.2.7", "192.0.2.7")):
-                alarm.reset_limits()
+                mcp_rpc.reset_limits()
                 with self.subTest(first=first), \
                         mock.patch.object(mcp_rpc.consent_context, "login_ip", side_effect=[first, second]):
                     self.assertEqual((await self.rpc("ping")).status, 200)
                     self.assertEqual((await self.rpc("ping")).status, 429)
-            alarm.reset_limits()
+            mcp_rpc.reset_limits()
             with mock.patch.object(mcp_rpc.consent_context, "login_ip", side_effect=["198.51.100.1", "198.51.100.2"]):
                 self.assertEqual((await self.rpc("ping")).status, 200)
                 self.assertEqual((await self.rpc("ping")).status, 200)
+
+    async def test_source_table_is_separate_from_the_alarm_quotas(self):
+        """Review r2: saturating the MCP source table leaves alarm mode/ack quotas alone, and vice versa."""
+        with mock.patch.object(mcp_rpc.LIMITS, "max_buckets", 2), \
+                mock.patch.object(mcp_rpc.consent_context, "login_ip",
+                                  side_effect=["198.51.100.1", "198.51.100.2", "198.51.100.3"]):
+            for _ in range(2):
+                self.assertEqual((await self.rpc("ping", token="hmcp1.unknown")).status, 401)
+            self.assertEqual((await self.rpc("ping", token="hmcp1.unknown")).status, 429)
+        moment = time.time()
+        for actor in ("owner", "spouse"):
+            self.assertIsNone(alarm.take_quota(("mode", actor), 10, 60.0, moment))
+            self.assertIsNone(alarm.take_quota(("ack", actor), 10, 60.0, moment))
+        mcp_rpc.reset_limits()
+        with mock.patch.object(alarm, "_MAX_BUCKETS", 0):
+            self.assertIsNotNone(alarm.take_quota(("mode", "other"), 10, 60.0, moment))
+            self.assertEqual((await self.rpc("ping")).status, 200)
 
     async def test_grant_quota_is_charged_before_parsing(self):
         with mock.patch.object(mcp_rpc, "HANDSHAKE_LIMIT", 3):
@@ -287,6 +306,24 @@ class TransportReviewTests(_Rpc, McpHttpBase):
                                  (415, {"error": "unsupported_content_encoding"}))
         plain = await self.rpc("ping", headers={"Content-Encoding": "identity"})
         self.assertEqual(plain.status, 200)
+
+    async def test_content_encoding_is_refused_by_the_middleware_before_auth(self):
+        """Review r2: the 415 comes from the web middleware, before the token lookup or any body read."""
+        import gzip
+
+        bomb = gzip.compress(b"[" + b" " * (8 * 1024 * 1024) + b"]")
+        with mock.patch.object(mcp_oauth, "authenticate_access") as lookup, \
+                mock.patch.object(mcp_rpc.consent_context, "login_ip") as source:
+            for path in ("/api/mcp", "/api/mcp/"):
+                for headers in ({}, {"Authorization": "Bearer hmcp1.unknown"}):
+                    with self.subTest(path=path, headers=headers):
+                        response = await self.client.post(path, data=bomb, headers={
+                            **headers, **JSON, "Content-Encoding": "gzip"})
+                        self.assertEqual((response.status, await response.json()),
+                                         (415, {"error": "unsupported_content_encoding"}))
+            lookup.assert_not_called()
+            source.assert_not_called()
+        self.assertIsNone(mcp_rpc.encoded_body(mock.Mock(path="/api/mcp/token")))
 
 
 class HelperTests(McpServiceBase):
@@ -350,6 +387,7 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patch.stop)
         await analytics_fixture.BudgetAnalyticsAPITests.asyncSetUp(self)
         self.addCleanup(alarm.reset_limits)
+        self.addCleanup(mcp_rpc.reset_limits)
         self.client_id, self.secret = self.new_client()
         self.access_token = self.tokens(self.client_id, self.secret, user="alice")[0]["access_token"]
 

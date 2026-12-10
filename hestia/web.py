@@ -793,6 +793,9 @@ async def _auth_middleware(request, handler):
         # Before any credential check: with the connector off nobody learns that the routes exist.
         if not (_AUTH_ENABLED and mcp_oauth.enabled()):
             return mcp_api.disabled_response()
+        refused = mcp_rpc.encoded_body(request)  # before any credential check or body read
+        if refused is not None:
+            return refused
         if mcp_api.own_auth_path(request.path):
             return await mcp_api.own_auth(request, handler)
     if device_token.receipts_path(request.path) and not device_token.receipts_enabled():

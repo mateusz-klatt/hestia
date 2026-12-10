@@ -3,12 +3,18 @@
 Responses are ``application/json`` (no SSE, no ``Mcp-Session-Id``); GET and DELETE answer 405. A
 present ``Origin`` must be the public origin (DNS-rebinding guard). Every request is charged to its
 client source (the trusted-proxy resolved address, 1200/min) before the bearer access token is
-looked up; a missing or rejected token gets 401 with the RFC 9728 ``resource_metadata``
+looked up; all connector quotas live in a bucket table of their own (:data:`LIMITS`), so public
+noise cannot crowd out the alarm's quotas; a missing or rejected token gets 401 with the RFC 9728 ``resource_metadata``
 challenge. An authenticated request is charged to its grant (600/min) before the body is read,
 whatever it turns out to be (notification, batch, invalid); ``tools/call`` is also limited per
-grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (else 400), and a
-``Content-Encoding`` other than ``identity`` is refused (415), so the size cap holds for the bytes
-parsed. Methods: ``initialize``, ``ping``, ``tools/list``, ``tools/call`` and notifications (202).
+grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (else 400).
+
+A ``Content-Encoding`` other than ``identity`` is refused with 415 by the web middleware
+(:func:`encoded_body`), before authentication and before the handler touches the body, so the size
+cap holds for the bytes parsed. Residual risk: aiohttp's parser may inflate the first bytes that
+arrive with the headers before any application code runs; aiohttp 3.14 inflates incrementally
+(at most 256 KiB per step, paused by stream flow control) and the unread body is discarded with
+the 415, so that work stays bounded. Methods: ``initialize``, ``ping``, ``tools/list``, ``tools/call`` and notifications (202).
 """
 from __future__ import annotations
 
@@ -19,7 +25,7 @@ import time
 from aiohttp import web
 
 from . import api_contract, mcp_oauth, mcp_tools
-from .alarm import take_quota
+from .alarm import QuotaTable
 from .budget import consent_context
 from .budget.config import BudgetConfigError
 from .mcp_api import _NO_STORE, MCP, PATH_RESOURCE_METADATA, _json
@@ -30,6 +36,21 @@ CALL_LIMIT = 60
 HANDSHAKE_LIMIT = 600
 SOURCE_LIMIT = 1200
 PROTOCOL_HEADER = "MCP-Protocol-Version"
+LIMITS = QuotaTable()
+
+
+def reset_limits() -> None:
+    LIMITS.reset()
+
+
+def encoded_body(request) -> "web.Response | None":
+    """415 for a request to the MCP endpoint with any ``Content-Encoding`` but ``identity``."""
+    if request.path not in (MCP, MCP + "/"):
+        return None
+    encodings = request.headers.getall("Content-Encoding", [])
+    if any(value.strip().lower() != "identity" for value in encodings):
+        return _json({"error": "unsupported_content_encoding"}, 415)
+    return None
 RATE_WINDOW = 60.0
 _INSTRUCTIONS = ("Hestia is a private household server. Tools are read-only: budget reports for the "
                  "signed-in user's ledger and the away-alarm status. Amounts are decimal strings.")
@@ -61,13 +82,10 @@ def register(app, read_json_body, *, session_secret) -> None:
         return str(address)
 
     def rate_limited(key, limit) -> "web.Response | None":
-        wait = take_quota(key, limit, RATE_WINDOW, time.time())
+        wait = LIMITS.take(key, limit, RATE_WINDOW, time.time())
         return None if wait is None else _json({"error": "rate_limited"}, 429, {"Retry-After": str(wait)})
 
     def framing_error(request) -> "web.Response | None":
-        encodings = request.headers.getall("Content-Encoding", [])
-        if any(value.strip().lower() != "identity" for value in encodings):
-            return _json({"error": "unsupported_content_encoding"}, 415)
         versions = request.headers.getall(PROTOCOL_HEADER, [])
         if versions and (len(versions) != 1 or versions[0] not in PROTOCOL_VERSIONS):
             return _json({"jsonrpc": "2.0", "id": None,

@@ -98,20 +98,41 @@ def reset_limits() -> None:
         _buckets.clear()
 
 
+def _charge(buckets: dict, max_buckets: int, key: tuple, limit: int, window: float, moment: float) -> "int | None":
+    """Charge ``key`` in ``buckets`` (the caller holds its lock). Return Retry-After seconds, or None."""
+    for existing, stamps in tuple(buckets.items()):
+        if moment - stamps[-1] >= window:
+            del buckets[existing]
+    stamps = [stamp for stamp in buckets.get(key, ()) if moment - stamp < window]
+    if key not in buckets and len(buckets) >= max_buckets and not stamps:
+        return max(1, int(math.ceil(window)))
+    if len(stamps) >= limit:
+        return max(1, int(math.ceil(window - (moment - stamps[0]))))
+    buckets[key] = [*stamps, moment]
+    return None
+
+
 def take_quota(key: tuple, limit: int, window: float, moment: float) -> "int | None":
     """Charge one quota bucket. Return Retry-After seconds, or None if allowed."""
     with _bucket_lock:
-        stale_after = window
-        for existing, stamps in tuple(_buckets.items()):
-            if moment - stamps[-1] >= stale_after:
-                del _buckets[existing]
-        stamps = [stamp for stamp in _buckets.get(key, ()) if moment - stamp < window]
-        if key not in _buckets and len(_buckets) >= _MAX_BUCKETS and not stamps:
-            return max(1, int(math.ceil(window)))
-        if len(stamps) >= limit:
-            return max(1, int(math.ceil(window - (moment - stamps[0]))))
-        _buckets[key] = [*stamps, moment]
-        return None
+        return _charge(_buckets, _MAX_BUCKETS, key, limit, window, moment)
+
+
+class QuotaTable:
+    """A separate bounded bucket table, so a noisy public caller cannot fill the alarm's own."""
+
+    def __init__(self, max_buckets: int = _MAX_BUCKETS) -> None:
+        self.max_buckets = max_buckets
+        self._buckets: dict[tuple, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def take(self, key: tuple, limit: int, window: float, moment: float) -> "int | None":
+        with self._lock:
+            return _charge(self._buckets, self.max_buckets, key, limit, window, moment)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
 
 
 def forbidden_coordinates(payload) -> bool:
