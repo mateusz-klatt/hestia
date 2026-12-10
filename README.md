@@ -117,7 +117,7 @@ sequence.
   reports, forecasts and receipt review. Browser consent, background refresh and
   Gmail import each require explicit setup. See [Budget](docs/BUDGET.md).
 - **Optional remote MCP connector** (off by default): read-only budget and away-alarm
-  tools for claude.ai custom connectors and ChatGPT apps over OAuth 2.1. See
+  tools for Claude custom connectors and ChatGPT apps over OAuth 2.1. See
   [`docs/MCP.md`](docs/MCP.md).
 
 ## HTTP API
