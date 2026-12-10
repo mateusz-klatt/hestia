@@ -1251,6 +1251,13 @@ td.seen.fresh {
   margin: 0;
 }
 
+.mcp-consent-card .mcp-sign-out {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+}
+
 .mcp-panel,
 .mcp-dialog {
   overflow-wrap: anywhere;

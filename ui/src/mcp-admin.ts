@@ -96,7 +96,7 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
       status.textContent = t("common.loading");
       const result = await mcpApi.createClient(body);
       if (!result.ok) {
-        status.textContent = t(result.status === 400 ? "mcp.invalidClient" : "modal.error");
+        status.textContent = t(result.status === 400 ? "mcp.invalidClient" : "common.error");
         fields.disabled = false;
         return;
       }
@@ -140,7 +140,7 @@ function showSecret(container: HTMLElement, created: McpClientCreated, dismissed
     container.replaceChildren();
     dismissed();
   };
-  actions.append(copy, button(t("wholeHome.done"), clear));
+  actions.append(copy, button(t("common.done"), clear));
   container.replaceChildren(title, warning, client, value, actions, status);
   window.addEventListener("pagehide", clear, { once: true });
   copy.focus();
@@ -195,13 +195,13 @@ function listRow(
   const status = paragraph("");
   status.setAttribute("role", "status");
   const controls = document.createElement("div");
-  const action = button(t("budget.devices.revoke"), () => {
+  const action = button(t("mcp.revoke"), () => {
     if (!window.confirm(confirmation)) return;
     action.disabled = true;
     void revoke().then(async (result) => {
       if (result.ok || result.status === 404) await refresh();
       else {
-        status.textContent = t("modal.error");
+        status.textContent = t("common.error");
         action.disabled = false;
       }
     });
@@ -239,8 +239,8 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
   const refresh = async (): Promise<boolean> => {
     const current = ++revision;
     const [clientResult, grantResult] = await Promise.all([access.admin ? mcpApi.clients() : null, mcpApi.grants()]);
-    const available = !(!grantResult.ok && grantResult.status === 404
-      && (clientResult === null || (!clientResult.ok && clientResult.status === 404)));
+    const available = clientResult === null ? grantResult.ok
+      : (clientResult.ok || clientResult.status !== 404 || grantResult.ok || grantResult.status !== 404);
     if (current !== revision) return available;
 
     if (access.admin) container.hidden = !available;
@@ -265,7 +265,7 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
     grantTitle.textContent = t("mcp.connectedApps");
     container.append(endpoint, clients, clientForm(secret, refresh), secret, grantTitle);
   }
-  const reload = button(t("users.refresh"), () => { void refresh(); });
+  const reload = button(t("common.refresh"), () => { void refresh(); });
   container.append(grants, reload);
   return { refresh };
 }
@@ -278,7 +278,7 @@ export function mountConnectedAiApps(dialog: HTMLDialogElement, username: string
   const { refresh } = mountMcpPanel(panel, { admin: false, username });
   dialog.className = "mcp-dialog";
   dialog.setAttribute("aria-label", t("mcp.connectedApps"));
-  dialog.replaceChildren(panel, button(t("wholeHome.done"), () => { dialog.close(); }));
+  dialog.replaceChildren(panel, button(t("common.done"), () => { dialog.close(); }));
   return {
     open: () => {
       dialog.showModal();

@@ -300,7 +300,7 @@ export function renderUser(
           opts.onLogout();
           return;
         }
-        logoutStatus.textContent = t("user.logoutFailed");
+        logoutStatus.textContent = t("common.logoutFailed");
         logoutStatus.hidden = false;
         logoutBtn.disabled = false;
       });

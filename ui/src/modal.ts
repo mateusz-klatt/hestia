@@ -106,7 +106,7 @@ export function openFormModal(opts: FormModalOptions): () => void {
         status.className = "status ok";
         window.setTimeout(close, 600);
       } else {
-        status.textContent = result.error ?? t("modal.error");
+        status.textContent = result.error ?? t("common.error");
         status.className = "status err";
         submit.disabled = false;
       }

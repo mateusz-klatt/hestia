@@ -1,3 +1,4 @@
+import { logout, whoami } from "./api/client";
 import { mcpApi, type McpResult } from "./api/mcp";
 import { t } from "./i18n";
 import type { MessageKey } from "./i18n/locales/en";
@@ -43,30 +44,40 @@ export function mountMcpConsent(
   container.hidden = false;
 
   if (request === null) {
-    status.textContent = t("mcp.consent.expired");
+    status.textContent = t("mcp.consent.restart");
     return;
   }
   const id = request;
 
+  function showLogin(): void {
+    content.replaceChildren();
+    container.hidden = true;
+    loginBox.hidden = false;
+    renderLogin(loginBox, () => {
+      loginBox.hidden = true;
+      loginBox.replaceChildren();
+      container.hidden = false;
+      void load();
+    });
+  }
+
   function showError(result: Extract<McpResult<unknown>, { ok: false }>): void {
     if (result.status === 401) {
-      content.replaceChildren();
-      container.hidden = true;
-      loginBox.hidden = false;
-      renderLogin(loginBox, () => {
-        loginBox.hidden = true;
-        loginBox.replaceChildren();
-        container.hidden = false;
-        void load();
-      });
-      return;
-    }
-    if (result.error === "mcp_request_not_found") {
+      showLogin();
+    } else if (result.error === "mcp_request_not_found") {
       content.replaceChildren();
       status.textContent = t("mcp.consent.expired");
     } else {
-      status.textContent = t(result.status === 404 ? "mcp.unavailable" : "modal.error");
+      status.textContent = t(result.status === 404 ? "mcp.unavailable" : "common.error");
     }
+  }
+
+  function offerRetry(): void {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = t("common.refresh");
+    retry.addEventListener("click", () => { void load(); });
+    content.append(retry);
   }
 
   async function load(): Promise<void> {
@@ -75,21 +86,49 @@ export function mountMcpConsent(
     const result = await mcpApi.consent(id);
     if (!result.ok) {
       showError(result);
-      if (result.status !== 401 && result.status !== 404) {
-        const retry = document.createElement("button");
-        retry.type = "button";
-        retry.textContent = t("users.refresh");
-        retry.addEventListener("click", () => { void load(); });
-        content.append(retry);
-      }
+      if (result.status !== 401 && result.status !== 404) offerRetry();
+      return;
+    }
+    const session = await whoami();
+    if (!session?.user) {
+      status.textContent = t("common.error");
+      offerRetry();
       return;
     }
     status.textContent = "";
     const { client_name, redirect_host, scopes } = result.data;
+    // The consent API supplies a bare hostname, including unbracketed IPv6 literals.
+    const authority = redirect_host.includes(":") ? `[${redirect_host}]` : redirect_host;
+    let host: string;
+    try {
+      host = new URL(`https://${authority}`).hostname;
+    } catch {
+      status.textContent = t("common.error");
+      return;
+    }
+    const identity = document.createElement("p");
+    const signOut = document.createElement("button");
+    signOut.type = "button";
+    signOut.className = "mcp-sign-out";
+    signOut.textContent = t("mcp.consent.signOut");
+    identity.append(t("mcp.consent.signedInAs", { user: `\u2068${session.user}\u2069` }), " ", signOut);
+    const controls = [signOut];
+    signOut.addEventListener("click", () => {
+      controls.forEach((button) => { button.disabled = true; });
+      status.textContent = t("common.loading");
+      void logout().then((ok) => {
+        if (ok) {
+          showLogin();
+        } else {
+          status.textContent = t("common.logoutFailed");
+          controls.forEach((button) => { button.disabled = false; });
+        }
+      });
+    });
     const prompt = document.createElement("p");
     prompt.textContent = t("mcp.consent.prompt", { client: `\u2068${client_name}\u2069` });
     const callback = document.createElement("p");
-    callback.textContent = t("mcp.consent.returnTo", { host: `\u2068${redirect_host}\u2069` });
+    callback.textContent = t("mcp.consent.returnTo", { host: `\u2068${host}\u2069` });
     const list = document.createElement("ul");
     for (const { scope, description } of scopes) {
       const item = document.createElement("li");
@@ -102,20 +141,20 @@ export function mountMcpConsent(
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = t(decision === "approve" ? "mcp.consent.approve" : "mcp.consent.deny");
-      button.addEventListener("click", () => { void decide(decision, actions); });
+      button.addEventListener("click", () => { void decide(decision, controls); });
+      controls.push(button);
       actions.append(button);
     }
-    content.append(prompt, list, callback, actions);
+    content.append(identity, prompt, list, callback, actions);
   }
 
-  async function decide(decision: "approve" | "deny", actions: HTMLElement): Promise<void> {
-    const buttons = actions.querySelectorAll("button");
-    buttons.forEach((button) => { button.disabled = true; });
+  async function decide(decision: "approve" | "deny", controls: HTMLButtonElement[]): Promise<void> {
+    controls.forEach((button) => { button.disabled = true; });
     status.textContent = t("common.loading");
     const result = await mcpApi.decide(id, decision);
     if (!result.ok) {
       showError(result);
-      buttons.forEach((button) => { button.disabled = false; });
+      controls.forEach((button) => { button.disabled = false; });
       return;
     }
     try {
@@ -127,7 +166,7 @@ export function mountMcpConsent(
     } catch {
       // The decision has already been recorded, so leave submission disabled.
     }
-    status.textContent = t("modal.error");
+    status.textContent = t("common.error");
   }
 
   void load();
