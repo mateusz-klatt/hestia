@@ -85,6 +85,7 @@ Reuse `POST /api/auth/device-token` (`hestia/web.py::_device_exchange` -> `Devic
   1. *Immediate on grant save:* `store_sql.replace_user_grants` -> `_revoke_changed_grant_devices` (`hestia/store_sql.py` line 1162) runs under `BEGIN IMMEDIATE`: removing `budget.view` while keeping `budget.receipts.add` rewrites `row.issued_permissions` in place (immediately blocking `NATIVE_READ_ALLOWED` with `403 budget_forbidden`); removing all device-eligible grants sets `row.revoked_at`.
   2. *Live re-check on every request:* `DeviceTokenStore._inspect_token` (`device_token.py` lines 820–833), `BudgetReceiptStore._owner`, and `BudgetHTTPStore._read` re-intersect `_issued_mask(row)` with `authz.effective_permissions(session, actor, owner=row.owner)` and verify both `owner` and `actor` remain enabled.
   3. *Session generation & account lifecycle:* Resetting `member`'s password or disabling `member` increments `member.credential_generation` (invalidating `member`'s `v2` sessions on `/api/auth/device-token` with `401 native_session_required`) and revokes `DeviceToken` rows where `actor == "member"` (`store_sql._revoke_receipt_devices`), leaving `owner`'s tokens untouched; disabling `owner` revokes all tokens with `owner == "owner"`.
+  4. *Owner revoke of one device:* stamps `owner_revoked_at`. The member's sessions from before that moment can still rotate a live token on this ledger, but a fresh `exchange` answers `401 native_session_required` until the member signs in again. A device that revokes its own token stamps nothing.
 
 ### Rejected Alternatives
 

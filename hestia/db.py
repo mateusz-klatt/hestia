@@ -1199,6 +1199,8 @@ class BudgetReceiptDeviceToken(Base):
     sliding_written_at: Mapped[float]
     last_used_at: Mapped[float | None]
     revoked_at: Mapped[float | None]
+    # When the budget owner revoked the device: sign-ins up to then get no new token for this ledger.
+    owner_revoked_at: Mapped[float | None]
 
 
 class BudgetReceiptPairCode(Base):

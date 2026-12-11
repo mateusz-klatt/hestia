@@ -52,12 +52,12 @@ class HouseholdPresenceMigrationTests(unittest.TestCase):
                 ("revoked-phone", 4_000_000_000, 2, '["presence.report"]'),
                 ("receipt-phone", 4_000_000_000, None, '["budget.receipts.view"]'),
             )):
-                conn.execute(db.BudgetReceiptDeviceToken.__table__.insert().values(
-                    id=device_id, owner="admin", actor="viewer", device_name="Synthetic phone",
-                    token_hmac=f"{index:064x}", created_at=1, expires_at=expires_at,
-                    hard_expires_at=4_000_000_001, sliding_written_at=1,
-                    revoked_at=revoked_at, issued_permissions=scope,
-                ))
+                conn.exec_driver_sql(   # plain SQL: the model has columns that this revision does not
+                    "INSERT INTO budget_receipt_device_tokens (id, owner, actor, device_name, token_hmac, "
+                    "created_at, expires_at, hard_expires_at, sliding_written_at, revoked_at, issued_permissions) "
+                    "VALUES (?, 'admin', 'viewer', 'Synthetic phone', ?, 1, ?, 4000000001, 1, ?, ?)",
+                    (device_id, f"{index:064x}", expires_at, revoked_at, scope),
+                )
 
     def _assert_state(self, reporters, enrolled, revision="0046"):
         with self.engine.connect() as conn:

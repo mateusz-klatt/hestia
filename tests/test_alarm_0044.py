@@ -172,13 +172,13 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
         db.downgrade_db(self.path, "0043")
         prior = db.make_engine(self.path)
         self.addCleanup(prior.dispose)
-        with db.Session(prior) as session:
-            mixed = session.get(db.BudgetReceiptDeviceToken, "mixed")
-            self.assertEqual(_issued_mask(mixed), frozenset(budget))
-            self.assertEqual(session.get(db.BudgetReceiptDeviceToken, "presence-only").issued_permissions, "[]")
-            for token_id in ("budget-only", "legacy", "malformed", "truncated"):
-                self.assertEqual(session.get(db.BudgetReceiptDeviceToken, token_id).issued_permissions,
-                                 masks[token_id])
+        with prior.connect() as conn:   # plain SQL: the model has columns that 0043 does not
+            rows = {row.id: row for row in conn.exec_driver_sql(
+                "SELECT id, issued_permissions FROM budget_receipt_device_tokens")}
+        self.assertEqual(_issued_mask(rows["mixed"]), frozenset(budget))
+        self.assertEqual(rows["presence-only"].issued_permissions, "[]")
+        for token_id in ("budget-only", "legacy", "malformed", "truncated"):
+            self.assertEqual(rows[token_id].issued_permissions, masks[token_id])
 
 
 if __name__ == "__main__":
