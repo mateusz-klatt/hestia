@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, event as orm_event, select, text
+from sqlalchemy import delete, event as orm_event, func, select, text
 
 from hestia import alarm, api_contract, auth, db, store_sql, web
 from hestia.alarm import AlarmEngine
@@ -31,6 +31,9 @@ def idle_rows(sessions):
     with sessions() as session:
         return [(row.actor, row.target, row.detail) for row in session.scalars(
             select(db.Audit).where(db.Audit.action == alarm.AUDIT_AUTO_IDLE).order_by(db.Audit.id))]
+
+
+OPERATOR_PHONE = "00000000-0000-4000-8000-000000000001"
 
 
 class Notifier:
@@ -195,7 +198,7 @@ class IdleEngineTests(unittest.TestCase):
             with self.subTest(name):
                 self._enroll("phone", expires_at=self.clock() + 10)
                 if name == "removal of another device":
-                    self._enroll("other", expires_at=self.clock() + 10)
+                    self._enroll("other", "spouse", expires_at=self.clock() + 10)
                 self.engine.report_presence("phone", "owner", "home")
                 with self.sessions.begin() as session:
                     session.merge(db.AlarmEventRow(id="pending", node=18, kind="door", occurred_at=self.clock(),
@@ -243,7 +246,7 @@ class IdleEngineTests(unittest.TestCase):
             with self.sessions.begin() as session:
                 alarm.unenroll_device(session, "phone")
 
-        self._enroll("other")
+        self._enroll("other", "spouse")
         held = self._watch_the_lock()
         for evaluate in (
             self.engine.status,
@@ -296,8 +299,8 @@ class IdleEngineTests(unittest.TestCase):
         self.assert_notices("no_device")
 
     def test_the_push_waits_for_the_outermost_commit(self):
-        for device_id in ("phone", "tablet"):
-            self._enroll(device_id)
+        for device_id, username in (("phone", "owner"), ("tablet", "spouse")):
+            self._enroll(device_id, username)
         self.notifier.woken = 0
         with self.sessions.begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -635,7 +638,11 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
         self.assert_notices(1)
 
     async def test_two_devices_revoked_at_once_are_one_notice(self):
-        devices = [self._hdt1()["token_id"] for _ in range(2)]
+        store_sql.activate_catalog_compat(path=self.path)
+        _live_token(self.sessions, OPERATOR_PHONE, "admin", web._now(), actor="operator",
+                    issued_permissions=PRESENCE_SCOPE)
+        self.rt.alarm_engine.enroll(OPERATOR_PHONE, "operator")
+        devices = [self._hdt1()["token_id"], OPERATOR_PHONE]  # one phone each (#476)
         self.assert_notices(0)
         together = threading.Barrier(2)
 
@@ -645,6 +652,14 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.gather(*(asyncio.to_thread(revoke, token_id) for token_id in devices))
         self.assert_notices(1)
+
+    async def test_a_replaced_phone_is_no_departure(self):
+        self._hdt1()
+        self._hdt1()  # takes reporting over from the first in one transaction (#476)
+        self.assert_notices(0)
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.Audit).where(
+                db.Audit.action == alarm.AUDIT_AUTO_IDLE)), 0)
 
     async def test_the_service_stops_watching_when_it_stops(self):
         device = self._hdt1()

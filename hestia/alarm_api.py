@@ -238,6 +238,9 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.FORBIDDEN, "alarm_device_forbidden")
         except ValueError as exc:
             code = str(exc)
+            if code == alarm_mod.PRESENCE_REPLACED:
+                wanted = alarm_mod.replaced_code_wanted(request.headers)
+                return _fail(HTTPStatus.FORBIDDEN, code if wanted else "alarm_device_forbidden")
             status = HTTPStatus.FORBIDDEN if code == "alarm_device_forbidden" else HTTPStatus.BAD_REQUEST
             return _fail(status, code)
         return _json(HTTPStatus.OK, {"ok": True, **result})

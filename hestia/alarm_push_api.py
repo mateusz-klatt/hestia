@@ -17,8 +17,8 @@ _WINDOW = 60.0
 
 def _authorize(request, device_id):
     if device_id is not None:
-        permissions = request[device_token.PERMISSIONS_REQUEST_KEY]
-        if (alarm.PERMISSION_REPORT not in permissions
+        # presence.report, or a phone that another one replaced as its person's reporter (#476)
+        if (not request[device_token.ALARM_PUSH_REQUEST_KEY]
                 or request[device_token.ACTOR_REQUEST_KEY] != request[webmod._USER_KEY]):
             return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
         return None

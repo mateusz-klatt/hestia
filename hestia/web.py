@@ -837,6 +837,7 @@ async def _auth_middleware(request, handler):
             request[device_token.ACTOR_REQUEST_KEY] = decision["actor"]
             request[device_token.PROOF_REQUEST_KEY] = decision["credential_hmac"]
             request[device_token.PERMISSIONS_REQUEST_KEY] = decision["permissions"]
+            request[device_token.ALARM_PUSH_REQUEST_KEY] = decision["alarm_push"]
             request[_USER_KEY] = decision["owner"]
             request[_ROLE_KEY] = _ADMIN
             if request.path == device_token.REVOKE_PATH:

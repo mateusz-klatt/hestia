@@ -590,6 +590,23 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(accepted.status, 200)
 
+    async def test_a_phone_replaced_after_ingress_is_told_so_from_0_99(self):
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        engine = self.rt.alarm_engine
+        report = engine.report_presence
+        for version, code in ((None, "alarm_device_forbidden"), ("0.99.0", "alarm_presence_replaced")):
+            with self.subTest(version=version):
+                device = self._hdt1()
+
+                def replace_then_report(*args):
+                    store.exchange("admin", "Vesta", generation=0, presence_opt_in=True)
+                    return report(*args)
+
+                headers = self._auth_device(device) | ({"X-Hestia-Contract-Version": version} if version else {})
+                with mock.patch.object(engine, "report_presence", side_effect=replace_then_report):
+                    denied = await self.client.post("/api/alarm/presence", json={"state": "away"}, headers=headers)
+                self.assertEqual((denied.status, (await denied.json())["error"]), (403, code))
+
     async def test_presence_rechecks_issued_scope_after_ingress(self):
         device = self._hdt1()
         engine = self.rt.alarm_engine

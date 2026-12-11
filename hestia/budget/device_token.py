@@ -45,6 +45,7 @@ REQUEST_KEY = "hestia_device_token"
 ACTOR_REQUEST_KEY = "hestia_device_actor"
 PROOF_REQUEST_KEY = "hestia_device_proof"
 PERMISSIONS_REQUEST_KEY = "hestia_device_permissions"
+ALARM_PUSH_REQUEST_KEY = "hestia_device_alarm_push"
 PAIR_PATH = PREFIX + "/device-token/pair-code"
 PAIR_CANCEL_PATH = PREFIX + "/device-token/pair-code-cancel"
 REDEEM_PATH = PREFIX + "/device-token/redeem"
@@ -223,27 +224,27 @@ def update_issued_permissions(session, row, permissions: frozenset[str]) -> None
         alarm.unenroll_device(session, row.id)
 
 
-def _replace_reporting(session, actor, keep, moment):
-    """One reporting phone per person (#476): withdraw presence from the person's other phones.
+def _replace_reporting(session, actor, moment):
+    """One reporting phone per person (#476): withdraw presence from the person's phones before a new one enrolls.
 
     That is every enrollment of theirs and every live token of theirs that holds presence.report. Each
-    keeps every other permission; one left with none is revoked. Returns the replaced ids.
+    keeps every other permission; one left with none is revoked. The quorum is left for the new enrollment
+    to note, so a replacement never reads as the last phone leaving. Returns the replaced ids.
     """
     enrolled = set(session.scalars(select(AlarmPresence.device_id).where(AlarmPresence.username == actor)))
     holding = {row.id for row in session.scalars(select(DeviceToken).where(
         func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor, DeviceToken.revoked_at.is_(None),
     )) if alarm.PERMISSION_REPORT in _issued_mask(row)}
-    replaced = sorted((enrolled | holding) - {keep})
+    replaced = sorted(enrolled | holding)
     for device_id in replaced:
         row = session.get(DeviceToken, device_id)
         if row is not None:
             row.presence_replaced_at = moment
             remaining = _issued_mask(row) - {alarm.PERMISSION_REPORT}
-            if remaining:
-                update_issued_permissions(session, row, remaining)
-            elif row.revoked_at is None:
+            row.issued_permissions = json.dumps(sorted(remaining))
+            if not remaining and row.revoked_at is None:
                 row.revoked_at = moment
-        alarm.unenroll_device(session, device_id)
+        alarm.drop_enrollment(session, device_id)
     session.flush()  # the enrollment is unique per person, so the old ones go before the new one
     return replaced
 
@@ -626,7 +627,7 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     return {
         "action": "accept", "owner": found["owner"], "actor": found["actor"],
         "token_id": found["token_id"], "permissions": found.get("permissions", ()),
-        "credential_hmac": found.get("credential_hmac"),
+        "credential_hmac": found.get("credential_hmac"), "alarm_push": found.get("alarm_push", False),
     }
 
 
@@ -902,12 +903,14 @@ class DeviceTokenStore:
                     raise DeviceTokenError(401, "native_session_required")
                 else:
                     # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
-                    issued -= authz.DELEGABLE_FROM_0_95
+                    # Nor presence: only a new device opts in, and a rotation never takes over reporting (#476).
+                    issued -= authz.DELEGABLE_FROM_0_95 | {alarm.PERMISSION_REPORT}
                 if not issued:
                     raise DeviceTokenError(403, "budget_forbidden")
 
-            gains_presence = alarm.PERMISSION_REPORT in issued - (_issued_mask(previous) if previous else frozenset())
-            replaced = _replace_reporting(session, actor, previous and previous.id, moment) if gains_presence else []
+            # A rotation never widens presence, so only a new device can take reporting over (#476).
+            gains_presence = previous is None and alarm.PERMISSION_REPORT in issued
+            replaced = _replace_reporting(session, actor, moment) if gains_presence else []
             devices = session.scalars(select(DeviceToken).where(
                 func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor, DeviceToken.revoked_at.is_(None),
                 DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
@@ -1009,9 +1012,12 @@ class DeviceTokenStore:
             return {"status": "expired", "token_id": row.id}, False
         permissions = _issued_mask(row)
         needs_narrow = False
+        replaced_push = False
         if require_profile and modern:
             live = authz.effective_permissions(session, actor, owner=row.owner)
             installation = authz.effective_permissions(session, actor)
+            # A replaced phone keeps its alarm push while its person may still report presence (#476).
+            replaced_push = row.presence_replaced_at is not None and alarm.PERMISSION_REPORT in installation
             allowed = _live_device_mask(permissions, live, installation)
             if not allowed:
                 if write:
@@ -1041,6 +1047,7 @@ class DeviceTokenStore:
             "status": "ok", "owner": row.owner, "actor": actor,
             "token_id": row.id, "expires_at": row.expires_at, "permissions": permissions,
             "credential_hmac": digest, "presence_replaced": row.presence_replaced_at is not None,
+            "alarm_push": alarm.PERMISSION_REPORT in permissions or replaced_push,
         }, (needs_slide or needs_narrow) and not write
 
     def list_tokens(self, owner, *, include_actor=False):

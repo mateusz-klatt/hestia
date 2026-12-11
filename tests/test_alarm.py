@@ -181,9 +181,9 @@ class EngineTests(unittest.TestCase):
         self.engine.set_mode("armed", "owner")
 
     def _enroll(self, device_id, username="owner"):
-        _live_token(self.sessions, device_id, username, self.clock())
         with self.sessions.begin() as session:  # the device exchange replaces the person's other phones (#476)
-            device_token._replace_reporting(session, username, device_id, self.clock())
+            device_token._replace_reporting(session, username, self.clock())
+        _live_token(self.sessions, device_id, username, self.clock())
         self.engine.enroll(device_id, username)
 
     def test_status_defaults_and_settings_seed_from_registry(self):

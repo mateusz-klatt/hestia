@@ -42,9 +42,9 @@ class DeviceEngineTests(unittest.TestCase):
         )
 
     def _enroll(self, device_id, username="owner", **fields):
-        _live_token(self.sessions, device_id, username, self.clock(), **fields)
         with self.sessions.begin() as session:  # the device exchange replaces the person's other phones (#476)
-            device_token._replace_reporting(session, username, device_id, self.clock())
+            device_token._replace_reporting(session, username, self.clock())
+        _live_token(self.sessions, device_id, username, self.clock(), **fields)
         self.engine.enroll(device_id, username)
 
     def _push(self, username, install, platform, *, seen, revoked=None, token=None):

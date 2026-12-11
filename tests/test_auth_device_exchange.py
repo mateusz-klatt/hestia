@@ -166,7 +166,7 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.assertEqual(first["issued_permissions"], ["presence.report"])
         self.moment += 1
         second = self.exchange(name="Phone 2", presence_opt_in=True)
-        self.assertEqual(self.row(first), (["presence.report"], self.moment, self.moment))
+        self.assertEqual(self.row(first), ([], self.moment, self.moment))
         found = self.store.identify(first["token"], slide=False)
         self.assertEqual((found["status"], found["presence_replaced"]), ("revoked", True))
         self.assertEqual(self.reporting()[0], sorted(["other-phone", second["token_id"]]))
@@ -455,6 +455,14 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.assertEqual(exchanged["token_id"], legacy["token_id"])
         self.assertEqual(exchanged["scope"], "device")
         self.assertEqual(exchanged["issued_permissions"], ["budget.view"])
+
+    def test_a_legacy_token_never_rotates_into_presence(self):
+        reporter = self.exchange(name="Phone", presence_opt_in=True)
+        legacy = self.store.redeem(self.store.issue_code("owner")["code"], "Vesta")
+        exchanged = self.exchange(prior=legacy["token"], presence_opt_in=True)
+        self.assertEqual(exchanged["token_id"], legacy["token_id"])
+        self.assertNotIn("presence.report", exchanged["issued_permissions"])
+        self.assertEqual(self.reporting(), ([reporter["token_id"]], []))
 
     def test_exchange_validation_actor_state_and_session_generation(self):
         for name in (None, "", "x" * 65, "bad\n"):
