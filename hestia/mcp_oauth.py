@@ -231,7 +231,8 @@ def _with_query(uri: str, params: dict) -> str:
 
 
 def _scopes(value) -> list:
-    return value.split() if isinstance(value, str) else []
+    """The distinct scopes of a scope string, in the order given (RFC 6749 §3.3: a set of values)."""
+    return list(dict.fromkeys(value.split())) if isinstance(value, str) else []
 
 
 def valid_redirect_uri(uri) -> bool:
@@ -371,7 +372,7 @@ def _authorize_error(params, client) -> "str | None":
     if params.get("response_type") != "code":
         return "unsupported_response_type"
     requested = _scopes(params.get("scope"))
-    if not requested or len(set(requested)) != len(requested) or not set(requested) <= set(_scopes(client.scopes)):
+    if not requested or not set(requested) <= set(_scopes(client.scopes)):
         return "invalid_scope"
     challenge = params.get("code_challenge", "")
     if (params.get("code_challenge_method") != "S256" or not _CHALLENGE.match(challenge)
@@ -410,7 +411,7 @@ def authorize(pairs) -> str:
         raw = _REQUEST_PREFIX + secrets.token_urlsafe(32)
         session.add(McpOAuthRequest(
             id_hash=digest(raw), client_id=client.client_id, redirect_uri=redirect_uri, state=state,
-            scopes=" ".join(params["scope"].split()), code_challenge=params["code_challenge"],
+            scopes=" ".join(_scopes(params["scope"])), code_challenge=params["code_challenge"],
             resource=params["resource"], created_at=now, expires_at=now + REQUEST_TTL, decided_at=None,
         ))
     return public_origin() + CONSENT_PAGE + "#" + urlencode({"request": raw})
@@ -538,7 +539,7 @@ def _exchange_refresh(session, client, form, now) -> dict:
         requested = _scopes(form["scope"])
         if not requested or not set(requested) <= set(_scopes(grant.scopes)):
             raise OAuthError("invalid_scope")
-        access_scopes = " ".join(dict.fromkeys(requested))
+        access_scopes = " ".join(requested)
     row.used_at = now
     body, replacement = _issue(session, grant, row.family_id, now, access_scopes)
     row.replaced_by = replacement

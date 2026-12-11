@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 import time
@@ -540,7 +541,7 @@ class AuditTests(_Rpc, McpHttpBase):
 
 
 class HelperTests(McpServiceBase):
-    def test_arguments_and_sanitize(self):
+    def test_arguments(self):
         tool = mcp_tools.TOOLS["budget_transactions"]
         self.assertIsNone(mcp_tools.arguments(tool, []))
         self.assertIsNone(mcp_tools.arguments(tool, {}))
@@ -551,6 +552,31 @@ class HelperTests(McpServiceBase):
         self.assertEqual(mcp_tools.arguments(tool, {"period": "2026-11", "limit": 5, "kind": "income"}),
                          [("period", "2026-11"), ("limit", "5"), ("kind", "income")])
         self.assertEqual(mcp_tools.arguments(mcp_tools.TOOLS["budget_recurring"], None), [])
+
+    def test_an_integral_float_is_an_integer_argument(self):
+        tool = mcp_tools.TOOLS["budget_transactions"]
+
+        def limit(text):
+            return mcp_tools.arguments(tool, json.loads('{"period": "2026", "limit": %s}' % text))
+
+        for text, value in (("5.0", "5"), ("1e1", "10"), ("1.0", "1"), ("100.0", "100")):
+            with self.subTest(text=text):
+                self.assertEqual(limit(text), [("period", "2026"), ("limit", value)])
+        for text in ("5.5", "0.0", "-0.0", "-5.0", "101.0", "NaN", "Infinity", "-Infinity", "1e400", "true", '"5"',
+                     '"5.0"', "null"):
+            with self.subTest(text=text):
+                self.assertIsNone(limit(text))
+        for field in ("category_id", "query", "currency", "period"):  # only integer arguments take a number
+            with self.subTest(field=field):
+                self.assertIsNone(mcp_tools.arguments(tool, {"period": "2026", field: 2026.0}))
+        wide = replace(tool, required=(), properties={"limit": {"type": "integer", "minimum": -2**60,
+                                                                "maximum": 2**60}})
+        for value, expected in ((2.0**53 - 1, 2**53 - 1), (1 - 2.0**53, 1 - 2**53), (2**53 + 1, 2**53 + 1)):
+            self.assertEqual(mcp_tools.arguments(wide, {"limit": value}), [("limit", str(expected))])
+        for value in (2.0**53, -(2.0**53), 2.0**60):  # past 2**53 - 1 a float may have been rounded already
+            self.assertIsNone(mcp_tools.arguments(wide, {"limit": value}))
+
+    def test_sanitize(self):
         dirty = {"a": "x\x00y\tz\n", "next_cursor": "c" * 5000, "b": ["d" * 5000, 3, None], 1: True}
         clean = mcp_tools.sanitize(dirty)
         self.assertEqual(clean["a"], "xy\tz\n")
@@ -611,7 +637,7 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                                      "budget_forecast"])
         overview = await self.call("budget_overview", {"period": "2026-11"})
         self.assertFalse(overview["isError"], overview)
-        page = await self.call("budget_transactions", {"period": "2026", "limit": 1})
+        page = await self.call("budget_transactions", {"period": "2026", "limit": 1.0})
         self.assertFalse(page["isError"], page)
         self.assertEqual(len(page["structuredContent"]["transactions"]), 1)
         self.assertNotIn("Bob private", json.dumps(page))

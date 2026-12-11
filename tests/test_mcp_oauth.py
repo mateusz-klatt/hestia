@@ -111,7 +111,7 @@ class AuthorizeTests(McpServiceBase):
     def test_refusals_redirect_with_error_state_and_issuer(self):
         cases = {
             "unsupported_response_type": [{"response_type": "token"}],
-            "invalid_scope": [{"scope": None}, {"scope": ""}, {"scope": "offline_access offline_access"},
+            "invalid_scope": [{"scope": None}, {"scope": ""}, {"scope": "hestia.admin hestia.admin"},
                               {"scope": "hestia.admin"}],
             "invalid_request": [{"code_challenge_method": "plain"}, {"code_challenge": "short"},
                                 {"state": "s" * 1025}],
@@ -325,6 +325,23 @@ class TokenTests(McpServiceBase):
         with self.sessions.begin() as session:
             session.get(db.User, "viewer").disabled = True
         self.assert_refused("invalid_grant", self.code_form(code))
+
+    def test_a_repeated_scope_counts_once_in_the_order_given(self):
+        raw = self.pending(self.client_id, scope="offline_access hestia.budget.read offline_access hestia.budget.read")
+        distinct = ["offline_access", "hestia.budget.read"]
+        self.assertEqual([scope["scope"] for scope in mcp_oauth.consent_view(raw)["scopes"]], distinct)
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.McpOAuthRequest, mcp_oauth.digest(raw)).scopes, " ".join(distinct))
+        redirect, grant_id, _ = mcp_oauth.decide(raw, username="admin", approve=True)
+        body = self.exchange(self.code_form(query_value(redirect, "code")))
+        self.assertEqual(body["scope"], " ".join(distinct))
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.McpOAuthGrant, grant_id).scopes, " ".join(distinct))
+            stored = session.scalars(select(db.McpOAuthToken.scopes).where(db.McpOAuthToken.grant_id == grant_id))
+            self.assertEqual(set(stored), {" ".join(distinct)})
+        refreshed = self.exchange({"grant_type": "refresh_token", "refresh_token": body["refresh_token"],
+                                   "scope": "hestia.budget.read offline_access hestia.budget.read"})
+        self.assertEqual(refreshed["scope"], "hestia.budget.read offline_access")
 
     def test_without_offline_access_no_refresh_token(self):
         code, _ = self.code(self.client_id, scope="hestia.budget.read")

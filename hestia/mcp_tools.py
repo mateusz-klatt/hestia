@@ -30,6 +30,7 @@ BUDGET_VIEW = "budget.view"
 MAX_STRING = 4096
 MAX_RESULT_BYTES = 1024 * 1024
 _UNCLIPPED_KEYS = frozenset({"cursor", "next_cursor"})
+_MAX_SAFE_INTEGER = 2**53 - 1
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 ERROR_CODES = ("invalid_arguments", "insufficient_scope", "forbidden", "unauthorized", "not_found",
                "too_large", "unavailable", "internal_error")
@@ -158,10 +159,21 @@ def _valid(schema, value) -> bool:
     return schema["minLength"] <= len(value) <= schema["maxLength"]
 
 
+def _integer(value):
+    """An integral float (5.0, which JSON Schema counts as an integer) as an int; anything else unchanged.
+
+    A float beyond 2**53 - 1 may already have been rounded, so it stays a float and is refused."""
+    if type(value) is float and value.is_integer() and abs(value) <= _MAX_SAFE_INTEGER:
+        return int(value)
+    return value
+
+
 def arguments(tool, args) -> "list | None":
     """Validate tool arguments against the declared schema; ``None`` when invalid."""
     if args is None:
         args = {}
+    if isinstance(args, dict):
+        args = {key: _integer(value) if key in tool.integers else value for key, value in args.items()}
     if (not isinstance(args, dict) or not set(args) <= set(tool.properties) or not set(tool.required) <= set(args)
             or not all(_valid(tool.properties[key], value) for key, value in args.items())):
         return None
