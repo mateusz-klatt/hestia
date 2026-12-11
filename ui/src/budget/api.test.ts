@@ -435,6 +435,31 @@ describe("budget api", () => {
     expect(versions()).toEqual(["0.95.0"]);
   });
 
+  it("negotiates the edit contract for a delegate's analytics writes only", async () => {
+    const access = (own: boolean) => ({ ...capabilitiesFor(), ...(own ? {} : { own_budget: null, delegated_budget: {
+      permissions: ["budget.edit", "budget.view"], can_view: true, can_use_receipts: false, can_edit: true } }) });
+    for (const own of [false, true]) {
+      const versions = new Map<string, string | null>();
+      vi.stubGlobal("fetch", vi.fn((input: URL, init: RequestInit) => {
+        versions.set(input.pathname.replace(/^.*\/api\//, ""), new Headers(init.headers).get("X-Hestia-Contract-Version"));
+        return Promise.resolve(new Response(JSON.stringify(access(own))));
+      }));
+      const scoped = createBudgetApi("owner");
+      await scoped.capabilities();
+      await scoped.createCategory({ name: "Synthetic", parent_id: null });
+      await scoped.spreadCategoryColors();
+      await scoped.dismissQuarantineBatch("synthetic-batch");
+      await scoped.receiptDevices();
+      await scoped.analyticsTransactionsByKeys({ row_keys: ["synthetic/entry"] });
+      const edit = own ? null : "0.95.0";
+      expect(versions.get("budget/analytics/category-create")).toBe(edit);
+      expect(versions.get("budget/analytics/category-colors-spread")).toBe(edit);
+      expect(versions.get("budget/analytics/quarantine-dismiss-batch")).toBe(edit ?? "0.63.0");
+      expect(versions.get("budget/receipts/device-token/list")).toBeNull();
+      expect(versions.get("budget/analytics/transactions-by-keys")).toBe("0.60.0");
+    }
+  });
+
   it("coalesces concurrent capabilities checks without caching the next one", async () => {
     let resolveCapabilities!: (response: Response) => void;
     const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { resolveCapabilities = resolve; }));

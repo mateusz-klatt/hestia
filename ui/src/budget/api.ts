@@ -2,6 +2,7 @@
 // discriminated, never thrown, so a failed call cannot become an unhandled rejection. Nothing here persists
 // financial data in the browser.
 import { apiUrl } from "../api/client";
+import { budgetAccess } from "./access";
 import type { components } from "../api/openapi";
 import type { BudgetAccount, BudgetCapabilities, BudgetConnection, BudgetConsent, BudgetConsentFlow,
   BudgetConsentReconcile, BudgetConsentRenewalReminders, BudgetCreditLimitValue, BudgetJob, BudgetKind, BudgetBalances,
@@ -165,6 +166,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   let verificationGeneration = 0;
   let capabilitiesInFlight: Promise<BudgetResult<AuthorizationCapabilities>> | null = null;
   let verified = false;
+  let delegatedWrites = false;
   let snapshotUser: string | null | undefined;
   let snapshotTag: string | null | undefined;
   let denialError = "budget_server_changed";
@@ -205,6 +207,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
       }
       snapshotUser = user;
       snapshotTag = tag;
+      delegatedWrites = budgetAccess(result.data)?.mode === "delegate";
       verified = true;
       denialError = "budget_server_changed";
       return result;
@@ -338,8 +341,11 @@ export function createBudgetApi(expectedActor: string | null = null) {
     if (mutation && authorizationLocked) {
       return Promise.resolve({ ok: false, status: 503, error: "budget_server_changed" });
     }
+    // Edits on a shared ledger must negotiate the contract that allows them (#432); the owner's stay as they were.
+    const negotiated = mutation && delegatedWrites && path.startsWith("analytics/")
+      ? { ...headers, ...DELEGATED_BUDGET_CONTRACT_HEADERS } : headers;
     return call<T>(url(path), {
-      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json", ...negotiated }, body: JSON.stringify(body),
     }, mutation);
   }
   return {

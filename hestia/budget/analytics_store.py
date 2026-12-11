@@ -210,6 +210,9 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
     # Set by ``bind_writer`` for an HTTP write (#432); ``None`` keeps the internal self-owner path.
     _write_operation = None
     _audit_changes = None
+    # ``presenter(session, owner, result)`` adds display names to a write's response inside its own transaction,
+    # so nothing is authorized a second time after the commit (#432).
+    presenter = None
 
     def __init__(self, sessions, *, rule_key_file=None, **kwargs):
         super().__init__(sessions, **kwargs)
@@ -265,6 +268,14 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         session.add(Audit(owner=owner, subject_type=DELEGATED_WRITE, subject_id=self._viewer,
                           action=self._write_operation or "write", before_json="null",
                           after_json=json.dumps(details, sort_keys=True), changed_at=self._now()))
+
+    def _presented(self, session, owner, result):
+        return result if self.presenter is None else self.presenter(session, owner, result)
+
+    def _note_translation(self, subject_type, subject_id, action, lang):
+        """Name a changed translation in the delegated audit row: its key and language, never its text."""
+        if self._audit_changes is not None:
+            self._audit_changes.append([subject_type, subject_id, action, lang])
 
     def _preview_actor(self, owner):
         """The delegate a rule preview belongs to; ``None`` for the owner, so owner previews keep their shape."""
@@ -429,7 +440,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 # look like success: the existing row would keep its parent and the form would clear.
                 if prior.name != name or prior.parent_id != parent_id:
                     raise AnalyticsError("budget_analytics_conflict", 409)
-                return {**_dict(prior, _CATEGORY_FIELDS), "changed": False}
+                return self._presented(session, owner, {**_dict(prior, _CATEGORY_FIELDS), "changed": False})
             translated = session.scalar(select(CategoryTranslation.category_id).where(
                 CategoryTranslation.owner == owner, CategoryTranslation.name_key == key).limit(1))
             if translated is not None:
@@ -448,7 +459,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 raise AnalyticsError("budget_analytics_conflict", 409) from None
             result = _dict(row, _CATEGORY_FIELDS)
             self._analytics_audit(session, owner, "category", row.id, "create", None, result)
-            return {**result, "changed": True}
+            return self._presented(session, owner, {**result, "changed": True})
 
     def update_category(self, owner, identifier, *, name, archived, expected_version, parent_id=_UNSET, color_hue=_UNSET):
         name = " ".join(_text(name).split())
@@ -483,7 +494,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             elif row.parent_id is not None or (row.color_hue is None and row.archived and not archived):
                 new_hue = self._next_category_hue(session, owner, exclude_id=row.id)
             if (row.name, row.archived, row.parent_id, row.color_hue) == (name, archived, new_parent, new_hue):
-                return {**before, "changed": False}
+                return self._presented(session, owner, {**before, "changed": False})
             if archived and self._has_children(session, owner, row.id):
                 raise AnalyticsError()
             row.name, row.name_key, row.archived, row.parent_id = name, key, archived, new_parent
@@ -496,7 +507,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 raise AnalyticsError("budget_analytics_conflict", 409) from None
             result = _dict(row, _CATEGORY_FIELDS)
             self._analytics_audit(session, owner, "category", row.id, "update", before, result)
-            return {**result, "changed": True}
+            return self._presented(session, owner, {**result, "changed": True})
 
     def spread_category_colors(self, owner):
         with self.transaction(owner, "budget.edit") as session:
@@ -550,6 +561,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             session.flush()
         except IntegrityError:
             raise AnalyticsError("budget_analytics_conflict", 409) from None
+        if changed:
+            self._note_translation("category_translation", category_id, "set", lang)
         return {"category_id": category_id, "lang": lang, "name": name, "changed": changed}
 
     def set_category_translation(self, owner, *, category_id, lang, name):
@@ -565,6 +578,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             row = session.get(CategoryTranslation, (category_id, lang))
             if row is not None:
                 session.delete(row)
+                self._note_translation("category_translation", category_id, "delete", lang)
             return {"category_id": category_id, "lang": lang, "changed": row is not None}
 
     def _owned_label(self, session, owner, account_id, entry_reference, *, require_label):
@@ -586,6 +600,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         else:
             row.label = label
         session.flush()
+        if changed:
+            self._note_translation("label_translation", _json([account_id, entry_reference]), "set", lang)
         return {"account_id": account_id, "entry_reference": entry_reference, "lang": lang,
                 "label": label, "changed": changed}
 
@@ -602,6 +618,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             row = session.get(LabelTranslation, (account_id, entry_reference, lang))
             if row is not None:
                 session.delete(row)
+                self._note_translation("label_translation", _json([account_id, entry_reference]), "delete", lang)
             return {"account_id": account_id, "entry_reference": entry_reference, "lang": lang,
                     "changed": row is not None}
 
@@ -884,11 +901,12 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             next_label = (None if row is None else row.label) if clean_label is _KEEP_LABEL else clean_label
             desired = mode, category_id, kind, fingerprint, next_label
             if row is None and mode == "auto" and next_label is None:
-                return {"account_id": account_id, "entry_reference": entry_reference, "mode": "auto",
-                        "category_id": None, "kind": "auto", "ledger_fingerprint": fingerprint, "version": 0,
-                        "updated_at": None, "label": None, "changed": False}
+                return self._presented(session, owner, {
+                    "account_id": account_id, "entry_reference": entry_reference, "mode": "auto",
+                    "category_id": None, "kind": "auto", "ledger_fingerprint": fingerprint, "version": 0,
+                    "updated_at": None, "label": None, "changed": False})
             if row is not None and (row.mode, row.category_id, row.kind, row.ledger_fingerprint, row.label) == desired:
-                return {**_annotation_wire(row), "changed": False}
+                return self._presented(session, owner, {**_annotation_wire(row), "changed": False})
             if row is None:
                 row = Annotation(account_id=account_id, entry_reference=entry_reference, owner=owner, version=0,
                                  label=next_label)
@@ -906,7 +924,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             result = _annotation_wire(row)
             self._analytics_audit(session, owner, "annotation", _json([account_id, entry_reference]), "set",
                                   before, _annotation_audit(row))
-            return {**result, "changed": True}
+            return self._presented(session, owner, {**result, "changed": True})
 
     def rules(self, owner):
         key_context = self._rule_key_context(required=False)

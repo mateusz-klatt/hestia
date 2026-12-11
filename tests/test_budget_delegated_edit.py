@@ -5,6 +5,9 @@ Synthetic accounts only: ``owner`` (provisioned budget owner), ``member`` (the d
 """
 from __future__ import annotations
 
+from dataclasses import replace
+import hashlib
+import hmac
 import json
 import sqlite3
 import threading
@@ -16,7 +19,10 @@ from sqlalchemy import func, select
 from hestia import api_contract, auth, authz, db, mcp_api, store_sql, web
 from hestia.budget import analytics_api, analytics_store, analytics_views, device_token, ingress_credential, views
 from hestia.budget.analytics_core import financial_fingerprint
+from hestia.budget.normalize import AccountSnapshot, Snapshot
+from hestia.budget.store import BudgetStore
 from tests import test_budget_delegated_access as base
+from tests.test_budget_store import prepare_selected, transaction
 
 FULL = base.FULL
 EDIT = (*FULL, "budget.edit")
@@ -25,7 +31,8 @@ BEFORE_EDIT = "0.{}.0".format(api_contract.DELEGATED_EDIT_VERSION[1] - 1)
 READ_VERSION = base.NEW
 WRITE = analytics_store.DELEGATED_WRITE
 DELEGABLE_WRITES = tuple(operation for operation in analytics_api.WRITES if operation != "inbox-mark")
-QUARANTINE_HEADER = {"X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
+VERSION_HEADER = "X-Hestia-Contract-Version"
+NEGOTIATED = {VERSION_HEADER: api_contract.CONTRACT_VERSION}
 
 _HELPERS = ("asyncSetUp", "grant", "revoke", "cookie", "native", "bearer", "exchange", "get", "post",
             "audit_rows", "capabilities", "set_token")
@@ -40,11 +47,18 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
             return financial_fingerprint(json.loads(row.payload_json))
 
     async def write(self, operation, body, headers, status=200):
-        headers = {**headers, **QUARANTINE_HEADER} if operation.startswith("quarantine") else headers
+        headers = {**NEGOTIATED, **headers}
         response = await self.post(analytics_api.PREFIX + "/" + operation, body, headers)
         self.assertEqual(response.status, status, f"{operation}: {await response.text()}")
         # The middleware answers 401 as plain text; only handler responses are JSON.
         return await response.json() if response.content_type == "application/json" else None
+
+    async def denied_at_ingress(self, issued, operation="category-create"):
+        """The token's scope is refused by the middleware: the handler never reaches its own re-check."""
+        with mock.patch.object(analytics_api, "_write", side_effect=AssertionError("reached the handler")) as write:
+            body = await self.write(operation, {"name": "Denied"}, self.bearer(issued), status=403)
+        write.assert_not_called()
+        self.assertEqual(body["error"], "budget_forbidden")
 
     def counts(self):
         """Every table a budget.edit write may change, plus the owner's private audit."""
@@ -117,12 +131,51 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         schedule = (await ok("mortgage-save", bodies["mortgage-save"]))["schedule"]
         await ok("mortgage-payment-set", self.bodies(schedule_id=schedule["id"])["mortgage-payment-set"]
                  | {"expected_version": schedule["version"]})
-        # No transfer pair or quarantined import exists: the write is authorized and reaches the store.
-        for operation in ("transfer-decision", "quarantine-dismiss", "quarantine-dismiss-batch"):
-            await self.write(operation, bodies[operation], headers, status=404)
-        self.assertEqual(set(committed) | {"transfer-decision", "quarantine-dismiss", "quarantine-dismiss-batch"},
-                         set(DELEGABLE_WRITES))
+        pair = await self.transfer_pair()
+        decision = (await ok("transfer-decision", pair))["decision"]
+        self.assertEqual(decision["status"], "accepted")
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.BudgetTransferDecision, decision["id"]).owner, "owner")
+        self.quarantine()
+        dismissed = await ok("quarantine-dismiss", {"batch_id": "synthetic-batch", "ordinal": 0})
+        self.assertEqual(dismissed["dismissal"]["dismissed_count"], 1)
+        dismissed = await ok("quarantine-dismiss-batch", {"batch_id": "synthetic-batch"})
+        self.assertEqual(dismissed["dismissal"]["dismissed_count"], 2)
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetImportUnresolved)), 0)
+        self.assertEqual(set(committed), set(DELEGABLE_WRITES))
         return committed
+
+    async def transfer_pair(self):
+        """Two matching legs on two accounts of the owner, and the body that accepts them as a transfer."""
+        first = replace(self.config.connections[0], accounts=(base.OWNER_HASH, "SYNTHETIC-OWNER-SAVINGS-HASH"))
+        config = replace(self.config, connections=(first, *self.config.connections[1:]))
+        store = BudgetStore(self.sessions)
+        prepare_selected(store, config)
+        debit = transaction("pair-debit", amount="10", remittance_information=["Synthetic transfer"])
+        credit = transaction("pair-credit", amount="10", credit_debit_indicator="CRDT",
+                             remittance_information=["Synthetic transfer"])
+        store.commit_snapshot("bank", Snapshot(web._now() + 31536000, (
+            AccountSnapshot(base.OWNER_HASH, (), (debit,)),
+            AccountSnapshot("SYNTHETIC-OWNER-SAVINGS-HASH", (), (credit,)),
+        ), "2026-01-01", "2026-12-31"))
+        transfers = await self.get(analytics_api.PREFIX + "/transfers", self.cookie("owner"), {"period": base.PERIOD})
+        self.assertEqual(transfers.status, 200, await transfers.text())
+        pair = next(item for item in (await transfers.json())["transfers"]
+                    if item["debit"]["entry_reference"] == "pair-debit")
+        legs = {leg: {key: pair[leg][key] for key in ("account_id", "entry_reference")} for leg in ("debit", "credit")}
+        return {**legs, "action": "accept", "expected_version": 0, "source": "manual",
+                "expected_debit_fingerprint": pair["debit"]["fingerprint"],
+                "expected_credit_fingerprint": pair["credit"]["fingerprint"]}
+
+    def quarantine(self):
+        with self.sessions.begin() as session:
+            session.add(db.BudgetImportBatch(id="synthetic-batch", fingerprint="f" * 64, account_id=self.owner_account,
+                                             fetched_at=1.0, imported_at=1.0, balances_json=None, report_json="{}"))
+            session.flush()
+            for ordinal in range(3):
+                session.add(db.BudgetImportUnresolved(batch_id="synthetic-batch", ordinal=ordinal,
+                                                      reason="synthetic", payload_json="{}"))
 
     # -- catalog and routes --------------------------------------------------------------------
 
@@ -148,7 +201,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_writes_stay_unattributed_and_unchanged(self):
         committed = await self.run_every_write(self.cookie("owner", origin=True))
-        self.assertEqual(len(committed), 16)
+        self.assertEqual(len(committed), 19)
         self.assertEqual(self.audit_rows(WRITE), [])
         with self.sessions() as session:
             stored = [json.loads(row.candidate_json) for row in session.scalars(select(db.BudgetRulePreview))]
@@ -240,22 +293,22 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(version=version):
                 issued = await self.exchange(version=version)
                 self.assertNotIn("budget.edit", issued["issued_permissions"])
-                await self.write("category-create", {"name": "Denied"}, self.bearer(issued), status=403)
+                await self.denied_at_ingress(issued)
         owner_old = await self.exchange("owner", version=BEFORE_EDIT)
         self.assertNotIn("budget.edit", owner_old["issued_permissions"])
-        await self.write("category-create", {"name": "Denied"}, self.bearer(owner_old), status=403)
+        await self.denied_at_ingress(owner_old)
         narrow = await self.exchange(version=READ_VERSION)
         rotated = await self.exchange(prior=narrow["token"], version=EDIT_VERSION)
         self.assertEqual(rotated["token_id"], narrow["token_id"])
         self.assertNotIn("budget.edit", rotated["issued_permissions"])
-        await self.write("category-create", {"name": "Denied"}, self.bearer(rotated), status=403)
+        await self.denied_at_ingress(rotated)
         fresh = await self.exchange(version=EDIT_VERSION)
         self.assertIn("budget.edit", fresh["issued_permissions"])
         self.assertEqual(fresh["scope"], "device")
         unnegotiated = await self.exchange(prior=fresh["token"], version=READ_VERSION)
         self.assertEqual(unnegotiated["token_id"], fresh["token_id"])
         self.assertNotIn("budget.edit", unnegotiated["issued_permissions"])
-        await self.write("category-create", {"name": "Denied"}, self.bearer(unnegotiated), status=403)
+        await self.denied_at_ingress(unnegotiated)
         self.assertEqual(self.audit_rows(WRITE), [])
 
     async def test_native_delegate_and_owner_writes_are_audited_with_the_device(self):
@@ -278,12 +331,12 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.grant(*EDIT)
         issued = await self.exchange(version=EDIT_VERSION)
         self.revoke("budget.edit")
-        await self.write("category-create", {"name": "Denied"}, self.bearer(issued), status=403)
+        await self.denied_at_ingress(issued)
         self.grant("budget.edit")
         with self.sessions() as session:
             self.assertNotIn("budget.edit", json.loads(
                 session.get(db.BudgetReceiptDeviceToken, issued["token_id"]).issued_permissions))
-        await self.write("category-create", {"name": "Denied"}, self.bearer(issued), status=403)
+        await self.denied_at_ingress(issued)
 
     # -- credentials: revoked, rotated, expired -------------------------------------------------
 
@@ -336,7 +389,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
 
                     with mock.patch.object(analytics_store.BudgetAnalyticsStore, "bind_writer", bind_then_change):
                         response = await self.post(analytics_api.PREFIX + "/category-create",
-                                                   {"name": "Raced"}, headers)
+                                                   {"name": "Raced"}, {**NEGOTIATED, **headers})
                     self.assertEqual(response.status, status, await response.text())
                     self.assertEqual(self.counts(), before)
 
@@ -463,6 +516,118 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
                                  authz.effective_permissions(session, "member", owner="owner"))
         await self.write("category-create", {"name": "Synthetic implied"}, self.cookie("member", origin=True))
         self.assertEqual([row[:3] for row in self.audit_rows(WRITE)], [("owner", "member", "category-create")])
+
+    # -- delegated browser writes: negotiation and a revocable session --------------------------
+
+    async def test_a_delegated_cookie_write_must_negotiate_the_edit_contract(self):
+        self.grant(*EDIT)
+        before = self.counts()
+        member = self.cookie("member", origin=True)
+        for operation in DELEGABLE_WRITES:
+            for version in (None, READ_VERSION, BEFORE_EDIT, "0.999.0", "bogus"):
+                with self.subTest(operation=operation, version=version):
+                    headers = member if version is None else {**member, VERSION_HEADER: version}
+                    response = await self.post(analytics_api.PREFIX + "/" + operation, self.bodies()[operation], headers)
+                    self.assertEqual(response.status, 400, await response.text())
+                    self.assertEqual((await response.json())["error"], "budget_analytics_contract_version_invalid")
+        self.assertEqual(self.counts(), before)
+        # Reads, the read-only POST included, keep working without the header; so do the owner's own writes.
+        by_keys = await self.post(analytics_api.PREFIX + "/transactions-by-keys",
+                                  {"row_keys": [self.owner_account + "/owner-entry"]}, member)
+        self.assertEqual(by_keys.status, 200, await by_keys.text())
+        owned = await self.post(analytics_api.PREFIX + "/category-create", {"name": "Synthetic own"},
+                                self.cookie("owner", origin=True))
+        self.assertEqual(owned.status, 200, await owned.text())
+        await self.write("category-create", {"name": "Synthetic shared"}, {**member, VERSION_HEADER: EDIT_VERSION})
+
+    @staticmethod
+    def session_without_id(user, purpose):
+        """A correctly signed v2 session from before #408: it has no session id, so logout cannot revoke it."""
+        with mock.patch.object(auth, "new_session_jti", return_value="dropped"):
+            token = auth.make_session(user, now=web._now(), secret=base.SECRET, generation=0, purpose=purpose)
+        payload = json.loads(auth._b64u_decode(token.split(".")[1]))
+        del payload["jti"]
+        body = auth._b64u_encode(json.dumps(payload).encode())
+        mac = hmac.new(base.SECRET, auth._V2_MAC_PREFIX + body.encode(), hashlib.sha256).digest()
+        return f"v2.{body}.{auth._b64u_encode(mac)}"
+
+    async def test_a_session_logout_cannot_revoke_neither_edits_a_shared_ledger_nor_issues_edit(self):
+        self.grant(*EDIT)
+
+        def cookie(user):
+            token = self.session_without_id(user, auth.SESSION_PURPOSE_BROWSER)
+            return {"Cookie": "hestia_session=" + token, "Origin": base.ORIGIN}
+
+        before = self.counts()
+        for operation in DELEGABLE_WRITES:
+            with self.subTest(operation=operation):
+                refused = await self.write(operation, self.bodies()[operation], cookie("member"), status=401)
+                self.assertEqual(refused["error"], "budget_browser_session_upgrade_required")
+        self.assertEqual(self.counts(), before)
+        # View-only access and the owner's own edits stay as they were.
+        listed = await self.get(analytics_api.PREFIX + "/categories", cookie("member"))
+        self.assertEqual(listed.status, 200, await listed.text())
+        await self.write("category-create", {"name": "Synthetic own"}, cookie("owner"))
+        native = {"Authorization": "Bearer " + self.session_without_id("member", auth.SESSION_PURPOSE_NATIVE)}
+        response = await self.client.post(device_token.EXCHANGE_PATH, json={"device_name": "Synthetic phone"},
+                                          headers={**native, VERSION_HEADER: EDIT_VERSION})
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(set((await response.json())["issued_permissions"]), set(FULL))
+
+    # -- audit detail and response building ------------------------------------------------------
+
+    async def test_translation_changes_are_audited_by_key_and_language_only(self):
+        self.grant(*EDIT)
+        member = self.cookie("member", origin=True)
+        category = (await self.write("category-create", {"name": "Synthetic groceries"}, member))["category"]["id"]
+        bodies = self.bodies(category)
+        await self.write("annotation", bodies["annotation"], member)
+        label = json.dumps([self.owner_account, "owner-entry"], separators=(",", ":"))
+        imported = {"entries": [
+            {"kind": "category", "category_id": category, "lang": "fr", "name": "Secret french"},
+            {"kind": "category", "category_id": "unknown", "lang": "fr", "name": "Secret refused"},
+            {"kind": "label", "account_id": self.owner_account, "entry_reference": "owner-entry", "lang": "fr",
+             "label": "Secret label"},
+        ]}
+        steps = (
+            ("category-translation-set", bodies["category-translation-set"],
+             [["category_translation", category, "set", "de"]]),
+            ("category-translation-set", bodies["category-translation-set"], []),  # unchanged
+            ("category-translation-delete", bodies["category-translation-delete"],
+             [["category_translation", category, "delete", "de"]]),
+            ("category-translation-delete", bodies["category-translation-delete"], []),  # already gone
+            ("label-translation-set", bodies["label-translation-set"], [["label_translation", label, "set", "de"]]),
+            ("label-translation-set", bodies["label-translation-set"], []),
+            ("label-translation-delete", bodies["label-translation-delete"],
+             [["label_translation", label, "delete", "de"]]),
+            ("label-translation-delete", bodies["label-translation-delete"], []),
+            ("translation-import", imported,
+             [["category_translation", category, "set", "fr"], ["label_translation", label, "set", "fr"]]),
+        )
+        for operation, body, changes in steps:
+            with self.subTest(operation=operation, changes=changes):
+                await self.write(operation, body, member)
+                _owner, _actor, action, after = self.audit_rows(WRITE)[-1]
+                self.assertEqual((action, after["changes"]), (operation, changes))
+                text = json.dumps(after)
+                for private in ("Secret", bodies["category-translation-set"]["name"], "Synthetisch"):
+                    self.assertNotIn(private, text)
+
+    async def test_a_committed_edit_is_never_answered_with_a_late_denial(self):
+        self.grant(*EDIT)
+        member = self.cookie("member", origin=True)
+        late = mock.patch.object(analytics_views.BudgetAnalyticsViews, "_read",
+                                 side_effect=views.BudgetAccessDenied(403))
+        with late:
+            created = (await self.write("category-create", {"name": "Synthetic groceries"}, member))["category"]
+            replayed = (await self.write("category-create", {"name": "Synthetic groceries"}, member))["category"]
+            bodies = self.bodies(created["id"])
+            bodies["category-update"]["expected_version"] = created["version"]
+            updated = (await self.write("category-update", bodies["category-update"], member))["category"]
+            noted = (await self.write("annotation", bodies["annotation"], member))["annotation"]
+        self.assertEqual([item["display_name"] for item in (created, replayed, updated)],
+                         ["Synthetic groceries", "Synthetic groceries", "Synthetic food"])
+        self.assertEqual(noted["display_label"], "Synthetic label")
 
     async def test_browser_and_device_ingress_guards_are_not_interchangeable(self):
         self.grant(*EDIT)
