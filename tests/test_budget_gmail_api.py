@@ -22,6 +22,7 @@ from hestia import api_contract, auth, db, store_sql, web
 from hestia.budget import gmail_api, gmail_config, receipt_api
 from hestia.budget.gmail_client import GmailClient
 from hestia.budget.gmail_worker import WorkerRejected
+from tests.app_startup import quiet_startup
 from tests.test_budget_gmail_config import HMAC_KEY, MAILBOX, OAUTH_KEY, OAUTH_SECRET, REFRESH_TOKEN
 from tests.test_budget_gmail_sync import FakeClock, FakeGmailTransport
 
@@ -77,7 +78,8 @@ class GmailHTTPTests(IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:
             session.add(db.User(username="spouse", role="viewer", password_hash="unused"))
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace())))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def headers(self, user="alice", *, bearer=False, origin=True):

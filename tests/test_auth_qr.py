@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from hestia import auth, auth_qr, authz, db, store_sql, web
 from hestia.budget import consent_context, device_token
+from tests.app_startup import quiet_startup
 
 
 class QrLoginStoreTests(unittest.TestCase):
@@ -184,7 +185,8 @@ class QrLoginWebTests(unittest.IsolatedAsyncioTestCase):
             TestServer(web.make_app(SimpleNamespace(audit_engine=None))),
             headers={"X-Forwarded-For": "192.0.2.1"},
         )
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         device_token.reset_limits()
         self.addCleanup(device_token.reset_limits)

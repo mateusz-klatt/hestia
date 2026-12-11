@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from hestia import auth, auth_qr, authz, db, proxy, store_sql, web
 from hestia.budget import device_token
+from tests.app_startup import quiet_startup
 
 _SECRET = b"revocation-check-secret"
 _DROP = object()
@@ -208,7 +209,8 @@ class RevocationWebTests(unittest.IsolatedAsyncioTestCase):
         app = web.make_app(SimpleNamespace(audit_engine=None))
         app[web._RT_KEY].event_bus = proxy.EventBus()
         self.client = TestClient(TestServer(app))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def revoke(self, jti, username="owner"):

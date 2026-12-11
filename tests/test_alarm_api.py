@@ -16,6 +16,7 @@ from sqlalchemy import delete
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
 from hestia.budget import device_token
+from tests.app_startup import quiet_startup
 from tests.test_alarm import _live_token
 
 SECRET = b"alarm-api-test-secret"
@@ -236,7 +237,8 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             audit_engine=None,
         )
         self.client = TestClient(TestServer(web.make_app(self.rt)))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
         async def _shutdown_alarm():

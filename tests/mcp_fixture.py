@@ -14,6 +14,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 
 from hestia import db, mcp_oauth, store_sql, web
+from tests.app_startup import quiet_startup
 
 ORIGIN = "https://hestia.example.test"
 RESOURCE = ORIGIN + "/api/mcp"
@@ -95,7 +96,8 @@ class McpHttpBase(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patch.stop)
         self.rt = SimpleNamespace(audit_engine=None)
         self.client = TestClient(TestServer(web.make_app(self.rt)))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     new_client = McpServiceBase.new_client

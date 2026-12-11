@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from sqlalchemy import select
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, mcp_api, proxy, store_sql, web
 from hestia.budget import device_token, household
+from tests.app_startup import quiet_startup
 
 
 def _registered_routes(app):
@@ -315,7 +316,8 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
         app = web.make_app(SimpleNamespace())
         app[web._RT_KEY].event_bus = proxy.EventBus()
         self.client = TestClient(TestServer(app))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addCleanup(self.client.close)
 
     def _cookie(self, username):

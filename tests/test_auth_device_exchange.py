@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from hestia import auth, authz, db, store_sql, web
 from hestia.budget import device_token
+from tests.app_startup import quiet_startup
 
 
 class DeviceExchangeStoreTests(unittest.TestCase):
@@ -352,7 +353,8 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
         store_sql.activate_catalog_compat(path=self.path)
         store_sql.activate_sessions_v2(path=self.path)
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace(audit_engine=None))))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         login = await self.client.post("/api/login", json={
             "user": "owner", "password": "owner password", "bearer": True,

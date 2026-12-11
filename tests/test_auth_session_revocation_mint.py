@@ -19,6 +19,7 @@ from sqlalchemy import select
 
 from hestia import auth, auth_qr, db, proxy, store_sql, web
 from hestia.budget import consent_context, device_token
+from tests.app_startup import quiet_startup
 
 _SECRET = b"revocation-mint-secret"
 _PASSWORD = "synthetic owner password"
@@ -158,7 +159,8 @@ class LogoutRevocationWebTests(unittest.IsolatedAsyncioTestCase):
         app = web.make_app(SimpleNamespace(audit_engine=None))
         app[web._RT_KEY].event_bus = proxy.EventBus()
         self.client = TestClient(TestServer(app), headers={"X-Forwarded-For": "192.0.2.1"})
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     async def login(self, *, native):

@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from hestia import alarm, alarm_push, api_contract, auth, authz, db, store_sql, web
 from hestia.budget import device_token
+from tests.app_startup import quiet_startup
 
 PATH = api_contract.ALARM_PUSH_PATH
 VERSION = {"X-Hestia-Contract-Version": "0.91.0"}
@@ -47,7 +48,8 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
             session.add(db.User(username="member", password_hash="synthetic", role="viewer"))
         rt = SimpleNamespace(audit_engine=None)
         self.client = TestClient(TestServer(web.make_app(rt)))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.addAsyncCleanup(rt.alarm_engine.shutdown)
 

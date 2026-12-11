@@ -24,6 +24,7 @@ from hestia.budget import (analytics_api, api, delegated_audit, device_token, in
 from hestia.budget.scheduler import BudgetScheduler
 from hestia.budget.store import BudgetStore
 from tests import test_budget_receipts as receipt_tests
+from tests.app_startup import quiet_startup
 from tests.test_budget_receipts import receipt_text
 from tests.test_budget_store import configuration, prepare_selected, snapshot, transaction
 
@@ -85,7 +86,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.owner_account = next(row.id for row in accounts if row.owner == "owner")
         self.other_account = next(row.id for row in accounts if row.owner == "other")
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace(audit_engine=None))))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     # -- helpers -------------------------------------------------------------------------------

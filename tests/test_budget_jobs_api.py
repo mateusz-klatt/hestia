@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from hestia import api_contract, auth, db, store_sql, web
 from hestia.budget import api, jobs, runtime
+from tests.app_startup import quiet_startup
 from tests.test_budget_store import configuration, prepare_selected
 from hestia.budget.job_store import BudgetJobStore
 
@@ -67,7 +68,8 @@ class BudgetJobsAPITests(unittest.IsolatedAsyncioTestCase):
         prepare_selected(self.store, self.config)
         self.alice_account = next(row.id for row in self.rows(db.BudgetAccount) if row.owner == "alice")
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace())))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def rows(self, model):

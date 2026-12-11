@@ -18,6 +18,7 @@ from hestia import alarm, alarm_api, auth, db, mcp_oauth, mcp_rpc, mcp_tools, st
 from hestia.budget import ingress_credential
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
+from tests.app_startup import quiet_startup
 from tests.mcp_fixture import ORIGIN, RESOURCE, SECRET, McpHttpBase, McpServiceBase, env
 
 JSON = {"Content-Type": "application/json"}
@@ -484,19 +485,28 @@ class AuditTests(_Rpc, McpHttpBase):
         app = web.make_app(self.rt)
         app.cleanup_ctx.insert(0, broken)
         self.client = TestClient(TestServer(app))
-        await self.client.server.start_server(shutdown_timeout=0.05)
+        with quiet_startup():
+            await self.client.server.start_server(shutdown_timeout=0.05)
         await self.client.start_server()
         self.wire_audit()
         with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", drain):
             request = asyncio.ensure_future(self.rpc("tools/call", {"name": "alarm_status"}))
-            await started.wait()
-            asyncio.get_running_loop().call_later(release_after, release.set)
-            with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
-                await self.client.server.close()
-            rows = self.audit_rows()
-            await self.client.session.close()
-            await asyncio.gather(request, return_exceptions=True)
-            await release.wait()
+            request.add_done_callback(lambda _: started.set())  # a call that fails early ends the wait too
+            try:
+                await asyncio.wait_for(started.wait(), 10)
+                if request.done():
+                    self.fail(await request.result().text())
+            finally:
+                asyncio.get_running_loop().call_later(release_after, release.set)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
+                        await self.client.server.close()
+                    rows = self.audit_rows()
+                finally:
+                    await self.client.session.close()
+                    request.cancel()
+                    await asyncio.gather(request, return_exceptions=True)
+                    await release.wait()
         return rows
 
     async def test_a_call_cancelled_by_shutdown_still_reaches_its_audit_row(self):
