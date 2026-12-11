@@ -221,7 +221,9 @@ class FCM:
             return authorization
         url = f"https://fcm.googleapis.com/v1/projects/{self.config.project}/messages:send"
         # No "notification": Android would show that itself, even to an account that has since left the phone.
-        message = {"token": destination.token, "data": alert.text(), "android": {"priority": "HIGH"}}
+        message = {"token": destination.token, "data": alert.text(),
+                   # A phone that was offline gets the latest alert of each kind, if it is less than a day old.
+                   "android": {"priority": "HIGH", "collapse_key": alert.collapse_id, "ttl": "86400s"}}
         async with self.session.post(url, allow_redirects=False, headers={"Authorization": "Bearer " + authorization},
                                      json={"message": message}) as response:
             status = response.status
