@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -210,7 +211,7 @@ class DeviceEngineTests(unittest.TestCase):
         self.assertTrue(self.engine.status()["effective_armed"])
         event_id = "synthetic-pending"
         with self.sessions.begin() as session:
-            session.add(db.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=self.clock(),
+            session.add(alarm.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=self.clock(),
                                          state="pending", fire_at=self.clock() + 30))
         # The silent spouse phone keeps the household unknown once the only reporting phone is removed.
         result = self.engine.remove_device("owner-phone", "manager")
@@ -218,7 +219,7 @@ class DeviceEngineTests(unittest.TestCase):
         status = self.engine.status()
         self.assertEqual((status["household"], status["effective_armed"]), ("unknown", False))
         with self.sessions() as session:
-            self.assertEqual(session.get(db.AlarmEventRow, event_id).state, "cancelled")
+            self.assertEqual(session.get(alarm.AlarmEventRow, event_id).state, "cancelled")
         actions = [action for _a, action, _k in self.audit]
         self.assertIn("alarm_cancelled", actions)
         self.assertEqual(actions[-1], "alarm_effective")
@@ -341,8 +342,13 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(session.get(db.AlarmPresence, device["token_id"]))
 
     async def _unenroll_revoked_during_body(self, device_id, headers, revoke):
-        """Unenroll with the body held back until ``revoke`` ran, after the ingress permission check."""
-        payload = json.dumps({"device_id": device_id}).encode()
+        return await self._revoked_during_body(
+            "POST", alarm.PATH_DEVICES_UNENROLL, {"device_id": device_id}, headers, revoke,
+        )
+
+    async def _revoked_during_body(self, method, path, body_json, headers, revoke):
+        """Send the request with its body held back until ``revoke`` ran, after the ingress permission check."""
+        payload = json.dumps(body_json).encode()
         checked, release = asyncio.Event(), asyncio.Event()
         real = alarm_api._require_permission
 
@@ -357,8 +363,8 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             yield payload[1:]
 
         with mock.patch.object(alarm_api, "_require_permission", side_effect=require):
-            request = asyncio.create_task(self.client.post(
-                alarm.PATH_DEVICES_UNENROLL, data=body(),
+            request = asyncio.create_task(self.client.request(
+                method, path, data=body(),
                 headers={**headers, **NEW, "Content-Type": "application/json", "Content-Length": str(len(payload))},
             ))
             await asyncio.wait_for(checked.wait(), 10)
@@ -414,6 +420,76 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                 if name in (alarm.PERMISSION_CONTROL, "system.manage_users"):
                     session.add(db.PermissionGrant(username="manager", permission_id=name))
 
+    async def test_mode_and_ack_recheck_the_manager_before_writing(self):
+        store_sql.add_user("manager", auth.hash_password("managerpw12345"), "admin", path=self.path)
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+        engine = self.rt.alarm_engine or alarm_api.attach_engine(self.rt)
+        engine.put_settings({"entry_delay_s": 0, "enabled_sensors": [{"node": 18, "kind": "door"}]}, "admin")
+        engine.set_mode("armed", "admin")
+        event_id = engine.consider_trigger(18, "door")
+
+        async def login(user):
+            response = await self.client.post("/api/login", json={
+                "user": user, "password": "managerpw12345", "bearer": True,
+            })
+            self.assertEqual(response.status, 200, await response.text())
+            self.client.session.cookie_jar.clear()
+            return {"Authorization": "Bearer " + (await response.json())["token"]}
+
+        def stored():
+            with self.sessions() as session:
+                row = session.get(alarm.AlarmEventRow, event_id)
+                return engine.status()["mode"], row.state, row.acked_by
+
+        writes = (("PUT", alarm.PATH_MODE, {"mode": "disarmed"}), ("POST", alarm.PATH_ACK, {"id": event_id}))
+        before = stored()
+        self.assertEqual(before, ("armed", alarm.EVENT_FIRED, None))
+        for method, path, body in writes:
+            for case in ("logout", "demoted", "disabled"):
+                with self.subTest(path=path, case=case):
+                    headers = await login("manager")
+
+                    async def revoke():
+                        if case == "logout":
+                            self.assertEqual((await self.client.post(
+                                "/api/logout", headers={**headers, "Content-Type": "application/json"},
+                            )).status, 200)
+                        elif case == "demoted":
+                            self.assertEqual(store_sql.set_user_role("manager", "viewer", path=self.path), "ok")
+                        else:
+                            self.assertEqual(store_sql.set_user_disabled("manager", True, path=self.path), "ok")
+
+                    refused = await self._revoked_during_body(method, path, body, headers, revoke)
+                    self.assertEqual((refused.status, (await refused.json())["error"]),
+                                     (403, "auth_forbidden") if case == "demoted" else (401, "auth_unauthenticated"))
+                    self.assertEqual(stored(), before)
+                store_sql.set_user_role("manager", "admin", path=self.path)
+                store_sql.set_user_disabled("manager", False, path=self.path)
+        # With the access kept, the same requests go through, and ack waits for the lock off the event loop.
+        threads = []
+        real = engine.ack_event
+
+        def ack_event(*args):
+            threads.append(threading.get_ident())
+            return real(*args)
+
+        patch = mock.patch.object(engine, "ack_event", side_effect=ack_event)
+        patch.start()
+        self.addCleanup(patch.stop)
+        headers = await login("manager")
+        for method, path, body in reversed(writes):
+            response = await self.client.request(method, path, json=body, headers=headers)
+            self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(stored(), ("disarmed", alarm.EVENT_FIRED, "manager"))
+        self.assertEqual(len(threads), 1)
+        self.assertEqual(
+            [(row["actor"], row["target"]) for row in store_sql.recent_audit(self.engine_db)
+             if row["action"] == "alarm_acked"],
+            [("manager", event_id)],   # one row: the refused attempts left none
+        )
+        self.assertNotIn(threading.get_ident(), threads)
+
     async def test_unenroll_applies_current_expiry_and_session_phase(self):
         now = web._now
         later = mock.patch.object(web, "_now", lambda: now() + 400 * DAY)
@@ -431,9 +507,11 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                     later.start()
             at_lock.append(locked)
 
-        async def cut_over_and_bump():
+        async def cut_over():
             store_sql.activate_catalog_compat(path=self.path)
             store_sql.activate_sessions_v2(path=self.path)
+
+        async def bump():
             with self.sessions.begin() as session:
                 session.get(db.User, "admin").credential_generation += 1
 
@@ -450,7 +528,8 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store_sql.auth_session_phase(session), store_sql.SESSION_PHASE_LEGACY)
         for name, change in (("expired waiting for the body", expire_during_body),
                              ("expired waiting for the lock", expire_at_lock),
-                             ("legacy to v2 with a generation bump", cut_over_and_bump),
+                             ("legacy to v2", cut_over),
+                             ("a generation bump", bump),
                              ("v2 to legacy", roll_back_phase)):
             with self.subTest(name):
                 if change is roll_back_phase:

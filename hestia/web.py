@@ -543,10 +543,15 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", "/api/automations/delete"),
     ("POST", "/api/graduate"),
     ("POST", _PATH_ROOM_ICONS),
-    ("PUT", _PATH_ALARM_MODE),
     ("PUT", _PATH_ALARM_SETTINGS),
-    ("POST", _PATH_ALARM_ACK),
 }) | _MCP_MUTATION_ROUTES
+# The apps arm, disarm, acknowledge and unenroll too: a native v2 bearer session needs only its permission
+# here, while a browser cookie keeps every rule of a browser-only mutation.
+_NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
+    ("PUT", _PATH_ALARM_MODE),
+    ("POST", _PATH_ALARM_ACK),
+    ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
+})
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
 }
@@ -924,20 +929,23 @@ async def _auth_middleware(request, handler):
         return _session_policy_error(request, HTTPStatus.FORBIDDEN, "auth_forbidden", legacy_empty=True)
     route = request.method, request.path
     grant_write = route == ("POST", _PATH_USER_GRANTS)
-    if grant_write or (
-        auth_state.session_phase == store_sql.SESSION_PHASE_V2 and route in _CORE_BROWSER_ROUTES
-    ):
+    shared_write = route in _NATIVE_OR_BROWSER_MUTATION_ROUTES
+    v2_sessions = auth_state.session_phase == store_sql.SESSION_PHASE_V2
+    if shared_write and v2_sessions and carrier != "cookie" and envelope.version != 2:
+        # A v1 token is the same for a browser and an app, so a cookie replayed as a bearer would skip the rules.
+        return _unauthenticated_session(request)
+    shared_write = shared_write and carrier == "cookie"
+    if grant_write or (v2_sessions and (shared_write or route in _CORE_BROWSER_ROUTES)):
         if carrier != "cookie":
             return _session_policy_error(request, HTTPStatus.FORBIDDEN, _BROWSER_SESSION_REQUIRED)
         if envelope.version != 2 or (grant_write and envelope.purpose != auth.SESSION_PURPOSE_BROWSER):
             return _session_policy_error(request, HTTPStatus.UNAUTHORIZED, _BROWSER_SESSION_UPGRADE_REQUIRED)
-        if grant_write or route in _CORE_BROWSER_MUTATION_ROUTES:
+        if grant_write or shared_write or route in _CORE_BROWSER_MUTATION_ROUTES:
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
     elif carrier == "cookie" and (route in _MCP_MUTATION_ROUTES or route in {
         ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
-        # Native bearer sessions may unenroll too, so this stays outside the browser-only routes.
         ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
     }):
         origin_err = _check_core_origin(request)

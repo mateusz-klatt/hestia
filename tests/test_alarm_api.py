@@ -149,9 +149,11 @@ class HelperTests(unittest.TestCase):
             self.assertFalse(web._sse_allow_alarm(_Req({
                 web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
             })))
-        self.assertIn(("PUT", alarm.PATH_MODE), web._CORE_BROWSER_MUTATION_ROUTES)
+        self.assertNotIn(("PUT", alarm.PATH_MODE), web._CORE_BROWSER_ROUTES)
+        self.assertIn(("PUT", alarm.PATH_MODE), web._NATIVE_OR_BROWSER_MUTATION_ROUTES)
         self.assertIn(("PUT", alarm.PATH_SETTINGS), web._CORE_BROWSER_MUTATION_ROUTES)
-        self.assertIn(("POST", alarm.PATH_ACK), web._CORE_BROWSER_MUTATION_ROUTES)
+        self.assertNotIn(("POST", alarm.PATH_ACK), web._CORE_BROWSER_ROUTES)
+        self.assertIn(("POST", alarm.PATH_ACK), web._NATIVE_OR_BROWSER_MUTATION_ROUTES)
 
     def test_attach_engine_creates_and_backfills(self):
         with mock.patch.object(alarm.AlarmEngine, "recover") as recover:
@@ -244,7 +246,12 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(_shutdown_alarm)
 
     def headers(self, user):
-        return {"Authorization": "Bearer " + auth.make_session(user, now=web._now(), secret=SECRET)}
+        with self.sessions() as session:
+            v2 = {}
+            if store_sql.auth_session_phase(session) == store_sql.SESSION_PHASE_V2:
+                v2 = {"generation": int(session.get(db.User, user).credential_generation),
+                      "purpose": auth.SESSION_PURPOSE_NATIVE}
+        return {"Authorization": "Bearer " + auth.make_session(user, now=web._now(), secret=SECRET, **v2)}
 
     def _device(self):
         store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
@@ -679,6 +686,82 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.put(
             "/api/alarm/mode", json={"mode": "auto"}, headers=cookie_header,
         )).status, 403)
+
+    async def test_native_sessions_control_the_alarm_once_sessions_are_v2(self):
+        for user in ("admin", "operator"):
+            store_sql.set_user_password(user, auth.hash_password("samplepw12345"), path=self.path)
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+
+        async def login(user, **extra):
+            response = await self.client.post("/api/login", json={"user": user, "password": "samplepw12345", **extra})
+            self.assertEqual(response.status, 200, await response.text())
+            self.client.session.cookie_jar.clear()
+            return response
+
+        async def native(user):
+            return {"Authorization": "Bearer " + (await (await login(user, bearer=True)).json())["token"]}
+
+        async def control(headers):
+            answers = []
+            for method, path, body in (
+                ("PUT", alarm.PATH_MODE, {"mode": "disarmed"}),
+                ("POST", alarm.PATH_ACK, {"id": "missing"}),
+            ):
+                response = await self.client.request(method, path, json=body, headers=headers)
+                raw = await response.read()
+                answers.append((response.status, json.loads(raw).get("error") if raw else ""))
+            return answers
+
+        admin = await native("admin")
+        armed = await self.client.put(alarm.PATH_MODE, json={"mode": "armed"}, headers=admin)
+        self.assertEqual(armed.status, 200, await armed.text())
+        self.assertEqual(self.rt.alarm_engine.status()["mode"], "armed")
+        # No Origin: only a browser sends one.
+        self.assertEqual(await control(admin), [(200, None), (404, "alarm_event_missing")])
+
+        self.assertEqual(await control(await native("operator")), [(403, ""), (403, "")])
+        self.assertEqual(await control(self._auth_device(self._hdt1())),
+                         [(403, "budget_forbidden"), (403, "budget_forbidden")])
+
+        settings = await self.client.put(alarm.PATH_SETTINGS, json={"entry_delay_s": 1}, headers=admin)
+        self.assertEqual((settings.status, (await settings.json())["error"]), (403, "browser_session_required"))
+
+        origin = {"Origin": f"http://{self.client.host}:{self.client.port}"}
+        cookie = {"Cookie": "hestia_session=" + (await login("admin")).cookies["hestia_session"].value}
+        refused = [(403, "origin_required")] * 2
+        self.assertEqual(await control(cookie), refused)
+        self.assertEqual(await control({**cookie, "Origin": "https://evil.example.test"}), refused)
+        self.assertEqual(await control({**cookie, **origin}), [(200, None), (404, "alarm_event_missing")])
+        stale = {"Cookie": "hestia_session=" + auth.make_session("admin", now=web._now(), secret=SECRET)}
+        self.assertEqual(await control({**stale, **origin}), [(401, "browser_session_upgrade_required")] * 2)
+        # Sent as a bearer, neither browser value gets past the rules its cookie has.
+        for value in (stale["Cookie"], cookie["Cookie"]):
+            replayed = {"Authorization": "Bearer " + value.removeprefix("hestia_session=")}
+            for extra in ({}, origin, cookie):
+                self.assertEqual(await control({**replayed, **extra}), [(401, "")] * 2)
+            unenroll = await self.client.post(alarm.PATH_DEVICES_UNENROLL, json={"device_id": "x"}, headers=replayed)
+            self.assertEqual((unenroll.status, await unenroll.read()), (401, b""))
+
+        # A presence-only credential, as a member without budget access holds, is no way in either.
+        presence_only = self._hdt1()
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, presence_only["token_id"])
+            row.issued_permissions = json.dumps([alarm.PERMISSION_REPORT])
+        self.assertEqual(await control(self._auth_device(presence_only)), [(403, "budget_forbidden")] * 2)
+
+        # Losing the right, a disabled account and a signed-out session each stop at the next request.
+        self.assertEqual(store_sql.set_user_role("operator", "admin", path=self.path), "ok")
+        manager = await native("operator")
+        self.assertEqual(await control(manager), [(200, None), (404, "alarm_event_missing")])
+        self.assertEqual(store_sql.set_user_role("operator", "operator", path=self.path), "ok")
+        self.assertEqual(await control(manager), [(403, ""), (403, "")])
+        self.assertEqual(store_sql.set_user_role("operator", "admin", path=self.path), "ok")
+        manager = await native("operator")
+        self.assertEqual(store_sql.set_user_disabled("operator", True, path=self.path), "ok")
+        self.assertEqual(await control(manager), [(401, "")] * 2)
+        self.assertEqual((await self.client.post("/api/logout", headers=admin)).status, 200)
+        self.assertEqual(await control(admin), [(401, "")] * 2)
 
     async def _wait_sse_sub(self):
         for _ in range(100):

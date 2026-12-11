@@ -639,11 +639,14 @@ class AlarmEngine:
             finally:
                 session.rollback()
 
-    def set_mode(self, mode: str, actor: str) -> dict:
+    def set_mode(self, mode: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
+        """Set the mode. ``check`` runs first in the write transaction, as in ``remove_device``."""
         if mode not in MODES:
             raise ValueError("alarm_mode_invalid")
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
             now = self._clock()
             armed_before, _occ, _settings, row = self._arming(session, now)
             previous = row.mode
@@ -769,9 +772,18 @@ class AlarmEngine:
             events = [event_payload(row) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
-    def ack_event(self, event_id: str, actor: str) -> dict:
-        now = self._clock()
+    def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
+        """Acknowledge a fired event, with its audit row in the same transaction; safe in a worker thread.
+
+        ``check`` runs first in that transaction, as in ``remove_device``.
+        """
+        from .store_sql import append_audit_in_session
+
         with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
+            now = self._clock()
             row = session.get(AlarmEventRow, event_id)
             if row is None or row.occurred_at < now - EVENT_RETENTION_S:
                 raise KeyError("alarm_event_missing")
@@ -780,9 +792,8 @@ class AlarmEngine:
             if row.acked_at is None:
                 row.acked_by = actor
                 row.acked_at = now
-            payload = event_payload(row)
-        self._write_audit(actor, "alarm_acked", target=event_id)
-        return payload
+            append_audit_in_session(session, actor=actor, action="alarm_acked", target=event_id, ts=now)
+            return event_payload(row)
 
     @staticmethod
     def _trigger_kind(fields: Mapping[str, object]) -> "str | None":
