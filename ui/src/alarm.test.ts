@@ -18,6 +18,7 @@ import type {
   AlarmDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmModeResult, AlarmSettings, AlarmSettingsRequest, AlarmStatus,
 } from "./api/types";
 import { device } from "./fixtures";
+import { loadLocale, LOCALES } from "./i18n";
 
 const flush = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -175,6 +176,51 @@ describe("mountAlarm", () => {
     }), true);
     await flush();
     expect(unknown.home.querySelector(".alarm-chip")?.textContent).toBe("Unknown");
+  });
+
+  it("says why Auto cannot arm, only while the server reports a reason", async () => {
+    const els = harness();
+    const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve(status()));
+    const handle = mounted(els, api({ fetchStatus }));
+    const shown = async (next: AlarmStatus | null): Promise<string | null> => {
+      fetchStatus.mockResolvedValue(next);
+      await handle.refresh();
+      const line = els.home.querySelector<HTMLElement>(".alarm-idle");
+      return line === null || line.hidden ? null : line.textContent;
+    };
+    const unknown: Partial<AlarmStatus> = { household: "unknown", members: [] };
+    const noDevice = status({ ...unknown, auto_idle_reason: "no_device" });
+    expect(await shown(noDevice)).toBe("Auto can’t arm the alarm: there is no active presence device.");
+    expect(await shown(status(unknown))).toBeNull(); // a server from before the reason
+    expect(await shown(status({ ...unknown, auto_idle_reason: "silent_devices" })))
+      .toBe("Auto can’t arm the alarm: the presence devices have been silent for too long.");
+    expect(await shown(status({ auto_idle_reason: null }))).toBeNull();
+    expect(await shown(status({ ...unknown, auto_idle_reason: "location_unknown" })))
+      .toBe("Auto can’t arm the alarm: it isn’t known whether everyone is away.");
+    expect(await shown(null)).toBeNull(); // the status could not be loaded
+    const later = { ...noDevice, auto_idle_reason: "a_later_reason" } as unknown as AlarmStatus;
+    expect(await shown(later)).toBe("Auto can’t arm the alarm right now.");
+    fetchStatus.mockReturnValue(new Promise(() => undefined));
+    els.home.querySelector<HTMLButtonElement>('.alarm-mode-btn[data-mode="armed"]')?.click();
+    await flush();
+    expect(els.home.querySelector<HTMLElement>(".alarm-idle")?.hidden).toBe(true); // a mode Auto has no say in
+  });
+
+  it("names the reason in the language of the interface", async () => {
+    const texts = new Set<string>();
+    for (const locale of LOCALES) {
+      await loadLocale(locale);
+      const els = harness();
+      mounted(els, api({ fetchStatus: () => Promise.resolve(status({
+        household: "unknown", members: [], auto_idle_reason: "no_device",
+      })) }));
+      await flush();
+      const text = els.home.querySelector(".alarm-idle")?.textContent ?? "";
+      expect(text).toContain("Auto");
+      texts.add(text);
+    }
+    await loadLocale("en");
+    expect(texts.size).toBeGreaterThanOrEqual(LOCALES.length - 1); // only bs and hr may read alike
   });
 
   it("shows a pending banner without Ack and a fired banner with Ack", async () => {

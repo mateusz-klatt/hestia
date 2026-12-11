@@ -181,7 +181,7 @@ export interface paths {
         };
         /**
          * Arming mode, occupancy, and last event
-         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.
+         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0. From 0.96.0, auto_idle_reason is negotiated with X-Hestia-Contract-Version.
          */
         get: operations["getAlarmStatus"];
         put?: never;
@@ -201,7 +201,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Requires the viewer role.
+         * @description Requires the viewer role. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.
          */
         get: operations["audit"];
         put?: never;
@@ -3460,6 +3460,11 @@ export interface components {
         };
         /** AlarmStatus */
         AlarmStatus: {
+            /**
+             * Auto Idle Reason
+             * @description Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device that could has been silent too long (silent_devices), or the location of at least one member is unknown (location_unknown). Null in another mode and while the household is empty or occupied. Treat an unknown value as a generic reason. Omitted before 0.96.0.
+             */
+            auto_idle_reason?: ("no_device" | "silent_devices" | "location_unknown") | null;
             /** Effective Armed */
             effective_armed: boolean;
             /**
@@ -8106,6 +8111,11 @@ export interface components {
              * @constant
              */
             ok: true;
+            /**
+             * Presence Kept
+             * @description Sent by device-token/revoke only. True: all budget access is gone, but another member's device still counts for the alarm's presence, because the caller is not an alarm manager. False: nothing is left of the credential. Omitted before 0.96.0.
+             */
+            presence_kept?: boolean;
         };
         /** BudgetReceiptDeviceToken */
         BudgetReceiptDeviceToken: {
@@ -19931,7 +19941,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Unrevoked device tokens for the owner, including expired ones. From 0.87.0, X-Hestia-Contract-Version adds each device's actor. */
+            /** @description Unrevoked device tokens for the owner, including expired ones. From 0.87.0, X-Hestia-Contract-Version adds each device's actor. Another member's device that has only presence.report is not listed. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -20474,7 +20484,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Idempotent. An unknown id for this owner is still ok. */
+            /** @description Idempotent. An unknown id for this owner is still ok. Another member's device that reports presence for the alarm is always cut off from the budget, but it leaves the presence quorum only if the caller is an alarm manager (alarm.control and account administration). From 0.96.0, X-Hestia-Contract-Version adds presence_kept, which tells the two apart. */
             200: {
                 headers: {
                     [name: string]: unknown;

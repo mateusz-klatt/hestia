@@ -59,23 +59,6 @@ def _device_id(request, actor: str) -> str:
     return str(token_id)
 
 
-_LEGACY_GRANTS = {
-    "viewer": store_sql._LEGACY_VIEWER_GRANTS,
-    "operator": store_sql._LEGACY_OPERATOR_GRANTS,
-    "admin": store_sql._LEGACY_ADMIN_GRANTS,
-}
-
-
-def _permitted(session, actor: str, permission_id: str) -> bool:
-    """Whether ``actor`` holds ``permission_id``; a catalog alarm manager also needs system.manage_users."""
-    if authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY:
-        return permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
-    allowed = authz.authorize(session, actor, permission_id)
-    if allowed and permission_id in (alarm_mod.PERMISSION_VIEW, alarm_mod.PERMISSION_CONTROL):
-        allowed = authz.authorize(session, actor, "system.manage_users")
-    return allowed
-
-
 def _require_permission(request, permission_id: str) -> "web.Response | None":
     from . import web as webmod
     if not webmod._AUTH_ENABLED:
@@ -96,12 +79,18 @@ def _require_permission(request, permission_id: str) -> "web.Response | None":
             return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
     try:
         with store_sql.authorization_snapshot() as session:
-            allowed = _permitted(session, actor, permission_id)
+            allowed = alarm_mod.permitted(session, actor, permission_id)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
     if allowed:
         return None
     return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
+
+
+async def quorum_context(engine):
+    """Keep ``engine`` told about withdrawn devices for the lifetime of the HTTP service."""
+    with alarm_mod.watching_quorum(engine):
+        yield
 
 
 def _rt_audit(rt):
@@ -155,6 +144,12 @@ def _version(request) -> tuple:
         return (0, 0, 0)
 
 
+def _status_response(payload: dict, version: tuple) -> dict:
+    if version < api_contract.ALARM_IDLE_VERSION:
+        payload.pop("auto_idle_reason")
+    return payload
+
+
 def _settings_response(payload: dict, version: tuple) -> dict:
     if version < api_contract.ALARM_DEVICES_VERSION:
         payload.pop("silent_device_threshold_s")
@@ -181,7 +176,7 @@ def _manager_check(request):
         if envelope is None:
             raise BudgetAccessDenied(HTTPStatus.UNAUTHORIZED)
         ingress_credential.verify_ingress_credential(session, ingress_credential.from_session_context(context))
-        if not _permitted(session, context.username, alarm_mod.PERMISSION_CONTROL):
+        if not alarm_mod.permitted(session, context.username, alarm_mod.PERMISSION_CONTROL):
             raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
 
     return check
@@ -251,7 +246,7 @@ def register(app, read_json_body) -> None:
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
-        return _json(HTTPStatus.OK, _engine(request).status())
+        return _json(HTTPStatus.OK, _status_response(_engine(request).status(), _version(request)))
 
     @_device_route
     async def mode(request):

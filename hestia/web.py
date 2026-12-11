@@ -1460,8 +1460,14 @@ async def _audit_feed(request):
     rt = _rt(request)
     if rt.audit_engine is None:                  # audit backend not wired (bare runtime) → empty feed
         return _json(HTTPStatus.OK, {"events": []})
+    try:
+        version = _contract_version(request)
+    except ValueError:
+        version = (0, 0, 0)
+    # A client from before the idle notice would show its rows as raw codes.
+    known = () if version >= api_contract.ALARM_IDLE_VERSION else (alarm.auto_idle_audit().is_not(True),)
     events = await asyncio.get_running_loop().run_in_executor(
-        None, lambda: store_sql.recent_audit(rt.audit_engine))
+        None, lambda: store_sql.recent_audit(rt.audit_engine, where=known))
     actor = request.get(_USER_KEY)
     can_alarm = False
     if actor is not None:
@@ -2498,12 +2504,13 @@ def make_app(rt):
                     session_secret=lambda: _SESSION_SECRET, secure_cookie=lambda: _COOKIE_SECURE,
                     login_limiter=app[_LOGIN_LIMITER_KEY])
     register_appointments(app, session_secret=lambda: _SESSION_SECRET)
-    from .alarm_api import attach_engine, register as register_alarm
+    from .alarm_api import attach_engine, quorum_context, register as register_alarm
     from .alarm_push import push_context
     from .alarm_push_api import register as register_alarm_push
     alarm_engine = attach_engine(rt, recover=False)
     # Recover the alarm before budget startup launches background SQLite writers.
     app.cleanup_ctx.insert(0, lambda _app: push_context(rt, alarm_engine))
+    app.cleanup_ctx.append(lambda _app: quorum_context(alarm_engine))
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
     mcp_api.register(app, login_limiter=app[_LOGIN_LIMITER_KEY])

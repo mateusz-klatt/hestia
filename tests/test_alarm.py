@@ -114,6 +114,7 @@ class HelperTests(unittest.TestCase):
 
     def test_noop_notifier_and_effective_armed(self):
         NoOpAlarmNotifier().notify_fired({"id": "x"})
+        NoOpAlarmNotifier().notify_auto_idle()
         self.assertFalse(alarm.effective_armed("disarmed", "empty"))
         self.assertTrue(alarm.effective_armed("armed", "occupied"))
         self.assertTrue(alarm.effective_armed("auto", "empty"))
@@ -165,7 +166,7 @@ class EngineTests(unittest.TestCase):
         self.engine = AlarmEngine(
             sessions=self.sessions, event_bus=self.bus, clock=self.clock,
             audit=lambda actor, action, **kw: self.audit.append((actor, action, kw)),
-            notifier=SimpleNamespace(notify_fired=self.fired.append),
+            notifier=SimpleNamespace(notify_fired=self.fired.append, notify_auto_idle=mock.Mock()),
             registry=_Registry({"18": {"type": "door"}, "16": {"type": "motion"}}),
             zone=ZoneInfo("Europe/Warsaw"),
         )

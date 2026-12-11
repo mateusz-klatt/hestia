@@ -97,6 +97,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
   const [hidden, setHidden] = useState(true);
   const [devices, setDevices] = useState<ReceiptDevice[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [pairing, setPairing] = useState<ReceiptPair | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
@@ -111,6 +112,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
     setHidden(true);
     setDevices([]);
     setPairing(null);
+    setNotice("");
     setBusy(false);
   }, []);
 
@@ -153,6 +155,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
     const generation = ++actionGeneration.current;
     setBusy(true);
     setError("");
+    setNotice("");
     const result = await action();
     if (onAccessLoss(result) || generation !== actionGeneration.current) return;
     setBusy(false);
@@ -176,6 +179,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           onClick={() => { void run(api.pairReceiptDevice, setPairing, t("budget.devices.pairError")); }}>{t("budget.devices.add")}</button>
       </header>
       {error === "" ? null : <p className="budget-notice" role="alert">{error}</p>}
+      {notice === "" ? null : <p className="budget-notice" role="status">{notice}</p>}
       {pairing === null ? null : (
         <div className="budget-pair">
           <p className="budget-muted">{t("budget.devices.code")}</p>
@@ -198,9 +202,12 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
             <li key={device.token_id}>
               {device.device_name}
               <button type="button" disabled={busy} onClick={() => {
-                void run(() => api.revokeReceiptDevice(device.token_id), () => {
+                void run(() => api.revokeReceiptDevice(device.token_id), (outcome) => {
                   listGeneration.current += 1;
                   setDevices((current) => current.filter((item) => item.token_id !== device.token_id));
+                  if (outcome.presence_kept === true) {
+                    setNotice(t("budget.devices.presenceKept", { device: device.device_name }));
+                  }
                 }, t("budget.devices.revokeError"));
               }}>{t("budget.devices.revoke")}</button>
             </li>

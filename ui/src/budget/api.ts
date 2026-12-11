@@ -71,6 +71,7 @@ const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as c
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
 const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.79.0" } as const;
+const RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.96.0" } as const;
 /** Asks /api/me/capabilities for `delegated_budget` with `can_edit` (#432). A server older than this version
  *  refuses the header as unsupported and omits the key; the client then asks again at the #413 version. */
 export const DELEGATED_BUDGET_CONTRACT_VERSION = "0.95.0";
@@ -474,8 +475,10 @@ export function createBudgetApi(expectedActor: string | null = null) {
   pairReceiptDevice: () => post<ReceiptPair>("receipts/device-token/pair-code", {}),
   cancelReceiptPairCode: (codeId: string) =>
     post<{ ok: true }>("receipts/device-token/pair-code-cancel", { code_id: codeId }),
+  /** Cuts a device off from the budget; `presence_kept` when another member's presence for the alarm stays. */
   revokeReceiptDevice: (tokenId: string) =>
-    post<{ ok: true }>("receipts/device-token/revoke", { token_id: tokenId }),
+    post<components["schemas"]["BudgetReceiptDeviceRevokeResult"]>(
+      "receipts/device-token/revoke", { token_id: tokenId }, RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS),
   /** Keyset-paged owner receipts and documents (POST JSON). A 404 means the receipts flag is off. */
   receiptsList: (body: ReceiptListRequest = {}) =>
     body.statuses === undefined

@@ -238,10 +238,11 @@ describe("fetchAudit", () => {
       detail: null,
       result: "ok",
     };
-    vi.stubGlobal("fetch", () =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve({ events: [event] }) }),
-    );
+    const fetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response(JSON.stringify({ events: [event] }))));
+    vi.stubGlobal("fetch", fetchMock);
     expect(await fetchAudit()).toEqual([event]);
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.96.0" });
   });
 
   it("returns [] when the events key is absent", async () => {
@@ -622,7 +623,7 @@ describe("alarm API", () => {
     vi.unstubAllGlobals();
   });
 
-  it("negotiates 0.94.0 for settings and devices and keeps the original alarm headers", async () => {
+  it("negotiates 0.94.0 for settings and devices, 0.96.0 for the status, and keeps the original alarm headers", async () => {
     const calls: { url: string; method: string | undefined; version: string | null; body: unknown }[] = [];
     vi.stubGlobal("fetch", (url: URL, init?: RequestInit) => {
       calls.push({
@@ -652,7 +653,7 @@ describe("alarm API", () => {
     expect(await fetchAlarmDevices()).not.toBeNull();
     expect(await unenrollAlarmDevice("test-phone")).not.toBeNull();
     expect(calls.map((call) => call.version)).toEqual([
-      "0.90.0", "0.90.0", "0.94.0", "0.94.0", "0.90.0", "0.90.0", "0.94.0", "0.94.0",
+      "0.96.0", "0.90.0", "0.94.0", "0.94.0", "0.90.0", "0.90.0", "0.94.0", "0.94.0",
     ]);
     expect(calls[4]?.url).toContain("limit=2");
     expect(calls[4]?.url).toContain("cursor=1.5");

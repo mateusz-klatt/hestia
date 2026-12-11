@@ -1,4 +1,4 @@
-"""APNs and FCM transports for the generic alarm alert."""
+"""APNs and FCM transports for the generic alarm alerts."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,20 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
 
 log = logging.getLogger(__name__)
 
-_ALERT = {"title": "Hestia", "body": "Alarm: activity at home"}
+
+@dataclass(frozen=True)
+class Alert:
+    """Generic text only: no member, device or sensor name. ``collapse_id`` keeps the two kinds apart."""
+
+    body: str
+    collapse_id: str
+
+    def text(self) -> dict:
+        return {"title": "Hestia", "body": self.body}
+
+
+ACTIVITY = Alert("Alarm: activity at home", "hestia-alarm")
+AUTO_IDLE = Alert("Alarm: Auto mode cannot arm. There is no active presence device.", "hestia-alarm-auto-idle")
 _APNS_HOST = {"production": "api.push.apple.com", "sandbox": "api.sandbox.push.apple.com"}
 _DEFAULT_TOPIC = "ie.klatt.vesta"
 _OAUTH_URL = "https://oauth2.googleapis.com/token"
@@ -121,13 +134,13 @@ class APNs:
             self._issued_at = now
         return "bearer " + self._token
 
-    async def send(self, destination) -> ProviderResponse:
+    async def send(self, destination, alert: Alert = ACTIVITY) -> ProviderResponse:
         # Use the transport directly: HTTPX's client-level request log includes the device token in the URL.
         request = httpx.Request(
             "POST", f"https://{_APNS_HOST[destination.env]}/3/device/{destination.token}",
             headers={"authorization": self._authorization(), "apns-topic": self.config.topic,
-                     "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": "hestia-alarm"},
-            json={"aps": {"alert": _ALERT, "sound": "default"}},
+                     "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": alert.collapse_id},
+            json={"aps": {"alert": alert.text(), "sound": "default"}},
         )
         response = await self.transport.handle_async_request(request)
         try:
@@ -202,13 +215,13 @@ class FCM:
             self._expiry = now + min(expires, 3600) - 30
             return token
 
-    async def send(self, destination) -> ProviderResponse:
+    async def send(self, destination, alert: Alert = ACTIVITY) -> ProviderResponse:
         authorization = await self._authorization()
         if isinstance(authorization, ProviderResponse):
             return authorization
         url = f"https://fcm.googleapis.com/v1/projects/{self.config.project}/messages:send"
         async with self.session.post(url, allow_redirects=False, headers={"Authorization": "Bearer " + authorization},
-                                     json={"message": {"token": destination.token, "notification": _ALERT}}) as response:
+                                     json={"message": {"token": destination.token, "notification": alert.text()}}) as response:
             status = response.status
             if status == 401 and self._token == authorization:
                 self._expiry = 0

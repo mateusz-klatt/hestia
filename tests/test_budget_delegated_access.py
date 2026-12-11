@@ -18,9 +18,9 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, func, select
 
 from hestia import alarm, api_contract, auth, authz, db, mcp_api, store_sql, web
-from hestia.budget import (analytics_api, api, delegated_audit, device_token, ingress_credential, payslip_api,
-                           receipt_api, receipt_bulk, receipt_reconcile, receipt_store, receipt_transaction_search,
-                           views)
+from hestia.budget import (analytics_api, analytics_store, api, delegated_audit, device_token, ingress_credential,
+                           payslip_api, receipt_api, receipt_bulk, receipt_reconcile, receipt_store,
+                           receipt_transaction_search, views)
 from hestia.budget.scheduler import BudgetScheduler
 from hestia.budget.store import BudgetStore
 from tests import test_budget_receipts as receipt_tests
@@ -36,6 +36,8 @@ FULL = ("budget.view", "budget.receipts.add", "budget.receipts.view", "budget.re
         "budget.receipts.match")
 NEW = ".".join(str(part) for part in api_contract.DELEGATED_BUDGET_VERSION)
 PREVIOUS = "0.{}.0".format(api_contract.DELEGATED_BUDGET_VERSION[1] - 1)
+IDLE = api_contract.ALARM_IDLE_VERSION_LABEL
+PRESENCE_ONLY = [alarm.PERMISSION_REPORT]
 PERIOD = "2026-11"
 
 
@@ -991,6 +993,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
             self.assertEqual(json.loads(row.issued_permissions), sorted(FULL))
             self.assertIsNone(session.get(db.AlarmPresence, row.id))
+            self.assertEqual(session.scalars(select(db.Audit.detail).where(
+                db.Audit.action == alarm.AUDIT_AUTO_IDLE)).all(), ["no_device"])
 
     async def test_unnegotiated_rotation_withdraws_scope_and_enrollment(self):
         issued = await self._presence_scoped_device()
@@ -999,6 +1003,208 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(alarm.PERMISSION_REPORT, narrowed["issued_permissions"])
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmPresence, narrowed["token_id"]))
+
+    # -- an owner's revoke and the member's presence (#457) -------------------------------------
+
+    async def _revoke(self, issued, user="owner", version=IDLE):
+        response = await self.post(device_token.REVOKE_PATH, {"token_id": issued["token_id"]},
+                                   self.cookie(user, version=version, origin=True))
+        self.assertEqual(response.status, 200, await response.text())
+        return await response.json()
+
+    def _device_state(self, issued):
+        """(issued permissions, revoked, enrolled)"""
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+            return (json.loads(row.issued_permissions), row.revoked_at is not None,
+                    session.get(db.AlarmPresence, row.id) is not None)
+
+    def _sign_in_again(self, issued):
+        """As a sign-in after the owner's revoke would, let the member have a new device (#470)."""
+        self.set_token(issued, owner_revoked_at=None)
+
+    async def _listed(self, user="owner"):
+        response = await self.post(device_token.LIST_PATH, {}, self.cookie(user, origin=True))
+        self.assertEqual(response.status, 200, await response.text())
+        return [row["token_id"] for row in await response.json()]
+
+    async def _kept_presence_device(self):
+        self.revoke(alarm.PERMISSION_CONTROL, actor="owner")
+        self.grant(*FULL, device_token.EDIT_PERMISSION)
+        issued = await self.exchange(version=IDLE, presence_opt_in=True)
+        self.assertEqual(issued["issued_permissions"], sorted((*FULL, device_token.EDIT_PERMISSION, *PRESENCE_ONLY)))
+        self.assertEqual(await self._revoke(issued), {"ok": True, "presence_kept": True})
+        self.assertEqual(self._device_state(issued), (PRESENCE_ONLY, False, True))
+        return issued
+
+    async def test_owner_without_alarm_rights_cuts_the_budget_and_leaves_presence(self):
+        self.grant(*FULL)
+        for right in (alarm.PERMISSION_CONTROL, "system.manage_users"):
+            with self.subTest(missing=right):
+                issued = await self.exchange()
+                self.set_token(issued, issued_permissions=json.dumps(sorted((*FULL, *PRESENCE_ONLY))))
+                with self.sessions.begin() as session:
+                    alarm.enroll_device(session, "member", issued["token_id"])
+                self.assertIn(issued["token_id"], await self._listed())
+                self.revoke(right, actor="owner")
+                for version in (None, "garbage", api_contract.ALARM_DEVICES_VERSION_LABEL):  # cut off, old shape
+                    self.assertEqual(await self._revoke(issued, version=version), {"ok": True})
+                    self.assertEqual(self._device_state(issued), (PRESENCE_ONLY, False, True))
+                outcome = await self._revoke(issued)
+                self.assertEqual(outcome, {"ok": True, "presence_kept": True})
+                api_contract.BudgetReceiptDeviceRevokeResult.model_validate(outcome)
+                self.assertNotIn(issued["token_id"], await self._listed())
+                device = self.bearer(issued)
+                reported = await self.post(alarm.PATH_PRESENCE, {"state": "away"}, device)
+                self.assertEqual(reported.status, 200, await reported.text())
+                for refused in (await self.get(api.PREFIX + "/status", device),
+                                await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, device)):
+                    self.assertEqual((refused.status, (await refused.json())["error"]), (403, "budget_forbidden"))
+                # An alarm manager may finish the job, from the budget or from the alarm.
+                with self.sessions.begin() as session:
+                    session.add(db.PermissionGrant(username="owner", permission_id=right))
+                self.assertEqual(await self._revoke(issued), {"ok": True, "presence_kept": False})
+                self.assertEqual(self._device_state(issued)[1:], (True, False))
+                self._sign_in_again(issued)
+
+    async def test_a_revoke_that_concerns_no_other_presence_is_complete(self):
+        self.grant(*FULL)
+        with_presence = {"issued_permissions": json.dumps(sorted((*FULL, *PRESENCE_ONLY)))}
+        for name, user, rights, fields, enrolled in (
+            ("by an alarm manager", "member", True, with_presence, True),
+            ("without the presence scope", "member", False, {"issued_permissions": json.dumps(sorted(FULL))}, True),
+            ("without an enrollment", "member", False, with_presence, False),
+            ("of an expired device", "member", False, {**with_presence, "expires_at": web._now() - 1}, True),
+            ("of the owner's own device", "owner", False, with_presence, True),
+        ):
+            with self.subTest(name):
+                issued = await self.exchange(user)
+                self.set_token(issued, **fields)
+                with self.sessions.begin() as session:
+                    if enrolled:
+                        alarm.enroll_device(session, user, issued["token_id"])
+                if not rights:
+                    self.revoke(alarm.PERMISSION_CONTROL, actor="owner")
+                self.assertEqual(await self._revoke(issued, user="other"), {"ok": True, "presence_kept": False})
+                self.assertEqual(self._device_state(issued)[1:], (False, enrolled))  # another owner: no effect
+                self.assertEqual(await self._revoke(issued), {"ok": True, "presence_kept": False})
+                self.assertEqual(self._device_state(issued)[1:], (True, False))
+                self.assertEqual((await self.get(api.PREFIX + "/status", self.bearer(issued))).status, 401)
+                self._sign_in_again(issued)
+
+    async def test_alarm_rights_are_read_in_the_revoke_transaction(self):
+        real = device_token.DeviceTokenStore.revoke
+        for held in (True, False):
+            with self.subTest(held_at_ingress=held):
+                issued = await self._presence_scoped_device()
+                if not held:
+                    self.revoke(alarm.PERMISSION_CONTROL, actor="owner")
+
+                def change_then_revoke(store, *args, **kwargs):
+                    if held:
+                        self.revoke(alarm.PERMISSION_CONTROL, actor="owner")
+                    else:
+                        with self.sessions.begin() as session:
+                            session.add(db.PermissionGrant(username="owner",
+                                                           permission_id=alarm.PERMISSION_CONTROL))
+                    return real(store, *args, **kwargs)
+
+                with mock.patch.object(device_token.DeviceTokenStore, "revoke", change_then_revoke):
+                    self.assertEqual(await self._revoke(issued), {"ok": True, "presence_kept": held})
+                self.assertEqual(self._device_state(issued)[1:], (not held, held))
+                self._sign_in_again(issued)
+                self.revoke("budget.view")
+                with self.sessions.begin() as session:
+                    session.execute(delete(db.PermissionGrant).where(db.PermissionGrant.username == "member"))
+
+    async def test_kept_presence_reaches_no_budget_route(self):
+        issued = await self._kept_presence_device()
+        routes = {(route.method, route.resource.canonical) for route in self.client.app.router.routes()
+                  if route.resource is not None and route.resource.canonical.startswith("/api/budget/")}
+        self.assertLess(device_token.NATIVE_READ_ALLOWED | device_token.NATIVE_WRITE_ALLOWED, routes)
+        for phase in (authz.POLICY_PHASE_CUSTOM, authz.POLICY_PHASE_LEGACY):
+            with self.sessions.begin() as session:
+                session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = phase
+            self.set_token(issued, sliding_written_at=0)  # due for renewal, which no refused request may do
+            for method, path in sorted(routes - {("POST", device_token.REVOKE_PATH)}):
+                with self.subTest(phase=phase, method=method, path=path):
+                    response = await self.client.request(method, path, headers=self.bearer(issued))
+                    self.assertEqual(response.status, 403)
+            with self.sessions() as session:
+                row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
+                self.assertEqual(device_token.live_permissions(session, row), frozenset(PRESENCE_ONLY))
+                self.assertEqual(row.sliding_written_at, 0)
+
+    async def test_kept_presence_is_never_widened_again(self):
+        signed_in = self.native("member")
+        issued = await self._kept_presence_device()
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, issued["token_id"]).owner_revoked_at)
+        # The sign-in behind it yields no new device (#470), and rotating the old one gains nothing.
+        fresh = await self.post(device_token.EXCHANGE_PATH, {"device_name": "Vesta member", "presence_opt_in": True},
+                                signed_in | {"X-Hestia-Contract-Version": IDLE})
+        self.assertEqual((fresh.status, (await fresh.json())["error"]), (401, {"code": "native_session_required"}))
+        rotated = await self.exchange(prior=issued["token"], version=IDLE, presence_opt_in=True)
+        self.assertEqual((rotated["token_id"], rotated["issued_permissions"]), (issued["token_id"], PRESENCE_ONLY))
+        with self.sessions.begin() as session:  # the household grant is taken away and given again
+            session.execute(delete(db.PermissionGrant).where(
+                db.PermissionGrant.username == "member", db.PermissionGrant.target_owner == "owner"))
+        reported = await self.post(alarm.PATH_PRESENCE, {"state": "home"}, self.bearer(rotated))
+        self.assertEqual(reported.status, 200, await reported.text())
+        self.grant(*FULL, device_token.EDIT_PERMISSION)
+        rotated = await self.exchange(prior=rotated["token"], version=IDLE, presence_opt_in=True)
+        self.assertEqual(rotated["issued_permissions"], PRESENCE_ONLY)
+        self.assertEqual((await self.get(api.PREFIX + "/status", self.bearer(rotated))).status, 403)
+        await self.exchange(prior=rotated["token"], version=IDLE, status=403)  # nothing left without presence
+        self.assertEqual(self._device_state(issued), (PRESENCE_ONLY, False, True))
+        # Its own member still withdraws it completely, whoever manages the alarm.
+        own = await self.post(device_token.REVOKE_PATH, {"token_id": rotated["token_id"]}, self.bearer(rotated, IDLE))
+        self.assertEqual((own.status, await own.json()), (200, {"ok": True, "presence_kept": False}))
+        self.assertEqual(self._device_state(issued)[1:], (True, False))
+
+    async def test_security_revocations_end_kept_presence_too(self):
+        issued = await self._kept_presence_device()
+        store_sql.set_user_db("member", auth.hash_password("member new password"), path=self.path)
+        self.assertEqual(self._device_state(issued)[1:], (True, False))
+
+    async def test_presence_only_devices_are_listed_to_their_own_member_alone(self):
+        members = await self._kept_presence_device()
+        own = await self.exchange("owner")
+        self.set_token(own, issued_permissions=json.dumps(PRESENCE_ONLY))
+        self.assertEqual(await self._listed(), [own["token_id"]])
+        self.assertNotEqual(own["token_id"], members["token_id"])
+
+    async def test_a_device_narrowed_after_ingress_writes_nothing(self):
+        self.grant(*FULL, device_token.EDIT_PERMISSION)
+        for phase, user in ((authz.POLICY_PHASE_CUSTOM, "member"), (authz.POLICY_PHASE_LEGACY, "owner")):
+            for store, method, path, body, table in (
+                (receipt_store.BudgetReceiptStore, "parse_text", device_token.PARSE_PATH,
+                 {"text": receipt_text()}, db.BudgetReceipt),
+                (analytics_store.BudgetAnalyticsStore, "bind_writer", analytics_api.PREFIX + "/category-create",
+                 {"name": "Synthetic groceries"}, db.BudgetCategory),
+            ):
+                with self.subTest(phase=phase, path=path):
+                    with self.sessions.begin() as session:
+                        session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+                    issued = await self.exchange(user, version=IDLE)
+                    self.assertIn(device_token.EDIT_PERMISSION, issued["issued_permissions"])
+                    with self.sessions.begin() as session:
+                        session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = phase
+                    real, before = getattr(store, method), self._count(table)
+
+                    def narrow_then_write(*args, **kwargs):
+                        result = real(*args, **kwargs) if method == "bind_writer" else None
+                        self.set_token(issued, issued_permissions=json.dumps(PRESENCE_ONLY))
+                        return real(*args, **kwargs) if result is None else result
+
+                    with mock.patch.object(store, method, narrow_then_write):
+                        refused = await self.post(path, body, self.bearer(issued, IDLE))
+                    self.assertEqual((refused.status, (await refused.json())["error"]), (403, "budget_forbidden"))
+                    self.assertEqual(self._count(table), before)
+
+    def _count(self, table):
+        with self.sessions() as session:
+            return session.scalar(select(func.count()).select_from(table))
 
     async def test_presence_exchange_requires_current_version_and_explicit_boolean(self):
         self.grant(*FULL)

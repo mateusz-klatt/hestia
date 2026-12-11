@@ -211,7 +211,7 @@ All tools are annotated `readOnlyHint: true`, `destructiveHint: false`, `idempot
 | `budget_transactions` | `period` (required), `currency`, `query`, `category_id`, `kind`, `limit` (1–100), `cursor` | Categorised transactions, newest first; page with `next_cursor` |
 | `budget_recurring` | `currency` | Recurring payments and income with cadence |
 | `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |
-| `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event |
+| `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm |
 
 `currency` must be three uppercase ASCII letters; only the format is checked. Unknown arguments are rejected.
 Amounts are decimal strings. Results are sanitized: control characters are stripped (tab and newline

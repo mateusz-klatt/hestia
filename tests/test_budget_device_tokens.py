@@ -377,9 +377,10 @@ class DeviceTokenStoreTests(unittest.TestCase):
         with self.assertRaises(device_token.DeviceTokenError) as bad_id:
             self.store.revoke("alice", "not-a-uuid")
         self.assertEqual(bad_id.exception.status, 400)
-        self.assertEqual(self.store.revoke("alice", "22222222-2222-4222-8222-222222222222"), {"ok": True})
-        self.assertEqual(self.store.revoke("alice", redeemed["token_id"]), {"ok": True})
-        self.assertEqual(self.store.revoke("alice", redeemed["token_id"]), {"ok": True})
+        revoked = {"ok": True, "presence_kept": False}
+        self.assertEqual(self.store.revoke("alice", "22222222-2222-4222-8222-222222222222"), revoked)
+        self.assertEqual(self.store.revoke("alice", redeemed["token_id"]), revoked)
+        self.assertEqual(self.store.revoke("alice", redeemed["token_id"]), revoked)
         self.assertEqual(self.store.list_tokens("alice"), [])
         with self.assertRaises(device_token.DeviceTokenError) as mismatch:
             self.store.revoke("alice", "33333333-3333-4333-8333-333333333333",
@@ -389,14 +390,15 @@ class DeviceTokenStoreTests(unittest.TestCase):
             self.store.revoke("bob", redeemed["token_id"], actor_token_id=redeemed["token_id"])
         self.assertEqual(foreign.exception.status, 403)
         self.assertEqual(
-            self.store.revoke("alice", redeemed["token_id"], actor_token_id=redeemed["token_id"]), {"ok": True})
+            self.store.revoke("alice", redeemed["token_id"], actor_token_id=redeemed["token_id"]), revoked)
 
     def test_self_revoke_is_audited_once(self):
         paired = self.store.issue_code("alice")
         device = self.store.redeem(paired["code"], "Vesta")
         token_id = device["token_id"]
         for _ in range(2):
-            self.assertEqual(self.store.revoke("alice", token_id, actor_token_id=token_id), {"ok": True})
+            self.assertEqual(self.store.revoke("alice", token_id, actor_token_id=token_id),
+                             {"ok": True, "presence_kept": False})
         with self.sessions() as session:
             rows = list(session.scalars(select(db.BudgetAnalyticsAudit).where(
                 db.BudgetAnalyticsAudit.action == "receipt_device_revoke")))
@@ -1708,5 +1710,5 @@ class DeviceTokenAuthorizationBridgeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             self.store.revoke("alice", issued["token_id"], actor_token_id=issued["token_id"]),
-            {"ok": True},
+            {"ok": True, "presence_kept": False},
         )

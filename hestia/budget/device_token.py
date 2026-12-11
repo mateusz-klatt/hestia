@@ -200,6 +200,15 @@ def _issued_mask(row):
     return frozenset(values)
 
 
+def presence_only(row) -> bool:
+    """A credential with no budget scope at all, such as one narrowed by :meth:`DeviceTokenStore.revoke`.
+
+    It is refused every budget route and never listed as a budget device. The legacy policy phase
+    grants receipts by phase instead of by scope, so that rule has to be explicit.
+    """
+    return row.issued_permissions is not None and not _issued_mask(row) & authz.DEVICE_ELIGIBLE_PERMISSIONS
+
+
 def _live_device_mask(issued: frozenset[str], owner_live: frozenset[str], installation_live: frozenset[str]) -> frozenset[str]:
     """Keep budget-eligible owner perms plus installation presence.report when issued and live."""
     return (issued & owner_live & authz.DEVICE_ELIGIBLE_PERMISSIONS) | (
@@ -212,6 +221,10 @@ def update_issued_permissions(session, row, permissions: frozenset[str]) -> None
     row.issued_permissions = json.dumps(sorted(permissions))
     if alarm.PERMISSION_REPORT not in permissions:
         alarm.unenroll_device(session, row.id)
+
+
+def _others_presence_only(row, owner):
+    return (row.actor or row.owner) != owner and presence_only(row)
 
 
 def _legacy_bearer_allowed(session, row):
@@ -234,7 +247,7 @@ def live_permissions(session, row):
         authz.effective_permissions(session, actor, owner=row.owner),
         authz.effective_permissions(session, actor),
     )
-    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY and not presence_only(row):
         return live | authz.LEGACY_RECEIPT_PERMISSIONS
     return live
 
@@ -506,6 +519,13 @@ def _route_permissions(route):
     return frozenset()
 
 
+def _permits(permissions, required, receipts):
+    """Whether a device may use a route. A receipts route, whose own rules are the store's, needs some budget scope."""
+    return required <= set(permissions) and (
+        not receipts or not authz.DEVICE_ELIGIBLE_PERMISSIONS.isdisjoint(permissions)
+    )
+
+
 def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     """Classify a bearer without logging it.
 
@@ -553,6 +573,7 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     try:
         found = open_store(clock=clock or (lambda: moment), session_secret=secret).identify(
             token, slide=path != REVOKE_PATH, require_profile=path != REVOKE_PATH, required=required,
+            receipts=receipts,
         )
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return {"action": "response", "status": 503, "code": "authorization_bridge_incompatible"}
@@ -571,7 +592,7 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
         return {"action": "response", "status": 401, "code": "device_token_expired"}
     if found.get("status") not in ("ok", "revoked") or not found.get("owner") or not found.get("token_id"):
         return {"action": "response", "status": 401, "code": "device_token_invalid"}
-    if not required <= set(found.get("permissions", ())):
+    if path != REVOKE_PATH and not _permits(found.get("permissions", ()), required, receipts):
         return {"action": "response", "status": 403, "code": "budget_forbidden"}
     return {
         "action": "accept", "owner": found["owner"], "actor": found["actor"],
@@ -856,6 +877,19 @@ class DeviceTokenStore:
                 if not issued:
                     raise DeviceTokenError(403, "budget_forbidden")
 
+            devices = session.scalars(select(DeviceToken).where(
+                func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor, DeviceToken.revoked_at.is_(None),
+                DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
+            )).all()
+            # Budget and presence are limited apart, so a device cut down to presence takes no budget slot. A revoke,
+            # which cuts it down, is never refused: a device with both already counts for both.
+            budget = sum(row.owner == owner and not presence_only(row) for row in devices)
+            presence = sum(alarm.PERMISSION_REPORT in _issued_mask(row) for row in devices)
+            gains_budget = previous is None and issued & authz.DEVICE_ELIGIBLE_PERMISSIONS
+            gains_presence = alarm.PERMISSION_REPORT in issued - (_issued_mask(previous) if previous else frozenset())
+            if (gains_budget and budget >= MAX_ACTIVE_TOKENS) or (gains_presence and presence >= MAX_ACTIVE_TOKENS):
+                raise DeviceTokenError(409, "device_token_limit_reached")
+
             token = DEVICE_TOKEN_PREFIX + base64.urlsafe_b64encode(os.urandom(_TOKEN_BYTES)).rstrip(b"=").decode("ascii")
             digest = _session_mac(self.session_secret, _DEVICE_TOKEN_DOMAIN, token)
             encoded_permissions = json.dumps(sorted(issued))
@@ -869,13 +903,6 @@ class DeviceTokenStore:
                 previous.last_used_at = None
                 row = previous
             else:
-                self_slot = or_(DeviceToken.actor == actor, DeviceToken.actor.is_(None)) if actor == owner else DeviceToken.actor == actor
-                active = session.scalar(select(func.count()).select_from(DeviceToken).where(
-                    DeviceToken.owner == owner, self_slot, DeviceToken.revoked_at.is_(None),
-                    DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
-                ))
-                if active >= MAX_ACTIVE_TOKENS:
-                    raise DeviceTokenError(409, "device_token_limit_reached")
                 def factory():
                     return DeviceToken(
                         id=str(uuid.uuid4()), owner=owner, actor=actor, device_name=name,
@@ -898,7 +925,7 @@ class DeviceTokenStore:
                 "issued_permissions": sorted(issued), "expires_at": expires_at,
             }
 
-    def identify(self, token, *, slide, require_profile=True, required=frozenset()):
+    def identify(self, token, *, slide, require_profile=True, required=frozenset(), receipts=False):
         """Verify a device token. Only a token that holds every ``required`` permission renews its lease."""
         modern = _modern_bearer(token) is not None
         canonical = token if modern else _bearer_token(token)
@@ -912,18 +939,18 @@ class DeviceTokenStore:
         with self.sessions() as session:
             result, needs_write = self._inspect_token(
                 session, digest, slide=slide, write=False, require_profile=require_profile, modern=modern,
-                required=required,
+                required=required, receipts=receipts,
             )
         if needs_write:
             with self._transaction() as session:
                 result, _ = self._inspect_token(
                     session, digest, slide=slide, write=True, require_profile=require_profile, modern=modern,
-                    required=required,
+                    required=required, receipts=receipts,
                 )
         return result
 
     def _inspect_token(self, session, digest, *, slide, write, require_profile, modern=False,
-                       required=frozenset()):
+                       required=frozenset(), receipts=False):
         store_sql.auth_session_phase(session)
         authz.require_supported_policy_phase(session)
         row = session.scalar(select(DeviceToken).where(DeviceToken.token_hmac == digest))
@@ -971,7 +998,7 @@ class DeviceTokenStore:
             }, False
         # A request about to be refused for a missing permission must not extend the lease.
         due = row.last_used_at is None or moment - row.sliding_written_at >= SLIDE_WRITE_INTERVAL
-        needs_slide = slide and required <= permissions and due
+        needs_slide = slide and _permits(permissions, required, receipts) and due
         if needs_slide and write:
             row.expires_at = min(moment + SLIDE_TTL, row.hard_expires_at)
             row.last_used_at = moment
@@ -993,9 +1020,30 @@ class DeviceTokenStore:
                 "last_used_at": row.last_used_at, "expires_at": row.expires_at,
                 # Negotiated (#413): which account holds the device, so a delegate's phone is told apart.
                 **({"actor": row.actor or row.owner} if include_actor else {}),
-            } for row in rows]
+            } for row in rows if not _others_presence_only(row, owner)]
+
+    @staticmethod
+    def _keeps_presence(session, caller, row, moment):
+        """Whether ``caller``'s revoke leaves this device in the presence quorum (#457).
+
+        Withdrawing another member's presence can turn the alarm's Auto mode on or off, so it needs the
+        alarm-manager rights of the unenroll route. They are read here, in the revoke's write transaction.
+        """
+        return (
+            (row.actor or row.owner) != caller
+            and alarm.device_token_live(row, moment)
+            and alarm.PERMISSION_REPORT in _issued_mask(row)
+            and alarm.is_enrolled(session, row.id)
+            and not alarm.permitted(session, caller, alarm.PERMISSION_CONTROL)
+        )
 
     def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None):
+        """Cut the device off from the budget, for good; a device revokes itself with ``actor_token_id``.
+
+        The credential and its presence enrollment normally go too. ``presence_kept`` reports the one
+        exception (:meth:`_keeps_presence`): the credential then lives on with the presence scope alone,
+        which nothing can widen again, since rotation and grant changes only ever narrow a scope.
+        """
         if actor_token_id is not None:
             if not ids_match(actor_token_id, token_id):
                 raise DeviceTokenError(403, "budget_forbidden")
@@ -1010,25 +1058,30 @@ class DeviceTokenStore:
             if row is None or row.owner != owner:
                 if actor_token_id is not None:
                     raise DeviceTokenError(403, "budget_forbidden")
-                return {"ok": True}
+                return {"ok": True, "presence_kept": False}
             if (
                 actor_token_id is not None and actor_token_proof is not None
                 and not ids_match(row.token_hmac, actor_token_proof)
             ):
                 raise DeviceTokenError(403, "budget_forbidden")
+            kept = False
             if row.revoked_at is None:
                 moment = self._moment()
                 if actor_token_id is not None:
                     if moment >= min(row.expires_at, row.hard_expires_at):
                         raise DeviceTokenError(401, "device_token_expired")
                     write_device_audit(session, owner, token_id, "receipt_device_revoke", moment)
-                row.revoked_at = moment
-                alarm.unenroll_device(session, token_id)
+                kept = actor_token_id is None and self._keeps_presence(session, owner, row, moment)
+                if kept:
+                    update_issued_permissions(session, row, frozenset({alarm.PERMISSION_REPORT}))
+                else:
+                    row.revoked_at = moment
+                    alarm.unenroll_device(session, token_id)
             if actor_token_id is None:
                 # An app that drops its own token may come back; a device its owner removed may not.
                 # The first revoke counts: repeating it must not bar a sign-in made since.
                 row.owner_revoked_at = row.owner_revoked_at or self._moment()
-            return {"ok": True}
+            return {"ok": True, "presence_kept": kept}
 
     @staticmethod
     def _signed_in_before_revoke(session, owner, actor, session_expires_at) -> bool:

@@ -1,3 +1,4 @@
+import { autoIdleText } from "./alarm";
 import type { AuditEvent, DeviceInfo } from "./api/types";
 import { currentLocale, t } from "./i18n";
 import type { MessageKey } from "./i18n/locales/en";
@@ -85,6 +86,7 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   alarm_settings: "audit.action.alarm_settings",
   alarm_effective: "audit.action.alarm_effective",
   alarm_device_unenrolled: "audit.action.alarm_device_unenrolled",
+  alarm_auto_idle: "audit.action.alarm_auto_idle",
 };
 
 /** Localise a known audit action verb; an unknown/new action falls back to its raw code. */
@@ -232,6 +234,7 @@ export function formatAuditDetail(
   devices: Record<string, DeviceInfo>,
 ): string | null {
   if (detail === null || detail === "") return detail;
+  if (action === "alarm_auto_idle") return autoIdleText(detail);
   const epNames = endpointNamesFor(target, devices);
   // A blind position (a `cover` op, or a `level` report on a blind node) reads through the perceptual
   // blind curve so the audit shows the same % as the slider; a dimmer's `level` stays linear.

@@ -332,6 +332,10 @@ td.sub-label {
   color: var(--err);
 }
 
+.alarm-idle {
+  color: var(--err);
+}
+
 .alarm-members {
   color: var(--fg-soft);
 }

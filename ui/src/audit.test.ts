@@ -183,6 +183,7 @@ describe("formatAuditAction", () => {
     expect(formatAuditAction("automation_delete")).toBe("Automation deleted");
     expect(formatAuditAction("alarm_triggered")).toBe("Alarm triggered");
     expect(formatAuditAction("alarm_acked")).toBe("Alarm acknowledged");
+    expect(formatAuditAction("alarm_auto_idle")).toBe("Alarm auto mode idle");
     expect(formatAuditAction("mystery")).toBe("mystery");
   });
 });
@@ -225,6 +226,10 @@ describe("formatAuditDetail", () => {
     expect(formatAuditDetail("motion", "alarm_triggered", "13", devices)).toBe("Motion");
     expect(formatAuditDetail("armed", "alarm_effective", null, devices)).toBe("Armed");
     expect(formatAuditDetail("idle", "alarm_effective", null, devices)).toBe("Idle");
+    expect(formatAuditDetail("no_device", "alarm_auto_idle", null, devices))
+      .toBe("Auto can’t arm the alarm: there is no active presence device.");
+    expect(formatAuditDetail("a_later_reason", "alarm_auto_idle", null, devices))
+      .toBe("Auto can’t arm the alarm right now.");
   });
 
   it("renders an observed 2-gang map with channel names (named + unnamed fallback)", () => {
