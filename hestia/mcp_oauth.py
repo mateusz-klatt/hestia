@@ -28,7 +28,7 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import and_, delete, func, not_, select, text, update
 from sqlalchemy.orm import Session
@@ -73,7 +73,7 @@ _REQUEST_PREFIX = "hmcq1."
 _SECRET_PREFIX = "hmcs1."
 _CLIENT_PREFIX = "hmcpc_"
 _MAX_TOKEN_TEXT = 256
-_MAX_STATE = 4096  # some assistants send a state of well over 1 KiB
+_MAX_STATE = 4096  # URL-encoded, so every URL that carries it fits the common 8 KiB limits
 _MAX_URI = 2048
 _MAX_NAME = 80
 _CHALLENGE = re.compile(r"[A-Za-z0-9._~-]{43,128}\Z", re.ASCII)
@@ -367,6 +367,10 @@ def _live_client(session, client_id):
     return None if row is None or row.revoked_at is not None else row
 
 
+def _state_fits(state) -> bool:
+    return len(quote_plus(state or "")) <= _MAX_STATE
+
+
 def _authorize_error(params, client) -> "str | None":
     if params.get("response_type") != "code":
         return "unsupported_response_type"
@@ -375,7 +379,7 @@ def _authorize_error(params, client) -> "str | None":
         return "invalid_scope"
     challenge = params.get("code_challenge", "")
     if (params.get("code_challenge_method") != "S256" or not _CHALLENGE.match(challenge)
-            or len(params.get("state") or "") > _MAX_STATE):
+            or not _state_fits(params.get("state"))):
         return "invalid_request"
     if params.get("resource") != resource():
         return "invalid_target"
@@ -401,7 +405,9 @@ def authorize(pairs) -> str:
         state = params.get("state")
         error = _authorize_error(params, client)
         if error is not None:
-            return _with_query(redirect_uri, {"error": error, "state": state, "iss": resource()})
+            # An oversized state is dropped: echoing it could make the redirect itself undeliverable.
+            return _with_query(redirect_uri, {"error": error, "state": state if _state_fits(state) else None,
+                                              "iss": resource()})
         _prune(session, now)
         pending = session.scalar(select(func.count()).select_from(McpOAuthRequest).where(
             McpOAuthRequest.client_id == client.client_id, McpOAuthRequest.decided_at.is_(None)))
