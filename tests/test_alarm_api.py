@@ -246,7 +246,12 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(_shutdown_alarm)
 
     def headers(self, user):
-        return {"Authorization": "Bearer " + auth.make_session(user, now=web._now(), secret=SECRET)}
+        with self.sessions() as session:
+            v2 = {}
+            if store_sql.auth_session_phase(session) == store_sql.SESSION_PHASE_V2:
+                v2 = {"generation": int(session.get(db.User, user).credential_generation),
+                      "purpose": auth.SESSION_PURPOSE_NATIVE}
+        return {"Authorization": "Bearer " + auth.make_session(user, now=web._now(), secret=SECRET, **v2)}
 
     def _device(self):
         store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
@@ -730,6 +735,13 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await control({**cookie, **origin}), [(200, None), (404, "alarm_event_missing")])
         stale = {"Cookie": "hestia_session=" + auth.make_session("admin", now=web._now(), secret=SECRET)}
         self.assertEqual(await control({**stale, **origin}), [(401, "browser_session_upgrade_required")] * 2)
+        # Sent as a bearer, neither browser value gets past the rules its cookie has.
+        for value in (stale["Cookie"], cookie["Cookie"]):
+            replayed = {"Authorization": "Bearer " + value.removeprefix("hestia_session=")}
+            for extra in ({}, origin, cookie):
+                self.assertEqual(await control({**replayed, **extra}), [(401, "")] * 2)
+            unenroll = await self.client.post(alarm.PATH_DEVICES_UNENROLL, json={"device_id": "x"}, headers=replayed)
+            self.assertEqual((unenroll.status, await unenroll.read()), (401, b""))
 
         # A presence-only credential, as a member without budget access holds, is no way in either.
         presence_only = self._hdt1()

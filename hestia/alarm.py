@@ -639,11 +639,14 @@ class AlarmEngine:
             finally:
                 session.rollback()
 
-    def set_mode(self, mode: str, actor: str) -> dict:
+    def set_mode(self, mode: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
+        """Set the mode. ``check`` runs first in the write transaction, as in ``remove_device``."""
         if mode not in MODES:
             raise ValueError("alarm_mode_invalid")
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
             now = self._clock()
             armed_before, _occ, _settings, row = self._arming(session, now)
             previous = row.mode
@@ -769,9 +772,13 @@ class AlarmEngine:
             events = [event_payload(row) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
-    def ack_event(self, event_id: str, actor: str) -> dict:
-        now = self._clock()
+    def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
+        """Acknowledge a fired event. ``check`` runs first in the write transaction, as in ``remove_device``."""
         with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
+            now = self._clock()
             row = session.get(AlarmEventRow, event_id)
             if row is None or row.occurred_at < now - EVENT_RETENTION_S:
                 raise KeyError("alarm_event_missing")

@@ -188,6 +188,11 @@ def _manager_check(request):
     return check
 
 
+def _access_withdrawn(exc: BudgetAccessDenied) -> web.Response:
+    code = "auth_unauthenticated" if exc.status == HTTPStatus.UNAUTHORIZED else "auth_forbidden"
+    return _fail(exc.status, code)
+
+
 def _device_route(handler):
     """Answer database and authorization outages with the documented JSON 503."""
     @functools.wraps(handler)
@@ -197,7 +202,7 @@ def _device_route(handler):
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
         except (OSError, SQLAlchemyError, CommandError):
-            log.warning("alarm device database unavailable", exc_info=True)
+            log.warning("alarm database unavailable", exc_info=True)
             return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "alarm_unavailable")
     return guarded
 
@@ -249,6 +254,7 @@ def register(app, read_json_body) -> None:
             return denied
         return _json(HTTPStatus.OK, _engine(request).status())
 
+    @_device_route
     async def mode(request):
         denied = _require_permission(request, "alarm.control")
         if denied is not None:
@@ -261,7 +267,9 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).set_mode(parsed.mode, actor)
+            result = _engine(request).set_mode(parsed.mode, actor, _manager_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **result})
@@ -308,6 +316,7 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, result)
 
+    @_device_route
     async def ack(request):
         denied = _require_permission(request, "alarm.control")
         if denied is not None:
@@ -320,7 +329,9 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).ack_event(parsed.id, actor)
+            result = _engine(request).ack_event(parsed.id, actor, _manager_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
         except KeyError:
             return _fail(HTTPStatus.NOT_FOUND, "alarm_event_missing")
         except ValueError as exc:
@@ -351,8 +362,7 @@ def register(app, read_json_body) -> None:
         try:
             result = _engine(request).remove_device(parsed.device_id, actor, _manager_check(request))
         except BudgetAccessDenied as exc:
-            code = "auth_unauthenticated" if exc.status == HTTPStatus.UNAUTHORIZED else "auth_forbidden"
-            return _fail(exc.status, code)
+            return _access_withdrawn(exc)
         except KeyError:
             return _fail(HTTPStatus.NOT_FOUND, "alarm_device_missing")
         return _json(HTTPStatus.OK, {"ok": True, **result})
