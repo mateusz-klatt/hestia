@@ -772,8 +772,19 @@ class AlarmEngine:
             events = [event_payload(row) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
-    def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
-        """Acknowledge a fired event. ``check`` runs first in the write transaction, as in ``remove_device``."""
+    def ack_event(self, event_id: str, actor: str) -> dict:
+        payload = self.record_ack(event_id, actor)
+        self.audit_ack(event_id, actor)
+        return payload
+
+    def audit_ack(self, event_id: str, actor: str) -> None:
+        self._write_audit(actor, "alarm_acked", target=event_id)
+
+    def record_ack(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
+        """Store the acknowledgement of a fired event; safe in a worker thread.
+
+        ``check`` runs first in the write transaction, as in ``remove_device``.
+        """
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             if check is not None:
@@ -787,9 +798,7 @@ class AlarmEngine:
             if row.acked_at is None:
                 row.acked_by = actor
                 row.acked_at = now
-            payload = event_payload(row)
-        self._write_audit(actor, "alarm_acked", target=event_id)
-        return payload
+            return event_payload(row)
 
     @staticmethod
     def _trigger_kind(fields: Mapping[str, object]) -> "str | None":

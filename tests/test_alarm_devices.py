@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -465,12 +466,24 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stored(), before)
                 store_sql.set_user_role("manager", "admin", path=self.path)
                 store_sql.set_user_disabled("manager", False, path=self.path)
-        # With the access kept, the same requests go through.
+        # With the access kept, the same requests go through, and ack waits for the lock off the event loop.
+        threads = []
+        real = engine.record_ack
+
+        def record_ack(*args):
+            threads.append(threading.get_ident())
+            return real(*args)
+
+        patch = mock.patch.object(engine, "record_ack", side_effect=record_ack)
+        patch.start()
+        self.addCleanup(patch.stop)
         headers = await login("manager")
         for method, path, body in reversed(writes):
             response = await self.client.request(method, path, json=body, headers=headers)
             self.assertEqual(response.status, 200, await response.text())
         self.assertEqual(stored(), ("disarmed", alarm.EVENT_FIRED, "manager"))
+        self.assertEqual(len(threads), 1)
+        self.assertNotIn(threading.get_ident(), threads)
 
     async def test_unenroll_applies_current_expiry_and_session_phase(self):
         now = web._now
@@ -489,9 +502,11 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                     later.start()
             at_lock.append(locked)
 
-        async def cut_over_and_bump():
+        async def cut_over():
             store_sql.activate_catalog_compat(path=self.path)
             store_sql.activate_sessions_v2(path=self.path)
+
+        async def bump():
             with self.sessions.begin() as session:
                 session.get(db.User, "admin").credential_generation += 1
 
@@ -508,7 +523,8 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store_sql.auth_session_phase(session), store_sql.SESSION_PHASE_LEGACY)
         for name, change in (("expired waiting for the body", expire_during_body),
                              ("expired waiting for the lock", expire_at_lock),
-                             ("legacy to v2 with a generation bump", cut_over_and_bump),
+                             ("legacy to v2", cut_over),
+                             ("a generation bump", bump),
                              ("v2 to legacy", roll_back_phase)):
             with self.subTest(name):
                 if change is roll_back_phase:

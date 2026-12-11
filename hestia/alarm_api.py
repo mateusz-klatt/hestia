@@ -1,7 +1,7 @@
 """HTTP routes for the away-alarm surface under ``/api/alarm``."""
 from __future__ import annotations
 
-import dataclasses
+import asyncio
 import functools
 import logging
 import os
@@ -170,18 +170,17 @@ def _require_devices_contract(request) -> "web.Response | None":
 def _manager_check(request):
     """Re-check the session and the manager permissions in the caller's transaction (#410 pattern).
 
-    Unlike the budget re-check, this also re-applies expiry and the session phase as they are now: the
-    request may have waited for its body or the write lock across an expiry or a phase cutover."""
+    Unlike the budget re-check, this also re-applies the route's own expiry clock: the request may have
+    waited for its body or the write lock. A session phase that changed meanwhile refuses the request,
+    because ingress applied the old phase's rules to it."""
     from . import web as webmod
     context = request[webmod._SESSION_CONTEXT_KEY]
 
     def check(session) -> None:
-        current = dataclasses.replace(context, session_phase=store_sql.auth_session_phase(session))
         envelope = auth.decode_session(context.raw_token, now=webmod._now(), secret=webmod._SESSION_SECRET)
-        # The envelope's own generation is compared with the account row by verify_ingress_credential.
-        if envelope is None or not webmod._envelope_matches_state(context.carrier, envelope, current):
+        if envelope is None:
             raise BudgetAccessDenied(HTTPStatus.UNAUTHORIZED)
-        ingress_credential.verify_ingress_credential(session, ingress_credential.from_session_context(current))
+        ingress_credential.verify_ingress_credential(session, ingress_credential.from_session_context(context))
         if not _permitted(session, context.username, alarm_mod.PERMISSION_CONTROL):
             raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
 
@@ -328,8 +327,11 @@ def register(app, read_json_body) -> None:
         wait = alarm_mod.take_quota(("ack", actor), _RATE_ACK, _RATE_WINDOW, time.time())
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        engine = _engine(request)
         try:
-            result = _engine(request).ack_event(parsed.id, actor, _manager_check(request))
+            # The write may wait for the lock, which must not hold up the loop's alarm timers.
+            result = await asyncio.to_thread(engine.record_ack, parsed.id, actor, _manager_check(request))
+            engine.audit_ack(parsed.id, actor)
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
         except KeyError:
