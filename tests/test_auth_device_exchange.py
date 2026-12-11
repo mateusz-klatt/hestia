@@ -233,46 +233,45 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.assertIn("budget.view", exchanged["issued_permissions"])
         self.assertNotIn("budget.edit", exchanged["issued_permissions"])
 
-    def test_owner_revoke_bars_the_session_that_issued_the_token(self):
-        later = self.moment + 3600
-        first = self.exchange(jti="phone-session", session_expires_at=later)
-        kept = self.exchange(name="Tablet", jti="tablet-session", session_expires_at=later)
-        self.assertEqual(self.store.revoke("owner", first["token_id"]), {"ok": True})
+    def sign_in(self, at):
+        return {"session_expires_at": int(at + auth.SESSION_TTL)}
 
-        def refused(**extra):
-            with self.assertRaises(device_token.DeviceTokenError) as caught:
-                self.exchange(jti="phone-session", session_expires_at=later, **extra)
-            return caught.exception.status, caught.exception.code
+    def test_owner_revoke_bars_every_earlier_sign_in_until_a_new_one(self):
+        old, older = self.sign_in(self.moment), self.sign_in(self.moment - 86400)
+        phone = self.exchange(jti="phone", **old)
+        tablet = self.exchange(name="Tablet", jti="tablet", **older)
+        self.moment += 60
+        self.assertEqual(self.store.revoke("owner", phone["token_id"]), {"ok": True})
+        self.moment += 60
+        for label, session in (("same session", {"jti": "phone", **old}), ("a second session", {"jti": "x", **older}),
+                               ("a session without a jti", old), ("a session of unknown age", {})):
+            for extra in ({}, {"name": "Renamed"}, {"presence_opt_in": True}):
+                with self.subTest(label, **extra), self.assertRaises(device_token.DeviceTokenError) as caught:
+                    self.exchange(**session, **extra)
+                self.assertEqual((caught.exception.status, caught.exception.code), (401, "native_session_required"))
+        # A device the owner left alone keeps working and rotating, and a new sign-in is free.
+        rotated = self.exchange(name="Tablet", prior=tablet["token"], jti="tablet", **older)
+        self.assertEqual(rotated["token_id"], tablet["token_id"])
+        self.assertIn("budget.view", self.exchange(jti="new", **self.sign_in(self.moment))["issued_permissions"])
 
-        # The phone can't undo the revoke, not even under another name or with another live token.
-        for extra in ({}, {"name": "Renamed"}, {"prior": kept["token"]}):
-            self.assertEqual(refused(**extra), (401, "native_session_required"))
-        # Presence isn't the owner's budget, so the barred session can still report it.
-        presence = self.exchange(jti="phone-session", session_expires_at=later, presence_opt_in=True)
-        self.assertEqual(presence["issued_permissions"], ["presence.report"])
-        self.assertEqual(
-            self.exchange(jti="phone-session", prior=presence["token"], presence_opt_in=True)["issued_permissions"],
-            ["presence.report"])
-        # Another device and a new sign-in on the same phone are free.
-        rotated = self.exchange(name="Tablet", prior=kept["token"], jti="tablet-session")
-        self.assertIn("budget.view", rotated["issued_permissions"])
-        self.assertIn("budget.view", self.exchange(jti="new-sign-in")["issued_permissions"])
-
-    def test_the_bar_follows_rotation_and_the_owner_only(self):
-        issued = self.exchange(jti="old-session")
-        rotated = self.exchange(prior=issued["token"], jti="new-session")
+    def test_only_the_owners_revoke_of_this_member_and_ledger_bars(self):
+        session = self.sign_in(self.moment)
+        self.moment += 60
+        issued = self.exchange(**session)
         self.store.revoke("owner", issued["token_id"], actor_token_id=issued["token_id"])
-        # The app dropped its own token: both sessions may still exchange.
-        again = self.exchange(jti="new-session")
-        self.assertIn("budget.view", again["issued_permissions"])
-        # The owner removing the already dropped device bars the session that last held it.
-        self.store.revoke("owner", rotated["token_id"])
+        self.exchange(**session)   # the app dropped its own token
+        with self.sessions.begin() as db_session:   # a member's device on this ledger, and the owner's on another
+            for index, (owner, actor) in enumerate((("owner", "other"), ("other", "owner"))):
+                db_session.add(db.BudgetReceiptDeviceToken(
+                    id=f"elsewhere-{index}", owner=owner, actor=actor, device_name="Phone", token_hmac=f"{index:064x}",
+                    created_at=1, expires_at=2, hard_expires_at=3, sliding_written_at=1,
+                    revoked_at=self.moment, owner_revoked_at=self.moment,
+                ))
+        self.exchange(**session)
+        # The owner removing the device that had already dropped itself still bars it.
+        self.store.revoke("owner", issued["token_id"])
         with self.assertRaises(device_token.DeviceTokenError):
-            self.exchange(jti="new-session")
-        self.assertIn("budget.view", self.exchange(jti="old-session")["issued_permissions"])
-        # A token that no session is known for bars nothing.
-        self.store.revoke("owner", self.exchange()["token_id"])
-        self.assertIn("budget.view", self.exchange()["issued_permissions"])
+            self.exchange(**session)
 
     def test_session_expiry_is_compared_with_the_clock_under_the_lock(self):
         expiry = self.moment + 10

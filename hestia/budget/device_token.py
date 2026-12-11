@@ -784,8 +784,8 @@ class DeviceTokenStore:
         A session without a ``jti`` cannot be revoked by logout, so it never yields ``budget.edit``.
         ``session_expires_at`` is the native session's expiry, compared with the clock under the lock.
 
-        A session barred by the owner's :meth:`revoke` gets no budget permission, only presence: the
-        signed-in phone would otherwise undo the revoke by itself. A new sign-in is a new session.
+        After an owner's :meth:`revoke`, a member's session from before it can rotate a live token but
+        gets no new one: the signed-in phone would otherwise undo the revoke by itself.
         """
         edit = edit and jti is not None
         self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
@@ -819,11 +819,9 @@ class DeviceTokenStore:
                 issued |= frozenset({alarm.PERMISSION_REPORT})
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")
-            if self._session_barred(session, jti):
-                issued &= {alarm.PERMISSION_REPORT}
-                if not issued:
-                    raise DeviceTokenError(401, "native_session_required")
             previous = None
+            if prior_token is None and self._signed_in_before_revoke(session, owner, actor, session_expires_at):
+                raise DeviceTokenError(401, "native_session_required")
             if prior_token is not None:
                 modern = _modern_bearer(prior_token) is not None
                 legacy = _bearer_token(prior_token)
@@ -860,7 +858,6 @@ class DeviceTokenStore:
             if previous is not None:
                 previous.actor = actor
                 previous.device_name = name
-                previous.session_jti = jti
                 previous.token_hmac = digest
                 update_issued_permissions(session, previous, issued)
                 previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
@@ -877,7 +874,7 @@ class DeviceTokenStore:
                     raise DeviceTokenError(409, "device_token_limit_reached")
                 def factory():
                     return DeviceToken(
-                        id=str(uuid.uuid4()), owner=owner, actor=actor, device_name=name, session_jti=jti,
+                        id=str(uuid.uuid4()), owner=owner, actor=actor, device_name=name,
                         token_hmac=digest, issued_permissions=encoded_permissions,
                         created_at=moment, expires_at=moment + SLIDE_TTL, hard_expires_at=moment + HARD_TTL,
                         sliding_written_at=moment, last_used_at=None, revoked_at=None,
@@ -1025,11 +1022,19 @@ class DeviceTokenStore:
                 alarm.unenroll_device(session, token_id)
             if actor_token_id is None:
                 # An app that drops its own token may come back; a device its owner removed may not.
-                row.session_barred = row.session_jti is not None
+                row.owner_revoked_at = self._moment()
             return {"ok": True}
 
     @staticmethod
-    def _session_barred(session, jti) -> bool:
-        return jti is not None and session.scalar(select(DeviceToken.id).where(
-            DeviceToken.session_jti == jti, DeviceToken.session_barred.is_(True),
-        ).limit(1)) is not None
+    def _signed_in_before_revoke(session, owner, actor, session_expires_at) -> bool:
+        """Whether the owner revoked one of the actor's devices on this ledger after this sign-in.
+
+        The sign-in time follows from the expiry, as every session lives :data:`auth.SESSION_TTL`. That
+        covers any session the phone may hold, and a session without a known expiry counts as older.
+        """
+        revoked = session.scalar(select(func.max(DeviceToken.owner_revoked_at)).where(
+            DeviceToken.owner == owner, func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor,
+        ))
+        if revoked is None:
+            return False
+        return session_expires_at is None or session_expires_at - auth.SESSION_TTL <= revoked

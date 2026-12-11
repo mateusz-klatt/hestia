@@ -1182,7 +1182,6 @@ class BudgetReceiptDeviceToken(Base):
         UniqueConstraint("token_hmac", name="uq_budget_receipt_device_tokens_hmac"),
         Index("ix_budget_receipt_device_tokens_owner", "owner"),
         Index("ix_budget_receipt_device_tokens_owner_actor", "owner", "actor"),
-        Index("ix_budget_receipt_device_tokens_session", "session_jti"),
         CheckConstraint("length(device_name) BETWEEN 1 AND 64", name="ck_budget_receipt_device_tokens_name"),
         CheckConstraint("length(token_hmac) = 64 AND token_hmac NOT GLOB '*[^0-9a-f]*'",
                         name="ck_budget_receipt_device_tokens_hmac"),
@@ -1200,9 +1199,8 @@ class BudgetReceiptDeviceToken(Base):
     sliding_written_at: Mapped[float]
     last_used_at: Mapped[float | None]
     revoked_at: Mapped[float | None]
-    # The native session that last issued or rotated this token, and whether the owner's revoke bars it.
-    session_jti: Mapped[str | None]
-    session_barred: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
+    # When the budget owner revoked the device: sign-ins up to then get no new token for this ledger.
+    owner_revoked_at: Mapped[float | None]
 
 
 class BudgetReceiptPairCode(Base):
