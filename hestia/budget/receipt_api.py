@@ -193,8 +193,8 @@ _DEVICE_BROWSER_REQUESTS = {
 }
 
 
-def _device_list_version(request):
-    """Negotiate the device-list ``actor`` field (#413); an invalid version keeps the old shape, never a 400."""
+def _device_version(request):
+    """Negotiate an added device-management field; an invalid version keeps the old shape, never a 400."""
     try:
         return _receipt_contract(request, "list")
     except api._Rejected:
@@ -524,7 +524,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if not enabled():
                 raise api._Rejected(404, "budget_receipts_disabled")
             code_id = None
-            include_actor = operation == "list" and _device_list_version(request) >= api_contract.DELEGATED_BUDGET_VERSION
+            version = _device_version(request)
             if device_id is not None:
                 token_id = body.get("token_id") if isinstance(body, dict) and set(body) == {"token_id"} else None
             else:
@@ -540,11 +540,14 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 if operation == "pair-code-cancel":
                     return store.cancel_code(owner, code_id)
                 if operation == "list":
-                    return store.list_tokens(owner, include_actor=include_actor)
-                return store.revoke(
+                    return store.list_tokens(owner, include_actor=version >= api_contract.DELEGATED_BUDGET_VERSION)
+                outcome = store.revoke(
                     owner, token_id, actor_token_id=device_id,
                     actor_token_proof=request.get(device_token.PROOF_REQUEST_KEY),
                 )
+                if version < api_contract.ALARM_IDLE_VERSION:
+                    del outcome["presence_kept"]
+                return outcome
 
             result = await api._settled_thread(run)
             return web.json_response(result, headers=api.PRIVATE_HEADERS)

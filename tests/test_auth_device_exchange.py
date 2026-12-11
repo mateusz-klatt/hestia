@@ -97,6 +97,55 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             ))
             self.assertEqual(alerts, 1)
 
+    def test_budget_and_presence_devices_are_limited_apart(self):
+        presence = {"presence_opt_in": True}
+
+        def store(device, scope):
+            with self.sessions.begin() as session:
+                session.get(db.BudgetReceiptDeviceToken, device["token_id"]).issued_permissions = scope
+
+        def refused(**request):
+            with self.assertRaises(device_token.DeviceTokenError) as caught:
+                self.exchange(**request)
+            self.assertEqual((caught.exception.status, caught.exception.code), (409, "device_token_limit_reached"))
+
+        phones = [self.exchange(name=f"Phone {number}", **presence) for number in range(5)]
+        self.assertIn("presence.report", phones[0]["issued_permissions"])
+        refused()
+        store(phones[0], '["presence.report"]')  # what an owner's revoke may leave
+        refused(**presence)  # the four others count too
+        tablets = [self.exchange(name="Tablet 0")]
+        refused()
+        for phone in phones[1:]:
+            store(phone, '["presence.report"]')
+        with self.sessions.begin() as session:  # a device counts for its member, whichever ledger it was for
+            session.get(db.BudgetReceiptDeviceToken, phones[4]["token_id"]).owner = "other"
+        refused(**presence)
+        tablets += [self.exchange(name=f"Tablet {number}") for number in range(1, 5)]
+        refused()
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, tablets[4]["token_id"]).owner = "other"
+        self.exchange(name="Tablet 5")  # each ledger has its own budget slots
+        refused()
+        # Rotation keeps what a device has. Only presence that it doesn't have yet needs a slot.
+        rotated = self.exchange(prior=phones[0]["token"], **presence)
+        self.assertEqual(rotated["issued_permissions"], ["presence.report"])
+        rotated = self.exchange(prior=tablets[1]["token"], **presence)
+        self.assertNotIn("presence.report", rotated["issued_permissions"])
+        store(tablets[0], None)  # a token from before stored scopes
+        refused(prior=tablets[0]["token"], **presence)
+        self.store.revoke("owner", phones[1]["token_id"], actor_token_id=phones[1]["token_id"])
+        rotated = self.exchange(prior=tablets[0]["token"], **presence)
+        self.assertIn("presence.report", rotated["issued_permissions"])
+
+    def test_an_exchange_for_presence_alone_needs_no_budget_slot(self):
+        for number in range(5):
+            self.exchange(name=f"Tablet {number}")
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "owner", db.PermissionGrant.target_owner == "owner"))
+        self.assertEqual(self.exchange(name="Phone", presence_opt_in=True)["issued_permissions"], ["presence.report"])
+
     def test_slots_invalid_proofs_and_empty_intersection(self):
         for index in range(5):
             self.exchange(name=f"Vesta {index}")
@@ -151,7 +200,7 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             proof = current.token_hmac
         self.assertEqual(self.store.revoke(
             "owner", rotated["token_id"], actor_token_id=rotated["token_id"], actor_token_proof=proof,
-        ), {"ok": True})
+        ), {"ok": True, "presence_kept": False})
 
     def test_legacy_migration_and_read_allowlist(self):
         legacy = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode("ascii")
@@ -242,7 +291,7 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         phone = self.exchange(jti="phone", **old)
         tablet = self.exchange(name="Tablet", jti="tablet", **older)
         self.moment += 60
-        self.assertEqual(self.store.revoke("owner", phone["token_id"]), {"ok": True})
+        self.assertEqual(self.store.revoke("owner", phone["token_id"]), {"ok": True, "presence_kept": False})
         self.moment += 60
         for label, session in (("same session", {"jti": "phone", **old}), ("a second session", {"jti": "x", **older}),
                                ("a session without a jti", old), ("a session of unknown age", {})):
