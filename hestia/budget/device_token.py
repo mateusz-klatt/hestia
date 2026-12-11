@@ -31,7 +31,7 @@ from .. import alarm, auth, authz, store_sql
 from ..db import BudgetAnalyticsAudit, BudgetConnection
 from ..db import BudgetReceiptDeviceToken as DeviceToken
 from ..db import BudgetReceiptPairCode as PairCode
-from ..db import User
+from ..db import AlarmPresence, User
 from . import consent_context
 from .config import BudgetConfigError, _read_secret
 from .ingress_credential import verify_bound_credential
@@ -221,6 +221,31 @@ def update_issued_permissions(session, row, permissions: frozenset[str]) -> None
     row.issued_permissions = json.dumps(sorted(permissions))
     if alarm.PERMISSION_REPORT not in permissions:
         alarm.unenroll_device(session, row.id)
+
+
+def _replace_reporting(session, actor, keep, moment):
+    """One reporting phone per person (#476): withdraw presence from the person's other phones.
+
+    That is every enrollment of theirs and every live token of theirs that holds presence.report. Each
+    keeps every other permission; one left with none is revoked. Returns the replaced ids.
+    """
+    enrolled = set(session.scalars(select(AlarmPresence.device_id).where(AlarmPresence.username == actor)))
+    holding = {row.id for row in session.scalars(select(DeviceToken).where(
+        func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor, DeviceToken.revoked_at.is_(None),
+    )) if alarm.PERMISSION_REPORT in _issued_mask(row)}
+    replaced = sorted((enrolled | holding) - {keep})
+    for device_id in replaced:
+        row = session.get(DeviceToken, device_id)
+        if row is not None:
+            row.presence_replaced_at = moment
+            remaining = _issued_mask(row) - {alarm.PERMISSION_REPORT}
+            if remaining:
+                update_issued_permissions(session, row, remaining)
+            elif row.revoked_at is None:
+                row.revoked_at = moment
+        alarm.unenroll_device(session, device_id)
+    session.flush()  # the enrollment is unique per person, so the old ones go before the new one
+    return replaced
 
 
 def _others_presence_only(row, owner):
@@ -584,6 +609,10 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
         return {"action": "response", "status": 503, "code": "budget_unavailable"}
     if found.get("status") == "unknown":
         return {"action": "response", "status": 401, "code": "device_token_invalid"}
+    if (route == ("POST", alarm.PATH_PRESENCE) and found.get("presence_replaced")
+            and found.get("status") in ("ok", "revoked") and alarm.PERMISSION_REPORT not in found.get("permissions", ())
+            and alarm.replaced_code_wanted(headers)):
+        return {"action": "response", "status": 403, "code": alarm.PRESENCE_REPLACED}
     if found.get("status") == "forbidden":
         return {"action": "response", "status": 403, "code": "budget_forbidden"}
     if found.get("status") == "revoked" and path != REVOKE_PATH:
@@ -877,17 +906,16 @@ class DeviceTokenStore:
                 if not issued:
                     raise DeviceTokenError(403, "budget_forbidden")
 
+            gains_presence = alarm.PERMISSION_REPORT in issued - (_issued_mask(previous) if previous else frozenset())
+            replaced = _replace_reporting(session, actor, previous and previous.id, moment) if gains_presence else []
             devices = session.scalars(select(DeviceToken).where(
                 func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor, DeviceToken.revoked_at.is_(None),
                 DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
             )).all()
-            # Budget and presence are limited apart, so a device cut down to presence takes no budget slot. A revoke,
-            # which cuts it down, is never refused: a device with both already counts for both.
+            # A device cut down to presence takes no budget slot. Presence needs none: it replaces (#476).
             budget = sum(row.owner == owner and not presence_only(row) for row in devices)
-            presence = sum(alarm.PERMISSION_REPORT in _issued_mask(row) for row in devices)
             gains_budget = previous is None and issued & authz.DEVICE_ELIGIBLE_PERMISSIONS
-            gains_presence = alarm.PERMISSION_REPORT in issued - (_issued_mask(previous) if previous else frozenset())
-            if (gains_budget and budget >= MAX_ACTIVE_TOKENS) or (gains_presence and presence >= MAX_ACTIVE_TOKENS):
+            if gains_budget and budget >= MAX_ACTIVE_TOKENS:
                 raise DeviceTokenError(409, "device_token_limit_reached")
 
             token = DEVICE_TOKEN_PREFIX + base64.urlsafe_b64encode(os.urandom(_TOKEN_BYTES)).rstrip(b"=").decode("ascii")
@@ -917,6 +945,11 @@ class DeviceTokenStore:
                 )
             if alarm.PERMISSION_REPORT in issued:
                 alarm.enroll_device(session, row.actor or row.owner, row.id)
+            for device_id in replaced:
+                store_sql.append_audit_in_session(
+                    session, actor=actor, action=alarm.AUDIT_DEVICE_REPLACED, target=device_id, detail=row.id,
+                    ts=moment,
+                )
             expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
             return {
                 "token": token, "token_id": row.id,
@@ -960,6 +993,7 @@ class DeviceTokenStore:
             return {
                 "status": "revoked", "owner": row.owner, "actor": row.actor or row.owner,
                 "token_id": row.id, "credential_hmac": digest,
+                "presence_replaced": row.presence_replaced_at is not None,
             }, False
         moment = self._moment()
         actor = row.actor or row.owner
@@ -1006,7 +1040,7 @@ class DeviceTokenStore:
         return {
             "status": "ok", "owner": row.owner, "actor": actor,
             "token_id": row.id, "expires_at": row.expires_at, "permissions": permissions,
-            "credential_hmac": digest,
+            "credential_hmac": digest, "presence_replaced": row.presence_replaced_at is not None,
         }, (needs_slide or needs_narrow) and not write
 
     def list_tokens(self, owner, *, include_actor=False):

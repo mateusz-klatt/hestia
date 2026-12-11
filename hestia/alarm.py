@@ -51,6 +51,8 @@ IDLE_NO_DEVICE = "no_device"
 IDLE_SILENT_DEVICES = "silent_devices"
 IDLE_LOCATION_UNKNOWN = "location_unknown"
 AUDIT_AUTO_IDLE = "alarm_auto_idle"
+AUDIT_DEVICE_REPLACED = "alarm_device_replaced"
+PRESENCE_REPLACED = "alarm_presence_replaced"
 PUSH_AUTO_IDLE = "auto_idle"  # the target of the idle notice's delivery row in the journal
 # ``app_meta``: whether a device could report presence when the quorum was last noted, and the id of the idle
 # notice still to be sent.
@@ -356,6 +358,15 @@ def _drop_enrollment(session, device_id: str) -> bool:
     if row is not None:
         session.delete(row)
     return row is not None
+
+
+def replaced_code_wanted(headers) -> bool:
+    """Whether the caller negotiated ``alarm_presence_replaced``; an invalid version reads as unversioned."""
+    from .api_contract import PRESENCE_REPLACED_VERSION
+
+    values = headers.getall("X-Hestia-Contract-Version", [])
+    match = re.fullmatch(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", values[0]) if len(values) == 1 else None
+    return match is not None and (0, int(match[1]), int(match[2])) >= PRESENCE_REPLACED_VERSION
 
 
 def unenroll_device(session, device_id: str) -> None:

@@ -62,6 +62,20 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.99.0 (#476): one reporting phone per person, and the negotiated refusal of a replaced one.
+        presence = paths["/api/alarm/presence"]["post"]
+        header, = presence.pop("parameters")
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+        self.assertIn(api_contract.PRESENCE_REPLACED_VERSION_LABEL, header["description"])
+        self.assertIn("alarm_presence_replaced", presence["responses"].pop("403")["description"])
+        opt_in = schemas["AuthDeviceTokenRequest"]["properties"]["presence_opt_in"]
+        replaced = " A device that gains presence.report this way replaces the person's other reporting devices"
+        self.assertIn(replaced, opt_in["description"])
+        opt_in["description"] = opt_in["description"].partition(replaced)[0]
+        document["info"]["version"] = "0.98.0"
+        canonical_0_98 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_98).hexdigest(),
+                         "3689d5f7d1cb6be3b01b69811e4e77c366614a41266f384c9c7e06075b42420d")
         # 0.98.0 (#372): the linked credit in the payslip list.
         summary = schemas["BudgetPayslipSummary"]
         self.assertNotIn("linked_transaction", summary["required"])

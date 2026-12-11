@@ -97,12 +97,8 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             ))
             self.assertEqual(alerts, 1)
 
-    def test_budget_and_presence_devices_are_limited_apart(self):
+    def test_budget_devices_are_limited_and_presence_needs_no_slot(self):
         presence = {"presence_opt_in": True}
-
-        def store(device, scope):
-            with self.sessions.begin() as session:
-                session.get(db.BudgetReceiptDeviceToken, device["token_id"]).issued_permissions = scope
 
         def refused(**request):
             with self.assertRaises(device_token.DeviceTokenError) as caught:
@@ -110,33 +106,92 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             self.assertEqual((caught.exception.status, caught.exception.code), (409, "device_token_limit_reached"))
 
         phones = [self.exchange(name=f"Phone {number}", **presence) for number in range(5)]
-        self.assertIn("presence.report", phones[0]["issued_permissions"])
         refused()
-        store(phones[0], '["presence.report"]')  # what an owner's revoke may leave
-        refused(**presence)  # the four others count too
-        tablets = [self.exchange(name="Tablet 0")]
+        refused(**presence)  # presence takes no slot of its own, but the budget part still needs one
+        with self.sessions.begin() as session:  # a device cut down to presence takes no budget slot
+            session.get(db.BudgetReceiptDeviceToken, phones[4]["token_id"]).issued_permissions = '["presence.report"]'
+        self.exchange(name="Tablet")
         refused()
-        for phone in phones[1:]:
-            store(phone, '["presence.report"]')
         with self.sessions.begin() as session:  # a device counts for its member, whichever ledger it was for
-            session.get(db.BudgetReceiptDeviceToken, phones[4]["token_id"]).owner = "other"
-        refused(**presence)
-        tablets += [self.exchange(name=f"Tablet {number}") for number in range(1, 5)]
+            session.get(db.BudgetReceiptDeviceToken, phones[3]["token_id"]).owner = "other"
+        self.exchange(name="Tablet 2")  # each ledger has its own budget slots
         refused()
-        with self.sessions.begin() as session:
-            session.get(db.BudgetReceiptDeviceToken, tablets[4]["token_id"]).owner = "other"
-        self.exchange(name="Tablet 5")  # each ledger has its own budget slots
-        refused()
-        # Rotation keeps what a device has. Only presence that it doesn't have yet needs a slot.
-        rotated = self.exchange(prior=phones[0]["token"], **presence)
-        self.assertEqual(rotated["issued_permissions"], ["presence.report"])
-        rotated = self.exchange(prior=tablets[1]["token"], **presence)
+
+    def reporting(self):
+        with self.sessions() as session:
+            enrolled = sorted(session.scalars(select(db.AlarmPresence.device_id)))
+            replaced = session.execute(select(db.Audit.target, db.Audit.detail, db.Audit.actor).where(
+                db.Audit.action == "alarm_device_replaced").order_by(db.Audit.id)).all()
+        return enrolled, [tuple(row) for row in replaced]
+
+    def row(self, device):
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+            return json.loads(row.issued_permissions), row.revoked_at, row.presence_replaced_at
+
+    def test_a_presence_opt_in_replaces_the_persons_other_reporting_phones(self):
+        presence = {"presence_opt_in": True}
+        first = self.exchange(name="Phone 1", **presence)
+        budget_only = self.exchange(name="Tablet")
+        self.assertEqual(self.reporting(), ([first["token_id"]], []))
+        self.moment += 1
+        second = self.exchange(name="Phone 2", **presence)
+        self.assertEqual(self.reporting(), ([second["token_id"]], [(first["token_id"], second["token_id"], "owner")]))
+        permissions, revoked_at, replaced_at = self.row(first)
+        self.assertEqual((revoked_at, replaced_at), (None, self.moment))  # it keeps its budget scopes
+        self.assertEqual(sorted(permissions), sorted(set(first["issued_permissions"]) - {"presence.report"}))
+        self.assertEqual(self.row(budget_only)[2], None)
+        found = self.store.identify(first["token"], slide=False)
+        self.assertEqual((found["status"], found["presence_replaced"]), ("ok", True))
+        self.assertFalse(self.store.identify(second["token"], slide=False)["presence_replaced"])
+        # Neither rotating the reporting phone, nor rotating the replaced one, nor an exchange without presence
+        # replaces anything.
+        self.moment += 1
+        self.exchange(prior=second["token"], **presence)
+        rotated = self.exchange(prior=first["token"], **presence)
         self.assertNotIn("presence.report", rotated["issued_permissions"])
-        store(tablets[0], None)  # a token from before stored scopes
-        refused(prior=tablets[0]["token"], **presence)
-        self.store.revoke("owner", phones[1]["token_id"], actor_token_id=phones[1]["token_id"])
-        rotated = self.exchange(prior=tablets[0]["token"], **presence)
-        self.assertIn("presence.report", rotated["issued_permissions"])
+        self.exchange(name="Tablet 2")
+        self.assertEqual(self.reporting(), ([second["token_id"]], [(first["token_id"], second["token_id"], "owner")]))
+
+    def test_a_replaced_presence_only_phone_is_revoked_and_others_are_untouched(self):
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "owner", db.PermissionGrant.target_owner == "owner"))
+            other = db.BudgetReceiptDeviceToken(
+                id="other-phone", owner="other", actor=None, device_name="Synthetic", token_hmac="b" * 64,
+                issued_permissions='["presence.report"]', created_at=self.moment, expires_at=self.moment + 60,
+                hard_expires_at=self.moment + 60, sliding_written_at=self.moment)
+            session.add_all([other, db.AlarmPresence(device_id="other-phone", username="other")])
+        first = self.exchange(name="Phone 1", presence_opt_in=True)
+        self.assertEqual(first["issued_permissions"], ["presence.report"])
+        self.moment += 1
+        second = self.exchange(name="Phone 2", presence_opt_in=True)
+        self.assertEqual(self.row(first), (["presence.report"], self.moment, self.moment))
+        found = self.store.identify(first["token"], slide=False)
+        self.assertEqual((found["status"], found["presence_replaced"]), ("revoked", True))
+        self.assertEqual(self.reporting()[0], sorted(["other-phone", second["token_id"]]))
+        with self.sessions() as session:
+            other = session.get(db.BudgetReceiptDeviceToken, "other-phone")
+            self.assertEqual((other.revoked_at, other.presence_replaced_at), (None, None))
+
+    def test_tokenless_and_revoked_enrollments_are_dropped(self):
+        with self.sessions.begin() as session:
+            session.add(db.AlarmPresence(device_id="tokenless", username="owner"))
+        first = self.exchange(name="Phone 1", presence_opt_in=True)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, first["token_id"]).revoked_at = self.moment - 1
+        second = self.exchange(name="Phone 2", presence_opt_in=True)
+        self.assertEqual(self.row(first)[1:], (self.moment - 1, self.moment))
+        self.assertEqual(self.reporting(), ([second["token_id"]], [
+            ("tokenless", first["token_id"], "owner"), (first["token_id"], second["token_id"], "owner")]))
+
+    def test_a_phone_holding_presence_without_an_enrollment_is_replaced_too(self):
+        first = self.exchange(name="Phone 1", presence_opt_in=True)
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AlarmPresence, first["token_id"]))
+        second = self.exchange(name="Phone 2", presence_opt_in=True)
+        self.assertNotIn("presence.report", self.row(first)[0])
+        self.assertEqual(self.reporting(), ([second["token_id"]], [(first["token_id"], second["token_id"], "owner")]))
 
     def test_an_exchange_for_presence_alone_needs_no_budget_slot(self):
         for number in range(5):

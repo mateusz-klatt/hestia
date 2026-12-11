@@ -1201,6 +1201,8 @@ class BudgetReceiptDeviceToken(Base):
     revoked_at: Mapped[float | None]
     # When the budget owner revoked the device: sign-ins up to then get no new token for this ledger.
     owner_revoked_at: Mapped[float | None]
+    # When a newer phone of the same person took over presence reporting (#476).
+    presence_replaced_at: Mapped[float | None]
 
 
 class BudgetReceiptPairCode(Base):
@@ -1619,7 +1621,7 @@ class AlarmPresence(Base):
 
     __tablename__ = "alarm_presence"
     __table_args__ = (
-        Index("ix_alarm_presence_username", "username"),
+        Index("ix_alarm_presence_username", "username", unique=True),  # one reporting phone per person (#476)
         CheckConstraint(
             "typeof(device_id) = 'text' AND length(device_id) BETWEEN 1 AND 128 "
             "AND instr(device_id, char(0)) = 0",

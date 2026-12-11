@@ -532,6 +532,30 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
                 {"alarm_triggered", "login"},
             )
 
+    async def test_a_replaced_phone_is_told_so_from_0_99(self):
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=SECRET)
+        mixed = self._hdt1()
+        presence_only = store.exchange("admin", "Phone", generation=0, presence_opt_in=True)
+        with self.sessions.begin() as session:  # what a budget revoke may leave
+            session.get(db.BudgetReceiptDeviceToken, presence_only["token_id"]).issued_permissions = '["presence.report"]'
+
+        self._hdt1()  # a newer phone of the same person takes over
+
+        async def report(device, *versions):
+            headers = self._auth_device(device) | {"X-Hestia-Contract-Version": version for version in versions}
+            response = await self.client.post("/api/alarm/presence", json={"state": "away"}, headers=headers)
+            return response.status, (await response.json())["error"]
+
+        for versions, code in (((), "budget_forbidden"), (("0.98.0",), "budget_forbidden"),
+                               (("latest",), "budget_forbidden"), (("0.99.0",), "alarm_presence_replaced")):
+            with self.subTest(versions=versions):
+                self.assertEqual(await report(mixed, *versions), (403, code))
+                revoked = (403, code) if code == "alarm_presence_replaced" else (401, "device_token_revoked")
+                self.assertEqual(await report(presence_only, *versions), revoked)
+        # Any other refusal keeps its own code.
+        receipt = self._device()
+        self.assertEqual(await report(receipt, "0.99.0"), (403, "budget_forbidden"))
+
     async def test_revoking_device_unenrolls_from_quorum(self):
         device = self._hdt1()
         self.assertIn("admin", [row["username"] for row in self.rt.alarm_engine.status()["members"]])
