@@ -14,7 +14,7 @@ import { TransactionsPanel } from "./transactions";
 
 const ID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const OTHER = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
-const LINK = { account_id: "acc-1", entry_reference: "salary" };
+const LINK = { account_id: "acc-1", entry_reference: "salary", fingerprint: "fp-salary" };
 const salary = entry("salary", { amount: "5800.00", credit_debit_indicator: "CRDT",
   effective: { kind: "income", category_id: null, source: "default", rule_id: null } });
 
@@ -63,14 +63,14 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 4; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
 /** Opens the details of one transaction. */
-async function open(source: ReturnType<typeof payslips> | undefined, row: AnalyticsTransaction = salary): Promise<void> {
+async function open(source: ReturnType<typeof payslips> | undefined, row: AnalyticsTransaction = salary, revision = 0): Promise<void> {
   const api = {
     analyticsTransactions: () => ok(entriesOf("2026-11", [row])), analyticsTransactionsByKeys: () => ok(entriesOf("", [row])),
     categories: () => ok({ categories: [] }), annotate: () => fail<never>(500, "unused"), decideTransfer: () => fail<never>(500, "unused"),
   };
   await act(async () => {
     root.render(<TransactionsPanel api={api} payslips={source} period="2026-11" currencies={["PLN"]} accounts={[]} locale="en"
-      revision={0} onAccessLoss={() => false} onChanged={() => undefined} />);
+      revision={revision} onAccessLoss={() => false} onChanged={() => undefined} />);
     await Promise.resolve();
   });
   await settle();
@@ -108,7 +108,8 @@ describe("the payslip of a salary transaction", () => {
     ["the credit has none", summary({ linked_transaction: null }), detail()],
     ["an older server sends no links", (() => { const row = summary(); delete row.linked_transaction; return row; })(), detail()],
     ["another reference has it", summary({ linked_transaction: { ...LINK, entry_reference: "bonus" } }), detail()],
-    ["it was just unlinked", summary(), detail({ linked_transaction: null })],
+    ["the bank has corrected the credit", summary({ linked_transaction: { ...LINK, fingerprint: "fp-old" } }), detail()],
+    ["it was just unlinked", summary(), detail({ linked_transaction: null, version: 4 })],
   ])("shows nothing when %s", async (_case, listed, read) => {
     const source = payslips();
     source.api.payslipsList.mockImplementation(() => ok({ payslips: [listed], next_cursor: null }));
@@ -141,6 +142,37 @@ describe("the payslip of a salary transaction", () => {
     await open({ ...source });
     expect(source.onAccessLoss).toHaveBeenLastCalledWith({ ok: false, status: 500, error: "synthetic" });
     expect(section()).toBeNull();
+  });
+
+  it("drops the breakdown when the bank corrects the open credit", async () => {
+    const source = payslips();
+    await open(source);
+    expect(section()).not.toBeNull();
+    await open(source, { ...salary, amount: "5900.00", fingerprint: "fp-corrected" }, 1);
+    expect(section()).toBeNull();
+  });
+
+  it("shows nothing when the payslip was just deleted", async () => {
+    const source = payslips();
+    source.api.payslipDetail.mockImplementation(() => fail(404, "budget_payslip_not_found"));
+    await open(source);
+    expect(section()).toBeNull();
+    expect(source.onAccessLoss).not.toHaveBeenCalled();
+  });
+
+  it("announces a late payslip without its amounts", async () => {
+    const source = payslips();
+    let answer: (() => void) | undefined;
+    source.api.payslipDetail.mockImplementation(() => new Promise((resolve) => {
+      answer = () => { resolve({ ok: true, data: { payslip: detail() } }); };
+    }));
+    await open(source);
+    const status = host.querySelector('.budget-entry-drawer section [role="status"]');
+    expect(status?.textContent).toBe("");
+    answer?.();
+    await settle();
+    expect(status?.isConnected).toBe(true);
+    expect(status?.textContent).toBe("Payslip for October 2026");
   });
 
   it("stops on a repeated cursor and on a thrown error", async () => {

@@ -760,8 +760,8 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
             onOpenReceipt={selectedEditing || selectedPairing || busy !== null ? undefined : onOpenReceipt} />
         ) : null}
         {payslips !== undefined && canCarryPayslip(selectedRow) ? (
-          <EntryPayslip key={rowKey(selectedRow)} payslips={payslips} accountId={selectedRow.account_id}
-            entryReference={selectedRow.entry_reference} locale={locale} />
+          <EntryPayslip key={`${rowKey(selectedRow)} ${selectedRow.fingerprint}`} payslips={payslips} accountId={selectedRow.account_id}
+            entryReference={selectedRow.entry_reference} fingerprint={selectedRow.fingerprint} locale={locale} />
         ) : null}
         {notice === null ? null : <p className="budget-notice" role="alert">{notice}</p>}
         <div className="budget-entry-drawer-actions">

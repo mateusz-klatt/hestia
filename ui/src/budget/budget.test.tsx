@@ -3508,6 +3508,60 @@ describe("payslips view gating", () => {
     expect(api.payslipsList.mock.calls).toEqual([[{ limit: 1 }], ...(on ? [[{ limit: 100, cursor: null }]] : [])]);
   });
 
+  it("takes a payslip off the screen until its owner is confirmed again", async () => {
+    const pay = { id: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", status: "confirmed", source_kind: "paste", currency: "PLN",
+      employer_name: null, employer_nip: null, pay_period: "2026-10", payment_date: null, gross_amount: "8000.00",
+      net_amount: "5800.00", pit_advance: null, social_employee: null, health: null, linked: true, version: 2,
+      draft_expires_at: null, created_at: 1, updated_at: 1, linked_transaction: {
+        account_id: "acc-1", entry_reference: "salary", fingerprint: "fp-salary" } } as const;
+    const api = withPayslips(() => ok({ payslips: [pay], next_cursor: null }));
+    api.payslipDetail.mockImplementation(() => ok({ payslip: { ...pay, components: [] } }));
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));
+    api.analyticsTransactions.mockImplementation((period) => ok(entriesOf(period, [entry("salary", { credit_debit_indicator: "CRDT" })])));
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const fire = async (target: EventTarget, name: string) => {
+      await act(async () => { target.dispatchEvent(new Event(name)); await Promise.resolve(); });
+    };
+    const shown = () => host.querySelector(".budget-entry-payslip") !== null;
+    try {
+      await render(api);
+      await click(button("Month"));
+      await click(host.querySelector<HTMLButtonElement>(".budget-entry-open") as HTMLButtonElement);
+      await settle();
+      expect(shown()).toBe(true);
+
+      const grant = api.capabilities.getMockImplementation() as NonNullable<ReturnType<typeof api.capabilities.getMockImplementation>>;
+      const pending: (() => void)[] = [];
+      api.capabilities.mockImplementation(() => new Promise((resolve) => { pending.push(() => { void grant().then(resolve); }); }));
+      await fire(window, "focus");
+      expect(shown()).toBe(false);
+      // Hidden before the check answered: the answer alone must not bring it back.
+      visibility.mockReturnValue("hidden");
+      await fire(document, "visibilitychange");
+      pending.shift()?.();
+      await settle();
+      expect(shown()).toBe(false);
+      visibility.mockReturnValue("visible");
+      await fire(document, "visibilitychange");
+      expect(shown()).toBe(false);
+      pending.shift()?.();
+      await settle();
+      expect(shown()).toBe(true);
+
+      api.capabilities.mockImplementation(() => fail(503, "synthetic"));
+      await fire(window, "focus");
+      await settle();
+      expect(host.querySelector(".budget-entry-drawer")).not.toBeNull();
+      expect(shown()).toBe(false);
+      api.capabilities.mockImplementation(grant);
+      await fire(window, "focus");
+      await settle();
+      expect(shown()).toBe(true);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
   it("lists payslips in the More menu when analytics navigation is shown", async () => {
     const api = withPayslips(() => ok({ payslips: [], next_cursor: null }));
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));

@@ -378,7 +378,15 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     if (active) void reload();
   }, [active, reload]);
 
-  const refreshAuthorization = useCallback(async (keepUnavailable = false): Promise<boolean> => {
+  // Another account may have signed in elsewhere: a payslip stays off the screen until its owner is confirmed again.
+  const [payslipsHeld, setPayslipsHeld] = useState(false);
+  const payslipHold = useRef(0);
+  const holdPayslips = useCallback(() => {
+    setPayslipsHeld(true);
+    return ++payslipHold.current;
+  }, []);
+
+  const checkAuthorization = useCallback(async (keepUnavailable = false): Promise<boolean> => {
     const result = await api.capabilities();
     if (!alive.current || barrier(result)) return false;
     if (!result.ok) {
@@ -414,6 +422,15 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     setReceiptAccess(nextReceiptAccess);
     return true;
   }, [api, principal, barrier, invalidate, bumpReceiptEpoch, setAuthLock]);
+  const refreshAuthorization = useCallback(async (keepUnavailable = false): Promise<boolean> => {
+    const hold = holdPayslips();
+    try {
+      return await checkAuthorization(keepUnavailable);
+    } finally {
+      // A failed check has locked authorization by now.
+      if (alive.current && hold === payslipHold.current) setPayslipsHeld(false);
+    }
+  }, [holdPayslips, checkAuthorization]);
 
   const authorizeView = useCallback((action: () => void) => {
     void refreshAuthorization().then((allowed) => { if (allowed) action(); });
@@ -422,14 +439,17 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   useEffect(() => {
     if (!active) return undefined;
     const focused = () => { void refreshAuthorization(); };
-    const visible = () => { if (document.visibilityState === "visible") focused(); };
+    const visible = () => {
+      if (document.visibilityState === "visible") focused();
+      else holdPayslips();
+    };
     window.addEventListener("focus", focused);
     document.addEventListener("visibilitychange", visible);
     return () => {
       window.removeEventListener("focus", focused);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [active, refreshAuthorization]);
+  }, [active, refreshAuthorization, holdPayslips]);
 
   const deviceBarrier = useCallback((result: { ok: boolean; status?: number; error?: string }, listing = false): boolean => {
     if (!result.ok && (result.status === 403 || result.status === 404) && result.error !== "budget_disabled") {
@@ -952,7 +972,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onOpenLimits={() => { openAuthorizedView("limits"); }} />
       ) : shownView === "month" ? (
         <MonthView key={`${focusMonth ?? "current"}-${focusCurrency ?? "all"}-${focusProvisional === undefined ? "full" : `provisional:${String(focusProvisional.keys.length)}:${focusProvisional.truncated ? "1" : "0"}`}`}
-          api={api} receiptsList={transactionReceiptsList} payslips={payslipsAllowed ? transactionPayslips : undefined}
+          api={api} receiptsList={transactionReceiptsList} payslips={payslipsAllowed && !authorizationLocked && !payslipsHeld ? transactionPayslips : undefined}
           accounts={accounts} connections={connections} locale={locale} revision={revision}
           onAccessLoss={barrier} initialMonth={focusMonth} initialCurrency={focusCurrency}
           initialProvisionalKeys={focusProvisional?.keys}

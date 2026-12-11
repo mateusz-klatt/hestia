@@ -178,7 +178,7 @@ When Apache forwards traffic over HTTP, configure it to replace the incoming `X-
 ## Payslips
 
 Default off. `HESTIA_BUDGET_PAYSLIPS_ENABLED=1` needs an authoritative SQLite users backend, authentication and
-`HESTIA_BUDGET_HTTP_ENABLED=1`. Only the budget owner sees payslips, and only in the browser. Reading PDFs also needs
+`HESTIA_BUDGET_HTTP_ENABLED=1`, and `HESTIA_BUDGET_PUBLIC_ORIGIN` set to the HTTPS origin. Only the budget owner sees payslips, and only in the browser. Reading PDFs also needs
 the `receipt-parser` service described below; pasted text doesn't. A payslip linked to its salary credit appears in
 that transaction's details, which need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`.
 

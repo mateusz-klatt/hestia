@@ -13113,6 +13113,30 @@
         "title": "BudgetPayslipLinkedTransaction",
         "type": "object"
       },
+      "BudgetPayslipListLink": {
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "entry_reference": {
+            "title": "Entry Reference",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "The credit's financial fingerprint when it was linked. A credit whose current fingerprint differs has changed since.",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "entry_reference",
+          "fingerprint"
+        ],
+        "title": "BudgetPayslipListLink",
+        "type": "object"
+      },
       "BudgetPayslipListRequest": {
         "additionalProperties": false,
         "properties": {
@@ -13317,7 +13341,7 @@
           "linked_transaction": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/BudgetPayslipLinkedTransaction"
+                "$ref": "#/components/schemas/BudgetPayslipListLink"
               },
               {
                 "type": "null"

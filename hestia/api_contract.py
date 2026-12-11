@@ -4619,6 +4619,11 @@ class BudgetPayslipLinkedTransaction(BaseModel):
     entry_reference: str
 
 
+class BudgetPayslipListLink(BudgetPayslipLinkedTransaction):
+    fingerprint: str = Field(description="The credit's financial fingerprint when it was linked. A credit whose "
+                                         "current fingerprint differs has changed since.")
+
+
 class BudgetPayslipSummary(BaseModel):
     model_config = _READ
     id: BudgetPayslipId
@@ -4639,7 +4644,7 @@ class BudgetPayslipSummary(BaseModel):
     draft_expires_at: float | None
     created_at: float
     updated_at: float
-    linked_transaction: Annotated[BudgetPayslipLinkedTransaction | None, Field(
+    linked_transaction: Annotated[BudgetPayslipListLink | None, Field(
         default=None, json_schema_extra=_OMIT,
         description=f"The owner-linked salary credit, null when unlinked. Sent only when X-Hestia-Contract-Version "
                     f"is {PAYSLIP_LIST_LINK_VERSION_LABEL} or later.")] = None

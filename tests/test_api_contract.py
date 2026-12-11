@@ -68,6 +68,7 @@ class OpenApiArtifactTests(unittest.TestCase):
         added = summary["properties"].pop("linked_transaction")
         self.assertNotIn("default", added)
         self.assertIn(api_contract.PAYSLIP_LIST_LINK_VERSION_LABEL, added["description"])
+        del schemas["BudgetPayslipListLink"]
         header, = paths["/api/budget/payslips/list"]["post"].pop("parameters")
         self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
         document["info"]["version"] = "0.97.0"

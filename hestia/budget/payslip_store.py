@@ -211,6 +211,11 @@ def _linked_transaction(row):
     return {"account_id": row.linked_account_id, "entry_reference": row.linked_entry_ref}
 
 
+def _list_link(row):
+    link = _linked_transaction(row)
+    return None if link is None else link | {"fingerprint": row.linked_fingerprint}
+
+
 def _summary(row):
     result = {name: getattr(row, name) for name in ("id", "status", "source_kind", "currency", *_FIELDS)}
     result.update(linked=row.linked_account_id is not None, version=row.version,
@@ -327,8 +332,7 @@ def page_payslips(session, owner, *, limit=50, cursor=None, with_links=False):
             raise PayslipError() from None
         query = query.where(_after(last))
     rows = session.scalars(query.limit(limit + 1)).all()
-    page = [_summary(row) | ({"linked_transaction": _linked_transaction(row)} if with_links else {})
-            for row in rows[:limit]]
+    page = [_summary(row) | ({"linked_transaction": _list_link(row)} if with_links else {}) for row in rows[:limit]]
     return {"payslips": page, "next_cursor": page[-1]["id"] if len(rows) > limit else None}
 
 
