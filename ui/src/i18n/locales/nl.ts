@@ -359,6 +359,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Budget",
   "budget.main.subtitle": "Uw persoonlijke huishoudfinanciën.",
   "budget.main.sharedReadOnly": "U bekijkt een gedeeld budget (alleen-lezen)",
+  "budget.main.sharedEditable": "U bekijkt een gedeeld budget (bewerken toegestaan)",
   "budget.main.reload": "Opnieuw laden",
   "budget.main.serverChanged": "De server is gewijzigd — vernieuw de pagina",
   "budget.main.loading": "Budget laden…",

@@ -361,6 +361,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "งบประมาณ",
   "budget.main.subtitle": "การเงินครัวเรือนส่วนตัวของคุณ",
   "budget.main.sharedReadOnly": "กำลังดูงบประมาณที่แชร์ (อ่านอย่างเดียว)",
+  "budget.main.sharedEditable": "กำลังดูงบประมาณที่แชร์ (แก้ไขได้)",
   "budget.main.reload": "โหลดใหม่",
   "budget.main.serverChanged": "เซิร์ฟเวอร์มีการเปลี่ยนแปลง — โหลดหน้านี้ใหม่",
   "budget.main.loading": "กำลังโหลดงบประมาณ…",

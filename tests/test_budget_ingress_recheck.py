@@ -81,6 +81,10 @@ class IngressCredentialHelperTests(unittest.TestCase):
     def test_v2_generation_match_passes(self):
         self.check(IngressCredential("alice", 3))
 
+    def test_unexpired_session_in_the_current_phase_passes(self):
+        self.check(IngressCredential("alice", 3, expires_at=ingress_credential._now() + 60,
+                                     session_phase=store_sql.SESSION_PHASE_LEGACY))
+
     def test_a_live_jti_passes_and_is_frozen(self):
         credential = IngressCredential("alice", 3, jti=_LIVE_JTI)
         self.assertEqual(credential.jti, _LIVE_JTI)
@@ -97,6 +101,8 @@ class IngressCredentialHelperTests(unittest.TestCase):
             "missing": IngressCredential("nobody", None),
             "missing v2": IngressCredential("nobody", 0),
             "revoked jti": IngressCredential("alice", 3, jti=_REVOKED_JTI),
+            "expired": IngressCredential("alice", 3, expires_at=ingress_credential._now()),
+            "session phase moved": IngressCredential("alice", 3, session_phase=store_sql.SESSION_PHASE_V2),
         }
         seen = set()
         for label, credential in cases.items():
@@ -124,11 +130,13 @@ class IngressCredentialHelperTests(unittest.TestCase):
         self.assertIsNone(bound_credential())
 
     def test_from_session_context_keeps_the_generation_and_jti_only_in_v2(self):
-        ctx = SimpleNamespace(username="alice", generation=7, jti=_LIVE_JTI,
+        ctx = SimpleNamespace(username="alice", generation=7, jti=_LIVE_JTI, expiry=2_000_000_000,
                               session_phase=store_sql.SESSION_PHASE_V2)
-        self.assertEqual(from_session_context(ctx), IngressCredential("alice", 7, jti=_LIVE_JTI))
+        self.assertEqual(from_session_context(ctx), IngressCredential(
+            "alice", 7, jti=_LIVE_JTI, expires_at=2_000_000_000, session_phase=store_sql.SESSION_PHASE_V2))
         legacy = replace_ns(ctx, session_phase=store_sql.SESSION_PHASE_LEGACY)
-        self.assertEqual(from_session_context(legacy), IngressCredential("alice", None))
+        self.assertEqual(from_session_context(legacy), IngressCredential(
+            "alice", None, expires_at=2_000_000_000, session_phase=store_sql.SESSION_PHASE_LEGACY))
         self.assertIsNone(from_session_context(replace_ns(ctx, jti=None)).jti)
 
 

@@ -242,9 +242,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
     # -- ADR section 6: owner-only surfaces stay closed with every delegable grant ------------
 
     async def test_owner_only_routes_are_unreachable_for_a_full_delegate(self):
-        self.grant(*FULL, "household.view")
-        with self.sessions.begin() as session:  # a raw self-only row stays ignored
-            session.add(db.PermissionGrant(username="member", permission_id="budget.edit", target_owner="owner"))
+        self.grant(*FULL, "household.view")  # no budget.edit: every bookkeeping write stays closed too
         closed = {web._OWNER_ONLY, web._DEVICE_ADMIN, authz.PAYSLIPS_MANAGE, "budget.edit", "system.manage_users"}
         routes = sorted(route for route, requirement in web._ROUTE_REQUIREMENTS.items()
                         if requirement in closed and not mcp_api.gated_path(route[1]))

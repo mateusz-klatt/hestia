@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Budsjett",
   "budget.main.subtitle": "Din private husholdningsøkonomi.",
   "budget.main.sharedReadOnly": "Du ser på et delt budsjett (skrivebeskyttet)",
+  "budget.main.sharedEditable": "Du ser på et delt budsjett (redigering tillatt)",
   "budget.main.reload": "Last inn på nytt",
   "budget.main.serverChanged": "Serveren er endret — last inn siden på nytt",
   "budget.main.loading": "Laster budsjett…",

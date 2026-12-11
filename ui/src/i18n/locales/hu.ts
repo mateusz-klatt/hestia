@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Költségvetés",
   "budget.main.subtitle": "A háztartás személyes pénzügyei.",
   "budget.main.sharedReadOnly": "Megosztott költségvetést tekint meg (csak olvasható)",
+  "budget.main.sharedEditable": "Megosztott költségvetést tekint meg (szerkeszthető)",
   "budget.main.reload": "Újratöltés",
   "budget.main.serverChanged": "A kiszolgáló megváltozott — frissítse az oldalt",
   "budget.main.loading": "Költségvetés betöltése…",

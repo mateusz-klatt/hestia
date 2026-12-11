@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "الميزانية",
   "budget.main.subtitle": "الشؤون المالية الخاصة بأسرتك.",
   "budget.main.sharedReadOnly": "تعرض ميزانية مشتركة (للقراءة فقط)",
+  "budget.main.sharedEditable": "تعرض ميزانية مشتركة (التعديل مسموح)",
   "budget.main.reload": "إعادة التحميل",
   "budget.main.serverChanged": "تغيّر الخادم — أعد تحميل الصفحة",
   "budget.main.loading": "جارٍ تحميل الميزانية…",

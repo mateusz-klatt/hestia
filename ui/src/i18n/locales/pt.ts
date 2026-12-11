@@ -359,6 +359,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Orçamento",
   "budget.main.subtitle": "Suas finanças domésticas privadas.",
   "budget.main.sharedReadOnly": "Visualizando um orçamento compartilhado (somente leitura)",
+  "budget.main.sharedEditable": "Visualizando um orçamento compartilhado (edição permitida)",
   "budget.main.reload": "Recarregar",
   "budget.main.serverChanged": "O servidor mudou — atualize a página",
   "budget.main.loading": "Carregando orçamento…",

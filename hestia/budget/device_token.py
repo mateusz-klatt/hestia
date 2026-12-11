@@ -86,6 +86,16 @@ NATIVE_READ_ALLOWED = frozenset({
     ("GET", "/api/budget/analytics/categories"),
 })
 NATIVE_RECEIPT_READ_ALLOWED = frozenset({("GET", GROUP_DETAIL_PATH)})
+EDIT_PERMISSION = "budget.edit"
+# Native budget.edit writes (#432): an hdt1 token only carries budget.edit when its exchange negotiated 0.95.0.
+# The owner inbox stays owner-only and browser-only.
+NATIVE_WRITE_ALLOWED = frozenset({("POST", "/api/budget/analytics/" + operation) for operation in (
+    "category-create", "category-update", "category-translation-set", "category-translation-delete",
+    "label-translation-set", "label-translation-delete", "translation-import", "category-colors-spread",
+    "annotation", "rule-preview", "rule-save", "rule-batch-preview", "rule-batch-save", "transfer-decision",
+    "spending-limit-save", "mortgage-save", "mortgage-payment-set", "quarantine-dismiss",
+    "quarantine-dismiss-batch",
+)})
 
 PAIR_TTL = 300
 MAX_ACTIVE_CODES = 3
@@ -485,8 +495,22 @@ def live_session(token, moment, secret) -> bool:
         return True
 
 
-def decide(method, path, headers, cookies, secret, moment):
+def _route_permissions(route):
+    """Permissions a device must hold right now for this route to be accepted, or to renew its lease."""
+    if route in NATIVE_WRITE_ALLOWED:
+        return frozenset({"budget.view", EDIT_PERMISSION})
+    if route in NATIVE_READ_ALLOWED:
+        return frozenset({"budget.view"})
+    if route in alarm.DEVICE_TOKEN_ROUTES:
+        return frozenset({alarm.PERMISSION_REPORT})
+    return frozenset()
+
+
+def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     """Classify a bearer without logging it.
+
+    ``moment`` is the ingress time. ``clock`` gives the current time once the renewal lock is held, so a
+    token that expired while waiting for it is refused, not renewed (#432).
 
     Login sessions pass through to the web session policy.
     Device-shaped credentials are forbidden outside the receipts allowlist.
@@ -512,12 +536,13 @@ def decide(method, path, headers, cookies, secret, moment):
         return {"action": "pass"}
     modern = _modern_bearer(token) is not None
     route = method, path
+    required = _route_permissions(route)
     presence_binding = path == ALARM_PUSH_PATH and method in {"POST", "DELETE"}
     native_receipt_read = route in NATIVE_RECEIPT_READ_ALLOWED
     allow = (
         route in ALLOWED
         or (modern and (route in alarm.DEVICE_TOKEN_ROUTES or presence_binding))
-        or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read))
+        or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read or route in NATIVE_WRITE_ALLOWED))
     )
     if not modern and _bearer_token(token) is None:
         if route in ALLOWED or native_receipt_read:
@@ -526,8 +551,8 @@ def decide(method, path, headers, cookies, secret, moment):
     if not allow:
         return {"action": "response", "status": 403, "code": "budget_forbidden"}
     try:
-        found = open_store(clock=lambda: moment, session_secret=secret).identify(
-            token, slide=path != REVOKE_PATH, require_profile=path != REVOKE_PATH,
+        found = open_store(clock=clock or (lambda: moment), session_secret=secret).identify(
+            token, slide=path != REVOKE_PATH, require_profile=path != REVOKE_PATH, required=required,
         )
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return {"action": "response", "status": 503, "code": "authorization_bridge_incompatible"}
@@ -546,9 +571,7 @@ def decide(method, path, headers, cookies, secret, moment):
         return {"action": "response", "status": 401, "code": "device_token_expired"}
     if found.get("status") not in ("ok", "revoked") or not found.get("owner") or not found.get("token_id"):
         return {"action": "response", "status": 401, "code": "device_token_invalid"}
-    if (method, path) in NATIVE_READ_ALLOWED and "budget.view" not in found.get("permissions", ()):
-        return {"action": "response", "status": 403, "code": "budget_forbidden"}
-    if route in alarm.DEVICE_TOKEN_ROUTES and alarm.PERMISSION_REPORT not in found.get("permissions", ()):
+    if not required <= set(found.get("permissions", ())):
         return {"action": "response", "status": 403, "code": "budget_forbidden"}
     return {
         "action": "accept", "owner": found["owner"], "actor": found["actor"],
@@ -747,15 +770,24 @@ class DeviceTokenStore:
         expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
-    def exchange(self, actor, name, prior_token=None, *, generation, jti=None, delegated=False, presence_opt_in=False):
+    def exchange(self, actor, name, prior_token=None, *, generation, jti=None, session_expires_at=None,
+                 delegated=False, edit=False, presence_opt_in=False):
         """Issue or rotate a device token for a native session.
 
         ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
         delegate gets the pre-0.87.0 projection (receipts scope; ``budget.view`` and
         ``budget.receipts.match`` stay self-only), because older clients require every issued
-        permission to appear in their unversioned capabilities. Rotation never widens either way.
+        permission to appear in their unversioned capabilities. ``edit`` is set only when the request
+        negotiated 0.95.0 (#432): without it no token, the owner's own included, carries
+        ``budget.edit``. Rotation never widens either way.
+
+        A session without a ``jti`` cannot be revoked by logout, so it never yields ``budget.edit``.
+        ``session_expires_at`` is the native session's expiry, compared with the clock under the lock.
         """
+        edit = edit and jti is not None
         self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
+        if not edit:
+            self_only |= authz.DELEGABLE_FROM_0_95
         name = _device_name(name)
         if name is None or not self.session_secret:
             raise DeviceTokenError(400, "budget_invalid_request")
@@ -765,9 +797,10 @@ class DeviceTokenStore:
             authz.require_supported_policy_phase(session)
             moment = self._moment()
             actor_row = session.get(User, actor)
-            # Under the issuance lock: a session logged out (#408) or bumped since ingress issues nothing.
+            # Under the issuance lock: a session expired, logged out (#408) or bumped since ingress issues nothing.
             stale = actor_row is not None and actor_row.credential_generation != generation
-            if stale or store_sql.is_session_revoked(session, jti):
+            expired = session_expires_at is not None and moment >= session_expires_at
+            if stale or expired or store_sql.is_session_revoked(session, jti):
                 raise DeviceTokenError(401, "native_session_required")
             if actor_row is None or actor_row.disabled:
                 raise DeviceTokenError(403, "budget_forbidden")
@@ -777,6 +810,8 @@ class DeviceTokenStore:
             live = authz.effective_permissions(session, actor, owner=owner, self_only=self_only)
             installation = authz.effective_permissions(session, actor)
             issued = live & authz.DEVICE_ELIGIBLE_PERMISSIONS
+            if not edit:
+                issued -= authz.DELEGABLE_FROM_0_95  # the owner's own token keeps the pre-0.95.0 ceiling too
             if presence_opt_in and alarm.PERMISSION_REPORT in installation:
                 issued |= frozenset({alarm.PERMISSION_REPORT})
             if not issued:
@@ -806,6 +841,9 @@ class DeviceTokenStore:
                     raise DeviceTokenError(409, "device_token_prior_invalid")
                 if previous.issued_permissions is not None:
                     issued &= _issued_mask(previous)
+                else:
+                    # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
+                    issued -= authz.DELEGABLE_FROM_0_95
                 if not issued:
                     raise DeviceTokenError(403, "budget_forbidden")
 
@@ -851,7 +889,8 @@ class DeviceTokenStore:
                 "issued_permissions": sorted(issued), "expires_at": expires_at,
             }
 
-    def identify(self, token, *, slide, require_profile=True):
+    def identify(self, token, *, slide, require_profile=True, required=frozenset()):
+        """Verify a device token. Only a token that holds every ``required`` permission renews its lease."""
         modern = _modern_bearer(token) is not None
         canonical = token if modern else _bearer_token(token)
         if canonical is None:
@@ -864,15 +903,18 @@ class DeviceTokenStore:
         with self.sessions() as session:
             result, needs_write = self._inspect_token(
                 session, digest, slide=slide, write=False, require_profile=require_profile, modern=modern,
+                required=required,
             )
         if needs_write:
             with self._transaction() as session:
                 result, _ = self._inspect_token(
                     session, digest, slide=slide, write=True, require_profile=require_profile, modern=modern,
+                    required=required,
                 )
         return result
 
-    def _inspect_token(self, session, digest, *, slide, write, require_profile, modern=False):
+    def _inspect_token(self, session, digest, *, slide, write, require_profile, modern=False,
+                       required=frozenset()):
         store_sql.auth_session_phase(session)
         authz.require_supported_policy_phase(session)
         row = session.scalar(select(DeviceToken).where(DeviceToken.token_hmac == digest))
@@ -918,7 +960,9 @@ class DeviceTokenStore:
             return {
                 "status": "forbidden", "owner": row.owner, "actor": actor, "token_id": row.id,
             }, False
-        needs_slide = slide and (row.last_used_at is None or moment - row.sliding_written_at >= SLIDE_WRITE_INTERVAL)
+        # A request about to be refused for a missing permission must not extend the lease.
+        due = row.last_used_at is None or moment - row.sliding_written_at >= SLIDE_WRITE_INTERVAL
+        needs_slide = slide and required <= permissions and due
         if needs_slide and write:
             row.expires_at = min(moment + SLIDE_TTL, row.hard_expires_at)
             row.last_used_at = moment

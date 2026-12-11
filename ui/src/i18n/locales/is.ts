@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Fjárhagsáætlun",
   "budget.main.subtitle": "Einkafjármál heimilisins.",
   "budget.main.sharedReadOnly": "Þú skoðar sameiginlega fjárhagsáætlun (aðeins lesaðgangur)",
+  "budget.main.sharedEditable": "Þú skoðar sameiginlega fjárhagsáætlun (breytingar leyfðar)",
   "budget.main.reload": "Endurhlaða",
   "budget.main.serverChanged": "Þjónninn hefur breyst — endurhlaðið síðuna",
   "budget.main.loading": "Hleð fjárhagsáætlun…",

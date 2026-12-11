@@ -361,6 +361,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Anggaran",
   "budget.main.subtitle": "Keuangan pribadi rumah tangga Anda.",
   "budget.main.sharedReadOnly": "Melihat anggaran bersama (hanya baca)",
+  "budget.main.sharedEditable": "Melihat anggaran bersama (boleh diedit)",
   "budget.main.reload": "Muat ulang",
   "budget.main.serverChanged": "Server telah berubah — muat ulang halaman",
   "budget.main.loading": "Memuat anggaran…",
