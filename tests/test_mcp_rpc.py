@@ -491,14 +491,20 @@ class AuditTests(_Rpc, McpHttpBase):
         self.wire_audit()
         with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", drain):
             request = asyncio.ensure_future(self.rpc("tools/call", {"name": "alarm_status"}))
-            await asyncio.wait_for(started.wait(), 10)
-            asyncio.get_running_loop().call_later(release_after, release.set)
-            with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
-                await self.client.server.close()
-            rows = self.audit_rows()
-            await self.client.session.close()
-            await asyncio.gather(request, return_exceptions=True)
-            await release.wait()
+            request.add_done_callback(lambda _: started.set())  # a call that fails early ends the wait too
+            try:
+                await asyncio.wait_for(started.wait(), 10)
+                if request.done():
+                    self.fail(await request.result().text())
+            finally:
+                asyncio.get_running_loop().call_later(release_after, release.set)
+                with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
+                    await self.client.server.close()
+                rows = self.audit_rows()
+                await self.client.session.close()
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+                await release.wait()
         return rows
 
     async def test_a_call_cancelled_by_shutdown_still_reaches_its_audit_row(self):

@@ -64,14 +64,15 @@ class _LoopThread:
     def _run(self):
         asyncio.set_event_loop(self.loop)
         self.loop.call_soon(self._ready.set)
-        self.loop.run_forever()
+        with asyncio.Runner(loop_factory=lambda: self.loop):  # its exit cancels and drains what still runs
+            self.loop.run_forever()
 
     def submit(self, coro, timeout=10.0):  # CI runners can be slow to start aiohttp
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout=timeout)
 
     def close(self):
         self.loop.call_soon_threadsafe(self.loop.stop)
-        self._thread.join(timeout=2.0)
+        self._thread.join(timeout=10.0)
         if not self.loop.is_closed():
             self.loop.close()
 
@@ -91,8 +92,15 @@ class _StartedWeb:
 
 
 def _start_web(rt, loop_thread, host="127.0.0.1", port=0):
-    with quiet_startup():
-        handle = loop_thread.submit(web.start_web(rt, host, port))
+    async def start():
+        with quiet_startup():  # in the coroutine, so it lasts as long as the startup does
+            return await web.start_web(rt, host, port)
+
+    try:
+        handle = loop_thread.submit(start())
+    except TimeoutError:
+        loop_thread.close()  # no tearDown follows a failed setUp
+        raise
     return _StartedWeb(handle, loop_thread)
 
 
@@ -1675,7 +1683,7 @@ class Rf433FeedTests(_WebTestBase):
         self.assertEqual(devices[0]["fields"]["code"], "abc")
 
 
-class AuditFeedTests(_WebTestBase):
+class AuditFeedTests(_AutomationsWebTestBase):
     """GET /api/audit — the audit-log feed (#56)."""
 
     def test_empty_without_audit_engine(self):
