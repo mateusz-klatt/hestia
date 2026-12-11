@@ -498,13 +498,15 @@ class AuditTests(_Rpc, McpHttpBase):
                     self.fail(await request.result().text())
             finally:
                 asyncio.get_running_loop().call_later(release_after, release.set)
-                with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
-                    await self.client.server.close()
-                rows = self.audit_rows()
-                await self.client.session.close()
-                request.cancel()
-                await asyncio.gather(request, return_exceptions=True)
-                await release.wait()
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
+                        await self.client.server.close()
+                    rows = self.audit_rows()
+                finally:
+                    await self.client.session.close()
+                    request.cancel()
+                    await asyncio.gather(request, return_exceptions=True)
+                    await release.wait()
         return rows
 
     async def test_a_call_cancelled_by_shutdown_still_reaches_its_audit_row(self):

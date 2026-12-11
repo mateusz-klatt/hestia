@@ -57,6 +57,7 @@ class _LoopThread:
     def __init__(self):
         self.loop = asyncio.new_event_loop()
         self._ready = threading.Event()
+        self.closing = False
         self._thread = threading.Thread(target=self._run, name="test-loop", daemon=True)
         self._thread.start()
         self._ready.wait()
@@ -71,10 +72,11 @@ class _LoopThread:
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout=timeout)
 
     def close(self):
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self._thread.join(timeout=10.0)
-        if not self.loop.is_closed():
-            self.loop.close()
+        """Stop the loop, which its own thread drains and closes. Calling it again does nothing."""
+        if not self.closing:
+            self.closing = True
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self._thread.join(timeout=10.0)
 
 
 class _StartedWeb:
@@ -99,7 +101,7 @@ def _start_web(rt, loop_thread, host="127.0.0.1", port=0):
     try:
         handle = loop_thread.submit(start())
     except TimeoutError:
-        loop_thread.close()  # no tearDown follows a failed setUp
+        loop_thread.close()  # a failed setUp has no tearDown, and a later tearDown skips a closed loop
         raise
     return _StartedWeb(handle, loop_thread)
 
@@ -373,10 +375,13 @@ class _WebTestBase(unittest.TestCase):
         async def close_bus():
             self.rt.event_bus.close()
 
-        self.loop_thread.submit(close_bus())
-        self.web.stop()
-        self.loop_thread.close()
-        shutil.rmtree(self.tmp)
+        try:
+            if not self.loop_thread.closing:
+                self.loop_thread.submit(close_bus())
+                self.web.stop()
+        finally:
+            self.loop_thread.close()
+            shutil.rmtree(self.tmp)
 
     def _feed(self, frame_bytes):
         """Inject a frame into the runtime *inside* the loop, matching production."""
