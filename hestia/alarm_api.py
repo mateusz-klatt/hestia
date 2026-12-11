@@ -330,8 +330,7 @@ def register(app, read_json_body) -> None:
         engine = _engine(request)
         try:
             # The write may wait for the lock, which must not hold up the loop's alarm timers.
-            result = await asyncio.to_thread(engine.record_ack, parsed.id, actor, _manager_check(request))
-            engine.audit_ack(parsed.id, actor)
+            result = await asyncio.to_thread(engine.ack_event, parsed.id, actor, _manager_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
         except KeyError:

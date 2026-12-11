@@ -468,13 +468,13 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                 store_sql.set_user_disabled("manager", False, path=self.path)
         # With the access kept, the same requests go through, and ack waits for the lock off the event loop.
         threads = []
-        real = engine.record_ack
+        real = engine.ack_event
 
-        def record_ack(*args):
+        def ack_event(*args):
             threads.append(threading.get_ident())
             return real(*args)
 
-        patch = mock.patch.object(engine, "record_ack", side_effect=record_ack)
+        patch = mock.patch.object(engine, "ack_event", side_effect=ack_event)
         patch.start()
         self.addCleanup(patch.stop)
         headers = await login("manager")
@@ -483,6 +483,11 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200, await response.text())
         self.assertEqual(stored(), ("disarmed", alarm.EVENT_FIRED, "manager"))
         self.assertEqual(len(threads), 1)
+        self.assertEqual(
+            [(row["actor"], row["target"]) for row in store_sql.recent_audit(self.engine_db)
+             if row["action"] == "alarm_acked"],
+            [("manager", event_id)],   # one row: the refused attempts left none
+        )
         self.assertNotIn(threading.get_ident(), threads)
 
     async def test_unenroll_applies_current_expiry_and_session_phase(self):
