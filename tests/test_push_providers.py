@@ -169,11 +169,13 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(url, "https://fcm.googleapis.com/v1/projects/test-project/messages:send")
         self.assertFalse(send["allow_redirects"])
         self.assertEqual(send["headers"], {"Authorization": "Bearer synthetic-access"})
-        self.assertEqual(send["json"], {"message": {"token": token.token,
-                          "notification": {"title": "Hestia", "body": "Alarm: activity at home"}}})
+        self.assertEqual(send["json"], {"message": {
+            "token": token.token, "data": {"title": "Hestia", "body": "Alarm: activity at home"},
+            "android": {"priority": "HIGH"}}})
         _url, idle = http.calls[-1]
-        self.assertEqual(idle["json"], {"message": {"token": token.token, "notification": {
-            "title": "Hestia", "body": "Alarm: Auto mode cannot arm. There is no active presence device."}}})
+        self.assertEqual(idle["json"], {"message": {"token": token.token, "data": {
+            "title": "Hestia", "body": "Alarm: Auto mode cannot arm. There is no active presence device."},
+            "android": {"priority": "HIGH"}}})
 
     async def test_fcm_malformed_responses_and_transient_oauth_status(self):
         oauth = (200, '{"access_token":"synthetic-access","expires_in":60}', {})

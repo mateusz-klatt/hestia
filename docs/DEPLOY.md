@@ -101,6 +101,7 @@ device's platform from the active registration with the same username whose inst
 device ID, and shows `null` when there is none. A `DELETE` with `device_install_id`
 removes the caller's registrations for that installation. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
+FCM messages are data-only and high priority: the Android app shows the alert itself.
 The same installations are told once, with “Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
 service is noticed at once; one that expired, fell silent or was revoked by a command-line tool is noticed at the

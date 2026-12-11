@@ -220,8 +220,10 @@ class FCM:
         if isinstance(authorization, ProviderResponse):
             return authorization
         url = f"https://fcm.googleapis.com/v1/projects/{self.config.project}/messages:send"
+        # No "notification": Android would show that itself, even to an account that has since left the phone.
+        message = {"token": destination.token, "data": alert.text(), "android": {"priority": "HIGH"}}
         async with self.session.post(url, allow_redirects=False, headers={"Authorization": "Bearer " + authorization},
-                                     json={"message": {"token": destination.token, "notification": alert.text()}}) as response:
+                                     json={"message": message}) as response:
             status = response.status
             if status == 401 and self._token == authorization:
                 self._expiry = 0
