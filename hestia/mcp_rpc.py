@@ -8,7 +8,8 @@ the alarm's quotas, and the unauthenticated source buckets (:data:`SOURCE_LIMITS
 separate from the authenticated grant buckets (:data:`GRANT_LIMITS`), so a full source table never
 refuses a valid grant its first bucket; a missing or rejected token gets 401 with the RFC 9728 ``resource_metadata``
 challenge. An authenticated request is charged to its grant (600/min) before the body is read,
-whatever it turns out to be (notification, batch, invalid); ``tools/call`` is also limited per
+whatever it turns out to be (notification, batch, invalid), and a body over 64 KiB or of undeclared
+length also to a separate 10/min; ``tools/call`` is also limited per
 grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (else 400).
 
 Every ``tools/call`` within its quota writes exactly one ``mcp_tool_call`` audit row (see
@@ -39,6 +40,8 @@ from .mcp_api import _NO_STORE, MCP, PATH_RESOURCE_METADATA, _json
 
 PROTOCOL_VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 MAX_BODY = 65536
+MAX_WRITE_BODY = 768 * 1024  # a grant that can add receipts: the largest receipt its schema allows is about 700 KB
+LARGE_LIMIT = 10
 CALL_LIMIT = 60
 HANDSHAKE_LIMIT = 600
 SOURCE_LIMIT = 1200
@@ -61,8 +64,9 @@ def encoded_body(request) -> "web.Response | None":
         return _json({"error": "unsupported_content_encoding"}, 415)
     return None
 RATE_WINDOW = 60.0
-_INSTRUCTIONS = ("Hestia is a private household server. Tools are read-only: budget reports for the "
-                 "signed-in user's ledger and the away-alarm status. Amounts are decimal strings.")
+_INSTRUCTIONS = ("Hestia is a private household server. Its tools read budget reports for the signed-in "
+                 "user's ledger and the away-alarm status. One tool writes: receipt_add saves a receipt as "
+                 "a draft that the user confirms in Hestia. Amounts are decimal strings.")
 _INVALID_REQUEST, _METHOD_NOT_FOUND, _INVALID_PARAMS, _INTERNAL_ERROR = -32600, -32601, -32602, -32603
 AUDIT_DRAIN = 5.0  # seconds shutdown waits for tool calls that still owe their audit row
 _log = logging.getLogger(__name__)
@@ -135,9 +139,10 @@ def register(app, read_json_body, *, session_secret) -> None:
 
         Decision: the write is awaited BEFORE the response is returned (unlike the fire-and-forget
         :func:`hestia.proxy._audit`), so no budget data leaves the server unaudited. If the row cannot
-        be written (or no audit backend is wired) a successful read is refused with a JSON-RPC
-        internal error and its result is dropped; the read had no side effects, so nothing is lost
-        and the client can retry. A refusal (any non-``ok`` outcome) discloses no data, so it is
+        be written (or no audit backend is wired) a successful call is refused with a JSON-RPC
+        internal error and its result is dropped. A read had no side effects, so nothing is lost;
+        ``receipt_add`` has saved its draft with an audit row of its own, and recognizes the
+        repeated call instead of saving it again. Either way the client can retry. A refusal (any non-``ok`` outcome) discloses no data, so it is
         returned unchanged. The failure is logged by exception class only.
         """
         from . import web as webmod
@@ -223,7 +228,14 @@ def register(app, read_json_body, *, session_secret) -> None:
                    or framing_error(request))
         if limited is not None:
             return limited
-        message, error = await read_json_body(request, MAX_BODY, reject_duplicates=True)
+        if request.content_length is None or request.content_length > MAX_BODY:
+            limited = rate_limited(GRANT_LIMITS, ("mcp", "large", access.grant_id), LARGE_LIMIT)
+            if limited is not None:
+                return limited
+        writes = mcp_oauth.SCOPE_RECEIPTS in access.scopes and mcp_tools.receipts_available()
+        message, error = await read_json_body(
+            request, MAX_WRITE_BODY if writes else MAX_BODY,
+            reject_duplicates=True, offload=asyncio.to_thread)
         if error:
             return message
         if isinstance(message, list):

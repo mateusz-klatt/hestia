@@ -47,6 +47,31 @@ function expectMutation(init: RequestInit | undefined): void {
 }
 
 describe("MCP administration", () => {
+  it("asks for receipt writes only when the box is checked", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (init?.method === "POST") {
+        expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.97.0");
+        bodies.push(JSON.parse(init.body as string));
+        return Promise.resolve(Response.json({ client: fixtureClient, client_secret: "fixture-secret" }));
+      }
+      return Promise.resolve(Response.json(url.pathname === endpoint + "grants" ? { grants: [] } : { clients: [] }));
+    }));
+    mountMcpPanel(root, { admin: true });
+    const form = q<HTMLFormElement>(root, "form");
+    const box = q<HTMLInputElement>(form, "input[type=checkbox]");
+    expect(box.closest("label")?.textContent).toContain("add receipts as drafts");
+    expect(box.checked).toBe(false);
+    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+    box.checked = true;
+    form.requestSubmit();
+    await vi.waitFor(() => { expect(root.textContent).toContain("fixture-secret"); });
+    expect(bodies).toEqual([{
+      name: fixtureClient.name, preset: "claude", auth_method: "client_secret_post", allow_receipts: true,
+    }]);
+    expect(box.checked).toBe(false);
+  });
+
   it.each([
     { preset: "claude", method: "client_secret_post" },
     { preset: "chatgpt", method: "client_secret_basic" },

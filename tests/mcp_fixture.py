@@ -65,9 +65,9 @@ class McpServiceBase(unittest.TestCase):
             session.add(db.User(username="viewer", password_hash="unused", role="viewer"))
             session.add(db.User(username="gone", password_hash="unused", role="admin", disabled=True))
 
-    def new_client(self, *, method="client_secret_post", preset="custom", uris=(CALLBACK,)):
+    def new_client(self, *, method="client_secret_post", preset="custom", uris=(CALLBACK,), allow_receipts=False):
         view, secret = mcp_oauth.create_client(name="Synthetic assistant", preset=preset, redirect_uris=list(uris),
-                                               auth_method=method, actor="admin")
+                                               auth_method=method, actor="admin", allow_receipts=allow_receipts)
         return view["client_id"], secret
 
     def pending(self, client_id, **changes):

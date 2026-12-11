@@ -177,6 +177,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.96.0: auto_idle_reason on the alarm status, presence_kept on the device revoke result, and the
 #         alarm_auto_idle audit action with its alarm_push delivery row (negotiated; an older version sees
 #         none of them). No migration.
+# 0.97.0: optional allow_receipts when registering an MCP connector client (#468): only such a client may
+#         be granted the hestia.receipts.write scope (migration 0051).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -214,6 +216,8 @@ _GROUP_PAYMENT_SUMMARY_NOTE = (
     "when budget.view and budget.receipts.match still hold."
 )
 MCP_CONNECTOR_VERSION_LABEL = "0.93.0"
+MCP_RECEIPTS_VERSION_LABEL = "0.97.0"
+MCP_RECEIPTS_VERSION = tuple(int(part) for part in MCP_RECEIPTS_VERSION_LABEL.split("."))
 _ANALYTICS_EDIT_ACCESS = (
     "Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. "
     "From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 "
@@ -230,7 +234,7 @@ _DELEGATED_EDIT_NOTES = {
     "exchange": " Only from 0.95.0 may a token, the owner's own included, carry budget.edit.",
 }
 DELEGATED_EDIT_VERSION_LABEL = ".".join(str(part) for part in DELEGATED_EDIT_VERSION)
-CONTRACT_VERSION = ALARM_IDLE_VERSION_LABEL
+CONTRACT_VERSION = MCP_RECEIPTS_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1159,6 +1163,10 @@ class McpClientCreateRequest(BaseModel):
     redirect_uris: Annotated[list[Annotated[str, Field(min_length=1, max_length=2048)]],
                              Field(default=None, max_length=5, json_schema_extra=_OMIT)] = None
     auth_method: Literal["client_secret_basic", "client_secret_post"]
+    allow_receipts: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"From {MCP_RECEIPTS_VERSION_LABEL}: whether the client may be granted hestia.receipts.write. "
+                    "Needs X-Hestia-Contract-Version. Omitted means no.")] = None
 
 
 class McpClient(BaseModel):
@@ -6254,7 +6262,12 @@ def _mcp_paths(err):
                                   "McpClients", err),
             "post": _mcp_operation("mcpClientCreate", "Register a connector client",
                                    "Requires system.manage_users. The secret is returned once.",
-                                   "McpClientCreated", err, request="McpClientCreateRequest"),
+                                   "McpClientCreated", err, request="McpClientCreateRequest", parameters=[{
+                                       "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                                       "description": f"Required for allow_receipts: {MCP_RECEIPTS_VERSION_LABEL} "
+                                                      "or later. Otherwise that field is refused with 400.",
+                                       "schema": {"type": "string"},
+                                   }]),
         },
         _P_MCP_CLIENTS + "/revoke": {"post": _mcp_operation(
             "mcpClientRevoke", "Revoke a connector client and its grants", "Requires system.manage_users.",

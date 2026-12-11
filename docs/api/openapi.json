@@ -20109,6 +20109,11 @@
         "additionalProperties": false,
         "description": "POST /api/mcp-oauth/clients. ``preset`` adds the assistant's callback; ``redirect_uris`` adds more.",
         "properties": {
+          "allow_receipts": {
+            "description": "From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.",
+            "title": "Allow Receipts",
+            "type": "boolean"
+          },
           "auth_method": {
             "enum": [
               "client_secret_basic",
@@ -21994,7 +21999,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.96.0"
+    "version": "0.97.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37265,6 +37270,17 @@
       "post": {
         "description": "Requires system.manage_users. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
         "operationId": "mcpClientCreate",
+        "parameters": [
+          {
+            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

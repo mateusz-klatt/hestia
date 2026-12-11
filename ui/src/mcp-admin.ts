@@ -73,13 +73,18 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
   preset.addEventListener("change", updatePreset);
   updatePreset();
 
+  const allowReceipts = document.createElement("input");
+  allowReceipts.type = "checkbox";
+  const receipts = document.createElement("label");
+  receipts.append(allowReceipts, " ", t("mcp.allowReceipts"));
+
   const submit = document.createElement("button");
   submit.type = "submit";
   submit.textContent = t("mcp.create");
   const status = paragraph("");
   status.className = "status";
   status.setAttribute("role", "status");
-  fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset), custom, submit);
+  fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset), custom, receipts, submit);
   form.append(fields, status);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -91,6 +96,7 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
         preset: selected,
         auth_method: selected === "custom" ? authMethod.value as AuthMethod : presetMethods[selected],
         ...(selected === "custom" ? { redirect_uris: [redirect.value.trim()] } : {}),
+        ...(allowReceipts.checked ? { allow_receipts: true } : {}),
       };
       fields.disabled = true;
       status.textContent = t("common.loading");

@@ -145,6 +145,7 @@ RECEIPT_KINDS = frozenset({"purchase", "refund"})
 PAYMENT_METHODS = frozenset({"card", "blik", "cash", "mixed", "unknown"})
 LINE_KINDS = frozenset({"item", "deposit", "basket_discount", "other"})
 PTU_CODES = frozenset("ABCDEFG")
+DRAFT_PLACEHOLDER_ID = "00000000-0000-4000-8000-000000000000"
 CONFIRM_FIELDS = frozenset({
     "receipt_id", "expected_version", "raw_shop_name", "raw_nip", "receipt_kind", "receipt_date",
     "receipt_time", "total_amount", "currency", "payment_method", "lines", "link",
@@ -571,6 +572,14 @@ class ReceiptError(ValueError):
         self.code = code if code in self.CODES else "budget_receipt_invalid_request"
         self.status = status if type(status) is int and status in (400, 404, 409, 413, 503) else 400
         super().__init__(self.code)
+
+
+class SubmissionRefusedError(ReceiptError):
+    """An assistant's receipt was not saved; ``reason`` is the MCP tool's error code."""
+
+    def __init__(self, reason):
+        super().__init__("budget_receipt_conflict", 409)
+        self.reason = reason
 
 
 def fold_text(value):
@@ -1683,10 +1692,23 @@ def validate_confirm_line_totals(lines, total):
         raise ReceiptError("budget_receipt_total_mismatch")
 
 
-def validate_confirm_lines(lines, total):
+def _validate_lines(lines):
     if not isinstance(lines, list) or len(lines) > MAX_RECEIPT_LINES:
         raise ReceiptError()
-    clean_lines = [_validate_line(line, number) for number, line in enumerate(lines, 1)]
+    return [_validate_line(line, number) for number, line in enumerate(lines, 1)]
+
+
+def validate_draft(values):
+    """``validate_confirm`` for a new draft, where the lines need not add up to the total yet."""
+    cleaned = validate_confirm({**values, "receipt_id": DRAFT_PLACEHOLDER_ID, "expected_version": 1,
+                                "lines": None, "link": None})
+    del cleaned["link"]
+    return {"raw_shop_name": None, "raw_nip": None, "chain_key": None, **cleaned,
+            "lines": _validate_lines(values.get("lines") or [])}
+
+
+def validate_confirm_lines(lines, total):
+    clean_lines = _validate_lines(lines)
     if sum_money(line["net_line_total"] for line in clean_lines) != total:
         raise ReceiptError("budget_receipt_total_mismatch")
     return clean_lines

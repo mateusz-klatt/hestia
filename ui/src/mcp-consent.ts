@@ -17,6 +17,7 @@ export function takeMcpRequest(): string | null {
 const scopeDescriptions = new Map<string, MessageKey>([
   ["hestia.budget.read", "mcp.scope.budget"],
   ["hestia.home.read", "mcp.scope.home"],
+  ["hestia.receipts.write", "mcp.scope.receipts"],
   ["offline_access", "mcp.scope.offline"],
 ]);
 

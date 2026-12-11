@@ -60,7 +60,7 @@ class ClientTests(McpServiceBase):
         self.assertTrue(secret.startswith("hmcs1."))
         self.assertEqual(view["name"], "Synthetic")
         self.assertEqual(view["redirect_uris"], [*mcp_oauth.PRESETS["chatgpt"], "https://assistant.example.test/second"])
-        self.assertEqual(view["scopes"], list(mcp_oauth.SCOPES_SUPPORTED))
+        self.assertEqual(view["scopes"], ALL_SCOPES.split())
         with self.sessions() as session:
             row = session.get(db.McpOAuthClient, view["client_id"])
             self.assertEqual(row.secret_hash, mcp_oauth.digest(secret))

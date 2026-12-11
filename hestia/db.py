@@ -1839,6 +1839,27 @@ class McpOAuthToken(Base):
     revoked_at: Mapped[float | None]
 
 
+class McpReceiptSubmission(Base):
+    """One receipt saved through the MCP ``receipt_add`` tool, kept 7 days so a retry is recognized even
+    after the draft is gone (``receipt_id`` is no foreign key). Holds hashes, never contents."""
+
+    __tablename__ = "mcp_receipt_submissions"
+    __table_args__ = (
+        Index("ix_mcp_receipt_submissions_caller", "client_id", "actor", "owner", "fingerprint"),
+        Index("ix_mcp_receipt_submissions_created_at", "created_at"),
+        Index("uq_mcp_receipt_submissions_key", "client_id", "actor", "key_hash", unique=True,
+              sqlite_where=text("key_hash IS NOT NULL")),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    client_id: Mapped[str] = mapped_column(ForeignKey("mcp_oauth_clients.client_id", ondelete="CASCADE"))
+    actor: Mapped[str] = mapped_column(ForeignKey("users.username", ondelete="CASCADE"))
+    owner: Mapped[str] = mapped_column(ForeignKey("users.username", ondelete="CASCADE"))
+    key_hash: Mapped[str | None]
+    fingerprint: Mapped[str]
+    receipt_id: Mapped[str]
+    created_at: Mapped[float]
+
+
 metadata = Base.metadata
 
 _MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

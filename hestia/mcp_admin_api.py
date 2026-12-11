@@ -99,15 +99,28 @@ def register(app, read_json_body) -> None:
             return refused
         return _json({"clients": await asyncio.to_thread(mcp_oauth.list_clients)})
 
+    def contract_version(request) -> tuple:
+        from . import web as webmod
+
+        try:
+            return webmod._contract_version(request)
+        except ValueError:
+            return (0, 0, 0)
+
     async def client_create(request):
         user, parsed, refused = await session_body(request, api_contract.McpClientCreateRequest)
         if refused is not None:
             return refused
+        if ("allow_receipts" in parsed.model_fields_set
+                and contract_version(request) < api_contract.MCP_RECEIPTS_VERSION):
+            # Before the field existed the strict DTO refused it; an older client keeps that answer.
+            return _fail(400, "mcp_invalid_request")
         try:
             client, secret = await asyncio.to_thread(
                 lambda: mcp_oauth.create_client(name=parsed.name, preset=parsed.preset,
                                                 redirect_uris=parsed.redirect_uris or [],
                                                 auth_method=parsed.auth_method, actor=user,
+                                                allow_receipts=parsed.allow_receipts or False,
                                                 browser=browser(request)))
         except OAuthError as exc:
             return _fail(exc.status, exc.code)

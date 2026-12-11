@@ -97,10 +97,18 @@ def _client_actor(client_id) -> str:
 
 # --- discovery -------------------------------------------------------------------------------------
 
+def _advertised_scopes() -> list:
+    """The supported scopes, without the one that writes while receipts are disabled."""
+    from .mcp_tools import receipts_available
+
+    return [scope for scope in mcp_oauth.SCOPES_SUPPORTED
+            if scope != mcp_oauth.SCOPE_RECEIPTS or receipts_available()]
+
+
 async def _resource_metadata(_request):  # NOSONAR S7503: aiohttp route handlers must be coroutines
     issuer = mcp_oauth.resource()
     return _json({"resource": issuer, "authorization_servers": [issuer],
-                  "scopes_supported": list(mcp_oauth.SCOPES_SUPPORTED), "bearer_methods_supported": ["header"],
+                  "scopes_supported": _advertised_scopes(), "bearer_methods_supported": ["header"],
                   "resource_name": "Hestia"})
 
 
@@ -113,7 +121,7 @@ async def _server_metadata(_request):  # NOSONAR S7503: aiohttp route handlers m
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": methods,
         "revocation_endpoint_auth_methods_supported": methods,
-        "scopes_supported": list(mcp_oauth.SCOPES_SUPPORTED),
+        "scopes_supported": _advertised_scopes(),
         "authorization_response_iss_parameter_supported": True,
     })
 

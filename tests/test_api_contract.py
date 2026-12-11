@@ -62,6 +62,19 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.97.0 (#468): the optional write opt-in of a new MCP connector client.
+        created = schemas["McpClientCreateRequest"]
+        self.assertNotIn("allow_receipts", created["required"])
+        opt_in = created["properties"].pop("allow_receipts")
+        self.assertNotIn("default", opt_in)
+        self.assertEqual(opt_in["type"], "boolean")
+        self.assertIn("0.97.0", opt_in["description"])
+        header, = paths["/api/mcp-oauth/clients"]["post"].pop("parameters")
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+        document["info"]["version"] = "0.96.0"
+        canonical_0_96 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_96).hexdigest(),
+                         "06fc1d3c335d23ea21ed34a2c3f1b359e88ffa15113d99ec899ad341c60b3271")
         # 0.96.0: why Auto mode is idle, and a revoke that keeps another member's presence.
         for name, field in (("AlarmStatus", "auto_idle_reason"),
                             ("BudgetReceiptDeviceRevokeResult", "presence_kept")):
