@@ -363,11 +363,12 @@ def drop_enrollment(session, device_id: str) -> bool:
 
 def replaced_code_wanted(headers) -> bool:
     """Whether the caller negotiated ``alarm_presence_replaced``; an invalid version reads as unversioned."""
-    from .api_contract import PRESENCE_REPLACED_VERSION
+    from .api_contract import CONTRACT_VERSION, PRESENCE_REPLACED_VERSION
 
     values = headers.getall("X-Hestia-Contract-Version", [])
     match = re.fullmatch(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", values[0]) if len(values) == 1 else None
-    return match is not None and (0, int(match[1]), int(match[2])) >= PRESENCE_REPLACED_VERSION
+    current = tuple(int(part) for part in CONTRACT_VERSION.split("."))
+    return match is not None and PRESENCE_REPLACED_VERSION <= (0, int(match[1]), int(match[2])) <= current
 
 
 def unenroll_device(session, device_id: str) -> None:
@@ -574,9 +575,8 @@ class AlarmEngine:
             else:
                 silent = device_inactive(row, token, now, silent_s)
                 enrollments.append((row, device_token_live(token, now), silent))
-        # A live, non-dormant device supersedes its member's expired enrollments.
-        live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
-        if live_users:
+        # One enrollment per member (#476), so no expired device sits beside a live one of the same member.
+        if any(live and not dormant for _row, live, dormant in enrollments):
             reason = IDLE_LOCATION_UNKNOWN
         elif any(live for _row, live, _dormant in enrollments):
             reason = IDLE_SILENT_DEVICES
@@ -584,9 +584,7 @@ class AlarmEngine:
             reason = IDLE_NO_DEVICE  # none enrolled, or only expired credentials that can never report
         reports = []
         for row, live, dormant in enrollments:
-            if not live and row.username in live_users:
-                withdraw(row.device_id)
-            elif not dormant:
+            if not dormant:
                 # An expired device cannot report a return home. Its last home still ages normally.
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))

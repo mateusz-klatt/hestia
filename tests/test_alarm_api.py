@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from aiohttp.test_utils import TestClient, TestServer
+from multidict import CIMultiDict
 from sqlalchemy import delete
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
@@ -547,11 +548,17 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             return response.status, (await response.json())["error"]
 
         for versions, code in (((), "budget_forbidden"), (("0.98.0",), "budget_forbidden"),
-                               (("latest",), "budget_forbidden"), (("0.99.0",), "alarm_presence_replaced")):
+                               (("latest",), "budget_forbidden"), (("0.100.0",), "budget_forbidden"),
+                               (("0.99.0",), "alarm_presence_replaced")):
             with self.subTest(versions=versions):
                 self.assertEqual(await report(mixed, *versions), (403, code))
                 revoked = (403, code) if code == "alarm_presence_replaced" else (401, "device_token_revoked")
                 self.assertEqual(await report(presence_only, *versions), revoked)
+        both = CIMultiDict(self._auth_device(mixed))  # two versions read as none
+        both.add("X-Hestia-Contract-Version", "0.99.0")
+        both.add("X-Hestia-Contract-Version", "0.99.0")
+        response = await self.client.post("/api/alarm/presence", json={"state": "away"}, headers=both)
+        self.assertEqual((response.status, (await response.json())["error"]), (403, "budget_forbidden"))
         # Any other refusal keeps its own code.
         receipt = self._device()
         self.assertEqual(await report(receipt, "0.99.0"), (403, "budget_forbidden"))

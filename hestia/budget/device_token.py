@@ -905,6 +905,11 @@ class DeviceTokenStore:
                     # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
                     # Nor presence: only a new device opts in, and a rotation never takes over reporting (#476).
                     issued -= authz.DELEGABLE_FROM_0_95 | {alarm.PERMISSION_REPORT}
+                reporting = session.scalar(select(AlarmPresence.device_id).where(AlarmPresence.username == actor))
+                if alarm.PERMISSION_REPORT in issued and reporting not in (None, previous.id):
+                    # Another phone of the person reports; a rotation never takes that over (#476).
+                    previous.presence_replaced_at = moment
+                    issued -= {alarm.PERMISSION_REPORT}
                 if not issued:
                     raise DeviceTokenError(403, "budget_forbidden")
 

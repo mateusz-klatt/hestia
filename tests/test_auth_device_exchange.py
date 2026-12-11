@@ -456,6 +456,19 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.assertEqual(exchanged["scope"], "device")
         self.assertEqual(exchanged["issued_permissions"], ["budget.view"])
 
+    def test_a_rotation_never_takes_reporting_over(self):
+        first = self.exchange(name="Phone 1", presence_opt_in=True)
+        second = self.exchange(name="Phone 2", presence_opt_in=True)
+        with self.sessions.begin() as session:  # a credential left scoped but unenrolled from before 0052
+            row = session.get(db.BudgetReceiptDeviceToken, first["token_id"])
+            row.issued_permissions = json.dumps(first["issued_permissions"])
+            row.presence_replaced_at = None
+        self.moment += 1
+        rotated = self.exchange(prior=first["token"], presence_opt_in=True)
+        self.assertNotIn("presence.report", rotated["issued_permissions"])
+        self.assertEqual(self.row(first)[1:], (None, self.moment))
+        self.assertEqual(self.reporting()[0], [second["token_id"]])
+
     def test_a_legacy_token_never_rotates_into_presence(self):
         reporter = self.exchange(name="Phone", presence_opt_in=True)
         legacy = self.store.redeem(self.store.issue_code("owner")["code"], "Vesta")

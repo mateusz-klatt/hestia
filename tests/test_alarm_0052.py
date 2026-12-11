@@ -2,23 +2,27 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
+from zoneinfo import ZoneInfo
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 
-from hestia import db
+from hestia import alarm, db
 from tests.migration_head import HEAD
+from tests.test_alarm import _Registry
 
 _TOKEN = (
     "INSERT INTO budget_receipt_device_tokens (id, owner, actor, device_name, token_hmac, issued_permissions, "
     "created_at, expires_at, hard_expires_at, sliding_written_at, revoked_at) VALUES (?, ?, NULL, 'Synthetic', ?, ?, "
     "?, ?, ?, 1, ?)"
 )
-_LIVE = 4_000_000_000.0  # far in the future
 _PRESENCE = "INSERT INTO alarm_presence (device_id, username, state, reported_at) VALUES (?, ?, ?, ?)"
-_TOKENS = "SELECT id, issued_permissions, revoked_at FROM budget_receipt_device_tokens ORDER BY id"
+_LIVE = 4_000_000_000.0  # far in the future
+_REPORT = json.dumps(["presence.report"])
+_MIXED = json.dumps(["budget.view", "presence.report"])
 
 
 def _schema(conn):
@@ -27,65 +31,98 @@ def _schema(conn):
 
 
 class OneReportingPhone0052MigrationTests(unittest.TestCase):
-    def test_upgrade_keeps_the_live_phone_in_use_and_downgrade_restores_0051(self):
+    def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.addCleanup(db.reset_engine_cache)
-        path = Path(directory.name) / "one_reporting_phone.db"
-        prior = db.make_engine(path)
+        self.path = Path(directory.name) / "one_reporting_phone.db"
+        self.now = time.time()
+
+    def upgrade(self, tokens, enrollments):
+        prior = db.make_engine(self.path)
         db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0051"))
-        report = json.dumps(["presence.report"])
-        mixed = json.dumps(["budget.view", "presence.report"])
         with prior.begin() as conn:
-            before = _schema(conn)
-            conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
-                                 "VALUES ('owner', 'unused', 'admin', 0), ('spouse', 'unused', 'admin', 0)")
-            # The owner's newest live phone has not reported yet; an older live one has, and an expired one did
-            # most recently. The live, newest one is kept: it is the phone in use.
-            for device_id, owner, permissions, created, expires, revoked in (
-                ("a-reported", "owner", mixed, 1.0, _LIVE, None), ("b-newest", "owner", report, 50.0, _LIVE, None),
-                ("c-expired", "owner", report, 60.0, 2.0, None), ("d-spouse", "spouse", report, 1.0, 2.0, None),
-                ("e-broken", "owner", "not json", 70.0, _LIVE, None), ("f-revoked", "owner", report, 80.0, _LIVE, 5.0),
-                ("h-narrowed", "owner", '["budget.view"]', 90.0, _LIVE, None),
-            ):
-                conn.exec_driver_sql(_TOKEN, (device_id, owner, f"{ord(device_id[0]):064x}", permissions, created, expires,
+            self.before = _schema(conn)
+            for username in ("owner", "spouse", "guest"):
+                conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
+                                     "VALUES (?, 'unused', 'admin', 0)", (username,))
+            for number, (device_id, owner, permissions, created, expires, revoked) in enumerate(tokens):
+                conn.exec_driver_sql(_TOKEN, (device_id, owner, f"{number:064x}", permissions, created, expires,
                                               expires, revoked))
-            for row in (("a-reported", "owner", "home", 9.0), ("b-newest", "owner", None, None),
-                        ("c-expired", "owner", "away", 100.0), ("d-spouse", "spouse", None, None),
-                        ("e-broken", "owner", None, None), ("f-revoked", "owner", None, None),
-                        ("g-tokenless", "owner", "away", 200.0), ("h-narrowed", "owner", "away", 300.0)):
+            for row in enrollments:
                 conn.exec_driver_sql(_PRESENCE, row)
         prior.dispose()
+        engine, sessions = db.init_db(self.path)
+        self.addCleanup(engine.dispose)
+        return engine, sessions
 
-        engine, _sessions = db.init_db(path)
+    def tokens(self, engine):
+        with engine.connect() as conn:
+            return {row[0]: tuple(row[1:]) for row in conn.exec_driver_sql(
+                "SELECT id, issued_permissions, revoked_at IS NOT NULL, presence_replaced_at IS NOT NULL "
+                "FROM budget_receipt_device_tokens")}
+
+    def enrolled(self, engine):
+        with engine.connect() as conn:
+            return conn.exec_driver_sql("SELECT device_id FROM alarm_presence ORDER BY device_id").scalars().all()
+
+    def occupancy(self, sessions):
+        engine = alarm.AlarmEngine(sessions=sessions, clock=lambda: self.now + 1, audit=lambda *a, **k: None,
+                                   registry=_Registry({}), zone=ZoneInfo("UTC"))
+        with sessions.begin() as session:
+            occ = engine.occupancy(session)
+        return {member["username"]: member["presence"] for member in occ["members"]}, occ["household"]
+
+    def test_the_kept_phone_is_the_one_the_quorum_heard(self):
+        fresh, long_ago = self.now - 60, 9.0
+        engine, sessions = self.upgrade([
+            # owner: a live phone gone silent, and an expired one whose home report is fresh
+            ("o-silent", "owner", _MIXED, 1.0, _LIVE, None), ("o-expired", "owner", _REPORT, 1.0, 2.0, None),
+            # spouse: an older live phone that reported away, and a newer live one that has not reported yet
+            ("s-older", "spouse", _REPORT, fresh - 60, _LIVE, None), ("s-newer", "spouse", _REPORT, fresh, _LIVE, None),
+            # guest: a revoked phone, a broken scope, a lone credential still scoped, and the phone in use
+            ("g-revoked", "guest", _REPORT, fresh, _LIVE, 5.0), ("g-broken", "guest", "not json", 1.0, 2.0, None),
+            ("g-scoped", "guest", _MIXED, 1.0, _LIVE, None), ("g-phone", "guest", _REPORT, 1.0, _LIVE, None),
+        ], [
+            ("o-silent", "owner", "home", long_ago), ("o-expired", "owner", "home", fresh),
+            ("s-older", "spouse", "away", fresh), ("s-newer", "spouse", None, None),
+            ("g-revoked", "guest", "away", fresh), ("g-broken", "guest", None, None),
+            ("g-phone", "guest", "away", fresh), ("g-tokenless", "guest", "away", fresh + 1),
+        ])
         with engine.connect() as conn:
             self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), HEAD)
             self.assertEqual(compare_metadata(MigrationContext.configure(
                 conn, opts={"compare_type": True}), db.metadata), [])
-            self.assertEqual(conn.exec_driver_sql(
-                "SELECT device_id FROM alarm_presence ORDER BY device_id").scalars().all(), ["b-newest", "d-spouse"])
-            tokens = conn.exec_driver_sql(
-                "SELECT id, issued_permissions, revoked_at, presence_replaced_at IS NOT NULL "
-                "FROM budget_receipt_device_tokens ORDER BY id").all()
-            replaced_at = conn.exec_driver_sql(
-                "SELECT presence_replaced_at FROM budget_receipt_device_tokens WHERE id = 'a-reported'").scalar_one()
-        self.assertEqual(tokens, [
-            ("a-reported", '["budget.view"]', None, 1), ("b-newest", report, None, 0),
-            ("c-expired", "[]", replaced_at, 1), ("d-spouse", report, None, 0),
-            ("e-broken", "[]", replaced_at, 1), ("f-revoked", "[]", 5.0, 1),
-            ("h-narrowed", '["budget.view"]', None, 1),
-        ])
+        self.assertEqual(self.enrolled(engine), ["g-phone", "o-expired", "s-newer"])
+        self.assertEqual(self.tokens(engine), {
+            "o-silent": ('["budget.view"]', 0, 1), "o-expired": (_REPORT, 0, 0),
+            "s-older": ("[]", 1, 1), "s-newer": (_REPORT, 0, 0),
+            "g-revoked": ("[]", 1, 1), "g-broken": ("[]", 1, 1),
+            "g-scoped": ('["budget.view"]', 0, 1), "g-phone": (_REPORT, 0, 0),
+        })
+        # The owner is still home and the spouse not yet known, so Auto does not arm.
+        self.assertEqual(self.occupancy(sessions), ({"guest": "away", "owner": "home", "spouse": "unknown"},
+                                                    "unknown"))
         with engine.begin() as conn:
             with self.assertRaises(Exception):  # one reporting phone per person from now on
-                conn.exec_driver_sql(_PRESENCE, ("h-second", "spouse", None, None))
+                conn.exec_driver_sql(_PRESENCE, ("g-second", "guest", None, None))
+
+    def test_downgrade_restores_0051_and_keeps_phones_narrowed(self):
+        engine, _sessions = self.upgrade([
+            ("a-phone", "owner", _MIXED, self.now, _LIVE, None), ("b-phone", "owner", _REPORT, 1.0, _LIVE, None),
+        ], [("a-phone", "owner", None, None), ("b-phone", "owner", "away", 2.0)])
         engine.dispose()
         db.reset_engine_cache()
-        db.downgrade_db(path, "0051")
-        older = db.make_engine(path)
+        db.downgrade_db(self.path, "0051")
+        older = db.make_engine(self.path)
         with older.connect() as conn:
-            self.assertEqual(_schema(conn), before)
+            self.assertEqual(_schema(conn), self.before)
             self.assertEqual(conn.exec_driver_sql("PRAGMA integrity_check").fetchall(), [("ok",)])
-            self.assertEqual(len(conn.exec_driver_sql(_TOKENS).all()), 7)
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT id, issued_permissions, revoked_at IS NOT NULL FROM budget_receipt_device_tokens "
+                "ORDER BY id").all(), [("a-phone", _MIXED, 0), ("b-phone", "[]", 1)])
+            self.assertEqual(conn.exec_driver_sql("SELECT device_id FROM alarm_presence").scalars().all(),
+                             ["a-phone"])
         older.dispose()
 
 
