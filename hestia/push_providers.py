@@ -25,13 +25,15 @@ class Alert:
 
     body: str
     collapse_id: str
+    kind: str  # how the Android app tells them apart
 
     def text(self) -> dict:
         return {"title": "Hestia", "body": self.body}
 
 
-ACTIVITY = Alert("Alarm: activity at home", "hestia-alarm")
-AUTO_IDLE = Alert("Alarm: Auto mode cannot arm. There is no active presence device.", "hestia-alarm-auto-idle")
+ACTIVITY = Alert("Alarm: activity at home", "hestia-alarm", "fired")
+AUTO_IDLE = Alert("Alarm: Auto mode cannot arm. There is no active presence device.", "hestia-alarm-auto-idle",
+                  "auto_idle")
 _APNS_HOST = {"production": "api.push.apple.com", "sandbox": "api.sandbox.push.apple.com"}
 _DEFAULT_TOPIC = "ie.klatt.vesta"
 _OAUTH_URL = "https://oauth2.googleapis.com/token"
@@ -220,8 +222,12 @@ class FCM:
         if isinstance(authorization, ProviderResponse):
             return authorization
         url = f"https://fcm.googleapis.com/v1/projects/{self.config.project}/messages:send"
+        # No "notification": Android would show that itself, even to an account that has since left the phone.
+        message = {"token": destination.token, "data": {**alert.text(), "kind": alert.kind},
+                   # A phone that was offline gets the latest alert of each kind, if it is less than a day old.
+                   "android": {"priority": "HIGH", "collapse_key": alert.collapse_id, "ttl": "86400s"}}
         async with self.session.post(url, allow_redirects=False, headers={"Authorization": "Bearer " + authorization},
-                                     json={"message": {"token": destination.token, "notification": alert.text()}}) as response:
+                                     json={"message": message}) as response:
             status = response.status
             if status == 401 and self._token == authorization:
                 self._expiry = 0
