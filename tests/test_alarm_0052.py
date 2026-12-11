@@ -43,7 +43,7 @@ class OneReportingPhone0052MigrationTests(unittest.TestCase):
         db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0051"))
         with prior.begin() as conn:
             self.before = _schema(conn)
-            for username in ("owner", "spouse", "guest"):
+            for username in ("owner", "spouse", "guest", "visitor"):
                 conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
                                      "VALUES (?, 'unused', 'admin', 0)", (username,))
             for number, (device_id, owner, permissions, created, expires, revoked) in enumerate(tokens):
@@ -66,8 +66,8 @@ class OneReportingPhone0052MigrationTests(unittest.TestCase):
         with engine.connect() as conn:
             return conn.exec_driver_sql("SELECT device_id FROM alarm_presence ORDER BY device_id").scalars().all()
 
-    def occupancy(self, sessions):
-        engine = alarm.AlarmEngine(sessions=sessions, clock=lambda: self.now + 1, audit=lambda *a, **k: None,
+    def occupancy(self, sessions, at):
+        engine = alarm.AlarmEngine(sessions=sessions, clock=lambda: at, audit=lambda *a, **k: None,
                                    registry=_Registry({}), zone=ZoneInfo("UTC"))
         with sessions.begin() as session:
             occ = engine.occupancy(session)
@@ -79,7 +79,8 @@ class OneReportingPhone0052MigrationTests(unittest.TestCase):
             # owner: a live phone gone silent, and an expired one whose home report is fresh
             ("o-silent", "owner", _MIXED, 1.0, _LIVE, None), ("o-expired", "owner", _REPORT, 1.0, 2.0, None),
             # spouse: an older live phone that reported away, and a newer live one that has not reported yet
-            ("s-older", "spouse", _REPORT, fresh - 60, _LIVE, None), ("s-newer", "spouse", _REPORT, fresh, _LIVE, None),
+            ("s-older", "spouse", _REPORT, fresh - 60, _LIVE, None),
+            ("s-newer", "spouse", _REPORT, fresh + 30, _LIVE, None),
             # guest: a revoked phone, a broken scope, a lone credential still scoped, and the phone in use
             ("g-revoked", "guest", _REPORT, fresh, _LIVE, 5.0), ("g-broken", "guest", "not json", 1.0, 2.0, None),
             ("g-scoped", "guest", _MIXED, 1.0, _LIVE, None), ("g-phone", "guest", _REPORT, 1.0, _LIVE, None),
@@ -88,21 +89,35 @@ class OneReportingPhone0052MigrationTests(unittest.TestCase):
             ("s-older", "spouse", "away", fresh), ("s-newer", "spouse", None, None),
             ("g-revoked", "guest", "away", fresh), ("g-broken", "guest", None, None),
             ("g-phone", "guest", "away", fresh), ("g-tokenless", "guest", "away", fresh + 1),
+            # visitor: nothing left that can report
+            ("v-a", "visitor", "home", fresh), ("v-b", "visitor", "home", fresh),
         ])
         with engine.connect() as conn:
             self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), HEAD)
             self.assertEqual(compare_metadata(MigrationContext.configure(
                 conn, opts={"compare_type": True}), db.metadata), [])
-        self.assertEqual(self.enrolled(engine), ["g-phone", "o-expired", "s-newer"])
+        self.assertEqual(self.enrolled(engine), ["g-phone", "o-silent", "s-newer", "v-a"])
         self.assertEqual(self.tokens(engine), {
-            "o-silent": ('["budget.view"]', 0, 1), "o-expired": (_REPORT, 0, 0),
+            "o-silent": (_MIXED, 0, 0), "o-expired": ("[]", 1, 1),
             "s-older": ("[]", 1, 1), "s-newer": (_REPORT, 0, 0),
             "g-revoked": ("[]", 1, 1), "g-broken": ("[]", 1, 1),
             "g-scoped": ('["budget.view"]', 0, 1), "g-phone": (_REPORT, 0, 0),
         })
+        with engine.connect() as conn:  # the expired phone's home moved to the owner's phone that can report
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT state, reported_at FROM alarm_presence WHERE device_id = 'o-silent'").one(), ("home", fresh))
         # The owner is still home and the spouse not yet known, so Auto does not arm.
-        self.assertEqual(self.occupancy(sessions), ({"guest": "away", "owner": "home", "spouse": "unknown"},
-                                                    "unknown"))
+        self.assertEqual(self.occupancy(sessions, self.now + 1),
+                         ({"guest": "away", "owner": "home", "spouse": "unknown"}, "unknown"))
+        # Long after the carried report has gone stale, the owner's phone still reports a return home.
+        later = self.now + 2 * alarm.DEFAULT_SILENT_DEVICE_S
+        engine_at_later = alarm.AlarmEngine(sessions=sessions, clock=lambda: later, audit=lambda *a, **k: None,
+                                            registry=_Registry({}), zone=ZoneInfo("UTC"))
+        for device_id, username, state in (("o-silent", "owner", "home"), ("s-newer", "spouse", "away"),
+                                           ("g-phone", "guest", "away")):
+            engine_at_later.report_presence(device_id, username, state)
+        self.assertEqual(self.occupancy(sessions, later),
+                         ({"guest": "away", "owner": "home", "spouse": "away"}, "occupied"))
         with engine.begin() as conn:
             with self.assertRaises(Exception):  # one reporting phone per person from now on
                 conn.exec_driver_sql(_PRESENCE, ("g-second", "guest", None, None))
