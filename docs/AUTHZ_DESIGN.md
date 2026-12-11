@@ -40,7 +40,7 @@ Keep authentication separate from authorization, store individual grants in one 
 | `system.audit.view` | Installation | — | — | No | Existing shared audit feed. New private grant and budget events remain private. |
 | `system.manage_users` | Installation | Protected | — | No | Manage accounts and all ordinary grants from the browser. |
 | `budget.view` | Owner | Self only | — | No | Full ledger, balances, analytics, categories, and rules. |
-| `budget.edit` | Owner | Self only | `budget.view` | No | Rules, categories, annotations, limits, and other ordinary bookkeeping. |
+| `budget.edit` | Owner | Delegable (since 0.95.0, #432) | `budget.view` | Yes | Rules, categories, annotations, limits, and other ordinary bookkeeping. |
 | `budget.receipts.add` | Owner | Delegable | — | Yes | Parse, finalize, or discard the actor’s own unconfirmed draft. |
 | `budget.receipts.view` | Owner | Delegable | — | Yes | List, search, and read receipts and available attachments. |
 | `budget.receipts.edit` | Owner | Delegable | `budget.receipts.add`, `budget.receipts.view` | Yes | Edit and delete receipts subject to the link policy. |
