@@ -11,10 +11,10 @@ from aiohttp import web
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
-from . import api
+from . import api, device_token
 from .analytics_core import AnalyticsError
 from .delegated_audit import record_delegated_read
-from .ingress_credential import require_request_binding
+from .ingress_credential import bound_credential, require_request_binding
 from .analytics_views import (BudgetAnalyticsViews, _forecast_query, _monthly_budget_charts_query,
                               _monthly_budget_query)
 from .i18n import DisplayResolver
@@ -100,8 +100,10 @@ _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.spl
 
 
 def _contract_version(request, operation):
-    if operation not in _NEGOTIATED_OPS:
-        return (0, 0, 0)
+    return _requested_version(request) if operation in _NEGOTIATED_OPS else (0, 0, 0)
+
+
+def _requested_version(request):
     values = request.headers.getall(_CONTRACT_HEADER, [])
     if not values:
         return (0, 0, 0)
@@ -111,6 +113,21 @@ def _contract_version(request, operation):
     if version > _CURRENT_VERSION:
         raise api._Rejected(400, "budget_analytics_contract_version_invalid")
     return version
+
+
+def _require_delegated_edit(request, actor):
+    """Extra ingress rules for a delegate's browser write (#432); the owner's and a device's pass through.
+
+    The session must be individually revocable (it carries a ``jti``, so logout ends it at once), and the
+    client must negotiate the contract that made ``budget.edit`` delegable.
+    """
+    credential = bound_credential()
+    if credential is None or credential.device_id is not None or credential.owner == actor:
+        return
+    if credential.jti is None:
+        raise api._Rejected(401, "budget_browser_session_upgrade_required")
+    if _requested_version(request) < api_contract.DELEGATED_EDIT_VERSION:
+        raise api._Rejected(400, "budget_analytics_contract_version_invalid")
 
 
 def enabled():
@@ -205,9 +222,16 @@ def _read(principal, operation, query, secret, *, actor=None, device_id=None):
     return {operation: result} if operation in ("categories", "rules") else result
 
 
-def _write(owner, operation, values, secret):
+def _write(principal, operation, values, secret, *, actor=None, device_id=None):
     store = _store(secret)
     _, method, response_key = WRITES[operation]
+    owner = principal
+    actor = principal if actor is None else actor
+    if operation != "inbox-mark":
+        # budget.edit writes bind the caller (#432): its transaction re-checks the credential, the exact
+        # bound owner, and budget.view plus budget.edit on that owner before it changes anything.
+        owner = store.bind_writer(actor, operation=operation, device_id=device_id, owner=principal)
+        store.presenter = lambda session, ledger, saved: DisplayResolver(session, ledger, actor).decorate(saved)
     if operation == "category-create":
         result = store.create_category(owner, values["name"], parent_id=values.get("parent_id"))
     elif operation == "category-update":
@@ -226,9 +250,6 @@ def _write(owner, operation, values, secret):
         result = store.save_rules(owner, values["preview_id"])
     else:
         result = getattr(store, method)(owner, **values)
-    if operation in ("category-create", "category-update", "annotation"):
-        with store._read(owner, permission="budget.edit") as session:
-            result = DisplayResolver(session, owner, owner).decorate(result)
     return {"ok": True, response_key: result}
 
 
@@ -274,7 +295,13 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     return web.Response(body=result, content_type="application/json", charset="utf-8",
                                         headers=api.PRIVATE_HEADERS)
             else:
-                api._browser(request, owner, secret)
+                actor, device_id = api.request_actor(request, owner)
+                # Only a verified device on a native write route skips the browser session and origin checks (#432).
+                native = device_id is not None and ("POST", request.path) in device_token.NATIVE_WRITE_ALLOWED
+                if not native:
+                    api._browser(request, owner, secret)
+                if operation != _TRANSACTIONS_BY_KEYS_OP:
+                    _require_delegated_edit(request, actor)
                 version = _contract_version(request, operation)
                 if operation in _QUARANTINE_WRITES and version < _QUARANTINE_DISMISS_VERSION:
                     raise api._Rejected(404, "budget_analytics_not_found")
@@ -301,13 +328,15 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     raise AnalyticsError()
                 owner = api._principal(request, auth_enabled)
                 secret = api._secret(session_secret)
-                api._browser(request, owner, secret)
+                if not native:
+                    api._browser(request, owner, secret)
                 if not enabled():
                     raise api._Rejected(404, "budget_analytics_disabled")
                 if operation == _TRANSACTIONS_BY_KEYS_OP:
                     result = await asyncio.to_thread(_read, owner, operation, values, secret)
                 else:
-                    result = await api._settled_thread(lambda: _write(owner, operation, values, secret))
+                    result = await api._settled_thread(lambda: _write(owner, operation, values, secret,
+                                                                      actor=actor, device_id=device_id))
                     if operation == "mortgage-save" and version < _MORTGAGE_REFERENCES_VERSION:
                         result["schedule"].pop("match_references", None)
             return web.json_response(result, headers=api.PRIVATE_HEADERS)

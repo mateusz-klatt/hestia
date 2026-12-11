@@ -427,7 +427,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["annotateBudgetAnalyticsTransaction"];
         delete?: never;
@@ -464,7 +464,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["spreadBudgetAnalyticsCategoryColors"];
         delete?: never;
@@ -484,7 +484,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["createBudgetAnalyticsCategory"];
         delete?: never;
@@ -504,7 +504,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["deleteBudgetCategoryTranslation"];
         delete?: never;
@@ -524,7 +524,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["setBudgetCategoryTranslation"];
         delete?: never;
@@ -544,7 +544,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["updateBudgetAnalyticsCategory"];
         delete?: never;
@@ -624,7 +624,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["deleteBudgetLabelTranslation"];
         delete?: never;
@@ -644,7 +644,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["setBudgetLabelTranslation"];
         delete?: never;
@@ -704,7 +704,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["setBudgetAnalyticsMortgagePayment"];
         delete?: never;
@@ -744,7 +744,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["saveBudgetAnalyticsMortgage"];
         delete?: never;
@@ -818,7 +818,7 @@ export interface paths {
         put?: never;
         /**
          * Dismiss one unresolved offline import item
-         * @description Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.
          */
         post: operations["dismissBudgetAnalyticsQuarantineItem"];
         delete?: never;
@@ -838,7 +838,7 @@ export interface paths {
         put?: never;
         /**
          * Dismiss all unresolved offline import items from one batch
-         * @description Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Records an audit event when rows are removed. A repeat on the same owned batch returns a dismissed_count of zero. The original import report remains available to the operator.
          */
         post: operations["dismissBudgetAnalyticsQuarantineBatch"];
         delete?: never;
@@ -875,7 +875,7 @@ export interface paths {
         put?: never;
         /**
          * Preview up to 100 owner-private rules against one snapshot
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. All-or-nothing: every candidate is validated before a preview row is stored, and one snapshot digest fences the whole batch (1..100 rules). affected_count is the combined change, not a sum of single-rule previews. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. All-or-nothing: every candidate is validated before a preview row is stored, and one snapshot digest fences the whole batch (1..100 rules). affected_count is the combined change, not a sum of single-rule previews. No bank request is made.
          */
         post: operations["previewBudgetAnalyticsRules"];
         delete?: never;
@@ -895,7 +895,7 @@ export interface paths {
         put?: never;
         /**
          * Save a batch rule preview atomically
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Applies every rule in the batch preview or none: one digest check, per-rule expected_version checks, and the per-owner rule cap (MAX_RULES = 5000) are evaluated before any rule row changes. Replaying a saved batch returns changed=false. A single-rule preview id is rejected. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Applies every rule in the batch preview or none: one digest check, per-rule expected_version checks, and the per-owner rule cap (MAX_RULES = 5000) are evaluated before any rule row changes. Replaying a saved batch returns changed=false. A single-rule preview id is rejected. No bank request is made.
          */
         post: operations["saveBudgetAnalyticsRules"];
         delete?: never;
@@ -915,7 +915,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["previewBudgetAnalyticsRule"];
         delete?: never;
@@ -935,7 +935,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["saveBudgetAnalyticsRule"];
         delete?: never;
@@ -972,7 +972,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["saveBudgetAnalyticsSpendingLimit"];
         delete?: never;
@@ -1046,7 +1046,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["decideBudgetAnalyticsTransfer"];
         delete?: never;
@@ -1083,7 +1083,7 @@ export interface paths {
         put?: never;
         /**
          * Save an owner-private local classification
-         * @description Requires the exact admin owner, browser cookie and configured HTTPS Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
          */
         post: operations["importBudgetTranslations"];
         delete?: never;
@@ -2023,7 +2023,7 @@ export interface paths {
         put?: never;
         /**
          * Issue one 5-minute pairing code for the signed-in admin owner.
-         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on /api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories under /api/budget/analytics/. Household access is browser-only. From 0.74.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants.
+         * @description Default-off with HESTIA_BUDGET_RECEIPTS_ENABLED. Cookie plus Authorization returns 400 budget_auth_ambiguous.  Browser cookie and exact Origin. At most 3 active codes. Browser budget routes require the hestia_session cookie and configured same-origin Origin. A login/session Authorization: Bearer from /api/login returns 403 budget_browser_session_required on every browser budget route, including GETs. Device login rejects any Cookie or Authorization header. A receipts-scoped device token obtained through browser pairing or password login is accepted on receipts parse-text, confirm, list, search, delete, detail, image, group/candidates and device-token/transaction-search, plus device-token/revoke for itself. A modern device token with the budget.view grant can also use GET on /api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories under /api/budget/analytics/. Household access is browser-only. From 0.74.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants. From 0.95.0, a modern device token with budget.edit can also use POST on the analytics edit routes (every analytics write except inbox-mark and transactions-by-keys).
          */
         post: operations["pairBudgetReceiptDevice"];
         delete?: never;
@@ -3561,6 +3561,11 @@ export interface components {
              * @description Whether native device tokens can carry delegated budget reads. Available from 0.87.0.
              */
             budget_delegated_read?: boolean;
+            /**
+             * Budget Native Edit
+             * @description Whether native device tokens can carry budget.edit and call the analytics write routes (except inbox-mark). Available from 0.95.0.
+             */
+            budget_native_edit?: boolean;
             /** Features */
             features: string[];
             /** Qr Origin */
@@ -9607,6 +9612,11 @@ export interface components {
          * @description Budget access delegated to the actor on its sole target ledger; it never names the owner.
          */
         DelegatedBudgetCapabilities: {
+            /**
+             * Can Edit
+             * @description Whether the actor may edit the shared budget (budget.edit). Sent only from 0.95.0; older versions omit the key and never list budget.edit in permissions.
+             */
+            can_edit?: boolean;
             /** Can Use Receipts */
             can_use_receipts: boolean;
             /** Can View */
@@ -11247,7 +11257,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. */
+                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -11364,7 +11374,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. */
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. Request budget_native_edit from 0.95.0 with the same negotiation. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -12042,7 +12052,10 @@ export interface operations {
     annotateBudgetAnalyticsTransaction: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12230,7 +12243,10 @@ export interface operations {
     spreadBudgetAnalyticsCategoryColors: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12326,7 +12342,10 @@ export interface operations {
     createBudgetAnalyticsCategory: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12422,7 +12441,10 @@ export interface operations {
     deleteBudgetCategoryTranslation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12518,7 +12540,10 @@ export interface operations {
     setBudgetCategoryTranslation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -12614,7 +12639,10 @@ export interface operations {
     updateBudgetAnalyticsCategory: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13003,7 +13031,10 @@ export interface operations {
     deleteBudgetLabelTranslation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13099,7 +13130,10 @@ export interface operations {
     setBudgetLabelTranslation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13397,7 +13431,10 @@ export interface operations {
     setBudgetAnalyticsMortgagePayment: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13589,7 +13626,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. */
+                /** @description Opt in to mortgage match references and forecast matching audit fields from 0.64.0. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -13977,7 +14014,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404. */
+                /** @description Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404. A delegate's browser must send 0.95.0 or later. */
                 "X-Hestia-Contract-Version": string;
             };
             path?: never;
@@ -14076,7 +14113,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404. */
+                /** @description Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404. A delegate's browser must send 0.95.0 or later. */
                 "X-Hestia-Contract-Version": string;
             };
             path?: never;
@@ -14271,7 +14308,10 @@ export interface operations {
     previewBudgetAnalyticsRules: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -14367,7 +14407,10 @@ export interface operations {
     saveBudgetAnalyticsRules: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -14463,7 +14506,10 @@ export interface operations {
     previewBudgetAnalyticsRule: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -14559,7 +14605,10 @@ export interface operations {
     saveBudgetAnalyticsRule: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -14747,7 +14796,10 @@ export interface operations {
     saveBudgetAnalyticsSpendingLimit: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15144,7 +15196,10 @@ export interface operations {
     decideBudgetAnalyticsTransfer: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -15340,7 +15395,10 @@ export interface operations {
     importBudgetTranslations: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -23271,7 +23329,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. */
+                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

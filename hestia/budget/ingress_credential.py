@@ -39,6 +39,7 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import time
 
 from sqlalchemy import text
 
@@ -46,6 +47,7 @@ from .. import store_sql
 from ..db import User
 
 BUDGET_PREFIX = "/api/budget/"
+_now = time.time  # wall clock for session expiry, like ``web._now``
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,8 @@ class IngressCredential:
 
     ``generation`` is ``None`` in the legacy session phase; then only the user's
     existence and enabled state are re-checked. ``jti`` is the #408 deny-list key.
+    ``expires_at`` and ``session_phase`` are the envelope's expiry and the session phase it was accepted
+    under (#432): a request that waits for the write lock past either one is refused.
     ``username`` is always the human actor. ``owner`` is the ledger bound at ingress
     (``None``: not bound). A device credential sets ``device_id`` and ``credential_hmac``.
     """
@@ -67,6 +71,8 @@ class IngressCredential:
     mcp_grant_id: str | None = None
     mcp_token_hash: str | None = None
     mcp_ceiling: frozenset | None = None
+    expires_at: float | None = None
+    session_phase: str | None = None
 
 
 _BOUND: ContextVar[IngressCredential | None] = ContextVar("hestia_budget_ingress_credential", default=None)
@@ -76,7 +82,8 @@ def from_session_context(ctx, owner: str | None = None) -> IngressCredential:
     """Build the credential from the middleware's ``ValidatedSessionContext``."""
     v2 = ctx.session_phase == store_sql.SESSION_PHASE_V2
     return IngressCredential(username=ctx.username, generation=ctx.generation if v2 else None,
-                             jti=ctx.jti if v2 else None, owner=owner)
+                             jti=ctx.jti if v2 else None, owner=owner, expires_at=ctx.expiry,
+                             session_phase=ctx.session_phase)
 
 
 def from_device_decision(decision) -> IngressCredential:
@@ -124,6 +131,9 @@ def verify_ingress_credential(session, credential: IngressCredential) -> None:
         or row.disabled
         or (credential.generation is not None and int(row.credential_generation) != credential.generation)
         or store_sql.is_session_revoked(session, credential.jti)
+        or (credential.expires_at is not None and _now() >= credential.expires_at)
+        or (credential.session_phase is not None
+            and store_sql.auth_session_phase(session) != credential.session_phase)
     ):
         from .views import BudgetAccessDenied
         raise BudgetAccessDenied(401)

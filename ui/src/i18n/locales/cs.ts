@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Rozpočet",
   "budget.main.subtitle": "Vaše soukromé finance domácnosti.",
   "budget.main.sharedReadOnly": "Prohlížíte sdílený rozpočet (jen pro čtení)",
+  "budget.main.sharedEditable": "Prohlížíte sdílený rozpočet (úpravy povoleny)",
   "budget.main.reload": "Znovu načíst",
   "budget.main.serverChanged": "Server byl změněn — obnovte stránku",
   "budget.main.loading": "Načítání rozpočtu…",

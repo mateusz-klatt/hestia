@@ -381,6 +381,7 @@ const en = {
   "budget.main.title": "Budget",
   "budget.main.subtitle": "Your private household finances.",
   "budget.main.sharedReadOnly": "Viewing a shared budget (read-only)",
+  "budget.main.sharedEditable": "Viewing a shared budget (editing allowed)",
   "budget.main.reload": "Reload",
   "budget.main.serverChanged": "The server has changed — refresh the page",
   "budget.main.loading": "Loading budget…",

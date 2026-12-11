@@ -361,6 +361,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Προϋπολογισμός",
   "budget.main.subtitle": "Τα προσωπικά οικονομικά του νοικοκυριού σας.",
   "budget.main.sharedReadOnly": "Βλέπετε έναν κοινόχρηστο προϋπολογισμό (μόνο για ανάγνωση)",
+  "budget.main.sharedEditable": "Βλέπετε έναν κοινόχρηστο προϋπολογισμό (επιτρέπεται η επεξεργασία)",
   "budget.main.reload": "Επαναφόρτωση",
   "budget.main.serverChanged": "Ο διακομιστής άλλαξε — ανανεώστε τη σελίδα",
   "budget.main.loading": "Φόρτωση προϋπολογισμού…",

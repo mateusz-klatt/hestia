@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Bajeti",
   "budget.main.subtitle": "Fedha binafsi za kaya yako.",
   "budget.main.sharedReadOnly": "Unatazama bajeti iliyoshirikiwa (kusoma tu)",
+  "budget.main.sharedEditable": "Unatazama bajeti iliyoshirikiwa (kuhariri kunaruhusiwa)",
   "budget.main.reload": "Pakia upya",
   "budget.main.serverChanged": "Seva imebadilika — pakia upya ukurasa",
   "budget.main.loading": "Inapakia bajeti…",

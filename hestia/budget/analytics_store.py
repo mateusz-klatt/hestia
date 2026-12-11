@@ -1,6 +1,7 @@
 """Owner-private classifications and transfer decisions, separate from bank records."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date
 import hmac
 import json
@@ -11,10 +12,10 @@ import unicodedata
 import uuid
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import delete, func, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 
-from .. import api_contract
+from .. import api_contract, authz, store_sql
 from ..db import BudgetAccount as Account, BudgetAccountIdentity as Identity
 from ..db import BudgetAnnotation as Annotation, BudgetAnalyticsAudit as Audit, BudgetCategory as Category
 from ..db import BudgetAnnotationLabelTranslation as LabelTranslation
@@ -61,6 +62,11 @@ _MORTGAGE_SCHEDULE_FIELDS = ("id", "label", "amount", "currency", "due_day", "st
                              "remind_days_before", "destination_kind", "enabled", "version", "created_at", "updated_at")
 _RULE_OUTPUT = ("id", "field", "operator", "value", "category_id", "kind", "priority", "enabled", "version", "created_at", "updated_at")
 _ANNOTATION_FIELDS = ("account_id", "entry_reference", "mode", "category_id", "kind", "ledger_fingerprint", "version", "updated_at")
+# Every delegated or native budget.edit write leaves one owner-private row naming the human actor (#432).
+DELEGATED_WRITE = "budget_delegated_write"
+# A delegated write depends on reading the ledger it changes, so the binding re-checks both.
+WRITE_PERMISSIONS = frozenset({"budget.view", "budget.edit"})
+_PREVIEW_ACTOR = "_actor"
 _DECISION_FIELDS = ("id", "debit_account_id", "debit_ref", "credit_account_id", "credit_ref", "source", "status",
                     "debit_fingerprint", "credit_fingerprint", "rule_version", "version", "created_at", "updated_at")
 
@@ -201,9 +207,89 @@ def _largest_gap_hue(hues):
 
 
 class BudgetAnalyticsStore(BudgetHTTPStore):
+    # Set by ``bind_writer`` for an HTTP write (#432); ``None`` keeps the internal self-owner path.
+    _write_operation = None
+    _audit_changes = None
+    # ``presenter(session, owner, result)`` adds display names to a write's response inside its own transaction,
+    # so nothing is authorized a second time after the commit (#432).
+    presenter = None
+
     def __init__(self, sessions, *, rule_key_file=None, **kwargs):
         super().__init__(sessions, **kwargs)
         self._rule_key_file = rule_key_file
+
+    def bind_writer(self, actor, *, operation, device_id=None, owner=None):
+        """Bind the authenticated writer and return the ledger it may change (#432).
+
+        Like ``bind_viewer``: a browser write targets the exact owner bound at ingress, a native write
+        the verified token's owner. Every ``budget.edit`` transaction then re-authorizes this caller.
+        """
+        self._write_operation = operation
+        return self.bind_viewer(actor, device_id=device_id, owner=owner)
+
+    def _attributed(self, owner):
+        """A write by someone other than the owner's own browser session is attributed to its actor."""
+        return self._viewer is not None and (self._viewer != owner or self._viewer_device is not None)
+
+    @contextmanager
+    def transaction(self, owner=None, permission=None):
+        """A bound ``budget.edit`` write authorizes the caller inside its own locked transaction (#432).
+
+        Before any mutation: the ingress credential, the exact bound owner, and ``budget.view`` plus
+        ``budget.edit`` on that owner (``verify_request_binding`` via ``_authorize_viewer``). A grant
+        withdrawn or a session revoked after ingress therefore changes nothing. A delegated or native
+        write also records who made it, in this same transaction, so it commits only with the change.
+        """
+        if self._viewer is None or permission != "budget.edit":
+            with super().transaction(owner, permission) as session:
+                yield session
+            return
+        with self.sessions.begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            store_sql.auth_session_phase(session)
+            phase = authz.require_supported_policy_phase(session)
+            self._owner(session, owner)
+            self._authorize_viewer(session, owner, WRITE_PERMISSIONS, phase=phase)
+            attributed = self._attributed(owner)
+            self._audit_changes = [] if attributed else None
+            try:
+                yield session
+                if attributed:
+                    self._record_write(session, owner)
+            finally:
+                self._audit_changes = None
+
+    def _record_write(self, session, owner):
+        details = {"actor": self._viewer, "operation": self._write_operation,
+                   "via": "browser" if self._viewer_device is None else "device",
+                   "changes": self._audit_changes}
+        if self._viewer_device is not None:
+            details["token_id"] = self._viewer_device
+        session.add(Audit(owner=owner, subject_type=DELEGATED_WRITE, subject_id=self._viewer,
+                          action=self._write_operation or "write", before_json="null",
+                          after_json=json.dumps(details, sort_keys=True), changed_at=self._now()))
+
+    def _presented(self, session, owner, result):
+        return result if self.presenter is None else self.presenter(session, owner, result)
+
+    def _note_translation(self, subject_type, subject_id, action, lang):
+        """Name a changed translation in the delegated audit row: its key and language, never its text."""
+        if self._audit_changes is not None:
+            self._audit_changes.append([subject_type, subject_id, action, lang])
+
+    def _preview_actor(self, owner):
+        """The delegate a rule preview belongs to; ``None`` for the owner, so owner previews keep their shape."""
+        return self._viewer if self._viewer not in (None, owner) else None
+
+    def _check_preview_actor(self, preview, owner):
+        """Only the actor who previewed may save: a delegate never applies the owner's preview, or the reverse."""
+        try:
+            stored = json.loads(preview.candidate_json)
+        except json.JSONDecodeError:
+            stored = None
+        marker = stored.get(_PREVIEW_ACTOR) if isinstance(stored, dict) else None
+        if marker != self._preview_actor(owner):
+            raise AnalyticsError("budget_analytics_not_found", 404)
 
     def _rule_key_context(self, *, required=True):
         path = self._rule_key_file or os.environ.get("HESTIA_BUDGET_RULE_KEY_FILE")
@@ -269,6 +355,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
     def _analytics_audit(self, session, owner, subject_type, subject_id, action, before, after):
         session.add(Audit(owner=owner, subject_type=subject_type, subject_id=subject_id, action=action,
                           before_json=_json(before), after_json=_json(after), changed_at=self._now()))
+        if self._audit_changes is not None:
+            self._audit_changes.append([subject_type, subject_id, action])
 
     def categories(self, owner):
         with self._read(owner) as session:
@@ -352,7 +440,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 # look like success: the existing row would keep its parent and the form would clear.
                 if prior.name != name or prior.parent_id != parent_id:
                     raise AnalyticsError("budget_analytics_conflict", 409)
-                return {**_dict(prior, _CATEGORY_FIELDS), "changed": False}
+                return self._presented(session, owner, {**_dict(prior, _CATEGORY_FIELDS), "changed": False})
             translated = session.scalar(select(CategoryTranslation.category_id).where(
                 CategoryTranslation.owner == owner, CategoryTranslation.name_key == key).limit(1))
             if translated is not None:
@@ -371,7 +459,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 raise AnalyticsError("budget_analytics_conflict", 409) from None
             result = _dict(row, _CATEGORY_FIELDS)
             self._analytics_audit(session, owner, "category", row.id, "create", None, result)
-            return {**result, "changed": True}
+            return self._presented(session, owner, {**result, "changed": True})
 
     def update_category(self, owner, identifier, *, name, archived, expected_version, parent_id=_UNSET, color_hue=_UNSET):
         name = " ".join(_text(name).split())
@@ -406,7 +494,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             elif row.parent_id is not None or (row.color_hue is None and row.archived and not archived):
                 new_hue = self._next_category_hue(session, owner, exclude_id=row.id)
             if (row.name, row.archived, row.parent_id, row.color_hue) == (name, archived, new_parent, new_hue):
-                return {**before, "changed": False}
+                return self._presented(session, owner, {**before, "changed": False})
             if archived and self._has_children(session, owner, row.id):
                 raise AnalyticsError()
             row.name, row.name_key, row.archived, row.parent_id = name, key, archived, new_parent
@@ -419,7 +507,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 raise AnalyticsError("budget_analytics_conflict", 409) from None
             result = _dict(row, _CATEGORY_FIELDS)
             self._analytics_audit(session, owner, "category", row.id, "update", before, result)
-            return {**result, "changed": True}
+            return self._presented(session, owner, {**result, "changed": True})
 
     def spread_category_colors(self, owner):
         with self.transaction(owner, "budget.edit") as session:
@@ -473,6 +561,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             session.flush()
         except IntegrityError:
             raise AnalyticsError("budget_analytics_conflict", 409) from None
+        if changed:
+            self._note_translation("category_translation", category_id, "set", lang)
         return {"category_id": category_id, "lang": lang, "name": name, "changed": changed}
 
     def set_category_translation(self, owner, *, category_id, lang, name):
@@ -488,6 +578,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             row = session.get(CategoryTranslation, (category_id, lang))
             if row is not None:
                 session.delete(row)
+                self._note_translation("category_translation", category_id, "delete", lang)
             return {"category_id": category_id, "lang": lang, "changed": row is not None}
 
     def _owned_label(self, session, owner, account_id, entry_reference, *, require_label):
@@ -509,6 +600,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         else:
             row.label = label
         session.flush()
+        if changed:
+            self._note_translation("label_translation", _json([account_id, entry_reference]), "set", lang)
         return {"account_id": account_id, "entry_reference": entry_reference, "lang": lang,
                 "label": label, "changed": changed}
 
@@ -525,6 +618,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             row = session.get(LabelTranslation, (account_id, entry_reference, lang))
             if row is not None:
                 session.delete(row)
+                self._note_translation("label_translation", _json([account_id, entry_reference]), "delete", lang)
             return {"account_id": account_id, "entry_reference": entry_reference, "lang": lang,
                     "changed": row is not None}
 
@@ -807,11 +901,12 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             next_label = (None if row is None else row.label) if clean_label is _KEEP_LABEL else clean_label
             desired = mode, category_id, kind, fingerprint, next_label
             if row is None and mode == "auto" and next_label is None:
-                return {"account_id": account_id, "entry_reference": entry_reference, "mode": "auto",
-                        "category_id": None, "kind": "auto", "ledger_fingerprint": fingerprint, "version": 0,
-                        "updated_at": None, "label": None, "changed": False}
+                return self._presented(session, owner, {
+                    "account_id": account_id, "entry_reference": entry_reference, "mode": "auto",
+                    "category_id": None, "kind": "auto", "ledger_fingerprint": fingerprint, "version": 0,
+                    "updated_at": None, "label": None, "changed": False})
             if row is not None and (row.mode, row.category_id, row.kind, row.ledger_fingerprint, row.label) == desired:
-                return {**_annotation_wire(row), "changed": False}
+                return self._presented(session, owner, {**_annotation_wire(row), "changed": False})
             if row is None:
                 row = Annotation(account_id=account_id, entry_reference=entry_reference, owner=owner, version=0,
                                  label=next_label)
@@ -829,7 +924,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             result = _annotation_wire(row)
             self._analytics_audit(session, owner, "annotation", _json([account_id, entry_reference]), "set",
                                   before, _annotation_audit(row))
-            return {**result, "changed": True}
+            return self._presented(session, owner, {**result, "changed": True})
 
     def rules(self, owner):
         key_context = self._rule_key_context(required=False)
@@ -1007,7 +1102,9 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             self._owner(session, owner)
             staged = self._stage_candidates(session, owner, [candidate])
             snapshot, affected, examples, now = self._preview_candidates(session, owner, staged)
-            preview = Preview(id=str(uuid.uuid4()), owner=owner, candidate_json=_json(staged[0]),
+            marker = self._preview_actor(owner)
+            stored = staged[0] if marker is None else {**staged[0], _PREVIEW_ACTOR: marker}
+            preview = Preview(id=str(uuid.uuid4()), owner=owner, candidate_json=_json(stored),
                               snapshot_digest=snapshot["digest"], created_at=now, expires_at=now + 900)
             session.add(preview)
             return {"preview_id": preview.id, "expires_at": preview.expires_at,
@@ -1019,8 +1116,11 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             self._owner(session, owner)
             staged = self._stage_candidates(session, owner, candidates)
             snapshot, affected, examples, now = self._preview_candidates(session, owner, staged)
-            preview = Preview(id=str(uuid.uuid4()), owner=owner,
-                              candidate_json=_json({"_batch": True, "candidates": staged}),
+            marker = self._preview_actor(owner)
+            stored = {"_batch": True, "candidates": staged}
+            if marker is not None:
+                stored[_PREVIEW_ACTOR] = marker
+            preview = Preview(id=str(uuid.uuid4()), owner=owner, candidate_json=_json(stored),
                               snapshot_digest=snapshot["digest"], created_at=now, expires_at=now + 900)
             session.add(preview)
             return {"preview_id": preview.id, "expires_at": preview.expires_at,
@@ -1072,6 +1172,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         with self.transaction(owner, "budget.edit") as session:
             self._owner(session, owner)
             preview = self._owned(session, Preview, owner, preview_id)
+            self._check_preview_actor(preview, owner)
             if preview.saved_rule_id is not None:
                 # A saved batch is not a single-rule replay. Corrupt JSON on an ordinary
                 # saved preview still replays: only a well-formed batch object is rejected.
@@ -1090,6 +1191,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             candidate = json.loads(preview.candidate_json)
             if not isinstance(candidate, dict) or candidate.get("_batch"):
                 raise AnalyticsError()
+            candidate.pop(_PREVIEW_ACTOR, None)
             result = self._apply_candidate(session, owner, candidate)
             preview.saved_rule_id, preview.saved_version = result["id"], result["version"]
             return result
@@ -1099,6 +1201,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         with self.transaction(owner, "budget.edit") as session:
             self._owner(session, owner)
             preview = self._owned(session, Preview, owner, preview_id)
+            self._check_preview_actor(preview, owner)
             payload = json.loads(preview.candidate_json)
             candidates = payload.get("candidates") if isinstance(payload, dict) else None
             if (not isinstance(payload, dict) or not payload.get("_batch") or not isinstance(candidates, list)

@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Budžets",
   "budget.main.subtitle": "Jūsu privātās mājsaimniecības finanses.",
   "budget.main.sharedReadOnly": "Jūs skatāt kopīgotu budžetu (tikai lasīšanai)",
+  "budget.main.sharedEditable": "Jūs skatāt kopīgotu budžetu (rediģēšana atļauta)",
   "budget.main.reload": "Ielādēt atkārtoti",
   "budget.main.serverChanged": "Serveris ir mainījies — atsvaidziniet lapu",
   "budget.main.loading": "Ielādē budžetu…",

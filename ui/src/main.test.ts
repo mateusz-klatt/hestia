@@ -88,7 +88,8 @@ it.each([
     await import("./main");
     await started;
   });
-  expect(versions[0]).toBe("0.87.0");
+  // An older server refuses 0.95.0 as unsupported and omits the key, so the page asks again at 0.87.0.
+  expect(versions.slice(0, 2)).toEqual(delegated === undefined ? ["0.95.0", "0.87.0"] : ["0.95.0"]);
   const tab = [...document.querySelectorAll<HTMLButtonElement>("#view-switch button")]
     .find((item) => item.textContent === "💰 Budget");
   expect(tab !== undefined && !tab.hidden).toBe(visible);
