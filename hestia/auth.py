@@ -44,7 +44,9 @@ _DKLEN = 32
 # whether or not the username exists — equalising login timing so a missing account can't be enumerated.
 _DUMMY_PASSWORD = "hestia-dummy-password"
 
-SESSION_TTL = 30 * 24 * 3600.0   # 30-day "remember me" cookie
+# 30-day "remember me" cookie. Changing it misdates live sessions in
+# DeviceTokenStore._signed_in_before_revoke; sign everyone out when you do.
+SESSION_TTL = 30 * 24 * 3600.0
 SESSION_PURPOSE_BROWSER = "browser"
 SESSION_PURPOSE_NATIVE = "native"
 SESSION_PURPOSE_NATIVE_QR = "native_qr"

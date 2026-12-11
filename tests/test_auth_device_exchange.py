@@ -249,10 +249,23 @@ class DeviceExchangeStoreTests(unittest.TestCase):
                 with self.subTest(label, **extra), self.assertRaises(device_token.DeviceTokenError) as caught:
                     self.exchange(**session, **extra)
                 self.assertEqual((caught.exception.status, caught.exception.code), (401, "native_session_required"))
+        # A token with no stored scope would gain permissions by rotating, so that counts as a new one too.
+        with self.sessions.begin() as db_session:
+            stored = db_session.get(db.BudgetReceiptDeviceToken, tablet["token_id"])
+            scope, stored.issued_permissions = stored.issued_permissions, None
+        with self.assertRaises(device_token.DeviceTokenError) as caught:
+            self.exchange(name="Tablet", prior=tablet["token"], jti="tablet", **older)
+        self.assertEqual((caught.exception.status, caught.exception.code), (401, "native_session_required"))
+        with self.sessions.begin() as db_session:
+            db_session.get(db.BudgetReceiptDeviceToken, tablet["token_id"]).issued_permissions = scope
         # A device the owner left alone keeps working and rotating, and a new sign-in is free.
         rotated = self.exchange(name="Tablet", prior=tablet["token"], jti="tablet", **older)
         self.assertEqual(rotated["token_id"], tablet["token_id"])
-        self.assertIn("budget.view", self.exchange(jti="new", **self.sign_in(self.moment))["issued_permissions"])
+        new = {"jti": "new", **self.sign_in(self.moment)}
+        self.assertIn("budget.view", self.exchange(**new)["issued_permissions"])
+        self.moment += 60
+        self.store.revoke("owner", phone["token_id"])   # a repeated revoke doesn't reach the new sign-in
+        self.assertIn("budget.view", self.exchange(**new)["issued_permissions"])
 
     def test_only_the_owners_revoke_of_this_member_and_ledger_bars(self):
         session = self.sign_in(self.moment)

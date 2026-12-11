@@ -820,7 +820,8 @@ class DeviceTokenStore:
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")
             previous = None
-            if prior_token is None and self._signed_in_before_revoke(session, owner, actor, session_expires_at):
+            barred = self._signed_in_before_revoke(session, owner, actor, session_expires_at)
+            if prior_token is None and barred:
                 raise DeviceTokenError(401, "native_session_required")
             if prior_token is not None:
                 modern = _modern_bearer(prior_token) is not None
@@ -846,6 +847,9 @@ class DeviceTokenStore:
                     raise DeviceTokenError(409, "device_token_prior_invalid")
                 if previous.issued_permissions is not None:
                     issued &= _issued_mask(previous)
+                elif barred:
+                    # Migrating such a token can widen it, so it counts as a new one.
+                    raise DeviceTokenError(401, "native_session_required")
                 else:
                     # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
                     issued -= authz.DELEGABLE_FROM_0_95
@@ -1022,7 +1026,8 @@ class DeviceTokenStore:
                 alarm.unenroll_device(session, token_id)
             if actor_token_id is None:
                 # An app that drops its own token may come back; a device its owner removed may not.
-                row.owner_revoked_at = self._moment()
+                # The first revoke counts: repeating it must not bar a sign-in made since.
+                row.owner_revoked_at = row.owner_revoked_at or self._moment()
             return {"ok": True}
 
     @staticmethod
