@@ -95,7 +95,9 @@ jobs:
       - name: Require every shard to have passed
         env:
           RESULT: ${{ needs.shards.result }}
-        run: test "$RESULT" = success || { echo "::error::backend test shards - $RESULT"; exit 1; }
+        run: |
+          echo "backend test shards: $RESULT"
+          test "$RESULT" = success
 
       - uses: actions/checkout@v7
         with:

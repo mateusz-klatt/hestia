@@ -12,9 +12,11 @@ import sys
 import time
 import unittest
 
-# Balance only: an unlisted module is estimated from its number of tests.
-MODULE_SECONDS = {}
-SECONDS_PER_TEST = 0.35
+# Balance only, so stale values cost time and nothing else. A module is estimated from its number of tests, except the
+# few far slower ones. Each shard report has the measured "seconds" per module.
+SECONDS_PER_TEST = 0.25
+MODULE_SECONDS = {"test_budget_runtime": 93, "test_calendar_api": 56, "test_budget_analytics_views": 52,
+                  "test_budget_receipts": 40}
 
 
 def _flatten(suite):
