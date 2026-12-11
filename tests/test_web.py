@@ -2248,6 +2248,8 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/alarm/events/ack"): 403,
     ("POST", "/api/alarm/push-token"): 403,
     ("DELETE", "/api/alarm/push-token"): 403,
+    ("GET", "/api/alarm/devices"): 403,
+    ("POST", "/api/alarm/devices/unenroll"): 403,
     ("GET", "/api/rf433"): 403,
     ("GET", "/api/rooms/icons"): 200,
     ("GET", "/api/settings"): 200,

@@ -291,7 +291,7 @@ class EngineTests(unittest.TestCase):
                 self.engine.report_presence("spouse-phone", "spouse", "away")
                 status = self.engine.status()
                 self.assertEqual((status["household"], status["effective_armed"]), ("unknown", False))
-                self.clock.advance(alarm.INACTIVE_AFTER_S)
+                self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S)
                 self.engine.report_presence("spouse-phone", "spouse", "away")
                 status = self.engine.status()
                 self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
@@ -305,7 +305,7 @@ class EngineTests(unittest.TestCase):
             token = session.get(db.BudgetReceiptDeviceToken, "owner-phone")
             token.expires_at = token.hard_expires_at = self.clock() - 1
         for advance, household in ((0, "occupied"), (alarm.DEFAULT_STALE_S + 1, "unknown"),
-                                   (alarm.INACTIVE_AFTER_S, "unknown")):
+                                   (alarm.DEFAULT_SILENT_DEVICE_S, "unknown")):
             self.clock.advance(advance)
             status = self.engine.status()
             self.assertEqual((status["household"], status["effective_armed"]), (household, False))
@@ -320,7 +320,7 @@ class EngineTests(unittest.TestCase):
         self._enroll("spouse-phone", "spouse")
         self.engine.report_presence("spouse-phone", "spouse", "away")
         self._enroll("lost-phone")
-        self.clock.advance(alarm.INACTIVE_AFTER_S - 1)
+        self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S - 1)
         for offset, members, household in (
             (-1, ["owner", "spouse"], "unknown"), (0, ["spouse"], "empty"), (1, ["spouse"], "empty"),
         ):
@@ -335,7 +335,7 @@ class EngineTests(unittest.TestCase):
         self.engine.report_presence("lost-phone", "owner", "home")
         status = self.engine.status()
         self.assertEqual((status["household"], status["effective_armed"]), ("occupied", False))
-        self.clock.advance(alarm.INACTIVE_AFTER_S + 1)
+        self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S + 1)
         self.engine.report_presence("spouse-phone", "spouse", "home")
         self.assertEqual([row["username"] for row in self.engine.status()["members"]], ["spouse"])
 
@@ -343,7 +343,7 @@ class EngineTests(unittest.TestCase):
         self._enroll("lost-phone")
         self.engine.report_presence("lost-phone", "owner", "away")
         self.assertTrue(self.engine.status()["effective_armed"])
-        self.clock.advance(alarm.INACTIVE_AFTER_S + 1)
+        self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S + 1)
         status = self.engine.status()
         self.assertEqual((status["household"], status["members"], status["effective_armed"]),
                          ("unknown", [], False))

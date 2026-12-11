@@ -1690,6 +1690,11 @@ class AlarmSettings(Base):
             "AND instr(enabled_sensors, char(0)) = 0)",
             name="ck_alarm_settings_sensors",
         ),
+        CheckConstraint(
+            "typeof(silent_device_threshold_s) = 'integer' AND silent_device_threshold_s >= 86400 "
+            "AND silent_device_threshold_s <= 7776000",
+            name="ck_alarm_settings_silent_device_threshold",
+        ),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     entry_delay_s: Mapped[int] = mapped_column(server_default=text("30"))
@@ -1697,6 +1702,7 @@ class AlarmSettings(Base):
     quiet_end: Mapped[int] = mapped_column(server_default=text("360"))
     presence_stale_s: Mapped[int] = mapped_column(server_default=text("86400"))
     enabled_sensors: Mapped[str | None] = mapped_column(Text, nullable=True)
+    silent_device_threshold_s: Mapped[int] = mapped_column(server_default=text("604800"))
 
 
 class AlarmEventRow(Base):

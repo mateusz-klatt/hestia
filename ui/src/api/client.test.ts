@@ -8,6 +8,7 @@ import {
   changeOwnPassword,
   deleteRule,
   eventsUrl,
+  fetchAlarmDevices,
   fetchAlarmEvents,
   fetchAlarmSettings,
   fetchAlarmStatus,
@@ -33,6 +34,7 @@ import {
   setAlarmMode,
   setUserDisabled,
   setUserRole,
+  unenrollAlarmDevice,
   whoami,
 } from "./client";
 
@@ -620,7 +622,7 @@ describe("alarm API", () => {
     vi.unstubAllGlobals();
   });
 
-  it("sends the 0.90.0 contract header on status, mode, settings, events, and ack", async () => {
+  it("negotiates 0.94.0 for settings and devices and keeps the original alarm headers", async () => {
     const calls: { url: string; method: string | undefined; version: string | null; body: unknown }[] = [];
     vi.stubGlobal("fetch", (url: URL, init?: RequestInit) => {
       calls.push({
@@ -647,11 +649,18 @@ describe("alarm API", () => {
     expect(await saveAlarmSettings({ entry_delay_s: 15 })).not.toBeNull();
     expect(await fetchAlarmEvents(2, "1.5:abc")).not.toBeNull();
     expect(await ackAlarmEvent("e1")).not.toBeNull();
-    expect(calls.every((call) => call.version === "0.90.0")).toBe(true);
+    expect(await fetchAlarmDevices()).not.toBeNull();
+    expect(await unenrollAlarmDevice("test-phone")).not.toBeNull();
+    expect(calls.map((call) => call.version)).toEqual([
+      "0.90.0", "0.90.0", "0.94.0", "0.94.0", "0.90.0", "0.90.0", "0.94.0", "0.94.0",
+    ]);
     expect(calls[4]?.url).toContain("limit=2");
     expect(calls[4]?.url).toContain("cursor=1.5");
     expect(calls[1]?.method).toBe("PUT");
     expect(calls[5]?.body).toBe(JSON.stringify({ id: "e1" }));
+    expect(calls[6]?.url).toMatch(/\/alarm\/devices$/);
+    expect(calls[7]).toMatchObject({ method: "POST", body: JSON.stringify({ device_id: "test-phone" }) });
+    expect(calls[7]?.url).toMatch(/\/alarm\/devices\/unenroll$/);
   });
 
   it("returns null when an alarm request fails", async () => {

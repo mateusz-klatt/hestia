@@ -10,6 +10,7 @@ import {
   changeOwnPassword,
   deleteRule,
   eventsUrl,
+  fetchAlarmDevices,
   fetchAlarmEvents,
   fetchAlarmSettings,
   fetchAlarmStatus,
@@ -37,6 +38,7 @@ import {
   setUserDisabled,
   setUserRole,
   setWholeHomeExclude,
+  unenrollAlarmDevice,
   whoami,
 } from "./api/client";
 import type { DeviceInfo } from "./api/types";
@@ -223,6 +225,8 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         setMode: setAlarmMode,
         fetchSettings: fetchAlarmSettings,
         saveSettings: saveAlarmSettings,
+        fetchDevices: fetchAlarmDevices,
+        unenrollDevice: unenrollAlarmDevice,
         fetchEvents: fetchAlarmEvents,
         ackEvent: ackAlarmEvent,
       },

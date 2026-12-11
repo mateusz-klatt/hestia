@@ -1,6 +1,8 @@
 """HTTP routes for the away-alarm surface under ``/api/alarm``."""
 from __future__ import annotations
 
+import dataclasses
+import functools
 import logging
 import os
 import time
@@ -12,8 +14,8 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import alarm as alarm_mod
-from . import api_contract, authz, store_sql
-from .budget import device_token
+from . import api_contract, auth, authz, store_sql
+from .budget import device_token, ingress_credential
 from .budget.views import BudgetAccessDenied
 from .proxy import _audit
 
@@ -25,6 +27,7 @@ _RATE_PRESENCE_IP = 10
 _RATE_MODE = 20
 _RATE_SETTINGS = 20
 _RATE_ACK = 20
+_RATE_UNENROLL = 20
 _RATE_WINDOW = 60.0
 
 
@@ -63,6 +66,16 @@ _LEGACY_GRANTS = {
 }
 
 
+def _permitted(session, actor: str, permission_id: str) -> bool:
+    """Whether ``actor`` holds ``permission_id``; a catalog alarm manager also needs system.manage_users."""
+    if authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
+    allowed = authz.authorize(session, actor, permission_id)
+    if allowed and permission_id in (alarm_mod.PERMISSION_VIEW, alarm_mod.PERMISSION_CONTROL):
+        allowed = authz.authorize(session, actor, "system.manage_users")
+    return allowed
+
+
 def _require_permission(request, permission_id: str) -> "web.Response | None":
     from . import web as webmod
     if not webmod._AUTH_ENABLED:
@@ -83,13 +96,7 @@ def _require_permission(request, permission_id: str) -> "web.Response | None":
             return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
     try:
         with store_sql.authorization_snapshot() as session:
-            phase = authz.require_supported_policy_phase(session)
-            if phase == authz.POLICY_PHASE_LEGACY:
-                allowed = permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
-            else:
-                allowed = authz.authorize(session, actor, permission_id)
-                if allowed and permission_id in (alarm_mod.PERMISSION_VIEW, alarm_mod.PERMISSION_CONTROL):
-                    allowed = authz.authorize(session, actor, "system.manage_users")
+            allowed = _permitted(session, actor, permission_id)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
     if allowed:
@@ -137,6 +144,62 @@ def _engine(request) -> alarm_mod.AlarmEngine:
             text='{"ok": false, "error": "alarm_unavailable"}', content_type="application/json",
         )
     return engine
+
+
+def _version(request) -> tuple:
+    """The negotiated contract version; an invalid header reads as unversioned, like the other optional fields."""
+    from . import web as webmod
+    try:
+        return webmod._contract_version(request)
+    except ValueError:
+        return (0, 0, 0)
+
+
+def _settings_response(payload: dict, version: tuple) -> dict:
+    if version < api_contract.ALARM_DEVICES_VERSION:
+        payload.pop("silent_device_threshold_s")
+    return payload
+
+
+def _require_devices_contract(request) -> "web.Response | None":
+    if _version(request) < api_contract.ALARM_DEVICES_VERSION:
+        return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+    return None
+
+
+def _manager_check(request):
+    """Re-check the session and the manager permissions in the caller's transaction (#410 pattern).
+
+    Unlike the budget re-check, this also re-applies expiry and the session phase as they are now: the
+    request may have waited for its body or the write lock across an expiry or a phase cutover."""
+    from . import web as webmod
+    context = request[webmod._SESSION_CONTEXT_KEY]
+
+    def check(session) -> None:
+        current = dataclasses.replace(context, session_phase=store_sql.auth_session_phase(session))
+        envelope = auth.decode_session(context.raw_token, now=webmod._now(), secret=webmod._SESSION_SECRET)
+        # The envelope's own generation is compared with the account row by verify_ingress_credential.
+        if envelope is None or not webmod._envelope_matches_state(context.carrier, envelope, current):
+            raise BudgetAccessDenied(HTTPStatus.UNAUTHORIZED)
+        ingress_credential.verify_ingress_credential(session, ingress_credential.from_session_context(current))
+        if not _permitted(session, context.username, alarm_mod.PERMISSION_CONTROL):
+            raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
+
+    return check
+
+
+def _device_route(handler):
+    """Answer database and authorization outages with the documented JSON 503."""
+    @functools.wraps(handler)
+    async def guarded(request):
+        try:
+            return await handler(request)
+        except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+            return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
+        except (OSError, SQLAlchemyError, CommandError):
+            log.warning("alarm device database unavailable", exc_info=True)
+            return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "alarm_unavailable")
+    return guarded
 
 
 async def _body(request, read_json_body, model):
@@ -207,7 +270,7 @@ def register(app, read_json_body) -> None:
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
-        return _json(HTTPStatus.OK, _engine(request).get_settings())
+        return _json(HTTPStatus.OK, _settings_response(_engine(request).get_settings(), _version(request)))
 
     async def settings_put(request):
         denied = _require_permission(request, "alarm.control")
@@ -216,15 +279,20 @@ def register(app, read_json_body) -> None:
         parsed, err = await _body(request, read_json_body, api_contract.AlarmSettingsRequest)
         if err:
             return parsed
+        version = _version(request)
+        body = parsed.model_dump(exclude_unset=True)
+        if "silent_device_threshold_s" in body and version < api_contract.ALARM_DEVICES_VERSION:
+            # Before the field existed the strict DTO refused it; an older client keeps that answer.
+            return _fail(HTTPStatus.BAD_REQUEST, "alarm_invalid_request")
         actor = _actor(request)
         wait = alarm_mod.take_quota(("settings", actor), _RATE_SETTINGS, _RATE_WINDOW, time.time())
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).put_settings(parsed.model_dump(exclude_unset=True), actor)
+            result = _engine(request).put_settings(body, actor)
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
-        return _json(HTTPStatus.OK, {"ok": True, **result})
+        return _json(HTTPStatus.OK, {"ok": True, **_settings_response(result, version)})
 
     async def events(request):
         denied = _require_permission(request, "alarm.view")
@@ -259,6 +327,36 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.CONFLICT, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, "event": result})
 
+    @_device_route
+    async def devices(request):
+        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
+        if denied is not None:
+            return denied
+        response = _json(HTTPStatus.OK, _engine(request).list_devices())
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @_device_route
+    async def unenroll(request):
+        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
+        if denied is not None:
+            return denied
+        parsed, err = await _body(request, read_json_body, api_contract.AlarmDeviceUnenrollRequest)
+        if err:
+            return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("unenroll", actor), _RATE_UNENROLL, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        try:
+            result = _engine(request).remove_device(parsed.device_id, actor, _manager_check(request))
+        except BudgetAccessDenied as exc:
+            code = "auth_unauthenticated" if exc.status == HTTPStatus.UNAUTHORIZED else "auth_forbidden"
+            return _fail(exc.status, code)
+        except KeyError:
+            return _fail(HTTPStatus.NOT_FOUND, "alarm_device_missing")
+        return _json(HTTPStatus.OK, {"ok": True, **result})
+
     app.router.add_post(alarm_mod.PATH_PRESENCE, presence)
     app.router.add_get(alarm_mod.PATH_STATUS, status, allow_head=False)
     app.router.add_put(alarm_mod.PATH_MODE, mode)
@@ -266,3 +364,5 @@ def register(app, read_json_body) -> None:
     app.router.add_put(alarm_mod.PATH_SETTINGS, settings_put)
     app.router.add_get(alarm_mod.PATH_EVENTS, events, allow_head=False)
     app.router.add_post(alarm_mod.PATH_ACK, ack)
+    app.router.add_get(alarm_mod.PATH_DEVICES, devices, allow_head=False)
+    app.router.add_post(alarm_mod.PATH_DEVICES_UNENROLL, unenroll)

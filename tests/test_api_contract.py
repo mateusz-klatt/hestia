@@ -61,6 +61,37 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.94.0: manager presence-device list/unenroll and the negotiated silent-device threshold.
+        for path, method in ((api_contract.ALARM_DEVICES_PATH, "get"),
+                             (api_contract.ALARM_DEVICES_UNENROLL_PATH, "post")):
+            operations = paths.pop(path)
+            self.assertEqual(set(operations), {method})
+            operation = operations[method]
+            self.assertIn(api_contract.ALARM_DEVICES_VERSION_LABEL, operation["description"])
+            header, = operation["parameters"]
+            self.assertEqual((header["name"], header["in"], header["required"]),
+                             ("X-Hestia-Contract-Version", "header", True))
+            self.assertEqual(operation["x-required-permission"], "alarm.control")
+        for name in ("AlarmPresenceDevice", "AlarmDevicesPage", "AlarmDeviceUnenrollRequest",
+                     "AlarmDeviceUnenrollResult"):
+            schemas.pop(name)
+        for name in ("AlarmSettings", "AlarmSettingsResult", "AlarmSettingsRequest"):
+            self.assertNotIn("silent_device_threshold_s", schemas[name].get("required", []))
+            silent = schemas[name]["properties"].pop("silent_device_threshold_s")
+            self.assertNotIn("default", silent)
+            self.assertEqual(silent["type"], "integer")
+            self.assertIn(api_contract.ALARM_DEVICES_VERSION_LABEL, silent["description"])
+        request_silent_bounds = api_contract.AlarmSettingsRequest.model_json_schema()["properties"][
+            "silent_device_threshold_s"]
+        self.assertEqual((request_silent_bounds["minimum"], request_silent_bounds["maximum"]), (86400, 7776000))
+        for method in ("get", "put"):
+            operation = paths["/api/alarm/settings"][method]
+            self.assertTrue(operation["description"].endswith(api_contract._ALARM_SILENT_NOTE))
+            operation["description"] = operation["description"].removesuffix(api_contract._ALARM_SILENT_NOTE)
+        document["info"]["version"] = "0.93.0"
+        canonical_0_93 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_93).hexdigest(),
+                         "8832af2aabec6690c6b8c9358a7b49a6c8b0df268488f529a089e351ea97759d")
         mcp_paths = [path for path in paths if path.startswith("/api/mcp-oauth/")]
         self.assertEqual(len(mcp_paths), 7)
         consent = paths["/api/mcp-oauth/consent"]["get"]
@@ -79,6 +110,9 @@ class OpenApiArtifactTests(unittest.TestCase):
         for name in [name for name in schemas if name.startswith("Mcp")]:
             schemas.pop(name)
         document["info"]["version"] = "0.92.0"
+        canonical_0_92 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_92).hexdigest(),
+                         "7637599de535563627d86c243821dde98d5057c4dfaeacad4f91a984892d0b2d")
         group_schema = schemas["BudgetReceiptGroupDetailResult"]
         self.assertNotIn("payment_summary", group_schema["required"])
         payment_summary = group_schema["properties"].pop("payment_summary")
@@ -1559,6 +1593,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest",
         "McpConsentDecisionRequest", "McpClientCreateRequest", "McpClientRevokeRequest", "McpGrantRevokeRequest",
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
+        "AlarmDeviceUnenrollRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
         "BudgetConnectionStateRequest",
         "BudgetBackgroundSelectionRequest", "BudgetRefreshRequest", "BudgetConsentStartRequest", "BudgetConsentFlowRequest",
