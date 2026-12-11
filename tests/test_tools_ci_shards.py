@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from coverage import CoverageData
+
 from tools import ci_shards
 
 _SCRIPT = Path(ci_shards.__file__)
@@ -74,12 +76,35 @@ class CIShardCheckTests(unittest.TestCase):
             for record in (self._record(1, ["a"]), self._record(2, ["b"])):
                 reports.append(Path(root) / f"{record['shard']}.json")
                 reports[-1].write_text(json.dumps(record), encoding="utf-8")
+                self._coverage(reports[-1].with_suffix(".coverage"))
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 ci_shards.check(reports)
                 self.assertIn("2 shards ran all 2 discovered tests exactly once", output.getvalue())
                 with self.assertRaises(SystemExit) as exited:
                     ci_shards.check(reports[:1])
         self.assertIn("not run: b", str(exited.exception.code))
+
+    def test_every_shard_needs_readable_branch_coverage(self):
+        with tempfile.TemporaryDirectory() as root:
+            good, _missing, broken, empty = reports = [Path(root) / f"{n}.json" for n in (1, 2, 3, 4)]
+            self._coverage(good.with_suffix(".coverage"))
+            broken.with_suffix(".coverage").write_text("not a database" * 100, encoding="utf-8")
+            data = CoverageData(basename=str(empty.with_suffix(".coverage")))
+            data.add_lines({"synthetic.py": [1]})
+            data.write()
+            data.close()
+            found = ci_shards.coverage_problems(reports)
+        self.assertEqual(len(found), 3, found)
+        self.assertEqual(found[0], "no branch coverage: 2.coverage")
+        self.assertIn("unreadable coverage: 3.coverage", found[1])
+        self.assertEqual(found[2], "no branch coverage: 4.coverage")
+
+    @staticmethod
+    def _coverage(path):
+        data = CoverageData(basename=str(path))
+        data.add_arcs({"synthetic.py": [(-1, 1), (1, -1)]})
+        data.write()
+        data.close()
 
     def test_assignment_gives_the_slowest_modules_to_different_shards(self):
         shards = ci_shards.assign(Counter(slow=1000, slower=2000, small=10, tiny=1), 2)

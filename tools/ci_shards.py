@@ -1,7 +1,7 @@
 """Run one CI shard of the backend tests, or check that the shards together ran every test once.
 
     python -m coverage run -m tools.ci_shards run 2 6 shards/2.json
-    python -m tools.ci_shards check shards/*.json
+    python -m tools.ci_shards check shards/*.json      # and the N.coverage beside each N.json
 
 Every shard performs the full stock discovery and keeps its own modules, so a new test file needs no registration.
 """
@@ -99,12 +99,32 @@ def problems(records):
     return found
 
 
+def coverage_problems(reports):
+    """Reports without a readable branch-coverage file: combining the rest could hide a file that only it measured."""
+    from coverage import CoverageData, CoverageException
+
+    found = []
+    for report in reports:
+        path = Path(report).with_suffix(".coverage")
+        data = CoverageData(basename=str(path))
+        try:
+            if path.is_file():
+                data.read()
+            if not data.has_arcs() or not data.measured_files():
+                found.append(f"no branch coverage: {path.name}")
+        except CoverageException as error:
+            found.append(f"unreadable coverage: {path.name}: {error}")
+        finally:
+            data.close()
+    return found
+
+
 def check(reports):
     records = [json.loads(Path(report).read_text(encoding="utf-8")) for report in reports]
     for record in sorted(records, key=lambda record: record["shard"]):
         print(f"shard {record['shard']}/{record['count']}: {len(record['ran'])} tests,"
               f" {sum(record['seconds'].values()):.0f} s")
-    found = problems(records)
+    found = problems(records) + coverage_problems(reports)
     if found:
         sys.exit("\n".join(found[:50]))
     print(f"{len(records)} shards ran all {len(records[0]['discovered'])} discovered tests exactly once")
