@@ -170,6 +170,10 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.94.0: manager presence-device list and unenroll (GET /api/alarm/devices, POST
 #         /api/alarm/devices/unenroll) and the negotiated silent_device_threshold_s alarm setting
 #         (migration 0048).
+# 0.95.0: delegated budget.edit (#432): can_edit on the negotiated delegated_budget capability, the
+#         budget_native_edit feature, and device exchange may issue budget.edit. Older versions keep
+#         budget.edit self-only, and a delegate's browser writes must negotiate it (migration 0049 removes
+#         dormant foreign budget.edit grants).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -180,6 +184,7 @@ _ALARM_SILENT_NOTE = (
     "X-Hestia-Contract-Version."
 )
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
+DELEGATED_EDIT_VERSION = (0, 95, 0)
 RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION = (0, 82, 0)
 RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION = (0, 71, 0)
 RECEIPT_DEVICE_EVIDENCE_VERSION = (0, 74, 0)
@@ -191,9 +196,23 @@ _GROUP_PAYMENT_SUMMARY_NOTE = (
     "when budget.view and budget.receipts.match still hold."
 )
 MCP_CONNECTOR_VERSION_LABEL = "0.93.0"
-DELEGATED_EDIT_VERSION_LABEL = "0.95.0"
-DELEGATED_EDIT_VERSION = tuple(int(part) for part in DELEGATED_EDIT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ALARM_DEVICES_VERSION_LABEL
+_ANALYTICS_EDIT_ACCESS = (
+    "Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. "
+    "From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 "
+    "budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 "
+    "budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or "
+    "Origin."
+)
+_ANALYTICS_EDIT_VERSION_NOTE = " A delegate's browser must send 0.95.0 or later; other callers may omit it."
+_DELEGATED_EDIT_NOTES = {
+    "devices": " From 0.95.0, a modern device token with budget.edit can also use POST on the analytics edit routes "
+               "(every analytics write except inbox-mark and transactions-by-keys).",
+    "capabilities": " From 0.95.0, delegated_budget adds can_edit and may list budget.edit.",
+    "features": " Request budget_native_edit from 0.95.0 with the same negotiation.",
+    "exchange": " Only from 0.95.0 may a token, the owner's own included, carry budget.edit.",
+}
+DELEGATED_EDIT_VERSION_LABEL = ".".join(str(part) for part in DELEGATED_EDIT_VERSION)
+CONTRACT_VERSION = DELEGATED_EDIT_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1228,6 +1247,11 @@ class DelegatedBudgetCapabilities(BaseModel):
     permissions: list[str]
     can_view: bool
     can_use_receipts: bool
+    can_edit: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether the actor may edit the shared budget (budget.edit). Sent only from 0.95.0; older "
+                    "versions omit the key and never list budget.edit in permissions.",
+    )] = False
 
 
 class MeCapabilities(BaseModel):
@@ -1267,6 +1291,11 @@ class AuthFeatures(BaseModel):
     budget_delegated_read: Annotated[bool, Field(
         default=False, json_schema_extra=_OMIT,
         description="Whether native device tokens can carry delegated budget reads. Available from 0.87.0.",
+    )] = False
+    budget_native_edit: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether native device tokens can carry budget.edit and call the analytics write routes "
+                    "(except inbox-mark). Available from 0.95.0.",
     )] = False
 
 
@@ -5718,7 +5747,7 @@ def build_openapi() -> dict:
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported "
-                                       "version omits the field.",
+                                       "version omits the field." + _DELEGATED_EDIT_NOTES["capabilities"],
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -5741,7 +5770,8 @@ def build_openapi() -> dict:
                                        "An omitted, invalid, or unsupported version omits the field. "
                                        "Request receipt_device_evidence from 0.74.0 with the same negotiation. "
                                        "Request receipt_device_group_detail from 0.81.0 with the same negotiation. "
-                                       "Request budget_delegated_read from 0.87.0 with the same negotiation.",
+                                       "Request budget_delegated_read from 0.87.0 with the same negotiation."
+                                       + _DELEGATED_EDIT_NOTES["features"],
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -5805,7 +5835,8 @@ def build_openapi() -> dict:
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and "
                                        "budget.receipts.match. An omitted, invalid, or older version issues the "
-                                       "pre-0.87.0 permissions, and rotation never widens.",
+                                       "pre-0.87.0 permissions, and rotation never widens."
+                                       + _DELEGATED_EDIT_NOTES["exchange"],
                         "schema": contract_version_schema,
                     }],
                     "requestBody": {"required": True,
@@ -6285,6 +6316,7 @@ _BUDGET_BROWSER_AUTH = (
     "/api/budget/status and on monthly-budget, monthly-budget/charts, transactions, overview and categories "
     "under /api/budget/analytics/. Household access is browser-only."
     " From 0.74.0, attach-evidence also accepts device tokens with the owner's receipt match and edit grants."
+    + _DELEGATED_EDIT_NOTES["devices"]
 )
 
 
@@ -7142,23 +7174,29 @@ def _analytics_paths():
     )
     for path, operation, request, model in writes:
         paths[prefix + path] = {"post": {"operationId": operation, "summary": "Save an owner-private local classification",
-            "description": "Requires the exact admin owner, browser cookie and configured HTTPS Origin. "
-                           "Version and source fingerprints prevent stale changes. No bank request is made.",
+            "description": _ANALYTICS_EDIT_ACCESS
+                           + " Version and source fingerprints prevent stale changes. No bank request is made.",
+            "parameters": [{
+                "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                "description": "Negotiate the analytics contract." + _ANALYTICS_EDIT_VERSION_NOTE,
+                "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
+            }],
             "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},
             "responses": _analytics_responses(model)}}
-    paths[prefix + "mortgage-save"]["post"]["parameters"] = [mortgage_contract_version]
+    paths[prefix + "mortgage-save"]["post"]["parameters"] = [{
+        **mortgage_contract_version,
+        "description": mortgage_contract_version["description"] + _ANALYTICS_EDIT_VERSION_NOTE,
+    }]
     batch_overrides = {
         "rule-batch-preview": (
             "Preview up to 100 owner-private rules against one snapshot",
-            "Requires the exact admin owner, browser cookie and configured HTTPS Origin. All-or-nothing: "
-            "every candidate is validated before a preview row is stored, and one snapshot digest fences the "
+            _ANALYTICS_EDIT_ACCESS + " All-or-nothing: every candidate is validated before a preview row is stored, and one snapshot digest fences the "
             "whole batch (1..100 rules). affected_count is the combined change, not a sum of single-rule previews. "
             "No bank request is made.",
         ),
         "rule-batch-save": (
             "Save a batch rule preview atomically",
-            "Requires the exact admin owner, browser cookie and configured HTTPS Origin. Applies every rule in the "
-            "batch preview or none: one digest check, per-rule expected_version checks, and the per-owner rule cap (MAX_RULES = 5000) are "
+            _ANALYTICS_EDIT_ACCESS + " Applies every rule in the batch preview or none: one digest check, per-rule expected_version checks, and the per-owner rule cap (MAX_RULES = 5000) are "
             "evaluated before any rule row changes. Replaying a saved batch returns changed=false. A single-rule "
             "preview id is rejected. No bank request is made.",
         ),
@@ -7199,12 +7237,13 @@ def _analytics_paths():
         paths[prefix + path] = {"post": {
             "operationId": operation,
             "summary": "Dismiss " + target,
-            "description": "Requires the exact owner, budget edit permission, browser cookie and configured HTTPS Origin. "
-                           "Records an audit event when rows are removed. A repeat on the same owned batch returns a "
+            "description": _ANALYTICS_EDIT_ACCESS
+                           + " Records an audit event when rows are removed. A repeat on the same owned batch returns a "
                            "dismissed_count of zero. The original import report remains available to the operator.",
             "parameters": [{
                 **quarantine_contract_version, "required": True,
-                "description": "Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404.",
+                "description": "Requires contract 0.63.0 or later. Earlier versions and an omitted header receive 404."
+                               " A delegate's browser must send 0.95.0 or later.",
             }],
             "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},
             "responses": _analytics_responses("BudgetAnalyticsQuarantineDismissResult"),

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 from hestia import api_contract, mcp_admin_api
 from hestia.automations import rule_vocab
+from hestia.budget import device_token
 from hestia.proxy import _discovery_entry, globals_snapshot
 from hestia.state import State
 from hestia.web import _summary, _validate_control_payload
@@ -61,6 +62,44 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.95.0 (#432): negotiated delegated budget.edit. Unwound first, onto the previous contract.
+        for schema_name, field in (("DelegatedBudgetCapabilities", "can_edit"), ("AuthFeatures", "budget_native_edit")):
+            self.assertNotIn(field, schemas[schema_name]["required"])
+            added = schemas[schema_name]["properties"].pop(field)
+            self.assertNotIn("default", added)
+            self.assertIn("0.95.0", added["description"])
+        for path, method, note in (("/api/me/capabilities", "get", "capabilities"),
+                                   ("/api/auth/features", "get", "features"),
+                                   ("/api/auth/device-token", "post", "exchange")):
+            header, = paths[path][method]["parameters"]
+            suffix = api_contract._DELEGATED_EDIT_NOTES[note]
+            self.assertTrue(header["description"].endswith(suffix))
+            header["description"] = header["description"].removesuffix(suffix)
+        devices_note = api_contract._DELEGATED_EDIT_NOTES["devices"]
+        noted = [operation for operations in paths.values() for operation in operations.values()
+                 if devices_note in operation.get("description", "")]
+        self.assertTrue(noted)
+        for operation in noted:
+            operation["description"] = operation["description"].replace(devices_note, "")
+        edits = {path: operations["post"] for path, operations in paths.items()
+                 if api_contract._ANALYTICS_EDIT_ACCESS in operations.get("post", {}).get("description", "")}
+        self.assertEqual({("POST", path) for path in edits}, device_token.NATIVE_WRITE_ALLOWED)
+        cookie = "browser cookie and configured HTTPS Origin."
+        for path, operation in edits.items():
+            quarantine = "/quarantine-dismiss" in path
+            before = ("Requires the exact owner, budget edit permission, " if quarantine
+                      else "Requires the exact admin owner, ") + cookie
+            operation["description"] = operation["description"].replace(api_contract._ANALYTICS_EDIT_ACCESS, before)
+            header, = operation["parameters"]
+            self.assertIn("0.95.0", header["description"])
+            if quarantine:
+                header["description"] = header["description"].removesuffix(
+                    " A delegate's browser must send 0.95.0 or later.")
+            elif path.endswith("/mortgage-save"):
+                header["description"] = header["description"].removesuffix(api_contract._ANALYTICS_EDIT_VERSION_NOTE)
+            else:
+                operation.pop("parameters")
+        document["info"]["version"] = "0.94.0"
         # 0.94.0: manager presence-device list/unenroll and the negotiated silent-device threshold.
         for path, method in ((api_contract.ALARM_DEVICES_PATH, "get"),
                              (api_contract.ALARM_DEVICES_UNENROLL_PATH, "post")):
