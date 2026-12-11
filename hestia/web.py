@@ -543,10 +543,14 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", "/api/automations/delete"),
     ("POST", "/api/graduate"),
     ("POST", _PATH_ROOM_ICONS),
-    ("PUT", _PATH_ALARM_MODE),
     ("PUT", _PATH_ALARM_SETTINGS),
-    ("POST", _PATH_ALARM_ACK),
 }) | _MCP_MUTATION_ROUTES
+# The apps arm, disarm and acknowledge too: a native bearer session needs only its permission here, while a
+# browser cookie keeps every rule of a browser-only mutation.
+_NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
+    ("PUT", _PATH_ALARM_MODE),
+    ("POST", _PATH_ALARM_ACK),
+})
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
 }
@@ -924,14 +928,15 @@ async def _auth_middleware(request, handler):
         return _session_policy_error(request, HTTPStatus.FORBIDDEN, "auth_forbidden", legacy_empty=True)
     route = request.method, request.path
     grant_write = route == ("POST", _PATH_USER_GRANTS)
+    shared_write = carrier == "cookie" and route in _NATIVE_OR_BROWSER_MUTATION_ROUTES
     if grant_write or (
-        auth_state.session_phase == store_sql.SESSION_PHASE_V2 and route in _CORE_BROWSER_ROUTES
+        auth_state.session_phase == store_sql.SESSION_PHASE_V2 and (shared_write or route in _CORE_BROWSER_ROUTES)
     ):
         if carrier != "cookie":
             return _session_policy_error(request, HTTPStatus.FORBIDDEN, _BROWSER_SESSION_REQUIRED)
         if envelope.version != 2 or (grant_write and envelope.purpose != auth.SESSION_PURPOSE_BROWSER):
             return _session_policy_error(request, HTTPStatus.UNAUTHORIZED, _BROWSER_SESSION_UPGRADE_REQUIRED)
-        if grant_write or route in _CORE_BROWSER_MUTATION_ROUTES:
+        if grant_write or shared_write or route in _CORE_BROWSER_MUTATION_ROUTES:
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
