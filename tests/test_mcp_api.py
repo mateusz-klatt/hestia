@@ -11,6 +11,7 @@ from urllib.parse import quote_plus, urlencode
 
 from aiohttp import web as aioweb
 from sqlalchemy import text
+from yarl import URL
 
 from hestia import auth, db, mcp_api, mcp_oauth, web
 from hestia.budget import consent_context
@@ -151,6 +152,19 @@ class AuthorizeHttpTests(McpHttpBase):
         self.assertEqual(query_value(refused.headers["Location"], "error"), "invalid_scope")
         untrusted = await self.authorize(urlencode(authorize_params(self.client_id, redirect_uri=CALLBACK + "x")))
         self.assertEqual((untrusted.status, await untrusted.json()), (400, {"error": "invalid_request"}))
+
+    async def test_long_states_survive_the_real_request_line(self):
+        for state, approve in (("s" * 4096, True), ("&" * 1365, False), ("a+b/c=" * 300, True)):
+            with self.subTest(state=state[:6]):
+                response = await self.authorize(urlencode(authorize_params(self.client_id, state=state)))
+                raw = response.headers["Location"].partition("#request=")[2]
+                target, _grant, _client = mcp_oauth.decide(raw, username="admin", approve=approve)
+                self.assertEqual(query_value(target, "state"), state)
+        # Unescaped punctuation fits the request line but not the limit once encoded.
+        query = urlencode(authorize_params(self.client_id, state=None)) + "&state=" + "!" * 3000
+        refused = await self.client.get(URL("/api/mcp/authorize?" + query, encoded=True), allow_redirects=False)
+        self.assertEqual(query_value(refused.headers["Location"], "error"), "invalid_request")
+        self.assertIsNone(query_value(refused.headers["Location"], "state"))
 
     async def test_login_limiter_and_unverifiable_source(self):
         query = urlencode(authorize_params(self.client_id, response_type="token"))
