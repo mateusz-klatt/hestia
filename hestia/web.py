@@ -2057,9 +2057,7 @@ async def _ui_icon(request):
     except OSError:
         body = None
     if body is None:
-        response = web.Response(status=HTTPStatus.NOT_FOUND, body=b"")
-        response.headers["Cache-Control"] = "no-store"
-        return response
+        return _empty(HTTPStatus.NOT_FOUND, [("Cache-Control", "no-store")])
     response = web.Response(body=body, content_type=_ICON_TYPES[request.path])
     response.headers["Cache-Control"] = "public, max-age=86400"
     response.headers["X-Content-Type-Options"] = "nosniff"
