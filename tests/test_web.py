@@ -42,6 +42,13 @@ DOOR_EVENT_NODE12 = build_frame(
 )
 
 
+def setUpModule():
+    """Keep the app off any ambient database. The parent directory is absent, like ``/data`` in CI."""
+    directory = unittest.enterModuleContext(tempfile.TemporaryDirectory())
+    path = Path(directory) / "absent" / "hestia.db"
+    unittest.enterModuleContext(mock.patch.dict(os.environ, {"HESTIA_DB": str(path)}))
+
+
 class _LoopThread:
     """A dedicated event loop running in a background daemon thread, with a
     submit() helper that mirrors `asyncio.run_coroutine_threadsafe` so tests can
@@ -84,7 +91,8 @@ class _StartedWeb:
 
 
 def _start_web(rt, loop_thread, host="127.0.0.1", port=0):
-    handle = loop_thread.submit(web.start_web(rt, host, port))
+    with quiet_startup():
+        handle = loop_thread.submit(web.start_web(rt, host, port))
     return _StartedWeb(handle, loop_thread)
 
 
@@ -2853,7 +2861,8 @@ class JsonBodyFramingTests(unittest.IsolatedAsyncioTestCase):
 
         app.router.add_post("/api/body-chunk-probe", _probe)
         self.client = TestClient(_ProdLikeServer(app))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
 
     async def asyncTearDown(self):
         await self.client.close()

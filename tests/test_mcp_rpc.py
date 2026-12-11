@@ -491,7 +491,7 @@ class AuditTests(_Rpc, McpHttpBase):
         self.wire_audit()
         with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", drain):
             request = asyncio.ensure_future(self.rpc("tools/call", {"name": "alarm_status"}))
-            await started.wait()
+            await asyncio.wait_for(started.wait(), 10)
             asyncio.get_running_loop().call_later(release_after, release.set)
             with self.assertRaisesRegex(RuntimeError, "synthetic cleanup failure"):
                 await self.client.server.close()

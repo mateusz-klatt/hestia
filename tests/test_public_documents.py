@@ -8,6 +8,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 
 from hestia import auth, store_sql, web
+from tests.app_startup import quiet_startup
 
 
 class PublicDocumentTests(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +25,8 @@ class PublicDocumentTests(unittest.IsolatedAsyncioTestCase):
         for path, content in self.documents.items():
             (self.dist / path[1:]).write_bytes(content)
         (self.dist / "private.json").write_text('{"private":true}', encoding="utf-8")
-        patches = [mock.patch.dict("os.environ", {"HESTIA_UI_DIST": str(self.dist)}),
+        patches = [mock.patch.dict("os.environ", {"HESTIA_UI_DIST": str(self.dist),
+                                                 "HESTIA_DB": str(self.dist / "absent" / "hestia.db")}),
                    mock.patch.object(web, "_AUTH_ENABLED", True),
                    mock.patch.object(web, "_SESSION_SECRET", b"public-document-test"),
                    mock.patch.object(store_sql, "load_auth_state", side_effect=lambda _u, **_kw: self._auth_state)]
@@ -41,7 +43,8 @@ class PublicDocumentTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patch.stop)
         self.role_lookup = result
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace())))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def signed_headers(self):
