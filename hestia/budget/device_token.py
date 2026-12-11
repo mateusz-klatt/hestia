@@ -742,11 +742,12 @@ class DeviceTokenStore:
         if rotate:
             # A name alone is not proof of an earlier new-device alert.
             # Unaudited and expired credentials must still produce an alert.
-            replacing = session.scalar(select(DeviceToken).where(
+            # A phone cut down to presence is no budget device, so a login never replaces it (#476).
+            replacing = next((row for row in session.scalars(select(DeviceToken).where(
                 DeviceToken.owner == owner, DeviceToken.device_name == name, self_slot,
                 DeviceToken.revoked_at.is_(None),
                 DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
-            ).order_by(DeviceToken.created_at.desc(), DeviceToken.id.desc()).limit(1))
+            ).order_by(DeviceToken.created_at.desc(), DeviceToken.id.desc())) if not presence_only(row)), None)
             # Only the token actually being replaced decides whether this is a
             # rotation: an older password-login sibling must not hide the alert.
             rotated = replacing is not None and session.scalar(select(BudgetAnalyticsAudit.id).where(

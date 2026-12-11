@@ -795,6 +795,20 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
         self.assertIn(replacement["token_id"], active)
         self.assertNotIn(devices[4]["token_id"], active)
 
+    async def test_a_password_login_never_replaces_a_reporting_phone_of_the_same_name(self):
+        self._set_login_passwords("alice")
+        devices = [await self._logged_in_device(name=f"Device {i}") for i in range(5)]
+        with self.sessions.begin() as session:  # cut down to presence, so a budget slot frees up
+            session.get(db.BudgetReceiptDeviceToken, devices[0]["token_id"]).issued_permissions = '["presence.report"]'
+            session.add(db.AlarmPresence(device_id=devices[0]["token_id"], username="alice"))
+        await self._logged_in_device(name="Device 5")
+        before = {(row.id, row.revoked_at) for row in self.rows(db.BudgetReceiptDeviceToken)}
+        response = await self._login_device(name="Device 0")  # a new device, and the budget slots are full
+        self.assertEqual((response.status, await response.json()),
+                         (409, {"ok": False, "error": "device_token_limit_reached"}))
+        self.assertEqual({(row.id, row.revoked_at) for row in self.rows(db.BudgetReceiptDeviceToken)}, before)
+        self.assertEqual([row.device_id for row in self.rows(db.AlarmPresence)], [devices[0]["token_id"]])
+
     async def test_concurrent_password_logins_cannot_exceed_the_cap(self):
         self._set_login_passwords("alice")
         for index in range(device_token.MAX_ACTIVE_TOKENS - 1):
