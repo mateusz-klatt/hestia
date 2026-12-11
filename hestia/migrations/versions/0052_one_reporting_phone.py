@@ -3,8 +3,9 @@
 Adds ``budget_receipt_device_tokens.presence_replaced_at`` and makes ``ix_alarm_presence_username``
 unique. A person enrolled with several phones keeps a phone that can still report: an unrevoked one,
 live before expired, then one that has not gone silent, then the one active last (its last report, or its
-issuance), then the lowest id. If the quorum heard the person only through an expired phone that has not
-gone silent, its latest home report moves to the kept phone, so nobody home drops out of the quorum. The
+issuance), then the lowest id. If the quorum heard the person only through expired phones that have not
+gone silent, the kept phone takes over their latest activity, and home if one of them reported it: the
+person stays in the quorum as long as before, and never reads as away (an expired away never counted). The
 others, and any other credential of a kept person that still holds presence.report, lose presence.report
 as if a newer phone had replaced them; one left with no other permission is revoked.
 
@@ -44,7 +45,7 @@ def _narrow(bind, device_id, now):
 
 
 def _keep(rows, now, silent_s):
-    """The enrollment a person keeps, the others, and a home report to carry over to the kept one, if any.
+    """The enrollment a person keeps, the others, and the (state, reported_at) it carries over, if any.
 
     A row is (device_id, state, reported_at, unrevoked, token created_at, live).
     """
@@ -56,9 +57,13 @@ def _keep(rows, now, silent_s):
 
     ranked = sorted(rows, key=lambda row: (not row[3], not row[5], silent(row), -activity(row), row[0]))
     heard = [row for row in ranked if row[3] and not silent(row)]
-    # A live phone the quorum heard speaks for the person; else an expired one's home still counts.
-    homes = () if any(row[5] for row in heard) else [row[2] for row in heard if row[1] == "home"]
-    return ranked[0], ranked[1:], max(homes, default=None)
+    # A live phone the quorum heard speaks for the person, and it is the one kept. Otherwise expired ones that
+    # have not gone silent kept the person in the quorum, as home if one reported it, else as unknown.
+    carried = None
+    if heard and not any(row[5] for row in heard):
+        state = "home" if any(row[1] == "home" for row in heard) else None
+        carried = (state, max(activity(row) for row in heard))
+    return ranked[0], ranked[1:], carried
 
 
 def upgrade() -> None:
@@ -79,9 +84,9 @@ def upgrade() -> None:
         kept, replaced, carried = _keep(rows, now, silent_s)
         for row in replaced:
             _narrow(bind, row[0], now)
-        if carried is not None:  # a live phone that went silent keeps the person home until it reports
-            bind.exec_driver_sql("UPDATE alarm_presence SET state = 'home', reported_at = ? WHERE device_id = ?",
-                                 (carried, kept[0]))
+        if carried is not None:
+            bind.exec_driver_sql("UPDATE alarm_presence SET state = ?, reported_at = ? WHERE device_id = ?",
+                                 (*carried, kept[0]))
         others = bind.exec_driver_sql(
             "SELECT id FROM budget_receipt_device_tokens WHERE coalesce(actor, owner) = ? AND id != ? "
             "AND revoked_at IS NULL AND issued_permissions LIKE '%\"presence.report\"%' ORDER BY id",
