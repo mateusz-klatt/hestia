@@ -250,12 +250,12 @@ def _person_presence(reports: list[tuple["str | None", "float | None"]], *, now:
 
 
 def occupancy_from_reports(
-    reports: Iterable[tuple[str, str | None, float | None]], *, now: float, stale_s: int, inactive: bool = False,
+    reports: Iterable[tuple[str, str | None, float | None]], *, now: float, stale_s: int,
 ) -> dict:
     """Per-person occupancy. A person with no active enrolled device is omitted (not in the quorum).
 
-    ``inactive`` says some eligible enrolled device was left out as long silent; if that leaves
-    nobody in the quorum, the household is unknown rather than empty, so it never auto-arms.
+    An empty quorum (nothing enrolled, or only long-silent devices) is unknown rather than empty:
+    with nobody to report a return home, it must never auto-arm.
     """
     by_user: dict[str, list[tuple[str | None, float | None]]] = {}
     for username, state, reported_at in reports:
@@ -265,7 +265,7 @@ def occupancy_from_reports(
         for username, user_reports in sorted(by_user.items())
     ]
     if not members:
-        household = HOUSEHOLD_UNKNOWN if inactive else HOUSEHOLD_EMPTY
+        household = HOUSEHOLD_UNKNOWN
     elif any(member["presence"] == PERSON_UNKNOWN for member in members):
         household = HOUSEHOLD_UNKNOWN
     elif all(member["presence"] == STATE_AWAY for member in members):
@@ -484,17 +484,15 @@ class AlarmEngine:
                 enrollments.append((row, device_token_live(token, now), silent))
         # A live, non-dormant device supersedes its member's expired enrollments.
         live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
-        reports, inactive = [], False
+        reports = []
         for row, live, dormant in enrollments:
             if not live and row.username in live_users:
                 withdraw(row.device_id)
-            elif dormant:
-                inactive = True
-            else:
+            elif not dormant:
                 # An expired device cannot report a return home. Its last home still ages normally.
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
-        return occupancy_from_reports(reports, now=now, stale_s=stale_s, inactive=inactive)
+        return occupancy_from_reports(reports, now=now, stale_s=stale_s)
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)

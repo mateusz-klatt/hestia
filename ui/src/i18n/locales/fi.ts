@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Ei ilmoituksia",
   "alarm.devices.unenroll": "Poista",
   "alarm.devices.unenrollConfirm": "Poistetaanko {device} ({user}) läsnäolon tunnistuksesta? Laitteen läsnäolon jakaminen on otettava uudelleen käyttöön, jotta se voidaan liittää uudelleen.",
-  "alarm.devices.unenrollArmWarning": "Auto-tilassa poistaminen voi kytkeä hälytysjärjestelmän päälle heti.",
+  "alarm.devices.unenrollArmWarning": "Auto-tilassa poistaminen voi kytkeä hälytyksen heti päälle tai pois päältä.",
   "alarm.devices.unenrollError": "Laitetta ei voitu poistaa. Yritä uudelleen.",
   "alarm.devices.unenrolled": "✓ {device} poistettiin",
   "rf433.title": "433 MHz -laitteet",

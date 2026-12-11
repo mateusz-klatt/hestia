@@ -212,7 +212,7 @@ const en = {
   "alarm.devices.silent": "Silent",
   "alarm.devices.unenroll": "Remove",
   "alarm.devices.unenrollConfirm": "Remove {device} ({user}) from the presence quorum? It must opt in again to rejoin.",
-  "alarm.devices.unenrollArmWarning": "In Auto mode, removing it can arm the alarm immediately.",
+  "alarm.devices.unenrollArmWarning": "In Auto mode, removing it can arm the alarm immediately or turn it off.",
   "alarm.devices.unenrollError": "Couldn’t remove the device — try again",
   "alarm.devices.unenrolled": "✓ Removed {device}",
   "rf433.title": "433 MHz devices",

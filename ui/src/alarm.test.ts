@@ -397,7 +397,7 @@ describe("mountAlarm", () => {
     expect(els.panel.querySelector(".alarm-devices .status.ok")?.textContent).toContain("Removed Synthetic Phone");
   });
 
-  it("warns that removing the only device at home can arm Auto mode", async () => {
+  it("warns that a removal can arm or turn off the alarm in Auto mode", async () => {
     const els = harness();
     let armed = false;
     const unenrollDevice = vi.fn((deviceId: string) => {
@@ -431,7 +431,7 @@ describe("mountAlarm", () => {
     const remove = els.panel.querySelector<HTMLButtonElement>('[data-id="test-phone"] .alarm-device-remove');
     remove?.click();
     expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining("In Auto mode, removing it can arm the alarm immediately."),
+      expect.stringContaining("In Auto mode, removing it can arm the alarm immediately or turn it off."),
     );
     await flush();
     expect(unenrollDevice).not.toHaveBeenCalled();
@@ -493,13 +493,50 @@ describe("mountAlarm", () => {
     expect(messages()).toEqual(["Couldn’t load presence devices — try again", "✓ Removed Synthetic Tablet"]);
     expect(button("test-phone")?.disabled).toBe(false);
 
+    expect(button("test-tablet")).toBeNull();
+
     // Focus moves to Refresh once the focused row is gone.
-    button("test-tablet")?.focus();
-    devices = [phone];
+    button("test-phone")?.focus();
+    devices = [];
     refresh?.click();
     await flush();
     expect(messages()).toEqual(["", "✓ Removed Synthetic Tablet"]);
     expect(document.activeElement).toBe(refresh);
+  });
+
+  it("keeps the other rows usable while the reload after a removal hangs", async () => {
+    const els = harness();
+    const row = (id: string): AlarmDevicesPage["devices"][number] => ({
+      device_id: id, username: "test-owner", device_name: id, platform: null,
+      state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+    });
+    const page = (...ids: string[]): AlarmDevicesPage => ({ devices: ids.map(row), silent_device_threshold_s: 604800 });
+    const hung = deferred<AlarmDevicesPage | null>();
+    const fetchDevices = vi.fn<() => Promise<AlarmDevicesPage | null>>().mockReturnValue(hung.promise)
+      .mockResolvedValueOnce(page("test-phone", "test-tablet"));
+    const unenrollDevice = vi.fn((deviceId: string) => Promise.resolve({
+      ok: true as const, device_id: deviceId, username: "test-owner", effective_armed: false,
+    }));
+    mounted(els, api({ fetchDevices, unenrollDevice, confirm: () => true }));
+    await flush();
+    const button = (id: string): HTMLButtonElement | null =>
+      els.panel.querySelector(`[data-id="${id}"] .alarm-device-remove`);
+    button("test-phone")?.click();
+    await flush();
+    expect(fetchDevices).toHaveBeenCalledTimes(2);
+    expect(button("test-phone")).toBeNull();
+    expect(button("test-tablet")?.disabled).toBe(false);
+    button("test-tablet")?.click();
+    await flush();
+    expect(unenrollDevice.mock.calls).toEqual([["test-phone"], ["test-tablet"]]);
+    expect(els.panel.querySelector<HTMLElement>(".alarm-devices-empty")?.hidden).toBe(false);
+
+    // The first reload's late answer is superseded and cannot bring a removed row back.
+    fetchDevices.mockResolvedValue(page());
+    els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button")?.click();
+    hung.resolve(page("test-tablet"));
+    await flush();
+    expect(els.panel.querySelector(".alarm-device")).toBeNull();
   });
 
   it("returns keyboard focus after a removal, unless it moved elsewhere", async () => {

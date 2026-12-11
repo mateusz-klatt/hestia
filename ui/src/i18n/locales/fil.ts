@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Walang ulat",
   "alarm.devices.unenroll": "Alisin",
   "alarm.devices.unenrollConfirm": "Alisin ang {device} ({user}) sa pagtukoy ng presensya? Kailangang i-enable muli ang pagbabahagi ng presensya sa device para makasali ulit.",
-  "alarm.devices.unenrollArmWarning": "Sa Auto mode, maaaring agad na ma-activate ang alarma kapag inalis ito.",
+  "alarm.devices.unenrollArmWarning": "Sa Auto mode, maaaring agad na ma-activate ang alarma o ma-off ito kapag inalis ang device.",
   "alarm.devices.unenrollError": "Hindi maalis ang device. Subukan ulit.",
   "alarm.devices.unenrolled": "✓ Inalis ang {device}",
   "rf433.title": "Mga 433 MHz device",

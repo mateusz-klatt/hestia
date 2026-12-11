@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Ohne Meldung",
   "alarm.devices.unenroll": "Entfernen",
   "alarm.devices.unenrollConfirm": "{device} ({user}) aus der Anwesenheitserkennung entfernen? Zur erneuten Teilnahme muss die Anwesenheitsfreigabe auf dem Gerät wieder aktiviert werden.",
-  "alarm.devices.unenrollArmWarning": "Im Modus Auto kann das Entfernen die Alarmanlage sofort scharf schalten.",
+  "alarm.devices.unenrollArmWarning": "Im Modus Auto kann das Entfernen die Alarmanlage sofort scharf schalten oder ausschalten.",
   "alarm.devices.unenrollError": "Gerät konnte nicht entfernt werden. Erneut versuchen.",
   "alarm.devices.unenrolled": "✓ {device} wurde entfernt",
   "rf433.title": "433 MHz-Geräte",

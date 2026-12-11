@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Ingen rapport",
   "alarm.devices.unenroll": "Ta bort",
   "alarm.devices.unenrollConfirm": "Vill du ta bort {device} ({user}) från närvarodetekteringen? För att lägga till enheten igen måste närvarodelning aktiveras på enheten på nytt.",
-  "alarm.devices.unenrollArmWarning": "I läget Auto kan borttagningen larma på systemet direkt.",
+  "alarm.devices.unenrollArmWarning": "I läget Auto kan borttagningen slå på larmet direkt eller stänga av det.",
   "alarm.devices.unenrollError": "Det gick inte att ta bort enheten. Försök igen.",
   "alarm.devices.unenrolled": "✓ {device} togs bort",
   "rf433.title": "433 MHz-enheter",

@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "कोई रिपोर्ट नहीं",
   "alarm.devices.unenroll": "हटाएँ",
   "alarm.devices.unenrollConfirm": "क्या {device} ({user}) को मौजूदगी की जाँच से हटाएँ? फिर से जोड़ने के लिए डिवाइस पर मौजूदगी साझा करना दोबारा चालू करना होगा।",
-  "alarm.devices.unenrollArmWarning": "Auto मोड में इसे हटाने से अलार्म तुरंत चालू हो सकता है।",
+  "alarm.devices.unenrollArmWarning": "Auto मोड में इसे हटाने से अलार्म तुरंत चालू या बंद हो सकता है।",
   "alarm.devices.unenrollError": "डिवाइस नहीं हटाया जा सका। फिर कोशिश करें।",
   "alarm.devices.unenrolled": "✓ {device} हटाया गया",
   "rf433.title": "433 MHz डिवाइस",

@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Không báo cáo",
   "alarm.devices.unenroll": "Gỡ bỏ",
   "alarm.devices.unenrollConfirm": "Gỡ {device} ({user}) khỏi tính năng phát hiện hiện diện? Để thêm lại, hãy bật lại tính năng chia sẻ trạng thái hiện diện trên thiết bị.",
-  "alarm.devices.unenrollArmWarning": "Ở chế độ Auto, việc gỡ thiết bị có thể bật báo động canh gác ngay lập tức.",
+  "alarm.devices.unenrollArmWarning": "Ở chế độ Auto, việc gỡ thiết bị có thể bật hệ thống báo động ngay lập tức hoặc tắt hệ thống này.",
   "alarm.devices.unenrollError": "Không gỡ được thiết bị. Hãy thử lại.",
   "alarm.devices.unenrolled": "✓ Đã gỡ {device}",
   "rf433.title": "Thiết bị 433 MHz",

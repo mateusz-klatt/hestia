@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Tanpa laporan",
   "alarm.devices.unenroll": "Hapus",
   "alarm.devices.unenrollConfirm": "Hapus {device} ({user}) dari deteksi kehadiran? Untuk bergabung lagi, aktifkan kembali berbagi kehadiran di perangkat.",
-  "alarm.devices.unenrollArmWarning": "Dalam mode Auto, menghapusnya dapat langsung mengaktifkan alarm.",
+  "alarm.devices.unenrollArmWarning": "Dalam mode Auto, menghapusnya dapat langsung mengaktifkan alarm atau mematikannya.",
   "alarm.devices.unenrollError": "Perangkat tidak dapat dihapus. Coba lagi.",
   "alarm.devices.unenrolled": "✓ {device} dihapus",
   "rf433.title": "Perangkat 433 MHz",

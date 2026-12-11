@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Bez ziņojuma",
   "alarm.devices.unenroll": "Noņemt",
   "alarm.devices.unenrollConfirm": "Vai noņemt {device} ({user}) no klātbūtnes noteikšanas? Lai ierīci atkal pievienotu, tajā no jauna jāieslēdz klātbūtnes kopīgošana.",
-  "alarm.devices.unenrollArmWarning": "Režīmā Auto ierīces noņemšana var nekavējoties ieslēgt signalizāciju.",
+  "alarm.devices.unenrollArmWarning": "Režīmā Auto ierīces noņemšana var nekavējoties ieslēgt signalizāciju vai to izslēgt.",
   "alarm.devices.unenrollError": "Neizdevās noņemt ierīci. Mēģiniet vēlreiz.",
   "alarm.devices.unenrolled": "✓ Noņemta ierīce {device}",
   "rf433.title": "433 MHz ierīces",

@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Tiada laporan",
   "alarm.devices.unenroll": "Alih keluar",
   "alarm.devices.unenrollConfirm": "Alih keluar {device} ({user}) daripada pengesanan kehadiran? Untuk menyertai semula, hidupkan semula perkongsian kehadiran pada peranti.",
-  "alarm.devices.unenrollArmWarning": "Dalam mod Auto, mengalih keluar peranti ini boleh mengaktifkan penggera serta-merta.",
+  "alarm.devices.unenrollArmWarning": "Dalam mod Auto, mengalih keluar peranti ini boleh mengaktifkan penggera serta-merta atau mematikannya.",
   "alarm.devices.unenrollError": "Peranti tidak dapat dialih keluar. Cuba lagi.",
   "alarm.devices.unenrolled": "✓ {device} dialih keluar",
   "rf433.title": "Peranti 433 MHz",

@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Neaktivan",
   "alarm.devices.unenroll": "Ukloni",
   "alarm.devices.unenrollConfirm": "Ukloniti {device} ({user}) iz provjere prisutnosti? Za ponovno uključivanje na uređaju treba ponovo omogućiti prijavu prisutnosti.",
-  "alarm.devices.unenrollArmWarning": "U načinu Auto uklanjanje može odmah aktivirati nadzor alarma.",
+  "alarm.devices.unenrollArmWarning": "U načinu Auto uklanjanje može odmah uključiti alarm ili ga isključiti.",
   "alarm.devices.unenrollError": "Uklanjanje uređaja nije uspjelo. Pokušajte ponovo.",
   "alarm.devices.unenrolled": "✓ Uklonjen je {device}",
   "rf433.title": "433 MHz uređaji",

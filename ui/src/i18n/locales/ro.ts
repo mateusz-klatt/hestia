@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "Fără raportare",
   "alarm.devices.unenroll": "Elimină",
   "alarm.devices.unenrollConfirm": "Eliminați {device} ({user}) din detectarea prezenței? Pentru a-l adăuga din nou, reactivați partajarea prezenței pe dispozitiv.",
-  "alarm.devices.unenrollArmWarning": "În modul Auto, eliminarea poate arma imediat alarma.",
+  "alarm.devices.unenrollArmWarning": "În modul Auto, eliminarea poate arma imediat alarma sau o poate dezactiva.",
   "alarm.devices.unenrollError": "Dispozitivul nu a putut fi eliminat. Încercați din nou.",
   "alarm.devices.unenrolled": "✓ {device} a fost eliminat",
   "rf433.title": "Dispozitive 433 MHz",

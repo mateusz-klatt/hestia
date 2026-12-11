@@ -207,7 +207,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.silent": "보고 없음",
   "alarm.devices.unenroll": "제거",
   "alarm.devices.unenrollConfirm": "{device} ({user})을(를) 재실 감지에서 제거할까요? 다시 등록하려면 기기에서 재실 상태 공유를 다시 켜야 합니다.",
-  "alarm.devices.unenrollArmWarning": "Auto 모드에서는 제거 즉시 알람 경비가 설정될 수 있습니다.",
+  "alarm.devices.unenrollArmWarning": "Auto 모드에서는 제거하는 즉시 알람 경비가 설정되거나 해제될 수 있습니다.",
   "alarm.devices.unenrollError": "기기를 제거하지 못했습니다. 다시 시도하세요.",
   "alarm.devices.unenrolled": "✓ {device} 제거됨",
   "rf433.title": "433 MHz 장치",

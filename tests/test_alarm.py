@@ -137,7 +137,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(occ["members"][0]["presence"], "unknown")
         occ = alarm.occupancy_from_reports([owner_home, spouse_away], now=now, stale_s=stale)
         self.assertEqual(occ["household"], "occupied")
-        self.assertEqual(alarm.occupancy_from_reports([], now=now, stale_s=stale)["household"], "empty")
+        self.assertEqual(alarm.occupancy_from_reports([], now=now, stale_s=stale)["household"], "unknown")
         self.assertEqual(alarm._person_presence([("maybe", now)], now=now, stale_s=stale), "unknown")
         enrolled = ("owner", None, None)
         occ = alarm.occupancy_from_reports([enrolled, spouse_away], now=now, stale_s=stale)
@@ -220,6 +220,14 @@ class EngineTests(unittest.TestCase):
         status = self.engine.status()
         self.assertEqual(status["household"], "unknown")
         self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
+
+    def test_no_enrollment_never_auto_arms(self):
+        self.engine.set_mode("auto", "owner")
+        status = self.engine.status()
+        self.assertEqual((status["household"], status["members"], status["effective_armed"]),
+                         ("unknown", [], False))
+        self.engine.set_mode("armed", "owner")
+        self.assertTrue(self.engine.status()["effective_armed"])
 
     def test_enrolled_without_report_blocks_auto_arm(self):
         self._enroll("iphone")
@@ -754,12 +762,13 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
 
     async def test_presence_home_cancels_pending_auto_arm(self):
+        _live_token(self.sessions, "iphone", "owner", self.engine._clock())
+        self.engine.enroll("iphone", "owner")
+        self.engine.report_presence("iphone", "owner", "away")
         self.engine.set_mode("auto", "owner")
         event_id = self.engine.consider_trigger(18, "door")
         self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
         self.engine._last_effective = None
-        _live_token(self.sessions, "iphone", "owner", self.engine._clock())
-        self.engine.enroll("iphone", "owner")
         self.engine.report_presence("iphone", "owner", "home")
         self.hold.set()
         await asyncio.sleep(0)
