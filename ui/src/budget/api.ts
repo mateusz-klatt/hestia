@@ -71,6 +71,7 @@ const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as c
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
 const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.79.0" } as const;
+const PAYSLIP_LIST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.98.0" } as const;
 const RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.96.0" } as const;
 /** Asks /api/me/capabilities for `delegated_budget` with `can_edit` (#432). A server older than this version
  *  refuses the header as unsupported and omits the key; the client then asks again at the #413 version. */
@@ -542,7 +543,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   payslipParseText: (text: string) => post<PayslipParseResult>("payslips/parse-text", { text }),
   payslipParsePdf: (pdfBase64: string) => post<PayslipParseResult>("payslips/parse-pdf", { pdf_base64: pdfBase64 }),
   payslipConfirm: (body: PayslipConfirmRequest) => post<PayslipResult>("payslips/confirm", body),
-  payslipsList: (body: PayslipListRequest = {}) => post<PayslipListResult>("payslips/list", body, {}, false),
+  payslipsList: (body: PayslipListRequest = {}) => post<PayslipListResult>("payslips/list", body, PAYSLIP_LIST_CONTRACT_HEADERS, false),
   payslipDetail: (payslipId: string) => call<PayslipResult>(url("payslips/detail", { id: payslipId })),
   payslipDelete: (body: PayslipVersionedRequest) => post<PayslipDeleteResult>("payslips/delete", body),
   payslipLinkCandidates: (payslipId: string) =>

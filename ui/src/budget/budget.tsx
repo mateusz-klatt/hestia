@@ -588,6 +588,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
     return barrier(result);
   }, [barrier]);
+  const transactionPayslips = useMemo(() => payslipsApi === null ? undefined : { api: payslipsApi, onAccessLoss: payslipBarrier },
+    [payslipsApi, payslipBarrier]);
   const canManageDevices = deviceAccess && !deviceUnavailable && access?.canManageDevices === true;
 
   // Poll only while a job is queued/running and the view is visible; reload stored data once it settles.
@@ -950,7 +952,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           onOpenLimits={() => { openAuthorizedView("limits"); }} />
       ) : shownView === "month" ? (
         <MonthView key={`${focusMonth ?? "current"}-${focusCurrency ?? "all"}-${focusProvisional === undefined ? "full" : `provisional:${String(focusProvisional.keys.length)}:${focusProvisional.truncated ? "1" : "0"}`}`}
-          api={api} receiptsList={transactionReceiptsList} accounts={accounts} connections={connections} locale={locale} revision={revision}
+          api={api} receiptsList={transactionReceiptsList} payslips={payslipsAllowed ? transactionPayslips : undefined}
+          accounts={accounts} connections={connections} locale={locale} revision={revision}
           onAccessLoss={barrier} initialMonth={focusMonth} initialCurrency={focusCurrency}
           initialProvisionalKeys={focusProvisional?.keys}
           initialProvisionalTotal={focusProvisional?.total}

@@ -26,6 +26,7 @@ export const PAYSLIP_PDF_MAX_BYTES = PAYSLIP_PDF_MAX_MB * 1024 * 1024;
 export const PAYSLIP_PDF_MAX_PAGES = 10;
 export const PAYSLIP_TEXT_MAX_CHARS = 65536;
 export const PAYSLIP_PAGE_LIMIT = 50;
+export const PAYSLIP_CURRENCY = "PLN";
 export const PAYSLIPS_DISABLED = "budget_payslips_disabled";
 
 export const PAYSLIP_HEADLINE_FIELDS = [

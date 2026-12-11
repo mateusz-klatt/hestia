@@ -55,6 +55,7 @@ describe("payslip API client", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual(body);
     expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe(path === "list" ? "0.98.0" : null);
   });
 
   it("reads one payslip by id with a GET", async () => {

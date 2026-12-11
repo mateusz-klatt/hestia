@@ -3498,6 +3498,16 @@ describe("payslips view gating", () => {
     expect(disabled.payslipsList).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])("looks up the payslip of a credit only when payslips are on (%s)", async (on) => {
+    const api = withPayslips(() => on ? ok({ payslips: [], next_cursor: null }) : fail(404, "budget_payslips_disabled"));
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));
+    api.analyticsTransactions.mockImplementation((period) => ok(entriesOf(period, [entry("salary", { credit_debit_indicator: "CRDT" })])));
+    await render(api);
+    await click(button("Month"));
+    await click(host.querySelector<HTMLButtonElement>(".budget-entry-open") as HTMLButtonElement);
+    expect(api.payslipsList.mock.calls).toEqual([[{ limit: 1 }], ...(on ? [[{ limit: 100, cursor: null }]] : [])]);
+  });
+
   it("lists payslips in the More menu when analytics navigation is shown", async () => {
     const api = withPayslips(() => ok({ payslips: [], next_cursor: null }));
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));

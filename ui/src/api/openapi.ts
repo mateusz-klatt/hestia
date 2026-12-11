@@ -7633,6 +7633,8 @@ export interface components {
             id: string;
             /** Linked */
             linked: boolean;
+            /** @description The owner-linked salary credit, null when unlinked. Sent only when X-Hestia-Contract-Version is 0.98.0 or later. */
+            linked_transaction?: components["schemas"]["BudgetPayslipLinkedTransaction"] | null;
             /** Net Amount */
             net_amount: string | null;
             /** Pay Period */
@@ -18768,7 +18770,10 @@ export interface operations {
     listBudgetPayslips: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.98.0, each payslip has linked_transaction. An invalid or newer version is 400 budget_payslip_invalid_request. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };

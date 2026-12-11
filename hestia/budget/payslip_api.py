@@ -18,7 +18,7 @@ from sqlalchemy import text
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
-from . import api, payslip_store as store
+from . import analytics_api, api, payslip_store as store
 from .account_label import label_candidates
 from .gmail_worker import ReceiptParserWorker, WorkerRejected, WorkerUnavailable
 from .ingress_credential import verify_bound_credential
@@ -100,7 +100,8 @@ def _confirm(session, owner, values, now):
 
 
 def _list(session, owner, values, _now):
-    return store.page_payslips(session, owner, limit=values["limit"], cursor=values["cursor"])
+    return store.page_payslips(session, owner, limit=values["limit"], cursor=values["cursor"],
+                               with_links=values.get("with_links", False))
 
 
 def _detail(session, owner, values, _now):
@@ -195,6 +196,13 @@ def _run(owner, operation, values, clock=time.time):
         return _OPERATIONS[operation](session, owner, values, now)
 
 
+def _wants_links(request):
+    try:
+        return analytics_api._requested_version(request) >= api_contract.PAYSLIP_LIST_LINK_VERSION
+    except api._Rejected:
+        raise store.PayslipError() from None
+
+
 def _detail_id(request):
     if set(request.query) != {"id"} or len(request.query.getall("id")) != 1:
         raise store.PayslipError()
@@ -246,6 +254,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
             if rejected is not None:
                 return rejected
             owner = gate(request)
+            if operation == "list":
+                values["with_links"] = _wants_links(request)
             if operation == PDF:
                 encoded = values["pdf_base64"]
                 values = {"text": await api._settled_thread(lambda: _extract_pdf(owner, encoded))}
