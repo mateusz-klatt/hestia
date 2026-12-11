@@ -26,6 +26,7 @@ from hestia.budget.consent_control import BudgetConsentControlStore
 from hestia.budget.consent_files import ConsentFiles
 from hestia.budget.consent_service import BudgetConsentService
 from hestia.budget.consent_store import BudgetConsentError
+from tests.app_startup import quiet_startup
 from tests.test_budget_store import configuration, prepare_selected
 
 
@@ -105,7 +106,8 @@ class ConsentAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def new_client(self):
         client = TestClient(TestServer(web.make_app(SimpleNamespace(audit_engine=None))))
-        await client.start_server()
+        with quiet_startup():
+            await client.start_server()
         self.addAsyncCleanup(client.close)
         return client
 

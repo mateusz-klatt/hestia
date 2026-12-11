@@ -37,6 +37,7 @@ from hestia.budget.store import BudgetStore
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_consent_api as consent_fixture
 from tests import test_budget_household as household_fixture
+from tests.app_startup import quiet_startup
 from tests.test_budget_api import ORIGIN, PRIVATE_A, SECRET
 from tests.test_budget_consent_service import SESSION_ID, ServiceCase
 from tests.test_budget_consent_store import AUTH
@@ -205,7 +206,8 @@ class RouteFamilyRecheckTests(unittest.IsolatedAsyncioTestCase):
         prepare_selected(self.store, configuration(accounts=(PRIVATE_A,), owner="alice"))
         self.account = self.store.accounts("alice")[0]
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace(audit_engine=None))))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def headers(self):

@@ -18,6 +18,7 @@ from hestia import alarm, alarm_api, auth, db, mcp_oauth, mcp_rpc, mcp_tools, st
 from hestia.budget import ingress_credential
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
+from tests.app_startup import quiet_startup
 from tests.mcp_fixture import ORIGIN, RESOURCE, SECRET, McpHttpBase, McpServiceBase, env
 
 JSON = {"Content-Type": "application/json"}
@@ -484,7 +485,8 @@ class AuditTests(_Rpc, McpHttpBase):
         app = web.make_app(self.rt)
         app.cleanup_ctx.insert(0, broken)
         self.client = TestClient(TestServer(app))
-        await self.client.server.start_server(shutdown_timeout=0.05)
+        with quiet_startup():
+            await self.client.server.start_server(shutdown_timeout=0.05)
         await self.client.start_server()
         self.wire_audit()
         with mock.patch.object(mcp_tools, "call", slow), mock.patch.object(mcp_rpc, "AUDIT_DRAIN", drain):

@@ -30,6 +30,7 @@ from hestia import api_contract, auth, authz, db, mcp_api, proxy, store_sql, web
 from hestia.automations import AutomationEngine, AutomationStore, rule_vocab
 from hestia.budget import device_token, household, household_api
 from hestia.protocol import Frame, build_frame, tlv
+from tests.app_startup import quiet_startup
 
 
 _CONTRACT_MAJOR, _CONTRACT_MINOR, _ = (int(part) for part in api_contract.CONTRACT_VERSION.split("."))
@@ -3038,7 +3039,8 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
             protocol=None,
         )
         self.client = TestClient(TestServer(web.make_app(self.rt)))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def _origin(self) -> str:
@@ -3080,7 +3082,8 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
         )
         self.client = TestClient(TestServer(web.make_app(self.rt)))
         self.addAsyncCleanup(self.client.close)
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         device = _FakeDeviceSession()
         self.rt.sessions.append(device)
         self.rt.registry.nodes.update({

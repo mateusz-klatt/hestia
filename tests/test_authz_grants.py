@@ -14,6 +14,7 @@ from sqlalchemy import event, select
 
 from hestia import auth, authz, db, store_sql, web
 from hestia.budget import household
+from tests.app_startup import quiet_startup
 
 
 def _grant(permission_id, target_owner=None):
@@ -480,7 +481,8 @@ class GrantEditorHTTPTests(unittest.IsolatedAsyncioTestCase):
         store_sql.activate_catalog_compat(path=self.path)
         store_sql.activate_sessions_v2(path=self.path)
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace(audit_engine=None))))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def _token(self, username, purpose=auth.SESSION_PURPOSE_BROWSER):

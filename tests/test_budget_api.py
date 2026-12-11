@@ -24,6 +24,7 @@ from hestia.budget.consent_files import ConsentFilesError
 from hestia.budget.store import BudgetStore, BudgetStoreError
 from hestia.budget.views import BudgetHTTPStore
 from hestia.proxy import EventBus
+from tests.app_startup import quiet_startup
 from tests.test_budget_store import configuration, prepare_selected, snapshot, transaction
 
 
@@ -67,7 +68,8 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
         self.alice_id = next(row.id for row in accounts if row.owner == "alice")
         self.bob_id = next(row.id for row in accounts if row.owner == "bob")
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace())))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def rows(self, model):
@@ -674,7 +676,8 @@ class BudgetAuthorizationBridgeTests(unittest.IsolatedAsyncioTestCase):
         prepare_selected(self.store, self.config)
         self.alice_acc = self.store.accounts("alice")[0]["id"]
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace())))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def _set_phase(self, value: str) -> None:

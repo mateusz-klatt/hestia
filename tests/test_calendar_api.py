@@ -23,6 +23,7 @@ from hestia import api_contract, auth, db, store_sql, web
 from hestia.calendar_sync import api, instances as instance_expander
 from hestia.calendar_sync.config import ConfigError
 from hestia.calendar_sync.store import CalendarConflict
+from tests.app_startup import quiet_startup
 
 
 def content(summary="Family"):
@@ -58,7 +59,8 @@ class CalendarApiTests(unittest.IsolatedAsyncioTestCase):
             session.add(db.User(username="operator", password_hash="unused", role="operator", disabled=False))
             session.add(db.User(username="viewer", password_hash="unused", role="viewer", disabled=False))
         self.client = TestClient(TestServer(web.make_app(SimpleNamespace())))
-        await self.client.start_server()
+        with quiet_startup():
+            await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
     def headers(self, role="operator"):
