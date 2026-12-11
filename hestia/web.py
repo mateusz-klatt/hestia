@@ -98,7 +98,10 @@ _EMPTY_SETTINGS = {"locale": None, "temp_scale": None, "theme": None, "preferred
 _RT_KEY = web.AppKey("rt", object)
 _UI_DIST_ENV = "HESTIA_UI_DIST"
 _DEFAULT_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
+_PUBLIC_ICONS = {mcp_oauth.ICON_ICO: "favicon.ico", mcp_oauth.ICON_SVG: "favicon.svg"}
+_ICON_TYPES = {mcp_oauth.ICON_ICO: mcp_oauth.ICON_ICO_TYPE, mcp_oauth.ICON_SVG: mcp_oauth.ICON_SVG_TYPE}
 _PUBLIC_DOCUMENTS = {
+    **_PUBLIC_ICONS,
     "/privacy-policy.html": "privacy-policy.html",
     "/terms-of-service.html": "terms-of-service.html",
     mcp_oauth.CONSENT_PAGE: "index.html",   # the MCP connector consent page (the app shell reads #request)
@@ -189,7 +192,7 @@ def _summary(devices: dict) -> dict:
 
 def _is_public_route(method: str, path: str) -> bool:
     """Exact method+path allowlist reachable WITHOUT a session: the app shell + its assets + the /ui/
-    redirect (GET), the two legal documents (GET/HEAD), and login/logout (POST). Everything else is gated —
+    redirect (GET), the public documents and icons (GET/HEAD), and login/logout (POST). Everything else is gated —
     incl. a wrong-method hit on a public path (e.g. GET /api/login → gated, not a public 405). The remote
     MCP connector's own-auth paths (bearer or OAuth client credentials) are public to this middleware."""
     if mcp_api.own_auth_path(path):
@@ -2042,6 +2045,25 @@ async def _ui_asset(request):  # NOSONAR S7503: aiohttp route handlers must be c
     return _ui_built_file_response(_ui_dist_dir() / "assets" / request.match_info["path"])
 
 
+def _read_icon(name):
+    path = _ui_dist_dir() / name
+    return path.read_bytes() if (_ui_dist_dir() / "index.html").is_file() and path.is_file() else None
+
+
+async def _ui_icon(request):
+    # Read whole (a few KB): only a complete icon is cacheable, and a missing one is never cached.
+    try:
+        body = await asyncio.to_thread(_read_icon, _PUBLIC_ICONS[request.path])
+    except OSError:
+        body = None
+    if body is None:
+        return _empty(HTTPStatus.NOT_FOUND, [("Cache-Control", "no-store")])
+    response = web.Response(body=body, content_type=_ICON_TYPES[request.path])
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
     # Exact registered routes select fixed filenames; no arbitrary dist file is public.
     consent = request.path == mcp_oauth.CONSENT_PAGE
@@ -2520,7 +2542,7 @@ def make_app(rt):
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /
     for path in _PUBLIC_DOCUMENTS:
-        app.router.add_get(path, _ui_document)                                  # GET + HEAD for URL validators
+        app.router.add_get(path, _ui_icon if path in _PUBLIC_ICONS else _ui_document)  # GET + HEAD for URL validators
     app.router.add_post("/api/login", _login)
     app.router.add_post("/api/logout", _logout)
     app.router.add_get("/api/auth/features", _auth_features, allow_head=False)

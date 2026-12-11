@@ -38,6 +38,8 @@ from .db import McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, Mc
 FLAG = "HESTIA_MCP_ENABLED"
 MCP_PATH = "/api/mcp"
 CONSENT_PAGE = "/oauth/authorize"
+ICON_ICO, ICON_SVG = "/favicon.ico", "/favicon.svg"
+ICON_ICO_TYPE, ICON_SVG_TYPE = "image/x-icon", "image/svg+xml"
 ACCESS_TTL = 900
 REFRESH_TTL = 90 * 86400
 CODE_TTL = 120
@@ -187,6 +189,13 @@ def enabled() -> bool:
 def resource() -> str:
     """The RFC 8707 resource and the issuer: ``<origin>/api/mcp``, byte-exact, no trailing slash."""
     return public_origin() + MCP_PATH
+
+
+def icons() -> list:
+    """The server's icons for ``serverInfo``, from the same origin."""
+    origin = public_origin()
+    return [{"src": origin + ICON_SVG, "mimeType": ICON_SVG_TYPE, "sizes": ["any"]},
+            {"src": origin + ICON_ICO, "mimeType": ICON_ICO_TYPE, "sizes": ["16x16", "32x32", "48x48", "96x96"]}]
 
 
 def scope_ceiling(scopes) -> frozenset:
