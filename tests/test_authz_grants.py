@@ -1,5 +1,6 @@
 """Transactional store and browser contracts for the PR 3 grant editor."""
 
+import asyncio
 from dataclasses import replace
 import hashlib
 import json
@@ -617,6 +618,9 @@ class GrantEditorHTTPTests(unittest.IsolatedAsyncioTestCase):
             headers=self._headers(origin=True),
         )
         self.assertEqual(changed.status, 200, await changed.text())
+        async with asyncio.timeout(10):  # the route writes its audit row in the background
+            while not any(row["action"] == "user_grants" for row in store_sql.recent_audit(self.engine)):
+                await asyncio.sleep(0.02)
         viewer_feed = await self.client.get("/api/audit", headers=self._headers("viewer"))
         self.assertEqual(viewer_feed.status, 200)
         self.assertNotIn("user_grants", json.dumps(await viewer_feed.json()))
