@@ -76,7 +76,7 @@ class _LoopThread:
         if not self.closing:
             self.closing = True
             self.loop.call_soon_threadsafe(self.loop.stop)
-            self._thread.join(timeout=10.0)
+            self._thread.join()  # no timeout: a loop that still ran could leak patches into later tests
 
 
 class _StartedWeb:
