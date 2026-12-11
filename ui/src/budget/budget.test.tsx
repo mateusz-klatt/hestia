@@ -3541,6 +3541,11 @@ describe("payslips view gating", () => {
       pending.shift()?.();
       await settle();
       expect(shown()).toBe(false);
+      // Nor does a check that starts while hidden.
+      await fire(window, "focus");
+      pending.shift()?.();
+      await settle();
+      expect(shown()).toBe(false);
       visibility.mockReturnValue("visible");
       await fire(document, "visibilitychange");
       expect(shown()).toBe(false);

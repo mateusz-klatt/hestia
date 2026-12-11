@@ -905,12 +905,13 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                       if route.resource is not None}
         for route in self.ADR_OWNER_ONLY:
             self.assertIn(route, registered)
+        version = {"X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
         with mock.patch.object(payslip_api, "parse_payslip_text", side_effect=AssertionError("parsed")):
             for method, path in self.ADR_OWNER_ONLY:
                 for carrier, headers in (("cookie", self.cookie("member", origin=True)),
                                          ("device", self.bearer(issued))):
                     with self.subTest(method=method, path=path, carrier=carrier):
-                        response = await self.client.request(method, path, json={}, headers=headers)
+                        response = await self.client.request(method, path, json={}, headers=headers | version)
                         self.assertIn(response.status, (401, 403), await response.text())
                         self.assertNotIn("Synthetic", await response.text())
         with self.sessions() as session:

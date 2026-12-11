@@ -427,8 +427,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     try {
       return await checkAuthorization(keepUnavailable);
     } finally {
-      // A failed check has locked authorization by now.
-      if (alive.current && hold === payslipHold.current) setPayslipsHeld(false);
+      // A failed check has locked authorization by now. A hidden tab checks again when it's shown.
+      if (alive.current && hold === payslipHold.current && document.visibilityState === "visible") setPayslipsHeld(false);
     }
   }, [holdPayslips, checkAuthorization]);
 
