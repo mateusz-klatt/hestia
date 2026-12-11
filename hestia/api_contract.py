@@ -179,6 +179,7 @@ from .db import PAYSLIP_COMPONENT_CODES
 #         none of them). No migration.
 # 0.97.0: optional allow_receipts when registering an MCP connector client (#468): only such a client may
 #         be granted the hestia.receipts.write scope (migration 0051).
+# 0.98.0: optional linked_transaction in the negotiated payslip list (#372). No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -234,7 +235,9 @@ _DELEGATED_EDIT_NOTES = {
     "exchange": " Only from 0.95.0 may a token, the owner's own included, carry budget.edit.",
 }
 DELEGATED_EDIT_VERSION_LABEL = ".".join(str(part) for part in DELEGATED_EDIT_VERSION)
-CONTRACT_VERSION = MCP_RECEIPTS_VERSION_LABEL
+PAYSLIP_LIST_LINK_VERSION_LABEL = "0.98.0"
+PAYSLIP_LIST_LINK_VERSION = tuple(int(part) for part in PAYSLIP_LIST_LINK_VERSION_LABEL.split("."))
+CONTRACT_VERSION = PAYSLIP_LIST_LINK_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -4610,6 +4613,17 @@ class BudgetPayslipComponent(BaseModel):
     amount: str
 
 
+class BudgetPayslipLinkedTransaction(BaseModel):
+    model_config = _READ
+    account_id: str
+    entry_reference: str
+
+
+class BudgetPayslipListLink(BudgetPayslipLinkedTransaction):
+    fingerprint: str = Field(description="The credit's financial fingerprint when it was linked. A credit whose "
+                                         "current fingerprint differs has changed since.")
+
+
 class BudgetPayslipSummary(BaseModel):
     model_config = _READ
     id: BudgetPayslipId
@@ -4630,12 +4644,10 @@ class BudgetPayslipSummary(BaseModel):
     draft_expires_at: float | None
     created_at: float
     updated_at: float
-
-
-class BudgetPayslipLinkedTransaction(BaseModel):
-    model_config = _READ
-    account_id: str
-    entry_reference: str
+    linked_transaction: Annotated[BudgetPayslipListLink | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"The owner-linked salary credit, null when unlinked. Sent only when X-Hestia-Contract-Version "
+                    f"is {PAYSLIP_LIST_LINK_VERSION_LABEL} or later.")] = None
 
 
 class BudgetPayslipDetail(BudgetPayslipSummary):
@@ -6822,6 +6834,12 @@ def _payslip_paths():
             "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},
             "responses": responses,
         }}
+    paths[prefix + "list"]["post"]["parameters"] = [{
+        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+        "description": f"From {PAYSLIP_LIST_LINK_VERSION_LABEL}, each payslip has linked_transaction. An invalid or "
+                       "newer version is 400 budget_payslip_invalid_request.",
+        "schema": {"type": "string"},
+    }]
     detail = _budget_responses("BudgetPayslipResult")
     detail["409"] = _receipt_error("SQLite users backend is required (budget_requires_sqlite_users).")
     paths[prefix + "detail"] = {"get": {

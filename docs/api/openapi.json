@@ -13113,6 +13113,30 @@
         "title": "BudgetPayslipLinkedTransaction",
         "type": "object"
       },
+      "BudgetPayslipListLink": {
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "entry_reference": {
+            "title": "Entry Reference",
+            "type": "string"
+          },
+          "fingerprint": {
+            "description": "The credit's financial fingerprint when it was linked. A credit whose current fingerprint differs has changed since.",
+            "title": "Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "entry_reference",
+          "fingerprint"
+        ],
+        "title": "BudgetPayslipListLink",
+        "type": "object"
+      },
       "BudgetPayslipListRequest": {
         "additionalProperties": false,
         "properties": {
@@ -13313,6 +13337,17 @@
           "linked": {
             "title": "Linked",
             "type": "boolean"
+          },
+          "linked_transaction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetPayslipListLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The owner-linked salary credit, null when unlinked. Sent only when X-Hestia-Contract-Version is 0.98.0 or later."
           },
           "net_amount": {
             "anyOf": [
@@ -21999,7 +22034,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.97.0"
+    "version": "0.98.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -32185,6 +32220,17 @@
       "post": {
         "description": "Default-off with HESTIA_BUDGET_PAYSLIPS_ENABLED (404 budget_payslips_disabled). Requires a SQLite users backend and the active budget owner (budget.payslips.manage, never delegated) in a browser session; device tokens and household members get 403. Errors never echo input. ",
         "operationId": "listBudgetPayslips",
+        "parameters": [
+          {
+            "description": "From 0.98.0, each payslip has linked_transaction. An invalid or newer version is 400 budget_payslip_invalid_request.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

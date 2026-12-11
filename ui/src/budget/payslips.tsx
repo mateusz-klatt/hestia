@@ -1,15 +1,17 @@
 // Owner-private payslips view. Payslip values live only in component memory. Parsed values
 // are an advisory draft: the owner checks every field in the confirm form, and nothing is stored as
 // confirmed or linked to a bank credit without an explicit click.
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { t } from "../i18n";
 import { accountLabel, formatAmount, when } from "./model";
 import type { BudgetAccount } from "./model";
+import { PayslipBreakdown } from "./payslip_breakdown";
 import type { PayslipsApi } from "./payslips_api";
 import {
   PAYSLIP_COMPONENT_CODES,
   PAYSLIP_COMPONENT_KEYS,
+  PAYSLIP_CURRENCY,
   PAYSLIP_FIELD_KEYS,
   PAYSLIP_PAGE_LIMIT,
   PAYSLIP_PDF_MAX_BYTES,
@@ -46,7 +48,6 @@ type Notice = { tone: "ok" | "error"; text: string } | null;
 /** Turns a failed result into a localized message, or null when the parent took the access loss. */
 type Fail = (result: Failure) => string | null;
 
-const CURRENCY = "PLN";
 const CONFLICT = "budget_payslip_conflict";
 const STALE_LINK = "budget_payslip_stale_link";
 const NOT_FOUND = "budget_payslip_not_found";
@@ -73,7 +74,7 @@ function useAlive() {
 }
 
 function money(amount: string | null | undefined, locale: string): string {
-  return amount === null || amount === undefined ? t("budget.monthBudget.noValue") : formatAmount(amount, CURRENCY, locale);
+  return amount === null || amount === undefined ? t("budget.monthBudget.noValue") : formatAmount(amount, PAYSLIP_CURRENCY, locale);
 }
 
 function periodTitle(period: string | null, locale: string): string {
@@ -704,24 +705,7 @@ function PayslipDetailDialog({ payslipId, api, fail, accounts, locale, onClose, 
             <dd>{detail.employer_nip ?? t("budget.monthBudget.noValue")}</dd>
           </dl>
           <h4>{t("budget.payslips.breakdown")}</h4>
-          <dl className="budget-payslip-breakdown">
-            <dt>{t("budget.payslips.gross")}</dt>
-            <dd className="budget-payslip-amount">{money(detail.gross_amount, locale)}</dd>
-            <dt>{t("budget.payslips.pitAdvance")}</dt>
-            <dd className="budget-payslip-amount">{money(detail.pit_advance, locale)}</dd>
-            <dt>{t("budget.payslips.social")}</dt>
-            <dd className="budget-payslip-amount">{money(detail.social_employee, locale)}</dd>
-            <dt>{t("budget.payslips.health")}</dt>
-            <dd className="budget-payslip-amount">{money(detail.health, locale)}</dd>
-            {detail.components.map((part) => (
-              <Fragment key={part.code}>
-                <dt>{t(PAYSLIP_COMPONENT_KEYS[part.code])}</dt>
-                <dd className="budget-payslip-amount">{money(part.amount, locale)}</dd>
-              </Fragment>
-            ))}
-            <dt><strong>{t("budget.payslips.net")}</strong></dt>
-            <dd className="budget-payslip-amount"><strong>{money(detail.net_amount, locale)}</strong></dd>
-          </dl>
+          <PayslipBreakdown detail={detail} locale={locale} />
           <div className="budget-actions">
             {detail.linked ? null : (
               <button type="button" disabled={busy !== null} onClick={() => { onEdit(detail); }}>

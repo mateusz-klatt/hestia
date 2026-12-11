@@ -178,6 +178,13 @@ QR redemption requires HTTPS, a request `Host` matching the configured `HESTIA_P
 
 When Apache forwards traffic over HTTP, configure it to replace the incoming `X-Forwarded-Proto` with a single `https` value for client requests whose original scheme was HTTPS. Include the proxy's immediate peer address in `HESTIA_BUDGET_TRUSTED_PROXY_CIDRS` as shown above. If requests reach Hestia directly over TLS, omit the forwarded scheme. QR issuance uses a browser session and verifies the Origin header.
 
+## Payslips
+
+Default off. `HESTIA_BUDGET_PAYSLIPS_ENABLED=1` needs an authoritative SQLite users backend, authentication and
+`HESTIA_BUDGET_HTTP_ENABLED=1`, and `HESTIA_BUDGET_PUBLIC_ORIGIN` set to the HTTPS origin. Only the budget owner sees payslips, and only in the browser. Reading PDFs also needs
+the `receipt-parser` service described below; pasted text doesn't. A payslip linked to its salary credit appears in
+that transaction's details, which need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`.
+
 ## Gmail receipt import
 
 Default off. Gmail import requires an authoritative SQLite users backend,

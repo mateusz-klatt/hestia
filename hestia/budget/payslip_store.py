@@ -205,6 +205,17 @@ def _clean_components(components):
     return {code: _money(amount) for code, amount in components.items()}
 
 
+def _linked_transaction(row):
+    if row.linked_account_id is None:
+        return None
+    return {"account_id": row.linked_account_id, "entry_reference": row.linked_entry_ref}
+
+
+def _list_link(row):
+    link = _linked_transaction(row)
+    return None if link is None else link | {"fingerprint": row.linked_fingerprint}
+
+
 def _summary(row):
     result = {name: getattr(row, name) for name in ("id", "status", "source_kind", "currency", *_FIELDS)}
     result.update(linked=row.linked_account_id is not None, version=row.version,
@@ -269,8 +280,7 @@ def get_payslip(session, owner, payslip_id):
     result = _summary(row)
     result["components"] = [{"code": part.code, "amount": part.amount}
                             for part in sorted(parts, key=lambda part: order[part.code])]
-    result["linked_transaction"] = (None if row.linked_account_id is None else
-                                    {"account_id": row.linked_account_id, "entry_reference": row.linked_entry_ref})
+    result["linked_transaction"] = _linked_transaction(row)
     return result
 
 
@@ -306,8 +316,8 @@ def _owned(session, owner, payslip_id):
     return row
 
 
-def page_payslips(session, owner, *, limit=50, cursor=None):
-    """One keyset page of summaries. ``cursor`` is the last id of the previous page.
+def page_payslips(session, owner, *, limit=50, cursor=None, with_links=False):
+    """One keyset page of summaries, ``with_links`` to their credits. ``cursor`` is the last id of the previous page.
 
     The cursor is an id the owner already holds, so it carries nothing new; a
     cursor that is not one of the owner's payslips (deleted meanwhile, or
@@ -322,7 +332,7 @@ def page_payslips(session, owner, *, limit=50, cursor=None):
             raise PayslipError() from None
         query = query.where(_after(last))
     rows = session.scalars(query.limit(limit + 1)).all()
-    page = [_summary(row) for row in rows[:limit]]
+    page = [_summary(row) | ({"linked_transaction": _list_link(row)} if with_links else {}) for row in rows[:limit]]
     return {"payslips": page, "next_cursor": page[-1]["id"] if len(rows) > limit else None}
 
 

@@ -8,6 +8,7 @@ import type { ReceiptsApi } from "../receipts_api";
 import { currentMonth, isMonth, monthLabel, shiftMonth } from "./model";
 import type { RuleCandidate } from "./model";
 import { OverviewPanel } from "./overview";
+import type { TransactionPayslips } from "./transaction_payslip";
 import { TransactionsPanel } from "./transactions";
 import { TransfersPanel } from "./transfers";
 
@@ -16,6 +17,7 @@ export interface MonthViewProps {
     "overview" | "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "transfers"
     | "decideTransfer">;
   receiptsList?: ReceiptsApi["receiptsList"] | undefined;
+  payslips?: TransactionPayslips | undefined;
   accounts: readonly BudgetAccount[];
   connections?: readonly BudgetConnection[] | undefined;
   locale: string;
@@ -42,7 +44,7 @@ export interface MonthViewProps {
   readOnly?: boolean | undefined;
 }
 
-export function MonthView({ api, receiptsList, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
+export function MonthView({ api, receiptsList, payslips, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
   initialCurrency, initialProvisionalKeys, initialProvisionalTotal, initialProvisionalTruncated,
   today = () => new Date(), onCreateRule, onOpenReceipt, onOrganiseUncategorised, onOpenMonthBudget,
   readOnly = false }: MonthViewProps) {
@@ -80,7 +82,7 @@ export function MonthView({ api, receiptsList, accounts, connections = [], local
         onOpenMonthBudget={onOpenMonthBudget} onOrganiseUncategorised={onOrganiseUncategorised} uncategorisedCount={uncategorisedCount} />
       <TransfersPanel api={api} period={month} accounts={accounts} connections={connections} locale={locale}
         revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed} readOnly={readOnly} />
-      <TransactionsPanel api={api} receiptsList={receiptsList} period={month} currencies={currencies} accounts={accounts} connections={connections}
+      <TransactionsPanel api={api} receiptsList={receiptsList} payslips={payslips} period={month} currencies={currencies} accounts={accounts} connections={connections}
         locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed}
         initialCurrency={initialCurrency} initialProvisionalKeys={provisionalKeys}
         initialProvisionalTotal={provisionalTotal} initialProvisionalTruncated={provisionalTruncated}

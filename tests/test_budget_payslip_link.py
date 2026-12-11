@@ -191,6 +191,33 @@ class PayslipLinkTests(unittest.IsolatedAsyncioTestCase):
                       api_contract.BudgetPayslipDeleteResult)
         self.assertEqual(self.audits(payslip["id"])[-1][2]["linked"], True)
 
+    async def test_the_list_names_the_linked_credit_from_0_98(self):
+        linked, unlinked = self.payslip(), self.payslip(pay_period="2026-10")
+        self.credit("salary")
+        candidate, = (await self.candidates(linked["id"]))["candidates"]
+        self.assertEqual((await self.link(linked, candidate)).status, 200)
+
+        async def listed(*versions):
+            headers = {"X-Hestia-Contract-Version": version for version in versions}
+            return await self.post("list", {}, headers=self.headers("alice", origin=True) | headers)
+
+        expected = {linked["id"]: {"account_id": self.alice_id, "entry_reference": "salary",
+                                   "fingerprint": candidate["fingerprint"]}, unlinked["id"]: None}
+        body = await self.ok(await listed("0.98.0"), api_contract.BudgetPayslipListResult)
+        self.assertEqual({row["id"]: row["linked_transaction"] for row in body["payslips"]}, expected)
+        for versions in ((), ("0.97.0",)):
+            body = await self.ok(await listed(*versions), api_contract.BudgetPayslipListResult)
+            self.assertEqual({row["id"]: row["linked"] for row in body["payslips"]},
+                             {linked["id"]: True, unlinked["id"]: False})
+            self.assertFalse(any("linked_transaction" in row for row in body["payslips"]))
+        with self.sessions.begin() as session:  # a later bank correction doesn't change what was linked
+            session.execute(update(db.BudgetTransaction).where(db.BudgetTransaction.entry_reference == "salary")
+                            .values(payload_json=text("replace(payload_json, '1234.56', '1234.57')")))
+        body = await self.ok(await listed("0.98.0"), api_contract.BudgetPayslipListResult)
+        self.assertEqual({row["id"]: row["linked_transaction"] for row in body["payslips"]}, expected)
+        for versions in (("latest",), ("0.999.0",)):
+            await self.assert_error(await listed(*versions), 400, store.INVALID_REQUEST)
+
     async def test_stale_links_are_conflicts(self):
         payslip = self.payslip()
         self.credit("salary")

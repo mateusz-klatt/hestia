@@ -21,6 +21,8 @@ import { KIND_FILTER_EXCLUDE_SKIPPED, isSkipInBudgetKind, readKindFilterPreferen
 import type { AnalyticsCategory, AnalyticsTransaction, AnalyticsTransactionReceipt, AnalyticsTransactionsByKeysRequest, CategoryChoice, KindChoice,
   RuleCandidate, TransactionFilter } from "./model";
 import { useTransactionDocuments } from "./transaction_documents";
+import { EntryPayslip, canCarryPayslip } from "./transaction_payslip";
+import type { TransactionPayslips } from "./transaction_payslip";
 
 /** Background pagination stops once this many rows are in memory; remaining pages load on demand. */
 export const TRANSACTION_ROW_CAP = 5000;
@@ -92,6 +94,7 @@ const PAIR_LOADING: PairPage = { rows: [], loading: true, failed: false, limited
 export interface TransactionsProps {
   api: Pick<BudgetApi, "analyticsTransactions" | "analyticsTransactionsByKeys" | "categories" | "annotate" | "decideTransfer">;
   receiptsList?: ReceiptsApi["receiptsList"] | undefined;
+  payslips?: TransactionPayslips | undefined;
   period: string;
   currencies: readonly string[];
   accounts: readonly BudgetAccount[];
@@ -164,7 +167,7 @@ function orderRows(
   return sort === null ? [...rows] : sortTransactions(rows, sort, categoryName, locale);
 }
 
-export function TransactionsPanel({ api, receiptsList, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
+export function TransactionsPanel({ api, receiptsList, payslips, period, currencies, accounts, connections = [], locale, revision, onAccessLoss,
   onChanged, rowCap = TRANSACTION_ROW_CAP, initialCurrency, initialProvisionalKeys, initialProvisionalTotal,
   initialProvisionalTruncated, focusOnMount = false, onCreateRule: offeredCreateRule, onOpenReceipt, onUncategorisedCount,
   readOnly = false }: TransactionsProps) {
@@ -755,6 +758,10 @@ export function TransactionsPanel({ api, receiptsList, period, currencies, accou
         {receiptsList !== undefined && isExpense(selectedRow) ? (
           <EntryDocuments state={documents.state} rows={selectedDocuments} locale={locale}
             onOpenReceipt={selectedEditing || selectedPairing || busy !== null ? undefined : onOpenReceipt} />
+        ) : null}
+        {payslips !== undefined && canCarryPayslip(selectedRow) ? (
+          <EntryPayslip key={`${rowKey(selectedRow)} ${selectedRow.fingerprint}`} payslips={payslips} accountId={selectedRow.account_id}
+            entryReference={selectedRow.entry_reference} fingerprint={selectedRow.fingerprint} locale={locale} />
         ) : null}
         {notice === null ? null : <p className="budget-notice" role="alert">{notice}</p>}
         <div className="budget-entry-drawer-actions">

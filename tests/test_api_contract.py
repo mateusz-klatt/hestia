@@ -62,6 +62,19 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.98.0 (#372): the linked credit in the payslip list.
+        summary = schemas["BudgetPayslipSummary"]
+        self.assertNotIn("linked_transaction", summary["required"])
+        added = summary["properties"].pop("linked_transaction")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.PAYSLIP_LIST_LINK_VERSION_LABEL, added["description"])
+        del schemas["BudgetPayslipListLink"]
+        header, = paths["/api/budget/payslips/list"]["post"].pop("parameters")
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+        document["info"]["version"] = "0.97.0"
+        canonical_0_97 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_97).hexdigest(),
+                         "2fb8488206c99012c7c000c0b17acc8955b48ed654ec4ea617bf4e0d3c4a3639")
         # 0.97.0 (#468): the optional write opt-in of a new MCP connector client.
         created = schemas["McpClientCreateRequest"]
         self.assertNotIn("allow_receipts", created["required"])

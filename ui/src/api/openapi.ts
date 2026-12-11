@@ -7561,6 +7561,18 @@ export interface components {
             /** Entry Reference */
             entry_reference: string;
         };
+        /** BudgetPayslipListLink */
+        BudgetPayslipListLink: {
+            /** Account Id */
+            account_id: string;
+            /** Entry Reference */
+            entry_reference: string;
+            /**
+             * Fingerprint
+             * @description The credit's financial fingerprint when it was linked. A credit whose current fingerprint differs has changed since.
+             */
+            fingerprint: string;
+        };
         /** BudgetPayslipListRequest */
         BudgetPayslipListRequest: {
             /**
@@ -7633,6 +7645,8 @@ export interface components {
             id: string;
             /** Linked */
             linked: boolean;
+            /** @description The owner-linked salary credit, null when unlinked. Sent only when X-Hestia-Contract-Version is 0.98.0 or later. */
+            linked_transaction?: components["schemas"]["BudgetPayslipListLink"] | null;
             /** Net Amount */
             net_amount: string | null;
             /** Pay Period */
@@ -18768,7 +18782,10 @@ export interface operations {
     listBudgetPayslips: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.98.0, each payslip has linked_transaction. An invalid or newer version is 400 budget_payslip_invalid_request. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
