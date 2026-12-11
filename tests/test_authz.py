@@ -62,6 +62,7 @@ class CatalogValidationTests(unittest.TestCase):
             authz.DEVICE_ELIGIBLE_PERMISSIONS,
             {
                 "budget.view",
+                "budget.edit",
                 "budget.receipts.add",
                 "budget.receipts.view",
                 "budget.receipts.edit",
@@ -73,10 +74,10 @@ class CatalogValidationTests(unittest.TestCase):
         self.assertEqual(authz.CATALOG["household.view"].domain, "budget")
         self.assertEqual(authz.CATALOG["household.view"].storage_scope, "owner")
         self.assertEqual(authz.CATALOG["household.view"].delegation, "delegable")
-        # #413: full reads and matching are delegable; bookkeeping edits stay self-only.
+        # #413: full reads and matching are delegable; #432 adds bookkeeping edits.
         self.assertEqual(authz.CATALOG["budget.receipts.match"].delegation, "delegable")
         self.assertEqual(authz.CATALOG["budget.view"].delegation, "delegable")
-        self.assertEqual(authz.CATALOG["budget.edit"].delegation, "self_only")
+        self.assertEqual(authz.CATALOG["budget.edit"].delegation, "delegable")
         self.assertEqual(authz.CATALOG["budget.receipts.match"].requires, ("budget.receipts.view",))
 
     def test_validate_catalog_rejects_invalid_declarations(self):
@@ -210,10 +211,10 @@ class AuthzEvaluationTests(unittest.TestCase):
         with Session(self.engine) as session, session.begin():
             _add_user(session, "owner", role="admin", budget_owner=True)
             _add_user(session, "spouse", role="operator")
-            # Self-only receipts.match implies delegable receipts.view for owner.
+            # receipts.match implies receipts.view.
             _add_grant(session, "owner", "budget.receipts.match", "owner")
             _add_grant(session, "owner", "budget.edit", "owner")
-            # Delegable receipt and read grants are active (#413); self-only budget.edit stays invalid for delegates.
+            # Delegable receipt and read grants are active (#413), budget.edit too (#432).
             _add_grant(session, "spouse", "budget.receipts.edit", "owner")
             _add_grant(session, "spouse", "household.view", "owner")
             _add_grant(session, "spouse", "budget.view", "owner")
@@ -228,10 +229,14 @@ class AuthzEvaluationTests(unittest.TestCase):
             self.assertEqual(
                 authz.effective_permissions(session, "spouse", owner="owner"),
                 frozenset({"household.view", "budget.receipts.edit", "budget.receipts.add", "budget.receipts.view",
-                           "budget.view"}),
+                           "budget.view", "budget.edit"}),
             )
+            # The pre-0.95.0 projection still ignores the delegated edit grant, never the owner's own.
+            older = {"owner": "owner", "self_only": authz.DELEGABLE_FROM_0_95}
+            self.assertNotIn("budget.edit", authz.effective_permissions(session, "spouse", **older))
+            self.assertIn("budget.edit", authz.effective_permissions(session, "owner", **older))
             self.assertTrue(authz.authorize(session, "spouse", "budget.view", owner="owner"))
-            self.assertFalse(authz.authorize(session, "spouse", "budget.edit", owner="owner"))
+            self.assertTrue(authz.authorize(session, "spouse", "budget.edit", owner="owner"))
             self.assertTrue(authz.authorize(session, "spouse", "budget.receipts.add", owner="owner"))
             self.assertEqual(authz.resolve_budget_target(session, "spouse"), "owner")
             self.assertEqual(

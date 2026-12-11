@@ -825,6 +825,9 @@ class DeviceTokenStore:
                     raise DeviceTokenError(409, "device_token_prior_invalid")
                 if previous.issued_permissions is not None:
                     issued &= _issued_mask(previous)
+                else:
+                    # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
+                    issued -= authz.DELEGABLE_FROM_0_95
                 if not issued:
                     raise DeviceTokenError(403, "budget_forbidden")
 

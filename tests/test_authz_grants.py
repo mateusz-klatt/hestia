@@ -1,5 +1,6 @@
 """Transactional store and browser contracts for the PR 3 grant editor."""
 
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -215,7 +216,6 @@ class GrantEditorStoreTests(unittest.TestCase):
             ("invalid_target_owner", [_grant("budget.receipts.add", "other")], "delegate", "admin"),
             ("invalid_target_owner", [_grant("budget.receipts.add", "disabled_owner")], "delegate", "admin"),
             ("invalid_target_owner", [_grant("budget.receipts.add", 3)], "delegate", "admin"),
-            ("self_only_delegation", [_grant("budget.edit", "owner")], "delegate", "admin"),
             (
                 "multiple_targets",
                 [_grant("budget.receipts.add", "owner"), _grant("household.view", "owner2")],
@@ -242,6 +242,15 @@ class GrantEditorStoreTests(unittest.TestCase):
         for code, grants, username, actor in cases:
             with self.subTest(code=code, username=username, actor=actor):
                 self._assert_error(code, grants, username=username, actor=actor)
+
+    def test_a_self_only_permission_cannot_be_delegated(self):
+        # No catalog permission is self-only since #432; the guard still holds for one that is.
+        catalog = {**authz.CATALOG, "budget.edit": replace(authz.CATALOG["budget.edit"], delegation="self_only")}
+        with mock.patch.object(authz, "CATALOG", catalog):
+            self._assert_error("self_only_delegation", [_grant("budget.edit", "owner")])
+        self._replace([_grant("budget.edit", "owner")])
+        with self.sessions() as session:
+            self.assertTrue(authz.authorize(session, "delegate", "budget.edit", owner="owner"))
 
     def test_provisioned_owner_can_target_only_self_including_self_only_grants(self):
         current = self._get("owner")["direct"]

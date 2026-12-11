@@ -11,7 +11,7 @@ from aiohttp import web
 
 from .. import api_contract, authz, store_sql
 from ..db import init_db
-from . import api
+from . import api, device_token
 from .analytics_core import AnalyticsError
 from .delegated_audit import record_delegated_read
 from .ingress_credential import require_request_binding
@@ -281,7 +281,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                                         headers=api.PRIVATE_HEADERS)
             else:
                 actor, device_id = api.request_actor(request, owner)
-                if device_id is None:
+                # Only a verified device on a native write route skips the browser session and origin checks (#432).
+                native = device_id is not None and ("POST", request.path) in device_token.NATIVE_WRITE_ALLOWED
+                if not native:
                     api._browser(request, owner, secret)
                 version = _contract_version(request, operation)
                 if operation in _QUARANTINE_WRITES and version < _QUARANTINE_DISMISS_VERSION:
@@ -309,7 +311,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     raise AnalyticsError()
                 owner = api._principal(request, auth_enabled)
                 secret = api._secret(session_secret)
-                if device_id is None:
+                if not native:
                     api._browser(request, owner, secret)
                 if not enabled():
                     raise api._Rejected(404, "budget_analytics_disabled")

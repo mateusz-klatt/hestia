@@ -40,8 +40,8 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             self.sessions, clock=lambda: self.moment, session_secret=self.secret,
         )
 
-    def exchange(self, actor="owner", name="Vesta", prior=None):
-        return self.store.exchange(actor, name, prior, generation=0)
+    def exchange(self, actor="owner", name="Vesta", prior=None, **negotiated):
+        return self.store.exchange(actor, name, prior, generation=0, **negotiated)
 
     def test_self_exchange_native_read_and_persistent_narrowing(self):
         issued = self.exchange()
@@ -164,6 +164,12 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.assertEqual(migrated["token_id"], "11111111-1111-4111-8111-111111111111")
         self.assertEqual(migrated["scope"], "device")
         self.assertIn("budget.view", migrated["issued_permissions"])
+        with self.sessions.begin() as session:  # an unscoped token never gains budget.edit by rotation (#432)
+            session.get(db.BudgetReceiptDeviceToken, migrated["token_id"]).issued_permissions = None
+        migrated = self.exchange(prior=migrated["token"], edit=True)
+        self.assertIn("budget.view", migrated["issued_permissions"])
+        self.assertNotIn("budget.edit", migrated["issued_permissions"])
+        self.assertIn("budget.edit", self.exchange(name="Fresh", edit=True)["issued_permissions"])
         self.assertEqual(self.store.identify(legacy, slide=False)["status"], "unknown")
         with mock.patch.object(device_token, "_rule_key", side_effect=device_token.BudgetConfigError("missing")):
             with self.assertRaises(device_token.DeviceTokenError) as caught:

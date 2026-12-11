@@ -940,10 +940,10 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             user = session.get(db.User, "alice")
             user.role, user.disabled = "admin", False
         original_write = analytics_api._write
-        def revoke_write(*args):
+        def revoke_write(*args, **kwargs):
             with self.sessions.begin() as session:
                 session.get(db.User, "alice").disabled = True
-            return original_write(*args)
+            return original_write(*args, **kwargs)
         with mock.patch.object(analytics_api, "_write", side_effect=revoke_write):
             self.assertEqual((await self.post("category-create", {"name": "Denied"})).status, 401)
         self.assertEqual(self.rows(db.BudgetCategory), [])
