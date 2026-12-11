@@ -114,7 +114,7 @@ class AuthorizeTests(McpServiceBase):
             "invalid_scope": [{"scope": None}, {"scope": ""}, {"scope": "offline_access offline_access"},
                               {"scope": "hestia.admin"}],
             "invalid_request": [{"code_challenge_method": "plain"}, {"code_challenge": "short"},
-                                {"state": "s" * 1025}],
+                                {"state": "s" * 4097}],
             "invalid_target": [{"resource": RESOURCE + "/"}, {"resource": None}],
         }
         for error, variants in cases.items():
@@ -125,6 +125,12 @@ class AuthorizeTests(McpServiceBase):
                     self.assertEqual(query_value(location, "error"), error)
                     self.assertEqual(query_value(location, "iss"), RESOURCE)
         self.assertIsNone(query_value(self.authorize(response_type="token", state=None), "state"))
+
+    def test_a_long_state_within_the_limit_survives_to_the_callback(self):
+        state = "s" * 4096
+        raw = self.authorize(state=state).partition("#request=")[2]
+        target, _grant, _client = mcp_oauth.decide(raw, username="admin", approve=False)
+        self.assertEqual(query_value(target, "state"), state)
 
     def test_pending_requests_are_capped_per_client_and_pruned(self):
         with mock.patch.object(mcp_oauth, "MAX_PENDING_PER_CLIENT", 2):
