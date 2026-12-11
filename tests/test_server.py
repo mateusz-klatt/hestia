@@ -418,6 +418,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
             )
             try:
                 engine.put_settings({"enabled_sensors": [{"node": 18, "kind": "door"}]}, "owner")
+                engine.set_mode("armed", "owner")  # nobody is enrolled, so auto would stay idle
                 sess = make_session(rt, chunks=[DOOR_EVENT])
                 await sess.run()
                 await asyncio.wait_for(sess._alarm_dispatch_task, 2)
