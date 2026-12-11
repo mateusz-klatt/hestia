@@ -39,6 +39,7 @@ FLAG = "HESTIA_MCP_ENABLED"
 MCP_PATH = "/api/mcp"
 CONSENT_PAGE = "/oauth/authorize"
 ICON_ICO, ICON_SVG = "/favicon.ico", "/favicon.svg"
+ICON_ICO_TYPE, ICON_SVG_TYPE = "image/x-icon", "image/svg+xml"
 ACCESS_TTL = 900
 REFRESH_TTL = 90 * 86400
 CODE_TTL = 120
@@ -193,8 +194,8 @@ def resource() -> str:
 def icons() -> list:
     """The server's icons for ``serverInfo``, from the same origin."""
     origin = public_origin()
-    return [{"src": origin + ICON_SVG, "mimeType": "image/svg+xml", "sizes": ["any"]},
-            {"src": origin + ICON_ICO, "mimeType": "image/x-icon", "sizes": ["16x16", "32x32", "48x48", "96x96"]}]
+    return [{"src": origin + ICON_SVG, "mimeType": ICON_SVG_TYPE, "sizes": ["any"]},
+            {"src": origin + ICON_ICO, "mimeType": ICON_ICO_TYPE, "sizes": ["16x16", "32x32", "48x48", "96x96"]}]
 
 
 def scope_ceiling(scopes) -> frozenset:

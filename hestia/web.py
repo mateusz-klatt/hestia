@@ -99,6 +99,7 @@ _RT_KEY = web.AppKey("rt", object)
 _UI_DIST_ENV = "HESTIA_UI_DIST"
 _DEFAULT_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
 _PUBLIC_ICONS = {mcp_oauth.ICON_ICO: "favicon.ico", mcp_oauth.ICON_SVG: "favicon.svg"}
+_ICON_TYPES = {mcp_oauth.ICON_ICO: mcp_oauth.ICON_ICO_TYPE, mcp_oauth.ICON_SVG: mcp_oauth.ICON_SVG_TYPE}
 _PUBLIC_DOCUMENTS = {
     **_PUBLIC_ICONS,
     "/privacy-policy.html": "privacy-policy.html",
@@ -2044,6 +2045,27 @@ async def _ui_asset(request):  # NOSONAR S7503: aiohttp route handlers must be c
     return _ui_built_file_response(_ui_dist_dir() / "assets" / request.match_info["path"])
 
 
+def _read_icon(name):
+    path = _ui_dist_dir() / name
+    return path.read_bytes() if (_ui_dist_dir() / "index.html").is_file() and path.is_file() else None
+
+
+async def _ui_icon(request):
+    # Read whole (a few KB): only a complete icon is cacheable, and a missing one is never cached.
+    try:
+        body = await asyncio.to_thread(_read_icon, _PUBLIC_ICONS[request.path])
+    except OSError:
+        body = None
+    if body is None:
+        response = web.Response(status=HTTPStatus.NOT_FOUND, body=b"")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    response = web.Response(body=body, content_type=_ICON_TYPES[request.path])
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
     # Exact registered routes select fixed filenames; no arbitrary dist file is public.
     consent = request.path == mcp_oauth.CONSENT_PAGE
@@ -2054,8 +2076,6 @@ async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must b
             return mcp_api.disabled_response()
         raise
     response.headers["X-Content-Type-Options"] = "nosniff"
-    if request.path in _PUBLIC_ICONS:
-        response.headers["Cache-Control"] = "public, max-age=86400"
     if consent:
         mcp_api.no_store(response)   # the page reads a one-time request id from its fragment
         response.headers["X-Frame-Options"] = "DENY"
@@ -2524,7 +2544,7 @@ def make_app(rt):
     app.router.add_get("/assets/{path:[A-Za-z0-9._-]+}", _ui_asset, allow_head=False)
     app.router.add_get("/ui/", _ui_redirect, allow_head=False)                    # retired alias -> /
     for path in _PUBLIC_DOCUMENTS:
-        app.router.add_get(path, _ui_document)                                  # GET + HEAD for URL validators
+        app.router.add_get(path, _ui_icon if path in _PUBLIC_ICONS else _ui_document)  # GET + HEAD for URL validators
     app.router.add_post("/api/login", _login)
     app.router.add_post("/api/logout", _logout)
     app.router.add_get("/api/auth/features", _auth_features, allow_head=False)

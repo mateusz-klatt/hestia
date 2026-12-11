@@ -75,17 +75,23 @@ class PublicDocumentTests(unittest.IsolatedAsyncioTestCase):
         self.role_lookup.assert_not_called()
 
     async def test_icons_are_public_and_cacheable(self):
-        types = {"/favicon.ico": ("image/vnd.microsoft.icon", "image/x-icon"), "/favicon.svg": ("image/svg+xml",)}
+        types = {"/favicon.ico": "image/x-icon", "/favicon.svg": "image/svg+xml"}
         for path, expected in self.icons.items():
             for method, body in (("GET", expected), ("HEAD", b"")):
                 with self.subTest(method=method, path=path):
                     response = await self.client.request(method, path + "?path=private.json")
                     self.assertEqual((response.status, await response.read()), (200, body))
-                    self.assertIn(response.headers["Content-Type"], types[path])
+                    self.assertEqual(response.headers["Content-Type"], types[path])
+                    self.assertEqual(response.headers["Content-Length"], str(len(expected)))
                     self.assertEqual(response.headers["Cache-Control"], "public, max-age=86400")
                     self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
                     self.assertNotIn("Set-Cookie", response.headers)
         self.role_lookup.assert_not_called()
+        with mock.patch.object(Path, "read_bytes", side_effect=OSError("synthetic")):
+            for method in ("GET", "HEAD"):
+                failed = await self.client.request(method, "/favicon.ico")
+                self.assertEqual((failed.status, await failed.read()), (404, b""))
+                self.assertEqual(failed.headers["Cache-Control"], "no-store")
 
     async def test_the_bundled_icons_are_images(self):
         public = Path(web.__file__).resolve().parent.parent / "ui" / "public"
@@ -148,6 +154,8 @@ class PublicDocumentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.read(), b"")
                 self.assertEqual(response.headers["Content-Length"], "0")
+                if path in self.icons:
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
         with mock.patch.dict("os.environ", {"HESTIA_UI_DIST": str(self.dist / "absent")}):
             for path in self.documents | self.icons:
                 await assert_missing(path)
