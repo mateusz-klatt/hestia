@@ -33,6 +33,7 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE name='alarm_presence'").scalar())
                 self.before_schema = _schema(conn)
                 conn.execute(db.User.__table__.insert().values(username="owner-a", password_hash="synthetic"))
+                conn.execute(db.User.__table__.insert().values(username="owner-b", password_hash="synthetic"))
         finally:
             prior.dispose()
         self.engine, self.sessions = db.init_db(self.path)
@@ -55,7 +56,7 @@ class AwayAlarm0044MigrationTests(unittest.TestCase):
             session.add(db.AlarmPresence(
                 device_id="phone-1", username="owner-a", state="away", reported_at=1.0,
             ))
-            session.add(db.AlarmPresence(device_id="enrolled", username="owner-a"))
+            session.add(db.AlarmPresence(device_id="enrolled", username="owner-b"))  # one phone each (#476)
             session.add(db.AlarmEventRow(
                 id="evt-1", node=18, kind="door", occurred_at=1.0, state="pending", fire_at=2.0,
             ))

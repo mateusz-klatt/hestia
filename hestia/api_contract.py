@@ -180,6 +180,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.97.0: optional allow_receipts when registering an MCP connector client (#468): only such a client may
 #         be granted the hestia.receipts.write scope (migration 0051).
 # 0.98.0: optional linked_transaction in the negotiated payslip list (#372). No migration.
+# 0.99.0: one reporting phone per person (#476): a presence opt-in replaces the person's other reporting
+#         phone, whose reports then get the negotiated 403 alarm_presence_replaced (migration 0052).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -236,8 +238,10 @@ _DELEGATED_EDIT_NOTES = {
 }
 DELEGATED_EDIT_VERSION_LABEL = ".".join(str(part) for part in DELEGATED_EDIT_VERSION)
 PAYSLIP_LIST_LINK_VERSION_LABEL = "0.98.0"
+PRESENCE_REPLACED_VERSION_LABEL = "0.99.0"
+PRESENCE_REPLACED_VERSION = tuple(int(part) for part in PRESENCE_REPLACED_VERSION_LABEL.split("."))
 PAYSLIP_LIST_LINK_VERSION = tuple(int(part) for part in PAYSLIP_LIST_LINK_VERSION_LABEL.split("."))
-CONTRACT_VERSION = PAYSLIP_LIST_LINK_VERSION_LABEL
+CONTRACT_VERSION = PRESENCE_REPLACED_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1374,7 +1378,9 @@ class AuthDeviceTokenRequest(BaseModel):
     prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
-                    "Omit or send false to exchange without presence.",
+                    "Omit or send false to exchange without presence. A device that gains presence.report "
+                    "this way replaces the person's other reporting devices: they lose presence.report, "
+                    "and one left with no other permission is revoked.",
         json_schema_extra=_OMIT,
     )] = False
 
@@ -5553,11 +5559,19 @@ def build_openapi() -> dict:
                     "summary": "Report this device home or away",
                     "description": "Requires an opted-in device token (hdt1.) with presence.report. "
                     "Coordinates are rejected. Available from 0.90.0.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "schema": {"type": "string"},
+                        "description": f"From {PRESENCE_REPLACED_VERSION_LABEL}, a device whose reporting another "
+                                       "device of the same person took over gets 403 alarm_presence_replaced. "
+                                       "Older versions get 401 device_token_revoked or 403 budget_forbidden.",
+                    }],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmPresenceRequest")}}},
                     "responses": {
                         "200": {"description": "recorded",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmPresenceResult")}}},
+                        "403": {"description": "alarm_presence_replaced when negotiated, or another refusal", **err},
                         "400": {"description": "invalid body or coordinates", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
                         "503": alarm_unavailable,

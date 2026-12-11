@@ -51,6 +51,8 @@ IDLE_NO_DEVICE = "no_device"
 IDLE_SILENT_DEVICES = "silent_devices"
 IDLE_LOCATION_UNKNOWN = "location_unknown"
 AUDIT_AUTO_IDLE = "alarm_auto_idle"
+AUDIT_DEVICE_REPLACED = "alarm_device_replaced"
+PRESENCE_REPLACED = "alarm_presence_replaced"
 PUSH_AUTO_IDLE = "auto_idle"  # the target of the idle notice's delivery row in the journal
 # ``app_meta``: whether a device could report presence when the quorum was last noted, and the id of the idle
 # notice still to be sent.
@@ -351,15 +353,26 @@ def enroll_device(session, username: str, device_id: str) -> None:
         raise ValueError("alarm_device_forbidden")
 
 
-def _drop_enrollment(session, device_id: str) -> bool:
+def drop_enrollment(session, device_id: str) -> bool:
+    """Remove an enrollment without noting the quorum; the caller's transaction notes it once (#476)."""
     row = session.get(AlarmPresence, device_id)
     if row is not None:
         session.delete(row)
     return row is not None
 
 
+def replaced_code_wanted(headers) -> bool:
+    """Whether the caller negotiated ``alarm_presence_replaced``; an invalid version reads as unversioned."""
+    from .api_contract import CONTRACT_VERSION, PRESENCE_REPLACED_VERSION
+
+    values = headers.getall("X-Hestia-Contract-Version", [])
+    match = re.fullmatch(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", values[0]) if len(values) == 1 else None
+    current = tuple(int(part) for part in CONTRACT_VERSION.split("."))
+    return match is not None and PRESENCE_REPLACED_VERSION <= (0, int(match[1]), int(match[2])) <= current
+
+
 def unenroll_device(session, device_id: str) -> None:
-    if _drop_enrollment(session, device_id):
+    if drop_enrollment(session, device_id):
         quorum_changed(session)
 
 
@@ -538,7 +551,8 @@ class AlarmEngine:
         if settings is None:
             settings, _sensors = self.load_settings(session, seed_registry=False)
         now = self._clock() if now is None else now
-        return self._evaluate_occupancy(session, now, settings, lambda device_id: _drop_enrollment(session, device_id))
+        return self._evaluate_occupancy(
+            session, now, settings, lambda device_id: drop_enrollment(session, device_id))
 
     def _evaluate_occupancy(
         self, session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[str], None],
@@ -561,9 +575,8 @@ class AlarmEngine:
             else:
                 silent = device_inactive(row, token, now, silent_s)
                 enrollments.append((row, device_token_live(token, now), silent))
-        # A live, non-dormant device supersedes its member's expired enrollments.
-        live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
-        if live_users:
+        # One enrollment per member (#476), so no expired device sits beside a live one of the same member.
+        if any(live and not dormant for _row, live, dormant in enrollments):
             reason = IDLE_LOCATION_UNKNOWN
         elif any(live for _row, live, _dormant in enrollments):
             reason = IDLE_SILENT_DEVICES
@@ -571,9 +584,7 @@ class AlarmEngine:
             reason = IDLE_NO_DEVICE  # none enrolled, or only expired credentials that can never report
         reports = []
         for row, live, dormant in enrollments:
-            if not live and row.username in live_users:
-                withdraw(row.device_id)
-            elif not dormant:
+            if not dormant:
                 # An expired device cannot report a return home. Its last home still ages normally.
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
@@ -833,7 +844,10 @@ class AlarmEngine:
                 raise ValueError("alarm_user_invalid")
             row = session.get(AlarmPresence, device_id)
             if row is None:
-                raise ValueError("alarm_device_forbidden")
+                # A phone replaced since its request came in is told so (#476); a replaced id never enrolls again.
+                token = session.get(BudgetReceiptDeviceToken, device_id)
+                raise ValueError(PRESENCE_REPLACED if token is not None and token.presence_replaced_at is not None
+                                 else "alarm_device_forbidden")
             if row.username != username:
                 raise ValueError("alarm_device_forbidden")
             armed_before, _occ, _settings, _mode = self._arming(session, now)

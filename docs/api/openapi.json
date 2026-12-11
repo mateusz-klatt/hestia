@@ -988,7 +988,7 @@
             "type": "string"
           },
           "presence_opt_in": {
-            "description": "From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence.",
+            "description": "From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A device that gains presence.report this way replaces the person's other reporting devices: they lose presence.report, and one left with no other permission is revoked.",
             "title": "Presence Opt In",
             "type": "boolean"
           },
@@ -22034,7 +22034,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.98.0"
+    "version": "0.99.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -22436,6 +22436,17 @@
       "post": {
         "description": "Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.",
         "operationId": "reportAlarmPresence",
+        "parameters": [
+          {
+            "description": "From 0.99.0, a device whose reporting another device of the same person took over gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -22466,6 +22477,16 @@
               }
             },
             "description": "invalid body or coordinates"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm_presence_replaced when negotiated, or another refusal"
           },
           "429": {
             "content": {

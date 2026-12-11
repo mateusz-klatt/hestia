@@ -963,6 +963,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         issued = await self.exchange()
         # Seed an already enrolled credential, independent of how opt-in is negotiated.
         with self.sessions.begin() as session:
+            device_token._replace_reporting(session, "member", web._now())  # as an opt-in would (#476)
             row = session.get(db.BudgetReceiptDeviceToken, issued["token_id"])
             row.issued_permissions = json.dumps(sorted((*FULL, alarm.PERMISSION_REPORT)))
             alarm.enroll_device(session, "member", row.id)

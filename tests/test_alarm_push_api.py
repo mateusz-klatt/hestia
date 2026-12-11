@@ -173,6 +173,22 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
         self.assertEqual(denied.status, 403)
 
+    async def test_a_replaced_phone_keeps_its_push_while_its_person_may_report(self):
+        self._enable_device_exchange()
+        device = await self._exchange_device("manager", presence_opt_in=True)
+        await self._exchange_device("manager", presence_opt_in=True)  # the newer phone takes reporting over (#476)
+        headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
+        own_install = {"device_install_id": device["token_id"]}
+        accepted = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
+        self.assertEqual(accepted.status, 200, await accepted.text())
+        self.assertEqual((await self.client.post(PATH, json=REGISTRATION, headers=headers)).status, 403)
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "manager", db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+            ))
+        denied = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
+        self.assertEqual(denied.status, 403)
+
     async def test_unscoped_legacy_and_delegated_bindings_are_denied(self):
         self._enable_device_exchange()
         with self.sessions.begin() as session:
