@@ -55,7 +55,10 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
     post = fixture.BudgetAnalyticsAPITests.post
 
     async def asyncSetUp(self):
-        await fixture.BudgetAnalyticsAPITests.asyncSetUp(self)
+        # Start the app without its background legacy-row conversion. On a slow runner that pass also converted
+        # the rows a test inserts. These tests convert explicitly, and MortgageReferenceStartupTests covers the pass.
+        with mock.patch.object(analytics_api, "enabled", return_value=False):
+            await fixture.BudgetAnalyticsAPITests.asyncSetUp(self)
 
     def _headers(self, version="0.64.0", *, user="alice", origin=False):
         headers = self.headers(user, origin=origin)
