@@ -170,12 +170,12 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(send["allow_redirects"])
         self.assertEqual(send["headers"], {"Authorization": "Bearer synthetic-access"})
         self.assertEqual(send["json"], {"message": {
-            "token": token.token, "data": {"title": "Hestia", "body": "Alarm: activity at home"},
+            "token": token.token, "data": {"title": "Hestia", "body": "Alarm: activity at home", "kind": "fired"},
             "android": {"priority": "HIGH", "collapse_key": "hestia-alarm", "ttl": "86400s"}}})
         _url, idle = http.calls[-1]
         self.assertEqual(idle["json"], {"message": {"token": token.token, "data": {
-            "title": "Hestia", "body": "Alarm: Auto mode cannot arm. There is no active presence device."},
-            "android": {"priority": "HIGH", "collapse_key": "hestia-alarm-auto-idle", "ttl": "86400s"}}})
+            "title": "Hestia", "body": "Alarm: Auto mode cannot arm. There is no active presence device.",
+            "kind": "auto_idle"}, "android": {"priority": "HIGH", "collapse_key": "hestia-alarm-auto-idle", "ttl": "86400s"}}})
 
     async def test_fcm_malformed_responses_and_transient_oauth_status(self):
         oauth = (200, '{"access_token":"synthetic-access","expires_in":60}', {})

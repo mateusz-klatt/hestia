@@ -101,9 +101,9 @@ device's platform from the active registration with the same username whose inst
 device ID, and shows `null` when there is none. A `DELETE` with `device_install_id`
 removes the caller's registrations for that installation. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
-FCM messages are data-only and high priority: the Android app shows the alert itself. Vesta for Android 2.1.0
-and older show every one of them as alarm activity. An offline phone gets the latest of each kind once it
-reconnects within a day.
+FCM messages are data-only and high priority: the Android app shows the alert itself, and
+tells an alarm from a notice by `kind` (`fired` or `auto_idle`). Vesta for Android 2.1.0 and older show both as alarm
+activity. For an offline phone, FCM keeps the latest of each kind for up to a day.
 The same installations are told once, with “Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
 service is noticed at once; one that expired, fell silent or was revoked by a command-line tool is noticed at the
