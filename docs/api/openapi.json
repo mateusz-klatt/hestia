@@ -798,6 +798,23 @@
       },
       "AlarmStatus": {
         "properties": {
+          "auto_idle_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_device",
+                  "silent_devices",
+                  "location_unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device that could has been silent too long (silent_devices), or the location of at least one member is unknown (location_unknown). Null in another mode and while the household is empty or occupied. Treat an unknown value as a generic reason. Omitted before 0.96.0.",
+            "title": "Auto Idle Reason"
+          },
           "effective_armed": {
             "title": "Effective Armed",
             "type": "boolean"
@@ -14760,6 +14777,11 @@
             "const": true,
             "title": "Ok",
             "type": "boolean"
+          },
+          "presence_kept": {
+            "description": "Sent by device-token/revoke only. True: all budget access is gone, but another member's device still counts for the alarm's presence, because the caller is not an alarm manager. False: nothing is left of the credential. Omitted before 0.96.0.",
+            "title": "Presence Kept",
+            "type": "boolean"
           }
         },
         "required": [
@@ -22732,7 +22754,7 @@
     },
     "/api/alarm/status": {
       "get": {
-        "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.",
+        "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0. From 0.96.0, auto_idle_reason is negotiated with X-Hestia-Contract-Version.",
         "operationId": "getAlarmStatus",
         "responses": {
           "200": {
@@ -22763,7 +22785,7 @@
     },
     "/api/audit": {
       "get": {
-        "description": "Requires the viewer role.",
+        "description": "Requires the viewer role. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.",
         "operationId": "audit",
         "responses": {
           "200": {
@@ -33596,7 +33618,7 @@
                 }
               }
             },
-            "description": "Unrevoked device tokens for the owner, including expired ones. From 0.87.0, X-Hestia-Contract-Version adds each device's actor."
+            "description": "Unrevoked device tokens for the owner, including expired ones. From 0.87.0, X-Hestia-Contract-Version adds each device's actor. Another member's device that has only presence.report is not listed."
           },
           "400": {
             "content": {
@@ -34223,7 +34245,7 @@
                 }
               }
             },
-            "description": "Idempotent. An unknown id for this owner is still ok."
+            "description": "Idempotent. An unknown id for this owner is still ok. Another member's device that reports presence for the alarm is always cut off from the budget, but it leaves the presence quorum only if the caller is an alarm manager (alarm.control and account administration). From 0.96.0, X-Hestia-Contract-Version adds presence_kept, which tells the two apart."
           },
           "400": {
             "content": {

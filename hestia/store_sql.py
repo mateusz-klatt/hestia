@@ -663,10 +663,12 @@ def set_user_role(username: str, role: str, *, path=None) -> str:
             if row.role == "admin" and role != "admin" and _other_enabled_admins(session, username) == 0:
                 return "last_admin"
             row.role = role
+            from . import alarm as alarm_mod
             from .budget.device_token import revoke_owner_tokens
 
             revoke_owner_tokens(session, username)
             sync_legacy_grants(session)
+            alarm_mod.quorum_changed(session)  # the role decides who counts for the alarm household
         return "ok"
     finally:
         engine.dispose()
@@ -1577,10 +1579,10 @@ def append_audit_in_session(session, *, actor, action, target=None, detail=None,
         session.execute(delete(Audit).where(same_budget, Audit.id <= oldest_kept))
 
 
-def recent_audit(engine, limit=AUDIT_FEED_ROWS) -> list:
+def recent_audit(engine, limit=AUDIT_FEED_ROWS, *, where=()) -> list:
     """The most recent audit rows (newest first) as plain dicts for the feed endpoint, without the
-    connector tool calls (see :func:`recent_tool_calls`)."""
-    return _audit_rows(engine, limit, Audit.action.is_distinct_from(AUDIT_TOOL_CALL))
+    connector tool calls (see :func:`recent_tool_calls`). ``where`` narrows them before ``limit`` counts."""
+    return _audit_rows(engine, limit, Audit.action.is_distinct_from(AUDIT_TOOL_CALL), *where)
 
 
 def recent_tool_calls(engine, *, actor=None, limit=AUDIT_FEED_ROWS // 4) -> list:

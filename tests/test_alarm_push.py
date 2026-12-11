@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 import time
@@ -11,10 +12,13 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+import httpx
 from sqlalchemy import delete, select
 
 from hestia import alarm, alarm_push as push, api_contract, authz, db, push_providers, web
 from hestia.budget import api as budget_api
+from tests.app_startup import quiet_startup
 
 INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -24,6 +28,51 @@ def registration(token, *, install=INSTALL, provider="fcm", **values):
     return api_contract.AlarmPushRegisterRequest.model_validate({
         "device_install_id": install, "provider": provider, "token": token, **values,
     }).root
+
+
+class IdleNotices:
+    """The part of the engine that the idle worker needs."""
+
+    def __init__(self):
+        self.notice = None
+        self.repeats = False  # whether the quorum empties again during every send
+        self.sent = []
+
+    def idle_notice(self):
+        return self.notice
+
+    def idle_notice_sent(self, notice):
+        self.sent.append(notice)
+        if not self.repeats:
+            self.notice = None
+
+
+class FCMSession:
+    """Stands in for the aiohttp sessions of FCM. The first request of all never gets an answer."""
+
+    def __init__(self):
+        self.opened = self.closed = 0
+        self.posts = []
+
+    @asynccontextmanager
+    async def open(self):
+        self.opened += 1
+        yield self
+        self.closed += 1
+
+    @asynccontextmanager
+    async def post(self, url, **_request):
+        self.posts.append(url)
+        if len(self.posts) == 1:
+            await asyncio.Event().wait()
+        body = {"access_token": "synthetic-access", "expires_in": 3600}
+        yield SimpleNamespace(status=200, headers={}, json=mock.AsyncMock(return_value=body))
+
+
+async def until(condition):
+    async with asyncio.timeout(3):
+        while not condition():
+            await asyncio.sleep(0.01)
 
 
 class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
@@ -114,7 +163,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             "token-exhausted": iter([push_providers.ProviderResponse(500)] * 3),
         }
 
-        async def fcm_send(destination):
+        async def fcm_send(destination, _alert):
             return next(replies[destination.token])
 
         fcm = SimpleNamespace(send=mock.AsyncMock(side_effect=fcm_send))
@@ -140,6 +189,8 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 await worker
         self.assertEqual(apns.send.await_count, 1)
         self.assertEqual(fcm.send.await_count, 6)
+        self.assertEqual({call.args[1] for call in (*apns.send.await_args_list, *fcm.send.await_args_list)},
+                         {push_providers.ACTIVITY})
         self.assertCountEqual([call.args[0] for call in sleep.call_args_list], [3, 1, 2, 2])
         audit.assert_called_once_with(fired, sent=1, failed=2, revoked=1)
         self.assertEqual([row.provider for row in self._active()], ["fcm", "fcm"])
@@ -165,6 +216,221 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             worker.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await worker
+
+    async def test_auto_idle_notice_goes_to_alarm_managers_from_any_thread(self):
+        push.register_token("manager", registration("manager-token"))
+        push.register_token("member", registration("member-token"))
+        provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(200)))
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
+        engine = IdleNotices()
+        async with self._working(notifier, engine):
+            engine.notice = "first"
+            notifier.notify_auto_idle()
+            await until(lambda: engine.sent == ["first"])
+            engine.notice = "second"
+            await asyncio.to_thread(notifier.notify_auto_idle)
+            await until(lambda: engine.sent == ["first", "second"])
+            notifier.notify_auto_idle()  # nothing left to send
+            await asyncio.sleep(0.05)
+        self.assertEqual([(call.args[0].token, call.args[1]) for call in provider.send.await_args_list],
+                         [("manager-token", push_providers.AUTO_IDLE)] * 2)
+        self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=1, failed=0, revoked=0)] * 2)
+
+    async def test_auto_idle_notice_is_sent_unless_every_send_fails(self):
+        replies = {"good": 200, "bad": 403}
+        provider = SimpleNamespace(send=mock.AsyncMock(
+            side_effect=lambda destination, _alert: push_providers.ProviderResponse(replies[destination.token])))
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
+        engine = IdleNotices()
+        async with self._working(notifier, engine):
+            for token, expected in ((None, True), ("bad", False), ("good", True)):
+                with self.subTest(added=token):
+                    if token is not None:
+                        push.register_token("manager", registration(token, install=OTHER if token == "bad" else INSTALL))
+                    engine.notice, engine.sent = "notice", []
+                    audit.reset_mock()
+                    notifier.notify_auto_idle()
+                    await until(lambda: audit.called)
+                    await asyncio.sleep(0.05)
+                    self.assertEqual(engine.sent, ["notice"] * expected)
+            engine.notice, engine.sent = "notice", []
+            audit.reset_mock()
+            with mock.patch.object(push, "_destinations", side_effect=ValueError("synthetic failure")), \
+                    self.assertLogs(push.log, "ERROR") as logs:
+                notifier.notify_auto_idle()
+                await until(lambda: audit.called)
+            self.assertNotIn("synthetic failure", logs.output[0])
+            audit.assert_called_once_with("auto_idle", dispatch_errors=1)
+            self.assertEqual(engine.sent, [])
+            notifier.notify_auto_idle()  # the worker is still there
+            await until(lambda: engine.sent == ["notice"])
+
+    async def test_a_fired_alarm_neither_waits_for_nor_loses_to_idle_notices(self):
+        push.register_token("manager", registration("manager-token"))
+        held, release = asyncio.Event(), asyncio.Event()
+        sent = []
+
+        async def send(_destination, alert):
+            sent.append(alert)
+            if alert is push_providers.AUTO_IDLE:
+                held.set()
+                await release.wait()
+            return push_providers.ProviderResponse(200)
+
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": SimpleNamespace(send=send)}, audit)
+        engine = IdleNotices()
+        engine.notice, engine.repeats = "notice", True
+        async with self._working(notifier, engine), asyncio.timeout(5):
+            notifier.notify_auto_idle()
+            await held.wait()
+            for index in range(push._QUEUE_SIZE):
+                notifier.notify_auto_idle()
+                notifier.notify_fired({"id": str(index)})
+            await notifier._events.join()
+            self.assertEqual(sent, [push_providers.AUTO_IDLE] + [push_providers.ACTIVITY] * push._QUEUE_SIZE)
+            self.assertEqual([call.args[0] for call in audit.call_args_list], [str(i) for i in range(push._QUEUE_SIZE)])
+            self.assertNotIn(mock.call(mock.ANY, dropped=1), audit.call_args_list)
+            release.set()
+            await until(lambda: len(engine.sent) == 2)  # the repeats were one
+            await asyncio.sleep(0.05)
+        self.assertEqual(sent.count(push_providers.AUTO_IDLE), 2)
+
+    async def test_an_idle_notice_that_is_obsolete_after_a_backoff_is_not_sent(self):
+        def replace():
+            with self.sessions.begin() as session:
+                session.get(db.AppMeta, "alarm_idle_notice").value = "newer"
+
+        changes = iter((replace, lambda: engine.set_mode("armed", "manager")))
+
+        async def backoff(_seconds):
+            next(changes)()
+
+        self._leave_an_idle_notice()
+        push.register_token("manager", registration("manager-token"))
+        provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(429)))
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit, sleep=backoff)
+        engine = alarm.AlarmEngine(notifier=notifier)
+        async with self._working(notifier, engine):
+            for count, left in enumerate(("newer", None), 1):
+                notifier.notify_auto_idle()
+                await until(lambda count=count: audit.call_count == count)
+                self.assertEqual(engine.idle_notice(), left)
+                self.assertEqual(provider.send.await_count, count)
+        self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=0, failed=0, revoked=0)] * 2)
+
+    @asynccontextmanager
+    async def _service(self, *, apns=None, fcm=None):
+        """``push_context`` with an idle notice to send: the engine, and the calls that write the journal."""
+        self._leave_an_idle_notice()
+        engine = alarm.AlarmEngine()
+        self.addAsyncCleanup(engine.shutdown)
+        with (mock.patch.object(push_providers, "load_config", return_value=(apns, fcm)),
+              mock.patch.object(push, "_audit") as audit):
+            async with asynccontextmanager(push.push_context)(SimpleNamespace(alarm_engine=engine), engine):
+                yield engine, audit
+
+    async def test_a_stalled_idle_notice_costs_a_fired_alarm_nothing(self):
+        push.register_token("manager", registration("manager-token"))
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        http = FCMSession()
+        with mock.patch.object(push.aiohttp, "ClientSession", http.open):
+            async with self._service(fcm=push_providers.FCMConfig("test-project", "robot@example.test", key)) as (
+                engine, audit,
+            ):
+                await until(lambda: http.posts == [push_providers._OAUTH_URL])  # the idle notice's, which stalls
+                engine.notifier.notify_fired({"id": "fired"})
+                async with asyncio.timeout(3):  # far less than the stalled request may take
+                    await engine.notifier._events.join()
+                self.assertEqual([(call.kwargs["target"], json.loads(call.kwargs["detail"]))
+                                  for call in audit.call_args_list],
+                                 [("fired", {"sent": 1, "failed": 0, "revoked": 0})])
+                self.assertEqual((http.opened, http.closed), (2, 0))
+        self.assertEqual(http.closed, 2)
+
+    async def test_idle_notices_and_fired_alarms_use_one_apns_token_over_separate_connections(self):
+        push.register_token("manager", registration("a" * 64, provider="apns", env="sandbox"))
+        connections = []
+
+        def connect():
+            requests = []
+            connections.append(requests)
+            return httpx.MockTransport(lambda request: requests.append(request) or httpx.Response(200))
+
+        config = push_providers.APNsConfig("test-key", "test-team", "example.test",
+                                           ec.generate_private_key(ec.SECP256R1()))
+        with mock.patch.object(push_providers, "apns_transport", connect):
+            async with self._service(apns=config) as (engine, _audit):
+                await until(lambda: engine.idle_notice() is None)
+                engine.notifier.notify_fired({"id": "fired"})
+                async with asyncio.timeout(3):
+                    await engine.notifier._events.join()
+        (fired,), (idle,) = connections
+        self.assertEqual([request.headers["apns-collapse-id"] for request in (fired, idle)],
+                         [push_providers.ACTIVITY.collapse_id, push_providers.AUTO_IDLE.collapse_id])
+        self.assertEqual(fired.headers["authorization"], idle.headers["authorization"])
+
+    async def test_the_daily_retry_does_not_repeat_a_notice_being_sent(self):
+        self._leave_an_idle_notice()
+        push.register_token("manager", registration("manager-token"))
+        held, release = asyncio.Event(), asyncio.Event()
+
+        async def send(_destination, _alert):
+            held.set()
+            await release.wait()
+            return push_providers.ProviderResponse(200)
+
+        provider = SimpleNamespace(send=mock.AsyncMock(side_effect=send))
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
+        engine = alarm.AlarmEngine(notifier=notifier)
+        self.addAsyncCleanup(engine.shutdown)
+        async with self._working(notifier, engine), asyncio.timeout(5):
+            with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01), \
+                    mock.patch.object(engine, "_tell_auto_idle", wraps=engine._tell_auto_idle) as tell:
+                engine.recover()
+                await held.wait()
+                ticks = tell.call_count
+                await until(lambda: tell.call_count >= ticks + 3)
+                release.set()
+                await until(lambda: audit.called and engine.idle_notice() is None)
+                ticks = tell.call_count
+                await until(lambda: tell.call_count >= ticks + 3)
+        provider.send.assert_awaited_once()
+        audit.assert_called_once_with("auto_idle", sent=1, failed=0, revoked=0)
+
+    def _leave_an_idle_notice(self):
+        with self.sessions.begin() as session:
+            session.add_all((db.AppMeta(key="alarm_quorum", value="empty"),
+                             db.AppMeta(key="alarm_idle_notice", value="synthetic-notice")))
+
+    @asynccontextmanager
+    async def _working(self, notifier, engine):
+        """Run both of the notifier's workers, as ``push_context`` does."""
+        workers = [asyncio.create_task(run) for run in (notifier.run(), notifier.run_idle(engine, notifier.providers))]
+        try:
+            yield
+        finally:
+            for worker in workers:
+                worker.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await worker
+
+    async def test_startup_sends_an_auto_idle_notice_left_undelivered(self):
+        self._leave_an_idle_notice()
+        push.register_token("manager", registration("manager-token"))
+        provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(200)))
+        rt = SimpleNamespace(audit_engine=None)
+        with (quiet_startup(),
+              mock.patch.object(push_providers, "load_config", return_value=(None, object())),
+              mock.patch.object(push_providers, "FCM", return_value=provider)):
+            handle = await web.start_web(rt, "127.0.0.1", 0)
+            self.addAsyncCleanup(web.stop_web, handle)
+        await until(lambda: rt.alarm_engine.idle_notice() is None)
+        provider.send.assert_awaited_once_with(mock.ANY, push_providers.AUTO_IDLE)
 
     async def test_startup_sends_push_for_an_overdue_pending_alarm(self):
         now = time.time()
@@ -204,17 +470,18 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         sender = mock.AsyncMock(return_value=push_providers.ProviderResponse(403))
         audit = mock.Mock()
         sleep = mock.AsyncMock()
-        notifier = push.PushAlarmNotifier({"fcm": SimpleNamespace(send=sender)}, audit, sleep=sleep)
-        self.assertEqual(await notifier._send(destination), "failed")
+        provider = SimpleNamespace(send=sender)
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit, sleep=sleep)
+        self.assertEqual(await notifier._send(provider, destination, push_providers.ACTIVITY), "failed")
         sender.assert_awaited_once()
         sleep.assert_not_called()
 
-        async def stalled(_destination):
+        async def stalled(_destination, _alert):
             await asyncio.Event().wait()
 
         sender.side_effect = stalled
         with mock.patch.object(push, "_TIMEOUT_S", 0):
-            self.assertEqual(await notifier._send(destination), "failed")
+            self.assertEqual(await notifier._send(provider, destination, push_providers.ACTIVITY), "failed")
         for index in range(push._QUEUE_SIZE + 1):
             notifier.notify_fired({"id": str(index)})
         audit.assert_called_once_with(str(push._QUEUE_SIZE), dropped=1)
@@ -239,7 +506,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             push.register_token("manager", registration(f"token-{index}", install=f"{index:08x}" + INSTALL[8:]))
         active, peak = 0, 0
 
-        async def send(_destination):
+        async def send(_destination, _alert):
             nonlocal active, peak
             active += 1
             peak = max(peak, active)
@@ -249,7 +516,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
         audit = mock.Mock()
         notifier = push.PushAlarmNotifier({"fcm": SimpleNamespace(send=send)}, audit)
-        await notifier._deliver("test-event")
+        await notifier._deliver("test-event", push_providers.ACTIVITY, notifier.providers)
         self.assertEqual(peak, push._CONCURRENCY)
         audit.assert_called_once_with("test-event", sent=count, failed=0, revoked=0)
 

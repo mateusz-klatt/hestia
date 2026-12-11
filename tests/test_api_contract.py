@@ -62,6 +62,27 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.96.0: why Auto mode is idle, and a revoke that keeps another member's presence.
+        for name, field in (("AlarmStatus", "auto_idle_reason"),
+                            ("BudgetReceiptDeviceRevokeResult", "presence_kept")):
+            self.assertNotIn(field, schemas[name]["required"])
+            added = schemas[name]["properties"].pop(field)
+            self.assertNotIn("default", added)
+            self.assertIn(api_contract.ALARM_IDLE_VERSION_LABEL, added["description"])
+        for described, note in (
+            (paths["/api/alarm/status"]["get"], api_contract._ALARM_IDLE_NOTE),
+            (paths["/api/audit"]["get"], api_contract._AUDIT_IDLE_NOTE),
+            (paths["/api/budget/receipts/device-token/list"]["post"]["responses"]["200"],
+             api_contract._DEVICE_LIST_NOTE),
+            (paths["/api/budget/receipts/device-token/revoke"]["post"]["responses"]["200"],
+             api_contract._DEVICE_REVOKE_NOTE),
+        ):
+            self.assertTrue(described["description"].endswith(note))
+            described["description"] = described["description"].removesuffix(note)
+        document["info"]["version"] = "0.95.0"
+        canonical_0_95 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_95).hexdigest(),
+                         "51f199f87ceba8cb6d4997a1f14cfe36141762fb6752d83158b4d578ab4f4a25")
         # 0.95.0 (#432): negotiated delegated budget.edit. Unwound first, onto the previous contract.
         for schema_name, field in (("DelegatedBudgetCapabilities", "can_edit"), ("AuthFeatures", "budget_native_edit")):
             self.assertNotIn(field, schemas[schema_name]["required"])

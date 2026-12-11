@@ -1,4 +1,4 @@
-"""Persist alarm push registrations and deliver fired events off the engine's path."""
+"""Persist alarm push registrations and deliver fired events and idle notices off the engine's path."""
 from __future__ import annotations
 
 import asyncio
@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import time
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from itertools import batched
 
@@ -114,6 +114,7 @@ class PushAlarmNotifier:
         self._sleep = sleep
         self._loop = asyncio.get_running_loop()
         self._events = asyncio.Queue(maxsize=_QUEUE_SIZE)
+        self._idle = asyncio.Event()
 
     def notify_fired(self, event) -> None:
         event_id = event["id"]
@@ -132,24 +133,44 @@ class PushAlarmNotifier:
         except asyncio.QueueFull:
             self.audit(event_id, dropped=1)
 
+    def notify_auto_idle(self) -> None:
+        self._loop.call_soon_threadsafe(self._idle.set)
+
     async def run(self) -> None:
         while True:
             event_id = await self._events.get()
             try:
-                await self._deliver(event_id)
+                await self._deliver(event_id, push_providers.ACTIVITY, self.providers)
             except Exception as exc:
                 log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
                 self.audit(event_id, dispatch_errors=1)
             finally:
                 self._events.task_done()
 
-    async def _send(self, destination) -> str:
-        provider = self.providers[destination.provider]
+    async def run_idle(self, engine, providers) -> None:
+        """Send the engine's idle notice. Apart from :meth:`run`, and with other ``providers``, so that a fired
+        alarm never waits for one."""
+        while True:
+            await self._idle.wait()
+            self._idle.clear()
+            try:
+                notice = await asyncio.to_thread(engine.idle_notice)
+                if notice is not None and await self._deliver(
+                    alarm.PUSH_AUTO_IDLE, push_providers.AUTO_IDLE, providers, lambda: engine.idle_notice() == notice,
+                ):
+                    await asyncio.to_thread(engine.idle_notice_sent, notice)
+            except Exception as exc:
+                log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
+                self.audit(alarm.PUSH_AUTO_IDLE, dispatch_errors=1)
+
+    async def _send(self, provider, destination, alert, wanted=None) -> str:
         attempt = 0
         while True:
             try:
+                if wanted is not None and not await asyncio.to_thread(wanted):
+                    return "unwanted"
                 async with asyncio.timeout(_TIMEOUT_S):
-                    response = await provider.send(destination)
+                    response = await provider.send(destination, alert)
             except Exception as exc:
                 log.debug("Alarm %s push failed (%s)", destination.provider, type(exc).__name__)
                 return "failed"
@@ -162,18 +183,22 @@ class PushAlarmNotifier:
             await self._sleep(max(_BACKOFFS[attempt], response.retry_after))
             attempt += 1
 
-    async def _deliver(self, event_id) -> None:
-        destinations = await asyncio.to_thread(_destinations, tuple(self.providers))
+    async def _deliver(self, event_id, alert, providers, wanted=None) -> bool:
+        """Send to every manager's device, as long as it is ``wanted``. False if none got it and some failed."""
+        destinations = await asyncio.to_thread(_destinations, tuple(providers))
         sent = failed = 0
         rejected = []
         for batch in batched(destinations, _CONCURRENCY):
-            outcomes = await asyncio.gather(*(self._send(destination) for destination in batch))
+            outcomes = await asyncio.gather(*(
+                self._send(providers[destination.provider], destination, alert, wanted) for destination in batch
+            ))
             sent += outcomes.count("sent")
-            failed += len(outcomes) - outcomes.count("sent")
+            failed += len(outcomes) - outcomes.count("sent") - outcomes.count("unwanted")
             rejected.extend(destination for destination, outcome in zip(batch, outcomes, strict=True)
                             if outcome == "rejected")
         revoked = await asyncio.to_thread(_revoke_rejected, rejected) if rejected else 0
         self.audit(event_id, sent=sent, failed=failed, revoked=revoked)
+        return sent > 0 or failed == 0
 
 
 async def push_context(rt, engine):
@@ -188,22 +213,28 @@ async def push_context(rt, engine):
         _audit(rt, "system", "alarm_push", target=event_id, detail=json.dumps(counts))
 
     async with AsyncExitStack() as stack:
-        providers = {}
-        if apns_config is not None:
-            transport = await stack.enter_async_context(push_providers.apns_transport())
-            providers["apns"] = push_providers.APNs(apns_config, transport)
-        if fcm_config is not None:
-            session = await stack.enter_async_context(aiohttp.ClientSession())
-            providers["fcm"] = push_providers.FCM(fcm_config, session)
-        notifier = PushAlarmNotifier(providers, audit)
+        async def connect() -> dict:
+            providers = {}
+            if apns_config is not None:
+                transport = await stack.enter_async_context(push_providers.apns_transport())
+                providers["apns"] = push_providers.APNs(apns_config, transport)
+            if fcm_config is not None:
+                session = await stack.enter_async_context(aiohttp.ClientSession())
+                providers["fcm"] = push_providers.FCM(fcm_config, session)
+            return providers
+
+        notifier = PushAlarmNotifier(await connect(), audit)
+        idle_providers = await connect()
+        if apns_config is not None:  # one token for both: Apple limits how often a key may sign a new one
+            idle_providers["apns"]._authorization = notifier.providers["apns"]._authorization
         previous = engine.notifier
         engine.notifier = notifier
-        worker = asyncio.create_task(notifier.run())
+        workers = [asyncio.create_task(run) for run in (notifier.run(), notifier.run_idle(engine, idle_providers))]
         try:
             attach_engine(rt)
             yield
         finally:
             engine.notifier = previous
-            worker.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker
+            for worker in workers:
+                worker.cancel()
+            await asyncio.wait(workers)

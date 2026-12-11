@@ -14,18 +14,19 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, event as orm_event, select, text
 
-from . import authz
+from . import authz, store_sql
 from .budget.ingress_credential import verify_request_binding
 from .db import (
-    AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, BudgetReceiptDeviceToken, PermissionGrant, PushToken, User,
-    db_path, init_db,
+    AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit, BudgetReceiptDeviceToken,
+    PermissionGrant, PushToken, User, db_path, init_db,
 )
 
 log = logging.getLogger("hestia.alarm")
@@ -45,6 +46,18 @@ EVENT_CANCELLED = "cancelled"
 HOUSEHOLD_EMPTY = "empty"
 HOUSEHOLD_OCCUPIED = "occupied"
 HOUSEHOLD_UNKNOWN = "unknown"
+# Why Auto mode cannot arm while the household is unknown (contract 0.96.0).
+IDLE_NO_DEVICE = "no_device"
+IDLE_SILENT_DEVICES = "silent_devices"
+IDLE_LOCATION_UNKNOWN = "location_unknown"
+AUDIT_AUTO_IDLE = "alarm_auto_idle"
+PUSH_AUTO_IDLE = "auto_idle"  # the target of the idle notice's delivery row in the journal
+# ``app_meta``: whether a device could report presence when the quorum was last noted, and the id of the idle
+# notice still to be sent.
+_QUORUM_KEY = "alarm_quorum"
+_QUORUM_PRESENT = "present"
+_QUORUM_EMPTY = "empty"
+_NOTICE_KEY = "alarm_idle_notice"
 DEFAULT_TZ = "Europe/Warsaw"
 DEFAULT_ENTRY_DELAY_S = 30
 DEFAULT_STALE_S = 86400
@@ -86,10 +99,13 @@ _bucket_lock = threading.Lock()
 
 
 class AlarmNotifier(Protocol):
-    """Fan-out after an event fires. H2 implements APNs/FCM; H1 uses a no-op."""
+    """Fan-out to the alarm managers. H2 implements APNs/FCM; H1 uses a no-op."""
 
     def notify_fired(self, event: Mapping[str, object]) -> None:  # pragma: no cover
         ...
+
+    def notify_auto_idle(self) -> None:  # pragma: no cover
+        """Send :meth:`AlarmEngine.idle_notice`, if there is one."""
 
 
 class NoOpAlarmNotifier:
@@ -98,6 +114,51 @@ class NoOpAlarmNotifier:
     def notify_fired(self, event: Mapping[str, object]) -> None:
         _ = event
         return None
+
+    def notify_auto_idle(self) -> None:
+        return None
+
+
+_LEGACY_GRANTS = {
+    "viewer": store_sql._LEGACY_VIEWER_GRANTS,
+    "operator": store_sql._LEGACY_OPERATOR_GRANTS,
+    "admin": store_sql._LEGACY_ADMIN_GRANTS,
+}
+
+
+def permitted(session, actor: str, permission_id: str) -> bool:
+    """Whether ``actor`` holds ``permission_id``; a catalog alarm manager also needs system.manage_users."""
+    if authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
+    allowed = authz.authorize(session, actor, permission_id)
+    if allowed and permission_id in (PERMISSION_VIEW, PERMISSION_CONTROL):
+        allowed = authz.authorize(session, actor, "system.manage_users")
+    return allowed
+
+
+# The running engines, told of every device that joins or leaves the quorum.
+_watching: "list[AlarmEngine]" = []
+
+
+@contextmanager
+def watching_quorum(engine: "AlarmEngine") -> Iterator[None]:
+    """Have ``engine`` note the quorum whenever :func:`quorum_changed` is reported."""
+    _watching.append(engine)
+    try:
+        yield
+    finally:
+        _watching.remove(engine)
+
+
+def quorum_changed(session) -> None:
+    """Have the running engine note the quorum in the caller's transaction, so no other change comes between."""
+    for engine in tuple(_watching):
+        engine.note_quorum(session)
+
+
+def auto_idle_audit():
+    """The journal rows about Auto mode losing its last device, and their delivery (contract 0.96.0)."""
+    return (Audit.action == AUDIT_AUTO_IDLE) | ((Audit.action == "alarm_push") & (Audit.target == PUSH_AUTO_IDLE))
 
 
 def reset_limits() -> None:
@@ -284,15 +345,26 @@ def enroll_device(session, username: str, device_id: str) -> None:
     row = session.get(AlarmPresence, device_id)
     if row is None:
         session.add(AlarmPresence(device_id=device_id, username=username, state=None, reported_at=None))
+        quorum_changed(session)
         return
     if row.username != username:
         raise ValueError("alarm_device_forbidden")
 
 
-def unenroll_device(session, device_id: str) -> None:
+def _drop_enrollment(session, device_id: str) -> bool:
     row = session.get(AlarmPresence, device_id)
     if row is not None:
         session.delete(row)
+    return row is not None
+
+
+def unenroll_device(session, device_id: str) -> None:
+    if _drop_enrollment(session, device_id):
+        quorum_changed(session)
+
+
+def is_enrolled(session, device_id: str) -> bool:
+    return session.get(AlarmPresence, device_id) is not None
 
 
 def device_token_withdrawn(token) -> bool:
@@ -341,6 +413,13 @@ def effective_armed(mode: str, household: str) -> bool:
     if mode == MODE_ARMED:
         return True
     return household == HOUSEHOLD_EMPTY
+
+
+def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None":
+    """Why Auto mode cannot arm, or ``None``: another mode, or the household is known to be home or away."""
+    if mode != MODE_AUTO or occupancy["household"] != HOUSEHOLD_UNKNOWN:
+        return None
+    return occupancy["unknown_reason"]
 
 
 def event_payload(row: AlarmEventRow) -> dict:
@@ -459,7 +538,7 @@ class AlarmEngine:
         if settings is None:
             settings, _sensors = self.load_settings(session, seed_registry=False)
         now = self._clock() if now is None else now
-        return self._evaluate_occupancy(session, now, settings, lambda device_id: unenroll_device(session, device_id))
+        return self._evaluate_occupancy(session, now, settings, lambda device_id: _drop_enrollment(session, device_id))
 
     def _evaluate_occupancy(
         self, session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[str], None],
@@ -484,6 +563,12 @@ class AlarmEngine:
                 enrollments.append((row, device_token_live(token, now), silent))
         # A live, non-dormant device supersedes its member's expired enrollments.
         live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
+        if live_users:
+            reason = IDLE_LOCATION_UNKNOWN
+        elif any(live for _row, live, _dormant in enrollments):
+            reason = IDLE_SILENT_DEVICES
+        else:
+            reason = IDLE_NO_DEVICE  # none enrolled, or only expired credentials that can never report
         reports = []
         for row, live, dormant in enrollments:
             if not live and row.username in live_users:
@@ -492,13 +577,84 @@ class AlarmEngine:
                 # An expired device cannot report a return home. Its last home still ages normally.
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
-        return occupancy_from_reports(reports, now=now, stale_s=stale_s)
+        return {**occupancy_from_reports(reports, now=now, stale_s=stale_s), "unknown_reason": reason}
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)
         mode_row = self.load_mode(session)
         occ = self.occupancy(session, now=now, settings=settings)
         return effective_armed(mode_row.mode, occ["household"]), occ, settings, mode_row
+
+    def _settle(self, session, now: float):
+        """:meth:`_arming` on the state the transaction leaves behind, with :meth:`_note_quorum`."""
+        armed, occ, settings, mode_row = self._arming(session, now)
+        self._note_quorum(session, now, occ, auto=mode_row.mode == MODE_AUTO)
+        return armed, occ, settings, mode_row
+
+    def _note_quorum(self, session, now: float, occ: dict, *, auto: bool) -> None:
+        """Tell the managers once when Auto goes idle because the last device that could report has left.
+
+        What was noted last is stored, so neither an evaluation nor a restart repeats the notice, and an
+        installation that never had a device gets none. The journal row and the notice still to be sent
+        commit with that state, and the push goes out only after that. Outside Auto mode the departure is
+        noted without a notice. A notice still to be sent is dropped when a device can report again or
+        Auto mode ends.
+        """
+        present = occ["unknown_reason"] == IDLE_LOCATION_UNKNOWN
+        if present or not auto:
+            session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEY))
+        noted = session.get(AppMeta, _QUORUM_KEY)
+        if noted is None:
+            if present:
+                session.add(AppMeta(key=_QUORUM_KEY, value=_QUORUM_PRESENT))
+            return
+        if present == (noted.value == _QUORUM_PRESENT):
+            return
+        noted.value = _QUORUM_PRESENT if present else _QUORUM_EMPTY
+        if present or not auto:
+            return
+        store_sql.append_audit_in_session(
+            session, actor="system", action=AUDIT_AUTO_IDLE, detail=occ["unknown_reason"], ts=now,
+        )
+        session.merge(AppMeta(key=_NOTICE_KEY, value=uuid.uuid4().hex))
+
+        def committed(session) -> None:
+            if not session.in_nested_transaction():  # a savepoint may still be rolled back
+                self._tell_auto_idle()
+
+        orm_event.listen(session, "after_commit", committed)
+
+    def _tell_auto_idle(self) -> None:
+        try:
+            self.notifier.notify_auto_idle()
+        except Exception:
+            log.exception("alarm idle notice failed")
+
+    def idle_notice(self) -> "str | None":
+        """The id of the idle notice still to be sent.
+
+        It is kept until :meth:`idle_notice_sent`. So a crash in between can repeat a notice, rarely, but
+        never loses one.
+        """
+        with self._factory()() as session:
+            return session.scalar(select(AppMeta.value).where(AppMeta.key == _NOTICE_KEY))
+
+    def idle_notice_sent(self, notice: str) -> None:
+        with self._factory().begin() as session:
+            session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEY, AppMeta.value == notice))
+
+    def note_quorum(self, session) -> None:
+        """Note a device that joined or left in someone else's transaction (a revoked credential, a disabled account).
+
+        A failure must not undo a revocation, so it is logged and left to the next evaluation.
+        """
+        if not self._recovered:
+            return
+        try:
+            with session.begin_nested():  # writes the change first, so the clock is read under the write lock
+                self._settle(session, self._clock())
+        except Exception:
+            log.exception("alarm quorum check failed")
 
     def enroll(self, device_id: str, username: str) -> None:
         with self._factory().begin() as session:
@@ -544,7 +700,6 @@ class AlarmEngine:
         ingress is refused before anything changes.
         """
         from .budget.device_token import _issued_mask, update_issued_permissions
-        from .store_sql import append_audit_in_session
 
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -560,6 +715,9 @@ class AlarmEngine:
             row, token = enrollment
             armed_before, _occ, _settings, _mode = self._arming(session, now)
             username = row.username
+            store_sql.append_audit_in_session(
+                session, actor=actor, action="alarm_device_unenrolled", target=device_id, detail=username, ts=now,
+            )
             remaining = _issued_mask(token) - {PERMISSION_REPORT}
             if token.issued_permissions is not None and remaining:
                 update_issued_permissions(session, token, remaining)
@@ -568,22 +726,21 @@ class AlarmEngine:
                     token.revoked_at = now
                 unenroll_device(session, device_id)
             session.flush()
-            armed, _occ, _settings, _mode = self._arming(session, now)
+            armed, _occ, _settings, _mode = self._settle(session, now)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
-            append_audit_in_session(
-                session, actor=actor, action="alarm_device_unenrolled", target=device_id, detail=username, ts=now,
-            )
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
     def status(self) -> dict:
-        now = self._clock()
         with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            now = self._clock()
             self._prune_events(session, now)
             settings, _sensors = self.load_settings(session)
             mode_row = self.load_mode(session)
             occ = self.occupancy(session, now=now, settings=settings)
             armed = effective_armed(mode_row.mode, occ["household"])
+            self._note_quorum(session, now, occ, auto=mode_row.mode == MODE_AUTO)
             cancelled = self._cancel_pending_locked(session, armed=armed)
             last = session.execute(
                 select(AlarmEventRow).order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
@@ -596,6 +753,7 @@ class AlarmEngine:
                 "household": occ["household"],
                 "members": occ["members"],
                 "last_event": None if last is None else event_payload(last),
+                "auto_idle_reason": auto_idle_reason(mode_row.mode, occ),
             }
         self._note_effective(armed, "system")
         self._dispatch_cancellations(cancelled, "system")
@@ -635,6 +793,7 @@ class AlarmEngine:
                     "household": occ["household"],
                     "members": occ["members"],
                     "last_event": event,
+                    "auto_idle_reason": auto_idle_reason(mode, occ),
                 }
             finally:
                 session.rollback()
@@ -648,8 +807,10 @@ class AlarmEngine:
             if check is not None:
                 check(session)
             now = self._clock()
-            armed_before, _occ, _settings, row = self._arming(session, now)
+            armed_before, occ, _settings, row = self._arming(session, now)
             previous = row.mode
+            # A departure under another mode is not news to the manager who picks Auto now.
+            self._note_quorum(session, now, occ, auto=previous == mode == MODE_AUTO)
             row.mode = mode
             row.set_by = actor
             row.set_at = now
@@ -684,7 +845,10 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
-                armed, _occ, _settings, _mode = self._arming(session, now)
+            # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
+            # The daily evaluation notes one that lasts.
+            armed, _occ, _settings, _mode = self._settle(session, now)
+            if enrolled:
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
@@ -735,7 +899,7 @@ class AlarmEngine:
                 sensors = parsed
                 row.enabled_sensors = json.dumps(sensors)
             payload = settings_payload(row, sensors)
-            armed, _occ, _settings, _mode = self._arming(session, now)
+            armed, _occ, _settings, _mode = self._settle(session, now)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._write_audit(actor, "alarm_settings", result="ok")
         self._finish_arming_change(armed_before, armed, cancelled, actor)
@@ -848,7 +1012,7 @@ class AlarmEngine:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             now = self._clock()
-            armed, _occ, _settings, _mode = self._arming(session, now)
+            armed, _occ, _settings, _mode = self._settle(session, now)
             cancelled = self._cancel_pending_locked(session, armed=armed)
             settings, sensors = self.load_settings(session)
             if not armed or not any(item["node"] == node and item["kind"] == kind for item in sensors):
@@ -899,7 +1063,7 @@ class AlarmEngine:
             row = session.get(AlarmEventRow, event_id)
             if row is None or row.state != EVENT_PENDING:
                 return
-            armed, _occ, _settings, _mode = self._arming(session, self._clock())
+            armed, _occ, _settings, _mode = self._settle(session, self._clock())
             if state == EVENT_FIRED and not armed:
                 state = EVENT_CANCELLED
             row.state = state
@@ -923,12 +1087,13 @@ class AlarmEngine:
     def recover(self) -> None:
         if self._sessions is None and not os.access(db_path().parent, os.W_OK):
             return
-        now = self._clock()
         due: list[str] = []
         later: list[tuple[str, float]] = []
         with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            now = self._clock()
             self._prune_events(session, now)
-            armed, _occ, _settings, _mode = self._arming(session, now)
+            armed, _occ, _settings, _mode = self._settle(session, now)
             self._last_effective = armed
             pending = session.execute(
                 select(AlarmEventRow).where(AlarmEventRow.state == EVENT_PENDING)
@@ -944,6 +1109,7 @@ class AlarmEngine:
                     later.append((row.id, fire_at - now))
         self._recovered = True
         self._ensure_prune_task()
+        self._tell_auto_idle()  # a notice left unsent
         for event_id in due:
             self._complete(event_id, EVENT_FIRED)
         for event_id, delay in later:
@@ -965,9 +1131,13 @@ class AlarmEngine:
             while True:
                 await asyncio.sleep(PRUNE_INTERVAL_S)
                 try:
-                    now = self._clock()
                     with self._factory().begin() as session:
+                        session.execute(text("BEGIN IMMEDIATE"))
+                        now = self._clock()
                         self._prune_events(session, now)
+                        # In a quiet house, the latest anyone notices a device that expired or fell silent.
+                        self._settle(session, now)
+                    self._tell_auto_idle()  # a notice that could not be sent
                 except Exception:
                     log.exception("alarm prune failed")
         except asyncio.CancelledError:

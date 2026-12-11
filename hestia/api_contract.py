@@ -174,6 +174,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 #         budget_native_edit feature, and device exchange may issue budget.edit. Older versions keep
 #         budget.edit self-only, and a delegate's browser writes must negotiate it (migration 0049 removes
 #         dormant foreign budget.edit grants).
+# 0.96.0: auto_idle_reason on the alarm status, presence_kept on the device revoke result, and the
+#         alarm_auto_idle audit action with its alarm_push delivery row (negotiated; an older version sees
+#         none of them). No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -182,6 +185,21 @@ ALARM_DEVICES_VERSION = tuple(int(part) for part in ALARM_DEVICES_VERSION_LABEL.
 _ALARM_SILENT_NOTE = (
     f" From {ALARM_DEVICES_VERSION_LABEL}, silent_device_threshold_s is negotiated with "
     "X-Hestia-Contract-Version."
+)
+ALARM_IDLE_VERSION_LABEL = "0.96.0"
+ALARM_IDLE_VERSION = tuple(int(part) for part in ALARM_IDLE_VERSION_LABEL.split("."))
+_ALARM_IDLE_NOTE = (
+    f" From {ALARM_IDLE_VERSION_LABEL}, auto_idle_reason is negotiated with X-Hestia-Contract-Version."
+)
+_AUDIT_IDLE_NOTE = (
+    f" The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when "
+    f"X-Hestia-Contract-Version is {ALARM_IDLE_VERSION_LABEL} or later."
+)
+_DEVICE_LIST_NOTE = " Another member's device that has only presence.report is not listed."
+_DEVICE_REVOKE_NOTE = (
+    " Another member's device that reports presence for the alarm is always cut off from the budget, but it leaves "
+    "the presence quorum only if the caller is an alarm manager (alarm.control and account administration). "
+    f"From {ALARM_IDLE_VERSION_LABEL}, X-Hestia-Contract-Version adds presence_kept, which tells the two apart."
 )
 DELEGATED_BUDGET_VERSION = (0, 87, 0)
 DELEGATED_EDIT_VERSION = (0, 95, 0)
@@ -962,6 +980,13 @@ class AlarmStatus(BaseModel):
     household: Literal["empty", "occupied", "unknown"]
     members: list[AlarmMemberPresence]
     last_event: AlarmEventRecord | None
+    auto_idle_reason: Annotated[Literal["no_device", "silent_devices", "location_unknown"] | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device "
+                    "that could has been silent too long (silent_devices), or the location of at least one "
+                    "member is unknown (location_unknown). Null in another mode and while the household is empty "
+                    f"or occupied. Treat an unknown value as a generic reason. Omitted before {ALARM_IDLE_VERSION_LABEL}.",
+    )] = None
 
 
 class AlarmSettings(BaseModel):
@@ -4410,6 +4435,12 @@ class BudgetReceiptDeviceRevokeRequest(BaseModel):
 class BudgetReceiptDeviceRevokeResult(BaseModel):
     model_config = _READ
     ok: Literal[True]
+    presence_kept: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Sent by device-token/revoke only. True: all budget access is gone, but another member's device "
+                    "still counts for the alarm's presence, because the caller is not an alarm manager. False: "
+                    f"nothing is left of the credential. Omitted before {ALARM_IDLE_VERSION_LABEL}.",
+    )] = None
 
 class BudgetReceiptGmailGrantRequest(BaseModel):
     model_config = _STRICT
@@ -5472,7 +5503,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "audit",
                     "summary": "Recent audit-log rows (newest first, capped 200)",
-                    "description": "Requires the viewer role.",
+                    "description": "Requires the viewer role." + _AUDIT_IDLE_NOTE,
                     "responses": {
                         "200": {"description": "the audit feed",
                                 "content": {_APP_JSON: {"schema": _ref("AuditFeed")}}},
@@ -5517,7 +5548,8 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "getAlarmStatus",
                     "summary": "Arming mode, occupancy, and last event",
-                    "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0.",
+                    "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0."
+                    + _ALARM_IDLE_NOTE,
                     "responses": {
                         "200": {"description": "current alarm status",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmStatus")}}},
@@ -6605,11 +6637,11 @@ def _device_token_paths():
         "The owner already has 3 active pairing codes (device_pair_limit), or SQLite users are required.")
     listed = dict(browser)
     listed["200"] = {"description": "Unrevoked device tokens for the owner, including expired ones. From 0.87.0, "
-                                    "X-Hestia-Contract-Version adds each device's actor.",
+                                    "X-Hestia-Contract-Version adds each device's actor." + _DEVICE_LIST_NOTE,
                      "content": {_APP_JSON: {"schema": {"type": "array", "items": _ref("BudgetReceiptDeviceToken")}}}}
     revoke = dict(browser)
     revoke["401"] = _receipt_error(_DEVICE_UNAUTHENTICATED)
-    revoke["200"] = {"description": "Idempotent. An unknown id for this owner is still ok.",
+    revoke["200"] = {"description": "Idempotent. An unknown id for this owner is still ok." + _DEVICE_REVOKE_NOTE,
                      "content": {_APP_JSON: {"schema": _ref("BudgetReceiptDeviceRevokeResult")}}}
     cancel = dict(browser)
     cancel["200"] = {"description": "Idempotently cancel an unused code belonging to this owner.",
