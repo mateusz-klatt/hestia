@@ -94,6 +94,17 @@ export function occupancyChipKey(status: Pick<AlarmStatus, "mode" | "household">
   return "alarm.chip.unknown";
 }
 
+const IDLE_KEYS: Record<string, MessageKey> = {
+  no_device: "alarm.idle.noDevice",
+  silent_devices: "alarm.idle.silentDevices",
+  location_unknown: "alarm.idle.locationUnknown",
+};
+
+/** Why Auto mode cannot arm, from `auto_idle_reason`; a newer server's reason reads generically. */
+export function autoIdleText(reason: string): string {
+  return t(IDLE_KEYS[reason] ?? "alarm.idle.other");
+}
+
 export function sensorLabel(node: number, kind: AlarmSensor["kind"], devices: Record<string, DeviceInfo>): string {
   const info = devices[String(node)];
   if (info === undefined) return `${typeLabel(kind)} #${String(node)}`;
@@ -308,6 +319,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   const chip = el("span", "alarm-chip");
   chip.dataset.state = "unknown";
+  const idleReason = el("span", "alarm-idle");
+  idleReason.hidden = true;
   const members = el("span", "alarm-members");
   const modeGroup = el("div", "alarm-mode");
   modeGroup.setAttribute("role", "group");
@@ -328,7 +341,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     modeBtns.set(mode, btn);
     modeGroup.appendChild(btn);
   }
-  els.home.replaceChildren(chip, members, modeGroup, modeStatus);
+  els.home.replaceChildren(chip, idleReason, members, modeGroup, modeStatus);
 
   const panelTitle = el("h2");
   panelTitle.textContent = t("alarm.settings.title");
@@ -537,10 +550,16 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     els.banner.replaceChildren(...nodes);
   }
 
-  function paintChip(status: Pick<AlarmStatus, "mode" | "household">): void {
+  function paintIdleReason(reason: string | null): void {
+    idleReason.textContent = reason === null ? "" : autoIdleText(reason);
+    idleReason.hidden = reason === null;
+  }
+
+  function paintChip(status: Pick<AlarmStatus, "mode" | "household" | "auto_idle_reason">): void {
     const key = occupancyChipKey(status);
     chip.textContent = t(key);
     chip.dataset.state = status.mode === "auto" ? status.household : status.mode;
+    paintIdleReason(status.auto_idle_reason ?? null);
     paintMode(status.mode);
   }
 
@@ -670,6 +689,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     if (status === null) {
       chip.textContent = t("alarm.loadError");
       chip.dataset.state = "error";
+      paintIdleReason(null);
       paintMode(null);
       return;
     }

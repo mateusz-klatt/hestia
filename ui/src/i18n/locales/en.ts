@@ -153,6 +153,7 @@ const en = {
   "audit.action.alarm_settings": "Alarm settings updated",
   "audit.action.alarm_effective": "Alarm arming changed",
   "audit.action.alarm_device_unenrolled": "Alarm presence device removed",
+  "audit.action.alarm_auto_idle": "Alarm auto mode idle",
   // Results (known enums; error:<msg> and <sent>/<total> stay raw) —
   "audit.result.ok": "OK",
   "audit.result.invalid": "Invalid",
@@ -173,6 +174,10 @@ const en = {
   "alarm.member.home": "{user}: home",
   "alarm.member.away": "{user}: away",
   "alarm.member.unknown": "{user}: unknown",
+  "alarm.idle.noDevice": "Auto can’t arm the alarm: there is no active presence device.",
+  "alarm.idle.silentDevices": "Auto can’t arm the alarm: the presence devices have been silent for too long.",
+  "alarm.idle.locationUnknown": "Auto can’t arm the alarm: it isn’t known whether everyone is away.",
+  "alarm.idle.other": "Auto can’t arm the alarm right now.",
   "alarm.mode.label": "Alarm mode",
   "alarm.mode.auto": "Auto",
   "alarm.mode.armed": "Armed",
@@ -542,6 +547,7 @@ const en = {
   "budget.devices.cancelError": "The pairing code could not be cancelled.",
   "budget.devices.pairError": "The pairing code could not be created.",
   "budget.devices.revokeError": "The device could not be revoked.",
+  "budget.devices.presenceKept": "{device} no longer has any budget access. It still counts in the alarm’s presence detection; only an alarm manager can remove it there.",
 
   "budget.receipts.title": "Receipts and documents",
   "budget.receipts.intro": "Review saved receipts, invoices and payment confirmations, confirm details and manage bank transaction links.",

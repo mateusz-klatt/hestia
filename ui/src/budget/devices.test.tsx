@@ -174,6 +174,22 @@ describe("receipt devices", () => {
     expect(host.querySelector(".budget-pair")).toBeNull();
   });
 
+  it("says so when a revoke leaves the phone in the alarm's presence detection, until the next action", async () => {
+    const client = api([device, { ...device, token_id: "22222222-2222-4222-8222-222222222222", device_name: "Pixel" }]);
+    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: true }));
+    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: false }));
+    await render(client);
+    const notice = () => host.querySelector('[role="status"]')?.textContent;
+    expect(notice()).toBeUndefined();
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(notice()).toBe("Vesta no longer has any budget access. It still counts in the alarm’s presence detection; "
+      + "only an alarm manager can remove it there.");
+    expect([...host.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["PixelRevoke"]);
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(notice()).toBeUndefined();
+    expect(host.querySelector("li")).toBeNull();
+  });
+
   it("keeps the device on a failed revoke and reports loss of access to the budget", async () => {
     const client = api([device]);
     client.revokeReceiptDevice.mockImplementationOnce(() => fail(503, "budget_unavailable"));

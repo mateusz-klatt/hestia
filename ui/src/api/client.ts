@@ -49,6 +49,8 @@ export const DISCOVERY_CONTRACT_VERSION = "0.62.0";
 export const ALARM_CONTRACT_VERSION = "0.90.0";
 /** Alarm settings with silent_device_threshold_s, plus the presence-device list and unenroll. */
 export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
+/** Why Auto mode is idle: on the alarm status and as a row of the audit feed. */
+export const ALARM_IDLE_CONTRACT_VERSION = "0.96.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -165,7 +167,7 @@ export async function fetchAutomations(): Promise<Rule[] | null> {
 /** GET `/api/audit`; the audit event list, or `null` on any load failure. */
 export async function fetchAudit(): Promise<AuditEvent[] | null> {
   try {
-    const response = await fetch(apiUrl("audit"));
+    const response = await fetch(apiUrl("audit"), { headers: { [CONTRACT_HEADER]: ALARM_IDLE_CONTRACT_VERSION } });
     if (!response.ok) return null;
     const data = (await response.json()) as { events?: AuditEvent[] };
     return data.events ?? [];
@@ -497,7 +499,7 @@ async function alarmMutate<T>(
 
 /** GET `/api/alarm/status` — occupancy, mode, last event. */
 export function fetchAlarmStatus(): Promise<AlarmStatus | null> {
-  return alarmGet<AlarmStatus>("alarm/status");
+  return alarmGet<AlarmStatus>("alarm/status", ALARM_IDLE_CONTRACT_VERSION);
 }
 
 /** PUT `/api/alarm/mode` — auto / armed / disarmed. */
