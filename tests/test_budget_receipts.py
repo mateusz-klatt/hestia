@@ -880,6 +880,8 @@ NR KARTY ****5555
         log.assert_not_called()
         receipt_audits = [row for row in self.rows(db.BudgetAnalyticsAudit) if row.subject_type == "receipt"]
         serialized = json.dumps([(row.before_json, row.after_json) for row in receipt_audits])
+        # The random id can contain "100" by chance.
+        serialized = serialized.replace(parsed["receipt_id"], "")
         for secret in secret_values:
             self.assertNotIn(secret, serialized)
         for row in receipt_audits:
