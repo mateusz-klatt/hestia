@@ -111,6 +111,13 @@ class TransportTests(_Rpc, McpHttpBase):
             self.assertEqual(result["protocolVersion"], expected)
             self.assertEqual(result["capabilities"], {"tools": {"listChanged": False}})
             self.assertEqual(result["serverInfo"]["name"], "hestia")
+            if expected == "2025-11-25":
+                icons = result["serverInfo"]["icons"]
+                self.assertEqual([icon["src"] for icon in icons], [ORIGIN + "/favicon.svg", ORIGIN + "/favicon.ico"])
+                for icon in icons:
+                    self.assertTrue(web._is_public_route("GET", icon["src"].removeprefix(ORIGIN)))
+            else:
+                self.assertEqual(set(result["serverInfo"]), {"name", "title", "version"})
 
     async def test_tools_list_follows_scope_permission_and_flags(self):
         listed = (await (await self.rpc("tools/list")).json())["result"]["tools"]

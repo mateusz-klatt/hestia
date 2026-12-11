@@ -98,7 +98,9 @@ _EMPTY_SETTINGS = {"locale": None, "temp_scale": None, "theme": None, "preferred
 _RT_KEY = web.AppKey("rt", object)
 _UI_DIST_ENV = "HESTIA_UI_DIST"
 _DEFAULT_UI_DIST = Path(__file__).resolve().parent.parent / "ui" / "dist"
+_PUBLIC_ICONS = {mcp_oauth.ICON_ICO: "favicon.ico", mcp_oauth.ICON_SVG: "favicon.svg"}
 _PUBLIC_DOCUMENTS = {
+    **_PUBLIC_ICONS,
     "/privacy-policy.html": "privacy-policy.html",
     "/terms-of-service.html": "terms-of-service.html",
     mcp_oauth.CONSENT_PAGE: "index.html",   # the MCP connector consent page (the app shell reads #request)
@@ -189,7 +191,7 @@ def _summary(devices: dict) -> dict:
 
 def _is_public_route(method: str, path: str) -> bool:
     """Exact method+path allowlist reachable WITHOUT a session: the app shell + its assets + the /ui/
-    redirect (GET), the two legal documents (GET/HEAD), and login/logout (POST). Everything else is gated —
+    redirect (GET), the public documents and icons (GET/HEAD), and login/logout (POST). Everything else is gated —
     incl. a wrong-method hit on a public path (e.g. GET /api/login → gated, not a public 405). The remote
     MCP connector's own-auth paths (bearer or OAuth client credentials) are public to this middleware."""
     if mcp_api.own_auth_path(path):
@@ -2052,6 +2054,8 @@ async def _ui_document(request):  # NOSONAR S7503: aiohttp route handlers must b
             return mcp_api.disabled_response()
         raise
     response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.path in _PUBLIC_ICONS:
+        response.headers["Cache-Control"] = "public, max-age=86400"
     if consent:
         mcp_api.no_store(response)   # the page reads a one-time request id from its fragment
         response.headers["X-Frame-Options"] = "DENY"

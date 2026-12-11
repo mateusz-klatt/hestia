@@ -38,7 +38,8 @@ OAuth endpoints), `hestia/mcp_admin_api.py` (consent and administration), `hesti
   and answers `application/json`. There is no SSE and no `Mcp-Session-Id`. GET and DELETE return 405.
   Batches are refused. Notifications get `202` with an empty body. Supported methods are
   `initialize`, `ping`, `tools/list` and `tools/call`. Supported protocol versions are `2025-03-26`,
-  `2025-06-18` and `2025-11-25`.
+  `2025-06-18` and `2025-11-25`. With `2025-11-25`, `serverInfo` also has `icons`.
+- **Icons.** `/favicon.ico` and `/favicon.svg` need no login, so that assistants can show Hestia's icon.
 - **Request checks on `/api/mcp`, in order:** (1) any `Content-Encoding` other than `identity` gets
   `415 unsupported_content_encoding` (the listener runs with `auto_decompress=False` and never
   inflates a body); (2) a present `Origin` must equal the public origin after normalization, else

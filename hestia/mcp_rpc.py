@@ -39,6 +39,7 @@ from .budget.config import BudgetConfigError
 from .mcp_api import _NO_STORE, MCP, PATH_RESOURCE_METADATA, _json
 
 PROTOCOL_VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
+_ICONS_VERSION = "2025-11-25"  # the first protocol version whose serverInfo has icons
 MAX_BODY = 65536
 MAX_WRITE_BODY = 768 * 1024  # a grant that can add receipts: the largest receipt its schema allows is about 700 KB
 LARGE_LIMIT = 10
@@ -164,9 +165,12 @@ def register(app, read_json_body, *, session_secret) -> None:
         if method == "initialize":
             requested = params.get("protocolVersion")
             version = requested if requested in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1]
+            server = {"name": "hestia", "title": "Hestia", "version": api_contract.CONTRACT_VERSION}
+            if version >= _ICONS_VERSION:
+                server["icons"] = mcp_oauth.icons()
             return rpc(rid, result={
                 "protocolVersion": version, "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "hestia", "title": "Hestia", "version": api_contract.CONTRACT_VERSION},
+                "serverInfo": server,
                 "instructions": _INSTRUCTIONS,
             })
         if method == "ping":
