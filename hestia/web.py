@@ -818,7 +818,7 @@ async def _auth_middleware(request, handler):
         decision = await asyncio.to_thread(
             device_token.decide,
             request.method, target, request.headers, request.cookies, _SESSION_SECRET,
-            _now(),
+            _now(), clock=_now,
         )
         if decision["action"] == "response":
             if request.path.startswith(_AUTH_API_PREFIX):
@@ -1384,6 +1384,7 @@ async def _device_exchange(request):
         result = await asyncio.to_thread(
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
                 ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
+                session_expires_at=ctx.expiry,
                 delegated=version >= api_contract.DELEGATED_BUDGET_VERSION,
                 edit=version >= api_contract.DELEGATED_EDIT_VERSION,
                 presence_opt_in=body.get("presence_opt_in", False),

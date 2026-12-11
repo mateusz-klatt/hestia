@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -166,10 +167,11 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.assertIn("budget.view", migrated["issued_permissions"])
         with self.sessions.begin() as session:  # an unscoped token never gains budget.edit by rotation (#432)
             session.get(db.BudgetReceiptDeviceToken, migrated["token_id"]).issued_permissions = None
-        migrated = self.exchange(prior=migrated["token"], edit=True)
+        revocable = {"edit": True, "jti": auth.new_session_jti()}
+        migrated = self.exchange(prior=migrated["token"], **revocable)
         self.assertIn("budget.view", migrated["issued_permissions"])
         self.assertNotIn("budget.edit", migrated["issued_permissions"])
-        self.assertIn("budget.edit", self.exchange(name="Fresh", edit=True)["issued_permissions"])
+        self.assertIn("budget.edit", self.exchange(name="Fresh", **revocable)["issued_permissions"])
         self.assertEqual(self.store.identify(legacy, slide=False)["status"], "unknown")
         with mock.patch.object(device_token, "_rule_key", side_effect=device_token.BudgetConfigError("missing")):
             with self.assertRaises(device_token.DeviceTokenError) as caught:
@@ -225,6 +227,59 @@ class DeviceExchangeStoreTests(unittest.TestCase):
             forbidden = device_token.decide("POST", "/api/budget/refresh", {"Authorization": "Bearer " + migrated["token"]},
                 {}, self.secret, self.moment)
             self.assertEqual(forbidden["status"], 403)
+
+    def test_a_session_that_logout_cannot_revoke_never_yields_edit(self):
+        exchanged = self.exchange(edit=True)  # a v2 session minted before session ids (#408)
+        self.assertIn("budget.view", exchanged["issued_permissions"])
+        self.assertNotIn("budget.edit", exchanged["issued_permissions"])
+
+    def test_session_expiry_is_compared_with_the_clock_under_the_lock(self):
+        expiry = self.moment + 10
+        self.assertEqual(self.exchange(session_expires_at=expiry)["scope"], "device")
+        real = self.store._transaction
+
+        @contextmanager
+        def slow_lock():
+            with real() as session:
+                self.moment = expiry  # the session ended while this exchange waited for the lock
+                yield session
+
+        with mock.patch.object(self.store, "_transaction", slow_lock), \
+                self.assertRaises(device_token.DeviceTokenError) as caught:
+            self.exchange(name="Late", session_expires_at=expiry)
+        self.assertEqual((caught.exception.status, caught.exception.code), (401, "native_session_required"))
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetReceiptDeviceToken)), 1)
+
+    def device_row(self, token_id):
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, token_id)
+            return row.expires_at, row.last_used_at, row.sliding_written_at
+
+    def test_a_token_that_expires_while_waiting_for_the_renewal_lock_is_not_renewed(self):
+        issued = self.exchange()
+        before = self.device_row(issued["token_id"])
+        times = iter((self.moment, before[0]))  # the first check, then the check that holds the lock
+        with mock.patch.dict(os.environ, {"HESTIA_SESSION_SECRET": self.secret.decode()}):
+            decision = device_token.decide(
+                "GET", "/api/budget/status", {"Authorization": "Bearer " + issued["token"]}, {}, self.secret,
+                self.moment, clock=lambda: next(times),
+            )
+        self.assertEqual((decision["status"], decision["code"]), (401, "device_token_expired"))
+        self.assertEqual(self.device_row(issued["token_id"]), before)
+
+    def test_a_refused_route_does_not_renew_the_lease(self):
+        issued = self.exchange()  # carries budget.view but not budget.edit
+        before = self.device_row(issued["token_id"])
+        headers = {"Authorization": "Bearer " + issued["token"]}
+        for route in sorted(device_token.NATIVE_WRITE_ALLOWED) + [("POST", "/api/alarm/presence")]:
+            with self.subTest(route=route):
+                decision = device_token.decide(*route, headers, {}, self.secret, self.moment + 10)
+                self.assertEqual((decision["status"], decision["code"]), (403, "budget_forbidden"))
+        self.assertEqual(self.device_row(issued["token_id"]), before)
+        accepted = device_token.decide("GET", "/api/budget/status", headers, {}, self.secret, self.moment + 10)
+        self.assertEqual(accepted["action"], "accept")
+        self.assertEqual(self.device_row(issued["token_id"])[1], self.moment + 10)
 
     def test_issued_legacy_token_can_exchange_with_only_budget_view(self):
         pair = self.store.issue_code("owner")
@@ -421,6 +476,25 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await response.json(), {"error": {"code": "native_session_required"}})
         with self.sessions() as session:
             self.assertEqual(session.query(db.BudgetReceiptDeviceToken).count(), 0)
+
+    async def test_native_expiry_after_the_last_ingress_check_cannot_issue(self):
+        expiring = auth.make_session(
+            "owner", now=web._now(), secret=self.secret, ttl=30,
+            generation=0, purpose=auth.SESSION_PURPOSE_NATIVE,
+        )
+        late = web._now() + 31
+        with mock.patch.object(device_token, "now", return_value=late):  # only the issuance lock's clock
+            response = await self.client.post(device_token.EXCHANGE_PATH, json={"device_name": "Vesta"},
+                headers={"Authorization": f"Bearer {expiring}"})
+        self.assertEqual(response.status, 401)
+        self.assertEqual(await response.json(), {"error": {"code": "native_session_required"}})
+        with self.sessions() as session:
+            self.assertEqual(session.query(db.BudgetReceiptDeviceToken).count(), 0)
+
+    async def test_device_lease_is_checked_with_the_current_time_under_the_lock(self):
+        with mock.patch.object(device_token, "decide", wraps=device_token.decide) as decide:
+            await self.client.get("/api/budget/status", headers={"Authorization": "Bearer synthetic"})
+        self.assertIs(decide.call_args.kwargs["clock"], web._now)
 
 
 if __name__ == "__main__":
