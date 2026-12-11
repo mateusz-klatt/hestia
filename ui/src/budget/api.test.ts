@@ -11,7 +11,7 @@ function capabilitiesFor(user: string | null = "owner", tag = OWNER_TAG) {
   return {
     user, actor_tag: user === null ? null : tag, installation_permissions: [], own_budget: {
       permissions: ["budget.view"], can_view: true, can_use_receipts: true, can_manage_devices: true,
-    }, delegated_receipts: null, household_available: false,
+    }, delegated_receipts: null, household_available: false, delegated_budget: null,
   };
 }
 
@@ -412,6 +412,27 @@ describe("budget api", () => {
     expect(await budgetApi.connections()).toEqual({
       ok: false, status: 409, error: "budget_actor_changed", current: undefined,
     });
+  });
+
+  it("asks an older server again at the read-only delegation version, and keeps its answer or its failure", async () => {
+    const older = (): Response => new Response(JSON.stringify({ ...capabilitiesFor(), delegated_budget: undefined }));
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(older()));
+    vi.stubGlobal("fetch", fetchMock);
+    const versions = (): (string | null)[] => fetchMock.mock.calls
+      .map(([, init]) => new Headers((init as RequestInit).headers).get("X-Hestia-Contract-Version"));
+    const scoped = createBudgetApi("owner");
+    const result = await scoped.capabilities();
+    expect(versions()).toEqual(["0.95.0", "0.87.0"]);
+    expect(result.ok && "delegated_budget" in result.data).toBe(false);
+
+    fetchMock.mockImplementationOnce(() => Promise.resolve(older()))
+      .mockImplementationOnce(() => Promise.resolve(new Response("", { status: 503 })));
+    expect((await scoped.capabilities()).ok).toBe(false);
+
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(JSON.stringify(capabilitiesFor()))));
+    expect((await scoped.capabilities()).ok).toBe(true);
+    expect(versions()).toEqual(["0.95.0"]);
   });
 
   it("coalesces concurrent capabilities checks without caching the next one", async () => {

@@ -361,6 +361,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Buiséad",
   "budget.main.subtitle": "Airgeadas príobháideach do theaghlaigh.",
   "budget.main.sharedReadOnly": "Ag féachaint ar bhuiséad comhroinnte (léamh amháin)",
+  "budget.main.sharedEditable": "Ag féachaint ar bhuiséad comhroinnte (eagarthóireacht ceadaithe)",
   "budget.main.reload": "Athlódáil",
   "budget.main.serverChanged": "Tá an freastalaí athraithe — athlódáil an leathanach",
   "budget.main.loading": "Buiséad á lódáil…",

@@ -17,7 +17,7 @@ export interface BudgetAccess {
   canManageDevices: boolean;
 }
 
-/** Owner access wins; a delegate gets a read-only view; null when neither capability allows the Budget page. */
+/** Owner access wins; a delegate edits only with a negotiated budget.edit; null when neither capability allows the page. */
 export function budgetAccess(capabilities: AuthorizationCapabilities | null): BudgetAccess | null {
   const own = capabilities?.own_budget;
   if (own?.can_view === true) {
@@ -34,8 +34,9 @@ export function budgetAccess(capabilities: AuthorizationCapabilities | null): Bu
   if (delegated?.can_view === true) {
     return {
       mode: "delegate",
-      // budget.edit is self-only in v1, so a delegate never edits even if a stray grant were reported.
-      canEdit: false,
+      // budget.edit is delegable from 0.95.0 (#432): only a server that negotiated it reports can_edit, so a
+      // view-only delegate and any older server keep the read-only page.
+      canEdit: delegated.can_edit === true && delegated.permissions.includes("budget.edit"),
       ownerPanels: false,
       canUseReceipts: delegated.can_use_receipts,
       permissions: delegated.permissions,

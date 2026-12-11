@@ -361,6 +361,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "बजट",
   "budget.main.subtitle": "आपके घर का निजी वित्तीय प्रबंधन।",
   "budget.main.sharedReadOnly": "आप एक साझा बजट देख रहे हैं (केवल पढ़ने के लिए)",
+  "budget.main.sharedEditable": "आप एक साझा बजट देख रहे हैं (संपादन की अनुमति है)",
   "budget.main.reload": "फिर से लोड करें",
   "budget.main.serverChanged": "सर्वर बदल गया है — पेज रीफ्रेश करें",
   "budget.main.loading": "बजट लोड हो रहा है…",

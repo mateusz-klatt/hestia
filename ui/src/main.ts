@@ -446,7 +446,7 @@ void (async () => {
   // Alarm is manager-only on H1 and 401s when auth is off — never treat loopback as full alarm access.
   canViewAlarm = !authOff && discovered.ok && canShowAlarmUi(discovered.data.installation_permissions);
   canControlAlarm = !authOff && discovered.ok && canControlAlarmUi(discovered.data.installation_permissions);
-  // Own ledger or a read-only delegated ledger (#413); a server without delegated_budget keeps today's gate.
+  // Own ledger or a delegated one, read-only or editable (#413, #432); a server without delegated_budget keeps today's gate.
   canViewBudget = discovered.ok ? canOpenBudget(discovered.data) : discovered.status === 404;
   // Always render the user/settings chip; auth-off (me.user === null) shows a settings-only menu
   // (language + temperature scale, no logout — see renderUser).

@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "תקציב",
   "budget.main.subtitle": "הכספים הפרטיים של משק הבית שלך.",
   "budget.main.sharedReadOnly": "צפייה בתקציב משותף (לקריאה בלבד)",
+  "budget.main.sharedEditable": "צפייה בתקציב משותף (עריכה מותרת)",
   "budget.main.reload": "טעינה מחדש",
   "budget.main.serverChanged": "השרת השתנה — רעננו את הדף",
   "budget.main.loading": "התקציב נטען…",

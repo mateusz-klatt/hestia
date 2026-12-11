@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"https://hestia.example"}
-// Delegated full budget access (#413): a household member reads the owner's Budget read-only. Every request goes
-// through the real budget API client into a fetch spy, so the test sees exactly which routes the page calls.
-// Synthetic data only.
+// Delegated full budget access: a household member reads the owner's Budget (#413) and, with budget.edit, edits it
+// (#432). Every request goes through the real budget API client into a fetch spy, so the test sees exactly which
+// routes the page calls. Synthetic data only.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -30,6 +30,12 @@ function delegateCapabilities(permissions: string[] = MATCHING, householdAvailab
     household_available: householdAvailable,
     delegated_budget: { permissions, can_view: true, can_use_receipts: true },
   };
+}
+
+/** A 0.95.0 server's answer for a delegate who also holds budget.edit (#432). */
+function editorCapabilities(): AuthorizationCapabilities {
+  return { ...delegateCapabilities(), delegated_budget: {
+    permissions: ["budget.edit", ...MATCHING], can_view: true, can_use_receipts: true, can_edit: true } };
 }
 
 function ownerCapabilities(): AuthorizationCapabilities {
@@ -171,8 +177,10 @@ const EVERY_VIEW = ["Month", "Accounts", "Year", "Spending limits", "Recurring",
   "Categories and rules", "Receipts and documents", "Monthly budget"];
 
 /** Text of every edit affordance the owner sees across the views (each one is a budget.edit or owner-only write). */
-const EDIT_CONTROLS = ["New limit", "New schedule", "New rule", "Add category", "Spread colours evenly", "Confirm transfer",
-  "Mark paid", "Unmark", "Pause", "Refresh from bank", "Download limits", "Devices (Vesta)"];
+const BOOKKEEPING_CONTROLS = ["New limit", "New schedule", "New rule", "Add category", "Spread colours evenly",
+  "Confirm transfer", "Mark paid", "Unmark"];
+const OWNER_CONTROLS = ["Pause", "Refresh from bank", "Download limits", "Devices (Vesta)"];
+const EDIT_CONTROLS = [...BOOKKEEPING_CONTROLS, ...OWNER_CONTROLS];
 
 async function visitEveryView(seen: Set<string>, views: readonly string[] = EVERY_VIEW): Promise<void> {
   const record = () => { for (const item of buttons()) seen.add(item.textContent); };
@@ -195,8 +203,16 @@ describe("delegated budget capability", () => {
       mode: "delegate", canEdit: false, ownerPanels: false, canUseReceipts: true, permissions: MATCHING,
       canManageDevices: false,
     });
-    // Even a stray budget.edit never makes a delegate an editor: it is self-only in v1.
+    // Editing needs both the negotiated can_edit and the permission: an older server reports neither.
     expect(budgetAccess(delegateCapabilities([...MATCHING, "budget.edit"]))?.canEdit).toBe(false);
+    expect(budgetAccess(editorCapabilities())).toMatchObject({ mode: "delegate", canEdit: true, ownerPanels: false,
+      canManageDevices: false });
+    const withoutGrant = editorCapabilities();
+    if (withoutGrant.delegated_budget) withoutGrant.delegated_budget.permissions = MATCHING;
+    expect(budgetAccess(withoutGrant)?.canEdit).toBe(false);
+    const refused = editorCapabilities();
+    if (refused.delegated_budget) refused.delegated_budget.can_edit = false;
+    expect(budgetAccess(refused)?.canEdit).toBe(false);
     expect(budgetAccess({ ...delegateCapabilities(), delegated_budget: { permissions: NO_MATCH, can_view: false,
       can_use_receipts: true } })).toBeNull();
     expect(budgetAccess(null)).toBeNull();
@@ -218,7 +234,49 @@ describe("delegated budget capability", () => {
     for (const read of reads) {
       expect(read.headers.get("X-Hestia-Contract-Version")).toBe(DELEGATED_BUDGET_CONTRACT_VERSION);
     }
-    expect(DELEGATED_BUDGET_CONTRACT_VERSION).toBe("0.87.0");
+    expect(DELEGATED_BUDGET_CONTRACT_VERSION).toBe("0.95.0");
+  });
+
+  it("falls back to the read-only delegation on a server older than 0.95.0", async () => {
+    const versions: (string | null)[] = [];
+    vi.stubGlobal("fetch", (_url: URL, init: RequestInit = {}) => {
+      const version = new Headers(init.headers).get("X-Hestia-Contract-Version");
+      versions.push(version);
+      const { delegated_budget: delegated, ...unversioned } = delegateCapabilities();
+      return Promise.resolve(json(version === "0.87.0" ? { ...unversioned, delegated_budget: delegated } : unversioned));
+    });
+    const result = await createBudgetApi(MEMBER).capabilities();
+    expect(versions).toEqual(["0.95.0", "0.87.0"]);
+    expect(result.ok && budgetAccess(result.data)).toMatchObject({ mode: "delegate", canEdit: false });
+  });
+});
+
+describe("delegate with budget.edit", () => {
+  it("offers every bookkeeping control, sends the write, and still has no owner panels", async () => {
+    const harness = install(editorCapabilities());
+    await render(MEMBER);
+    expect(host.querySelector(".budget-shared-indicator")?.textContent).toBe("Viewing a shared budget (editing allowed)");
+    const seen = new Set<string>();
+    await visitEveryView(seen);
+    for (const control of BOOKKEEPING_CONTROLS) expect(seen, control).toContain(control);
+    for (const control of [...OWNER_CONTROLS, "Inbox"]) expect(seen, control).not.toContain(control);
+    await openView("Mortgages");
+    await click(button("Unmark"));
+    expect(harness.calls.filter((call) => call.method === "POST").map((call) => call.path))
+      .toContain("/api/budget/analytics/mortgage-payment-set");
+    expect(harness.calls.filter((call) => OWNER_ONLY.some((pattern) => pattern.test(call.path)))).toEqual([]);
+    await openView("Month");
+    expect(host.querySelector("button.budget-entry-category")).not.toBeNull();
+  });
+
+  it("turns read-only when the re-read after a refusal no longer grants edit", async () => {
+    const harness = install(editorCapabilities());
+    await render(MEMBER);
+    harness.capabilities = delegateCapabilities();
+    await click(button("Reload"));
+    expect(host.textContent).toContain("Viewing a shared budget (read-only)");
+    await openView("Month");
+    expect(host.querySelector("button.budget-entry-category")).toBeNull();
   });
 });
 

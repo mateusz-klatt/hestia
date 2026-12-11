@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Budjetti",
   "budget.main.subtitle": "Kotitaloutesi yksityinen talous.",
   "budget.main.sharedReadOnly": "Katselet jaettua budjettia (vain luku)",
+  "budget.main.sharedEditable": "Katselet jaettua budjettia (muokkaus sallittu)",
   "budget.main.reload": "Lataa uudelleen",
   "budget.main.serverChanged": "Palvelin on vaihtunut — lataa sivu uudelleen",
   "budget.main.loading": "Ladataan budjettia…",

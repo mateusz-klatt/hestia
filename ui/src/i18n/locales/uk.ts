@@ -360,6 +360,7 @@ const messages: Partial<Messages> = {
   "budget.main.title": "Бюджет",
   "budget.main.subtitle": "Ваші особисті фінанси домогосподарства.",
   "budget.main.sharedReadOnly": "Ви переглядаєте спільний бюджет (лише читання)",
+  "budget.main.sharedEditable": "Ви переглядаєте спільний бюджет (редагування дозволено)",
   "budget.main.reload": "Перезавантажити",
   "budget.main.serverChanged": "Сервер змінився — оновіть сторінку",
   "budget.main.loading": "Завантаження бюджету…",

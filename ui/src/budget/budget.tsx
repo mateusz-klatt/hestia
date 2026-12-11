@@ -833,7 +833,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         <h2>{t("budget.main.title")}</h2>
         {/* "Your private finances" does not describe a shared ledger, whose owner is never named (#413). */}
         {delegateView
-          ? <p className="budget-shared-indicator" role="note">{t("budget.main.sharedReadOnly")}</p>
+          ? <p className="budget-shared-indicator" role="note">
+            {t(canEdit ? "budget.main.sharedEditable" : "budget.main.sharedReadOnly")}
+          </p>
           : <p>{t("budget.main.subtitle")}</p>}
       </div>
       <div className="budget-actions">
