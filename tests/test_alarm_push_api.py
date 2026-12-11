@@ -182,6 +182,7 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
             row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
             row.issued_permissions = json.dumps(sorted(set(device["issued_permissions"]) - {alarm.PERMISSION_REPORT}))
             row.presence_replaced_at = time.time()
+            session.delete(session.get(db.AlarmPresence, device["token_id"]))
         headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
         own_install = {"device_install_id": device["token_id"]}
         accepted = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)

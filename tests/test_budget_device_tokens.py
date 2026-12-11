@@ -820,6 +820,22 @@ class DeviceTokenHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
         active = {row.id for row in self.rows(db.BudgetReceiptDeviceToken) if row.revoked_at is None}
         self.assertEqual(active, {devices[i]["token_id"] for i in (0, 2, 3, 4)} | {paired["token_id"]})
 
+    async def test_a_legacy_pairing_never_evicts_a_reporting_phone(self):
+        self._set_login_passwords("alice")
+        start = int(web._now())
+        with mock.patch.object(device_token, "now", side_effect=range(start, start + 20)):
+            devices = [await self._logged_in_device(name=f"Device {i}") for i in range(5)]
+            with self.sessions.begin() as session:  # two cut down to presence: they take no budget slot
+                for device in devices[:2]:
+                    session.get(db.BudgetReceiptDeviceToken, device["token_id"]).issued_permissions = (
+                        '["presence.report"]')
+                    session.add(db.AlarmPresence(device_id=device["token_id"], username="alice"))
+            paired = await self._device()
+        active = {row.id for row in self.rows(db.BudgetReceiptDeviceToken) if row.revoked_at is None}
+        self.assertEqual(active, {device["token_id"] for device in devices} | {paired["token_id"]})
+        self.assertEqual({row.device_id for row in self.rows(db.AlarmPresence)},
+                         {device["token_id"] for device in devices[:2]})
+
     async def test_password_login_failures_match_and_each_runs_one_password_check(self):
         stored = self._set_login_passwords("alice", "bob", "viewer", "operator", "disabled")
         with self.sessions.begin() as session:

@@ -756,24 +756,25 @@ class DeviceTokenStore:
                 BudgetAnalyticsAudit.action == NEW_DEVICE_LOGIN,
             ).limit(1)) is not None
             if replacing is None:
-                active = session.scalar(select(func.count()).select_from(DeviceToken).where(
-                    DeviceToken.owner == owner, self_slot, DeviceToken.revoked_at.is_(None),
-                    DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
-                ))
-                if active >= MAX_ACTIVE_TOKENS:
+                if len(self._budget_slots(session, owner, self_slot, moment)) >= MAX_ACTIVE_TOKENS:
                     raise DeviceTokenError(409, "device_token_limit_reached")
             else:
                 replacing.revoked_at = moment
                 alarm.unenroll_device(session, replacing.id)
-        overflow = session.scalars(select(DeviceToken).where(
-            DeviceToken.owner == owner, self_slot, DeviceToken.revoked_at.is_(None),
-            DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
-        ).order_by(func.coalesce(DeviceToken.last_used_at, DeviceToken.created_at).desc(),
-                   DeviceToken.created_at.desc(), DeviceToken.id).offset(MAX_ACTIVE_TOKENS - 1))
-        for row in overflow:
+        for row in self._budget_slots(session, owner, self_slot, moment)[MAX_ACTIVE_TOKENS - 1:]:
             row.revoked_at = moment
             alarm.unenroll_device(session, row.id)
         return rotated
+
+    @staticmethod
+    def _budget_slots(session, owner, self_slot, moment):
+        """The owner's live budget devices, most recently used first. One cut down to presence takes no slot, as in
+        the native exchange, so a legacy pairing never evicts a reporting phone."""
+        return [row for row in session.scalars(select(DeviceToken).where(
+            DeviceToken.owner == owner, self_slot, DeviceToken.revoked_at.is_(None),
+            DeviceToken.expires_at > moment, DeviceToken.hard_expires_at > moment,
+        ).order_by(func.coalesce(DeviceToken.last_used_at, DeviceToken.created_at).desc(),
+                   DeviceToken.created_at.desc(), DeviceToken.id)) if not presence_only(row)]
 
     def _issue_token(self, session, owner, name, moment, root, *, rotate=False):
         rotated = self._make_token_room(session, owner, name, moment, rotate=rotate)
