@@ -237,3 +237,17 @@ Every owner-only surface retains **both** ingress gating (`hestia/web.py::_auth_
 | 3 | When `member` holds both `budget.view` and `household.view`, how should the web UI behave? | **Open the full Budget view by default** with an optional toggle to the Household summary while `household_available` is true; uncheck `household.view` on `member` after UAT if the aliased view is no longer needed. |
 | 4 | Should `owner`'s browser device table (`POST /api/budget/receipts/device-token/list`) show `actor` alongside `device_name`? | **Yes (negotiated at `0.84.0`).** `DeviceTokenStore.list_tokens` already lists all active tokens on `owner`'s ledger; showing `actor` (`owner` vs `member`) avoids guesswork when revoking a phone. |
 | 5 | Should widening an existing `receipts`-only Vesta token to include `budget.view` raise the one-time new-device inbox alert for `owner`? | **Yes.** Keep `prior_token` rotation strictly non-widening and perform a fresh `POST /api/auth/device-token` exchange on capability expansion so `owner` receives one audit/inbox notice when a device gains full-ledger read scope. |
+
+---
+
+## Amendment v1.1: Delegated `budget.edit` (#432, contract 0.95.0)
+
+The owner answered open question 1 with "include editing". This section supersedes the statements above that keep `budget.edit` self-only.
+
+- **Grant:** `budget.edit` is `delegable` and device-eligible. It implies `budget.view` through the catalog closure, so revoking only the `budget.view` row of an editor changes nothing; revoke `budget.edit` too.
+- **Negotiation:** Below 0.95.0, capabilities, features and device exchange keep their previous projection and no token, the owner's own included, carries `budget.edit`. From 0.95.0, `delegated_budget.can_edit` and the `budget_native_edit` feature appear. Rotation never widens: a token issued without `budget.edit`, or one from before stored scopes, needs a fresh exchange.
+- **Routes:** The 19 `budget.edit` analytics writes open to a delegate and to a native token. `inbox-mark` and every other owner-only, device-admin, payslip, consent and user-admin route stay closed. A browser write still needs the session cookie and exact `Origin`; only a verified device on one of the 19 routes skips them.
+- **Re-check under the write lock:** Each write binds its caller (`BudgetAnalyticsStore.bind_writer`). After `BEGIN IMMEDIATE` it checks the credential again (session expiry, logout, generation, session phase; or device revocation, expiry and current HMAC), the policy phase, the exact bound owner, and `budget.view` plus `budget.edit`. Anything withdrawn after ingress changes nothing.
+- **Attribution:** A delegated or native write adds one owner-private `budget_delegated_write` audit row in the same transaction, naming the actor, the operation, the device if any, and the changed subjects. The owner's own browser writes are unchanged.
+- **Previews:** A rule preview made by a delegate can be saved only by that delegate, and the owner's only by the owner; any other caller gets 404.
+- **Rollback:** No migration. An older server ignores the delegated `budget.edit` grant rows and refuses `budget.edit` from tokens, because the permission is neither delegable nor device-eligible there.
