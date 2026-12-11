@@ -415,7 +415,7 @@ describe("budget api", () => {
   });
 
   it("asks an older server again at the read-only delegation version, and keeps its answer or its failure", async () => {
-    const older = (): Response => new Response(JSON.stringify({ ...capabilitiesFor(), delegated_budget: undefined }));
+    const older = (): Response => new Response(JSON.stringify({ ...capabilitiesFor(), own_budget: null, delegated_budget: undefined }));
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(older()));
     vi.stubGlobal("fetch", fetchMock);
     const versions = (): (string | null)[] => fetchMock.mock.calls

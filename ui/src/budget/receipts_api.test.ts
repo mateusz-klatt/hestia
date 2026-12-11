@@ -42,6 +42,31 @@ function sent(fetchMock: ReturnType<typeof respond>, index = 0): { url: URL; ini
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("receipts api", () => {
+  it.each([
+    { name: "an owner", access: {} },
+    { name: "a delegate who can edit", access: { own_budget: null, delegated_budget: {
+      permissions: ["budget.edit", "budget.receipts.match", "budget.view"], can_view: true, can_use_receipts: true,
+      can_edit: true } } },
+  ])("looks up capabilities once for $name and never for a receipt call", async ({ access }) => {
+    const fetchMock = respond(200, { receipts: [] });
+    fetchMock.mockImplementationOnce(() => Promise.resolve(
+      new Response(JSON.stringify({ ...capabilitiesFor(), ...access })),
+    ));
+    const gate = createBudgetApi("owner");
+    expect((await gate.capabilities()).ok).toBe(true);
+    const client = createReceiptsApi(gate);
+    const gmail = await client.receiptsGmailStatus?.();
+    const linked = await client.linkReceiptGroup?.({
+      link: { account_id: "acc-synthetic", entry_reference: "a".repeat(64), candidate_token: "token-synthetic" },
+      members: [{ receipt_id: "r-1", expected_version: 2 }, { receipt_id: "r-2", expected_version: 3 }],
+      evidence_receipt_id: "ev-1", evidence_expected_version: 4, fee_amount: "0.50",
+    });
+    expect([gmail?.ok, linked?.ok]).toEqual([true, true]);
+    expect(fetchMock.mock.calls.map(([input]) => (input as URL).pathname)).toEqual([
+      "/api/me/capabilities", "/api/budget/receipts/gmail-status", "/api/budget/receipts/group/link",
+    ]);
+  });
+
   it("reads Gmail status and queues retry_parse_failed through the verified owner gate", async () => {
     const fetchMock = respond(200, { enabled: true, configured: true, grant_status: "active", sync_phase: "idle" });
     const gate = createBudgetApi("owner");

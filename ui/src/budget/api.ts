@@ -188,8 +188,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     const pending = (async () => {
       let result = await request<AuthorizationCapabilities>(apiUrl("me/capabilities"),
         { headers: DELEGATED_BUDGET_CONTRACT_HEADERS });
-      if (result.ok && !("delegated_budget" in result.data)) {
+      if (result.ok && result.data.own_budget?.can_view !== true && !("delegated_budget" in result.data)) {
         // A 0.87.0 to 0.94.x server treats 0.95.0 as unsupported and answers unversioned: keep its read-only grant.
+        // Someone who can view their own ledger uses no delegation, so they never pay for this second request.
         result = await request<AuthorizationCapabilities>(apiUrl("me/capabilities"),
           { headers: DELEGATED_READ_CONTRACT_HEADERS });
       }
