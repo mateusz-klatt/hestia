@@ -1,9 +1,9 @@
 # Remote MCP connector
 
 Hestia can act as a remote Model Context Protocol (MCP) server for Claude custom connectors and
-ChatGPT apps. The assistant gets **read-only** tools: budget reports for the signed-in user's ledger
-and the away-alarm status. No tool changes budget or alarm data. The connector does record grant
-bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
+ChatGPT apps. The assistant gets **read-only** tools (budget reports for the signed-in user's ledger
+and the away-alarm status) and one that **writes**: `receipt_add` saves a receipt as a draft, which
+the user then confirms in Hestia. The connector also records grant bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
 
 The connector is off by default. This guide uses `https://hestia.example` as the public origin.
 
@@ -67,7 +67,10 @@ New connections additionally need:
   sign-in.
 
 Budget tools additionally need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`,
-`HESTIA_BUDGET_HTTP_ENABLED=1` and `HESTIA_PERSIST=sqlite`. Otherwise they are hidden from `tools/list`.
+`HESTIA_BUDGET_HTTP_ENABLED=1` and `HESTIA_PERSIST=sqlite`. `receipt_add` needs
+`HESTIA_BUDGET_RECEIPTS_ENABLED=1` in place of the analytics flag, and without it the discovery documents
+do not advertise `hestia.receipts.write`. Otherwise they are hidden from
+`tools/list`.
 
 While the connector is disabled, every connector path returns an empty `404` with `no-store`, before
 any credential is read: `/api/mcp` and everything under it, the discovery documents, the consent
@@ -107,7 +110,13 @@ assistant's form, and do not paste it into chats, tickets, logs or screenshots. 
 cleared on **Done** or when the page is left. A lost secret cannot be recovered: revoke the client
 and create a new one.
 
-Every client may request all supported scopes.
+**Allow this app to add receipts as drafts** is off by default. Only a client registered with it may be
+granted `hestia.receipts.write`; leave it off for an assistant that should only read. The choice is
+fixed when the client is registered, so to change it, register a new client and reconnect the assistant.
+Clients registered before the choice existed only read.
+
+Assistants usually request every scope the server advertises. A client that may not have the write
+scope connects normally and is granted the rest.
 
 ## Connecting
 
@@ -187,22 +196,24 @@ configured public `Origin`.
 |---|---|---|
 | `hestia.budget.read` | `budget.view` | `budget_*` |
 | `hestia.home.read` | `alarm.view` | `alarm_status` |
+| `hestia.receipts.write` | `budget.receipts.add` | `receipt_add` |
 | `offline_access` | none | (enables refresh tokens) |
 
 A tool is listed and callable only when the token carries its scope **and** the user holds the
 permission **now**, by the same rules as the matching HTTP route:
 
 - **Catalog policy:** budget tools need `budget.view` on the user's sole budget target (their own
-  ledger or a delegated one). `alarm_status` needs `alarm.view` **and** `system.manage_users`.
-- **Legacy policy:** both tool families need the `admin` role.
+  ledger or a delegated one), and `receipt_add` needs `budget.receipts.add` there. `alarm_status` needs `alarm.view` **and** `system.manage_users`.
+- **Legacy policy:** every tool needs the `admin` role.
 
 Permissions are re-read on each `tools/list` and `tools/call`, so removing a permission takes effect
 at once without revoking the grant. Each call re-checks token, grant, client and user liveness in
-the same database snapshot that serves the data.
+the same database snapshot that serves the data, or inside the write transaction of `receipt_add`.
 
 ## Tools
 
-All tools are annotated `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`.
+All tools are annotated `destructiveHint: false`. All except `receipt_add` are also annotated
+`readOnlyHint: true` and `idempotentHint: true`.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -211,6 +222,7 @@ All tools are annotated `readOnlyHint: true`, `destructiveHint: false`, `idempot
 | `budget_transactions` | `period` (required), `currency`, `query`, `category_id`, `kind`, `limit` (1–100), `cursor` | Categorised transactions, newest first; page with `next_cursor` |
 | `budget_recurring` | `currency` | Recurring payments and income with cadence |
 | `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |
+| `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm |
 
 `currency` must be three uppercase ASCII letters; only the format is checked. Unknown arguments are rejected.
@@ -218,7 +230,36 @@ Amounts are decimal strings. Results are sanitized: control characters are strip
 are kept) and strings are clipped to 4096 characters, except `cursor` and `next_cursor`. If the
 sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool returns `too_large`. The
 wire response can exceed this payload cap. Errors use a closed vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
-`too_large`, `unavailable`, `internal_error`.
+`too_large`, `unavailable`, `internal_error`, and for `receipt_add` also `invalid_nip`, `invalid_amount`,
+`possible_duplicate`, `idempotency_key_reused`, `idempotency_key_required`, `too_many_drafts` and `too_many_receipts`.
+
+### Adding receipts
+
+Give the assistant a photo or PDF of a receipt or invoice and ask it to add it to Hestia. The
+assistant reads the document and sends only the values: `receipt_date`, `total_amount` and `currency`
+(required), `raw_shop_name`, `raw_nip`, `receipt_kind`, `receipt_time`, `payment_method`, `lines`,
+`idempotency_key` and `allow_duplicate`.
+
+> **Privacy:** the photo or PDF goes to the assistant's own provider, under that provider's terms.
+> Hestia never receives it. Cover card numbers, and anything else the provider should not see, first.
+
+- **Draft only.** The tool never confirms, links, edits or deletes. Review the draft under Receipts,
+  where its source is shown as **AI assistant**, and confirm it there. Unconfirmed drafts expire
+  after 48 hours and count towards the draft limits like any other.
+- **Checks.** A wrong NIP checksum or a line whose net total is not its gross total minus its
+  discount is refused, so the assistant can read it again. Lines that do not add up to the total are
+  saved, and the result states the difference. Such a draft cannot be confirmed until it is corrected.
+- **Retries and duplicates.** With an `idempotency_key`, repeating the same call within 7 days returns
+  the first result and saves nothing. `is_draft` says whether that receipt is still a draft; it is
+  not recreated if it was confirmed or deleted, or expired. The same key with different content is
+  refused (`idempotency_key_reused`). Without a repeated key, an exact repeat within 7 days is refused
+  (`possible_duplicate`) unless the call sets `allow_duplicate`, for two identical purchases. That
+  needs an `idempotency_key` (`idempotency_key_required`), so a retry cannot add a third. A key used
+  for another ledger, after the user was reassigned, is refused as `idempotency_key_reused`.
+- **Nothing about other receipts.** These checks only know what the same client, user and ledger
+  submitted through this tool. A receipt you already added in another way is not detected, so check
+  for duplicates when you confirm.
+- **No bank data.** The result never mentions bank transactions.
 
 ## Tokens
 
@@ -261,6 +302,7 @@ Revoking a grant revokes all its tokens immediately. The next MCP call gets 401.
 |---|---|---|
 | `POST /api/mcp`, before the token check | 1200 / min | Client source |
 | `POST /api/mcp`, authenticated (any message) | 600 / min | Grant |
+| `POST /api/mcp` over 64 KiB, or without `Content-Length` | 10 / min | Grant |
 | `tools/call` with a known tool name | 60 / min | Grant |
 | `/api/mcp/authorize` | 10 / 60 s | Client source (login limiter, own bucket) |
 | `/api/mcp/token` and `/api/mcp/revoke` | 10 / 60 s shared | Client source (login limiter, own bucket) |
@@ -269,7 +311,8 @@ A client source is an IPv4 address or an IPv6 /64, resolved through
 `HESTIA_BUDGET_TRUSTED_PROXY_CIDRS` as for receipt pairing (see
 [DEPLOY.md](DEPLOY.md#receipt-device-pairing-behind-apache-and-cloudflare)). An unverifiable
 forwarded chain gets 400. Limited MCP calls get `429 rate_limited`, and limited OAuth calls get
-`429 slow_down`, both with `Retry-After`. Body caps: 64 KiB for JSON-RPC, 8 KiB for token and
+`429 slow_down`, both with `Retry-After`. Body caps: 64 KiB for JSON-RPC (768 KiB for a token that carries
+`hestia.receipts.write`, while receipts are enabled), 8 KiB for token and
 revocation forms, 4 KiB for consent and administration requests.
 
 ## Logging and privacy
@@ -291,6 +334,9 @@ revocation forms, 4 KiB for consent and administration requests.
 - A delegate's budget tool call goes through the existing owner-private delegated-read audit,
   labelled as a browser read. It writes at most one row per owner, actor, operation and channel per
   minute, so the rows do not reconstruct individual calls.
+- A receipt saved by `receipt_add` also gets a receipt audit row with the user and the client id,
+  without its contents. Retry protection keeps hashes of the submission for 7 days, up to 500 per
+  client, user and ledger.
 - Tool results contain household financial data, and `alarm_status` includes each member's
   presence. Results go to the assistant provider, which handles them under its own terms.
 
@@ -325,6 +371,9 @@ revocation forms, 4 KiB for consent and administration requests.
 - **Budget tools missing.** Check `HESTIA_BUDGET_ANALYTICS_ENABLED=1`, `HESTIA_BUDGET_HTTP_ENABLED=1` and
   `HESTIA_PERSIST=sqlite`, that the grant has
   `hestia.budget.read`, and that the user currently holds `budget.view`.
+- **`receipt_add` missing.** Check `HESTIA_BUDGET_RECEIPTS_ENABLED=1`, that the grant has
+  `hestia.receipts.write` (only a client registered with the receipt option can get it, see
+  [Registering clients](#registering-clients)), and that the user holds `budget.receipts.add`.
 
 ## Rollback
 
@@ -336,3 +385,7 @@ revocation forms, 4 KiB for consent and administration requests.
   because `0047` only adds tables. An image older than `0047` cannot start on that database: startup
   runs `alembic upgrade head` and cannot resolve the newer revision. For such a rollback, restore or
   downgrade the schema first, following [the deploy runbook](DEPLOY.md).
+- **Below migration `0051`:** the downgrade drops the retry records, so a call repeated across it can
+  save a receipt twice. It also deletes pending authorization requests for `hestia.receipts.write` and
+  removes that scope from registered clients, grants and issued tokens, which keep their read scopes.
+  To add receipts after upgrading, register the client again and reconnect the assistant.

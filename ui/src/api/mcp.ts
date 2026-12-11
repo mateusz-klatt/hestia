@@ -24,10 +24,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<McpResult<T
   }
 }
 
-function post<T>(path: string, body: object): Promise<McpResult<T>> {
+function post<T>(path: string, body: object, headers: Record<string, string> = {}): Promise<McpResult<T>> {
   return request(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -40,7 +40,9 @@ export const mcpApi = {
     `consent/${decision}`, { request: id } satisfies Schemas["McpConsentDecisionRequest"],
   ),
   clients: () => request<Schemas["McpClients"]>("clients"),
-  createClient: (body: McpClientCreateRequest) => post<McpClientCreated>("clients", body),
+  createClient: (body: McpClientCreateRequest) => post<McpClientCreated>("clients", body, {
+    "X-Hestia-Contract-Version": "0.97.0", // for allow_receipts
+  }),
   revokeClient: (id: string) => post<Schemas["OkResult"]>(
     "clients/revoke", { client_id: id } satisfies Schemas["McpClientRevokeRequest"],
   ),

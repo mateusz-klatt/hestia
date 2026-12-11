@@ -196,7 +196,6 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.receipts.open": { value: "Details", locales: ["de", "nl"] },
   "budget.receipts.version": { value: "Version {version}", locales: ["da", "de", "fr", "sv"] },
   "budget.receipts.documentKind.invoice": { value: "Invoice", locales: ["fil"] },
-  "budget.receipts.sourceKinds.cloud_ai": { value: "Cloud OCR", locales: ["fil"] },
   "budget.receipts.receiptKind.refund": { value: "Refund", locales: ["fil"] },
   "budget.receipts.paymentMethods.card": { value: "Card", locales: ["fil", "ro"] },
   "budget.receipts.paymentMethods.blik": { value: "BLIK", locales: "all" },

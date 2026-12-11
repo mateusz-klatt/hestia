@@ -114,7 +114,9 @@ def retain_expired(path=None, clock=time.time):
         authz.require_supported_policy_phase(session)
     if not store_sql.is_users_db_authoritative(engine):
         return {"drafts_purged": 0, "raw_texts_purged": 0}
-    result = BudgetReceiptStore(sessions, clock=clock, cursor_secret=_RETENTION_SECRET).purge_expired()
+    store = BudgetReceiptStore(sessions, clock=clock, cursor_secret=_RETENTION_SECRET)
+    result = store.purge_expired()
+    store.purge_submissions()
     with sessions.begin() as session:
         payslip_store.purge_expired_drafts(session, None, clock())
     return result

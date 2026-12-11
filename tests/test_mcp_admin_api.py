@@ -120,6 +120,18 @@ class AdminHttpTests(_Base):
         self.assertEqual(created.status, 200, await created.text())
         result = api_contract.McpClientCreated.model_validate(await created.json())
         self.assertTrue(result.client_secret.startswith("hmcs1."))
+        self.assertNotIn(mcp_oauth.SCOPE_RECEIPTS, result.client.scopes)
+        for allow in (False, True):
+            response = await self.post(mcp_admin_api.PATH_CLIENTS, {
+                "name": "Synthetic", "preset": "claude", "auth_method": "client_secret_post", "allow_receipts": allow},
+                headers={"X-Hestia-Contract-Version": "0.97.0"})
+            scopes = (await response.json())["client"]["scopes"]
+            self.assertIs(mcp_oauth.SCOPE_RECEIPTS in scopes, allow)
+            for version in ({}, {"X-Hestia-Contract-Version": "0.95.0"}, {"X-Hestia-Contract-Version": "x"}):
+                old = await self.post(mcp_admin_api.PATH_CLIENTS, {
+                    "name": "Synthetic", "preset": "claude", "auth_method": "client_secret_post",
+                    "allow_receipts": allow}, headers=version)
+                self.assertEqual((old.status, (await old.json())["error"]), (400, "mcp_invalid_request"))
         invalid = await self.post(mcp_admin_api.PATH_CLIENTS, {"name": "x", "preset": "custom",
                                                                "auth_method": "client_secret_post"})
         self.assertEqual((invalid.status, await invalid.json()), (400, {"ok": False, "error": "mcp_client_invalid"}))

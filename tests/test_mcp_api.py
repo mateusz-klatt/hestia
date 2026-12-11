@@ -128,6 +128,10 @@ class DiscoveryTests(McpHttpBase):
                              ["client_secret_basic", "client_secret_post"])
             self.assertTrue(body["authorization_response_iss_parameter_supported"])
             self.assertNotIn("registration_endpoint", body)
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_HTTP_ENABLED": "1", "HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}):
+            for path in (mcp_api.PATH_RESOURCE_METADATA, mcp_api.PATH_SERVER_METADATA):
+                body = await (await self.client.get(path)).json()
+                self.assertEqual(body["scopes_supported"], list(mcp_oauth.SCOPES_SUPPORTED))
         for path in ("/.well-known/openid-configuration", "/.well-known/openid-configuration/api/mcp",
                      "/api/mcp/.well-known/openid-configuration", "/api/mcp/register"):
             for method in ("GET", "POST"):

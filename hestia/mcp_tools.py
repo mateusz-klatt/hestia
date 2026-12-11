@@ -1,10 +1,13 @@
-"""Read-only tool catalog for the remote MCP connector.
+"""Tool catalog for the remote MCP connector: read-only, except ``receipt_add``.
 
 A tool is listed and callable only while its OAuth scope is granted AND the grant's user holds
 its permission now (same rules as the matching HTTP route). Budget tools reuse the analytics read
 path (:func:`hestia.budget.analytics_api._read`) with an MCP-bound ingress credential, so the
 #410/#413 in-transaction checks (token, grant, client and user liveness, owner binding, live
 permissions intersected with the scope ceiling) hold for every response.
+
+``receipt_add`` only saves a draft (:meth:`BudgetReceiptStore.add_draft`), with the same checks inside
+its write transaction.
 
 Results are sanitised (control characters stripped, long strings clipped) and size-capped. Errors
 use a closed vocabulary (:data:`ERROR_CODES`).
@@ -18,22 +21,29 @@ import logging
 import os
 import re
 
-from . import authz, mcp_oauth, store_sql
+from pydantic import ValidationError
+
+from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
-from .budget import analytics_api, api as budget_api, ingress_credential
-from .budget.analytics_core import AnalyticsError
+from .budget import analytics_api, api as budget_api, ingress_credential, receipt_api
+from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
+from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
+                                    MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
+                                    SubmissionRefusedError, valid_nip)
 from .budget.views import BudgetAccessDenied
 
 log = logging.getLogger("hestia.mcp_tools")
 
 BUDGET_VIEW = "budget.view"
+RECEIPTS_ADD = "budget.receipts.add"
 MAX_STRING = 4096
 MAX_RESULT_BYTES = 1024 * 1024
 _UNCLIPPED_KEYS = frozenset({"cursor", "next_cursor"})
 _MAX_SAFE_INTEGER = 2**53 - 1
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 ERROR_CODES = ("invalid_arguments", "insufficient_scope", "forbidden", "unauthorized", "not_found",
-               "too_large", "unavailable", "internal_error")
+               "too_large", "unavailable", "internal_error", "invalid_nip", "invalid_amount", "possible_duplicate",
+               "idempotency_key_reused", "idempotency_key_required", "too_many_drafts", "too_many_receipts")
 _STATUS_CODES = {400: "invalid_arguments", 401: "unauthorized", 403: "forbidden", 404: "not_found",
                  413: "too_large", 500: "internal_error"}
 _MESSAGES = {
@@ -45,8 +55,22 @@ _MESSAGES = {
     "too_large": "The result is too large. Narrow the period or lower the limit.",
     "unavailable": "This data is unavailable right now.",
     "internal_error": "The tool failed unexpectedly.",
+    "invalid_nip": "The NIP fails its checksum. Read it again, or leave it out.",
+    "invalid_amount": ("An amount is invalid: the total must be above zero, and each line's net total must be its "
+                       "gross total minus its discount. Read the receipt again."),
+    "possible_duplicate": ("This exact receipt was already submitted here in the last 7 days. Nothing was saved. If you "
+                           "were retrying, stop. Otherwise ask the user, and only if it is a second identical "
+                           "purchase, repeat the call with allow_duplicate set to true and a new idempotency_key."),
+    "idempotency_key_required": ("allow_duplicate needs an idempotency_key. Nothing was saved. Repeat the call with a "
+                                 "new key."),
+    "idempotency_key_reused": ("This idempotency_key was already used for a different receipt. Nothing was saved. Use "
+                               "a new key for a new receipt."),
+    "too_many_drafts": "Too many receipt drafts are waiting. Ask the user to confirm or delete some in Hestia first.",
+    "too_many_receipts": "Too many receipts were submitted here in the last 7 days. Try again later.",
 }
 _ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+# Additive. Not marked idempotent, because repeats are recognized for 7 days only.
+_WRITE_ANNOTATIONS = {**_ANNOTATIONS, "readOnlyHint": False, "idempotentHint": False}
 _PERIOD = {"type": "string", "pattern": r"^[0-9]{4}(-[0-9]{2})?$",
            "description": "A month (YYYY-MM) or a whole year (YYYY)."}
 _MONTH = {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}$",
@@ -66,6 +90,7 @@ class Tool:
     required: tuple = ()
     operation: str | None = None
     integers: frozenset = field(default_factory=frozenset)
+    writes: bool = False
 
     def descriptor(self) -> dict:
         schemes = [{"type": "oauth2", "scopes": [self.scope]}]
@@ -73,7 +98,7 @@ class Tool:
             "name": self.name, "title": self.title, "description": self.description,
             "inputSchema": {"type": "object", "properties": self.properties, "required": list(self.required),
                             "additionalProperties": False},
-            "annotations": {"title": self.title, **_ANNOTATIONS},
+            "annotations": {"title": self.title, **(_WRITE_ANNOTATIONS if self.writes else _ANNOTATIONS)},
             "securitySchemes": schemes,
             "_meta": {"securitySchemes": schemes},
         }
@@ -84,6 +109,49 @@ def _budget_tool(name, title, description, operation, properties, *, required=()
                 permission=BUDGET_VIEW, properties=properties, required=required, operation=operation,
                 integers=frozenset(integers))
 
+
+_AMOUNT = {"type": "string", "pattern": r"^-?[0-9]+(\.[0-9]+)?$"}
+_RECEIPT_LINE = {
+    "type": "object", "additionalProperties": False, "required": ["raw_name", "net_line_total"],
+    "properties": {
+        "raw_name": {"type": "string", "minLength": 1, "maxLength": MAX_LINE_NAME_LEN,
+                     "description": "The item name as printed."},
+        "net_line_total": {**_AMOUNT, "description": "What this line adds to the total, after its discount."},
+        "line_kind": {"type": "string", "enum": sorted(LINE_KINDS),
+                      "description": "Default item. deposit: a packaging deposit. basket_discount: a discount on "
+                                     "the whole receipt, as a negative amount."},
+        "quantity": {**_AMOUNT, "description": "Default 1."},
+        "raw_unit": {"type": "string", "maxLength": 16, "description": "For example szt or kg."},
+        "unit_price_raw": {**_AMOUNT, "description": "The price of one unit."},
+        "gross_line_total": {**_AMOUNT, "description": "The line total before its discount. Required with one."},
+        "discount_amount": {**_AMOUNT, "description": "This line's discount as a positive amount. Default 0."},
+        "ptu_code": {"type": "string", "enum": sorted(PTU_CODES), "description": "The Polish VAT letter."},
+    },
+}
+_RECEIPT = {
+    "raw_shop_name": {"type": "string", "maxLength": MAX_SHOP_NAME_LEN, "description": "The seller's name as printed."},
+    "raw_nip": {"type": "string", "pattern": r"^[0-9]{10}$",
+                "description": "The seller's (not the buyer's) Polish tax number, digits only."},
+    "receipt_kind": {"type": "string", "enum": sorted(RECEIPT_KINDS), "description": "Default purchase."},
+    "receipt_date": {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                     "description": "The date of sale (YYYY-MM-DD)."},
+    "receipt_time": {"type": "string", "pattern": r"^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "HH:MM."},
+    "total_amount": {**_AMOUNT, "description": "The total to pay, above zero (also for a refund), for example 12.50."},
+    "currency": {"type": "string", "pattern": r"^[A-Z]{3}$", "description": "The ISO 4217 currency, for example PLN."},
+    "payment_method": {"type": "string", "enum": sorted(PAYMENT_METHODS), "description": "Default unknown."},
+    "lines": {"type": "array", "maxItems": MAX_RECEIPT_LINES, "items": _RECEIPT_LINE,
+              "description": "Every line of the receipt, in order."},
+    "allow_duplicate": {"type": "boolean", "description": "Save even though this exact receipt was submitted in the last "
+                                                          "7 days. Only when the user confirmed it. Requires an "
+                                                          "idempotency_key."},
+    "idempotency_key": {"type": "string", "pattern": r"^[A-Za-z0-9._:-]{1,128}$",
+                        "description": "A new random id for each receipt. Send the same one again only to retry that "
+                                       "same call: the first result is returned and nothing is saved twice."},
+}
+_IDEMPOTENCY_KEY = re.compile(_RECEIPT["idempotency_key"]["pattern"].strip("^$"), re.ASCII)
+_LINE_DEFAULTS = {"line_kind": "item", "quantity": "1", "raw_unit": None, "unit_price_raw": None,
+                  "discount_amount": "0", "ptu_code": None}
+_RECEIPT_DEFAULTS = {"receipt_kind": "purchase", "receipt_time": None, "payment_method": "unknown", "lines": []}
 
 TOOLS = {tool.name: tool for tool in (
     _budget_tool("budget_overview", "Budget overview",
@@ -117,7 +185,17 @@ TOOLS = {tool.name: tool for tool in (
     Tool(name="alarm_status", title="Away-alarm status",
          description="The away-alarm mode, whether it is effectively armed, household presence and the last event.",
          scope=mcp_oauth.SCOPE_HOME, permission=ALARM_VIEW, properties={}),
+    Tool(name="receipt_add", title="Add a receipt",
+         description=("Save a receipt or invoice you have read, as a draft the user then confirms in Hestia. Copy "
+                      "every value exactly as printed and never guess: leave out what you cannot read. Before you "
+                      "send it, check that the line totals add up to the receipt total, and read it again if they "
+                      "do not. If the result reports a difference or a warning, show it to the user."),
+         scope=mcp_oauth.SCOPE_RECEIPTS, permission=RECEIPTS_ADD, properties=_RECEIPT,
+         required=("receipt_date", "total_amount", "currency"), writes=True),
 )}
+
+
+_TOOL_PERMISSIONS = frozenset({BUDGET_VIEW, ALARM_VIEW, RECEIPTS_ADD})
 
 
 def permissions_in(session, username) -> frozenset:
@@ -126,8 +204,8 @@ def permissions_in(session, username) -> frozenset:
 
     if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
         admin = authz.project_legacy_role(session, username) == web._ADMIN
-        return frozenset({BUDGET_VIEW, ALARM_VIEW}) if admin else frozenset()
-    return frozenset(pid for pid in (BUDGET_VIEW, ALARM_VIEW) if web._catalog_allows(session, username, pid))
+        return _TOOL_PERMISSIONS if admin else frozenset()
+    return frozenset(pid for pid in _TOOL_PERMISSIONS if web._catalog_allows(session, username, pid))
 
 
 def live_permissions(username) -> frozenset:
@@ -141,10 +219,20 @@ def budget_available() -> bool:
             and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite")
 
 
+def receipts_available() -> bool:
+    return (receipt_api.enabled() and os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
+            and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite")
+
+
+def _available(tool) -> bool:
+    if tool.writes:
+        return receipts_available()
+    return tool.operation is None or budget_available()
+
+
 def visible(access, permissions) -> list:
     return [tool for tool in TOOLS.values()
-            if tool.scope in access.scopes and tool.permission in permissions
-            and (tool.operation is None or budget_available())]
+            if tool.scope in access.scopes and tool.permission in permissions and _available(tool)]
 
 
 def _valid(schema, value) -> bool:
@@ -247,7 +335,78 @@ def _alarm_status(access, engine) -> dict:
     return engine.status_projection(check)
 
 
+def _given(values):
+    """``values`` without its nulls, which assistants send for "not on the receipt"."""
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def receipt_arguments(args) -> "tuple[dict, dict] | None":
+    """The receipt and the call options from tool arguments, by the receipt form's own field rules
+    (:class:`api_contract.BudgetReceiptConfirmRequest`); ``None`` when invalid."""
+    args = _given(args) if isinstance(args, dict) else {}
+    lines, key = args.get("lines", []), args.pop("idempotency_key", None)
+    options = {"allow_duplicate": args.pop("allow_duplicate", False), "idempotency_key": key}
+    if (not set(args) <= set(_RECEIPT) or type(options["allow_duplicate"]) is not bool
+            or not (key is None or (isinstance(key, str) and _IDEMPOTENCY_KEY.fullmatch(key)))
+            or not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines)):
+        return None
+    lines = [_given(line) for line in lines]
+    lines = [{**_LINE_DEFAULTS, "gross_line_total": line.get("net_line_total"), **line} for line in lines]
+    try:
+        model = api_contract.BudgetReceiptConfirmRequest.model_validate(
+            {**_RECEIPT_DEFAULTS, **args, "lines": lines, "receipt_id": DRAFT_PLACEHOLDER_ID, "expected_version": 1,
+             "link": None})
+    except ValidationError:
+        return None
+    return model.model_dump(exclude_unset=True), options
+
+
+def _add_receipt(access, values, options, secret) -> dict:
+    owner = _budget_owner(access.username)
+    with ingress_credential.bound(_credential(access, owner)):
+        saved = receipt_api._store(secret, actor=access.username).add_draft(
+            owner, values, client_id=access.client_id, **options)
+    receipt, warnings = saved["values"], []
+    lines_total = sum_money([line["net_line_total"] for line in receipt["lines"]])
+    difference = sum_money([lines_total, negate_money(receipt["total_amount"])])
+    if not receipt["lines"]:
+        warnings.append("No lines were given, so nothing could be checked against the total. Add them if you can.")
+    elif compare_money(difference, "0") != 0:
+        warnings.append("The lines do not add up to the total. Show the user the difference; the receipt cannot be "
+                        "confirmed in Hestia until it is corrected there.")
+    if not saved["created"]:
+        warnings.append("This call was already made with the same idempotency_key; nothing new was saved.")
+    return {"receipt_id": saved["receipt_id"], "created": saved["created"], "is_draft": saved["draft"],
+            "total_amount": receipt["total_amount"], "currency": receipt["currency"],
+            "line_count": len(receipt["lines"]), "lines_total": lines_total, "difference": difference,
+            "warnings": warnings,
+            "next_step": ("The user reviews and confirms the draft under Receipts in Hestia." if saved["draft"] else
+                          "Nothing: this receipt is no longer a draft. It was confirmed or deleted, or it expired.")}
+
+
+def _receipt_failure_code(exc) -> str:
+    if isinstance(exc, SubmissionRefusedError):
+        return exc.reason
+    return {"budget_receipt_total_mismatch": "invalid_amount", "budget_receipt_quota_exceeded": "too_many_drafts",
+            "budget_receipt_unavailable": "unavailable"}.get(exc.code, "invalid_arguments")
+
+
+async def _receipt_call(access, args, secret) -> dict:
+    parsed = receipt_arguments(args)
+    if parsed is None:
+        return error_result("invalid_arguments")
+    values, options = parsed
+    if options["allow_duplicate"] and options["idempotency_key"] is None:
+        return error_result("idempotency_key_required")
+    if values.get("raw_nip") and not valid_nip(values["raw_nip"]):
+        return error_result("invalid_nip")
+    return success_result(await asyncio.to_thread(_add_receipt, access, values, options,
+                                                  budget_api._secret(secret)))
+
+
 def _failure_code(exc) -> str:
+    if isinstance(exc, ReceiptError):
+        return _receipt_failure_code(exc)
     if isinstance(exc, AnalyticsError):
         status = exc.status
     else:
@@ -263,19 +422,21 @@ async def call(access, name, args, *, secret, alarm_engine) -> dict:
     tool = TOOLS[name]
     if tool.scope not in access.scopes:
         return error_result("insufficient_scope", scope=tool.scope)
-    pairs = arguments(tool, args)
-    if pairs is None:
+    pairs = None if tool.writes else arguments(tool, args)
+    if pairs is None and not tool.writes:
         return error_result("invalid_arguments")
     try:
         if tool.permission not in await asyncio.to_thread(live_permissions, access.username):
             return error_result("forbidden")
+        if not _available(tool):
+            return error_result("unavailable")
+        if tool.writes:
+            return await _receipt_call(access, args, secret)
         if tool.operation is None:
             engine = alarm_engine()
             if engine is None:
                 return error_result("unavailable")
             payload = await asyncio.to_thread(_alarm_status, access, engine)
-        elif not budget_available():
-            return error_result("unavailable")
         else:
             payload = await asyncio.to_thread(_read_budget, access, tool.operation, pairs, budget_api._secret(secret))
     except Exception as exc:  # every failure maps onto the closed vocabulary

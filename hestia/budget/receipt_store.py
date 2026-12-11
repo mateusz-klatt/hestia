@@ -30,7 +30,7 @@ from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as Acc
                   BudgetReceiptLinkGroup as ReceiptLinkGroup, BudgetReceiptLinkMember as ReceiptLinkMember,
                   BudgetShop as Shop,
                   BudgetTransaction as Transaction, BudgetTransactionMetadata as TransactionMetadata,
-                  BudgetTransferLeg as Leg)
+                  BudgetTransferLeg as Leg, McpReceiptSubmission as Submission)
 from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
@@ -52,10 +52,11 @@ from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_wind
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
                              _REMOVED, _STOP_TOKENS,
                              CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS,
-                             ReceiptError, _iban_checksum, chain_for, contains_gateway_marker, merchant_score_groups,
+                             ReceiptError, SubmissionRefusedError, _iban_checksum, chain_for,
+                             contains_gateway_marker, merchant_score_groups,
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
                              redact_digit_field, strip_legal_forms, valid_nip, validate_confirm,
-                             validate_confirm_line_totals)
+                             validate_confirm_line_totals, validate_draft)
 from .receipt_reconcile import (_fingerprint, _payload_party_name, audit_payload, entry_reference_digest, evidence_json,
                                 erase_receipt_audit, group_audit_payload, group_link_evidence, link_evidence,
                                 resolved_party_names, resolved_party_names_from_metadata, transaction_party_names,
@@ -65,6 +66,9 @@ from .views import BudgetHTTPStore
 
 MAX_DRAFTS = 20
 MAX_ACTOR_DRAFTS = 3
+SUBMISSION_TTL_SECONDS = 7 * 86400
+_FINGERPRINT_KEY = "mcp_receipt_fingerprint_key"
+MAX_SUBMISSIONS = 500  # per client, actor and ledger within SUBMISSION_TTL_SECONDS
 OWNER_DRAFT_RESERVE = 5
 MAX_CANDIDATES = 100
 _SUGGESTION_WINDOW_DAYS = 2
@@ -500,6 +504,15 @@ def _seller_names_query(owner, nips):
         func.max(case((ranked.c.source == 0, ranked.c.name))).label("confirmed"),
         func.max(case((ranked.c.source == 1, ranked.c.name))).label("registered"),
     ).where(ranked.c.rank == 1).group_by(ranked.c.nip)
+
+
+def _fingerprint_key(session):
+    """The random key of the submission fingerprints: no session secret, which may be rotated."""
+    row = session.get(AppMeta, _FINGERPRINT_KEY)
+    if row is None:
+        row = AppMeta(key=_FINGERPRINT_KEY, value=os.urandom(32).hex())
+        session.add(row)
+    return bytes.fromhex(row.value)
 
 
 def _is_ocr_receipt(row):
@@ -1382,6 +1395,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
             text_count += 1
         return {"drafts_purged": draft_count, "raw_texts_purged": text_count}
 
+    def purge_submissions(self):
+        """Delete the MCP submission records that no longer protect against a retry."""
+        with self.transaction() as session:
+            session.execute(delete(Submission).where(Submission.created_at <= self._now() - SUBMISSION_TTL_SECONDS))
+
     def purge_expired(self, owner=None):
         with self.transaction() as session:
             if owner is not None:
@@ -1389,6 +1407,90 @@ class BudgetReceiptStore(BudgetHTTPStore):
             now = self._now()
             retain_imports(session, owner, now)
             return self._purge(session, owner, now)
+
+    @staticmethod
+    def _live_drafts(owner, now):
+        """Drafts the next :meth:`_purge` would keep."""
+        return (Receipt.owner == owner, Receipt.status == "draft", Receipt.created_at > now - DRAFT_TTL_SECONDS,
+                or_(Receipt.raw_text_expires_at.is_(None), Receipt.raw_text_expires_at > now))
+
+    def _check_draft_quota(self, session, owner, now):
+        live = self._live_drafts(owner, now)
+        drafts = session.scalar(select(func.count()).select_from(Receipt).where(*live))
+        actor_drafts = session.scalar(select(func.count()).select_from(Receipt).where(
+            *live, Receipt.submitted_by == self._session_actor))
+        if (
+            drafts >= MAX_DRAFTS
+            or (self._session_actor != owner and actor_drafts >= MAX_ACTOR_DRAFTS)
+            or (self._session_actor != owner and drafts >= MAX_DRAFTS - OWNER_DRAFT_RESERVE)
+        ):
+            raise ReceiptError("budget_receipt_quota_exceeded", 413)
+
+    def _new_draft(self, session, owner, identifier, values, source_kind, now):
+        row = Receipt(
+            id=identifier, owner=owner, submitted_by=self._session_actor,
+            shop_id=self._shop_id(session, owner, values),
+            raw_shop_name=values["raw_shop_name"], raw_nip=values["raw_nip"],
+            receipt_kind=values["receipt_kind"], receipt_date=values["receipt_date"],
+            receipt_time=values["receipt_time"], total_amount=values["total_amount"],
+            currency=values["currency"], payment_method=values["payment_method"], status="draft",
+            source_kind=source_kind, image_relpath=None, image_expires_at=None,
+            raw_ocr_text=None, raw_text_expires_at=None,
+            linked_account_id=None, linked_entry_ref=None, linked_fingerprint=None, version=1,
+            created_at=now, updated_at=now,
+        )
+        session.add(row)
+        session.flush()
+        return row
+
+    @staticmethod
+    def _add_lines(session, owner, identifier, lines):
+        for line in lines:
+            session.add(Line(receipt_id=identifier, owner=owner, **line))
+        session.flush()
+
+    def add_draft(self, owner, values, *, client_id, idempotency_key=None, allow_duplicate=False):
+        """Save a receipt an AI assistant read as a draft (the remote MCP ``receipt_add`` tool).
+
+        Returns the request's own cleaned ``values``, the ``receipt_id``, whether this call ``created``
+        it and whether it is still a ``draft``. A repeated ``idempotency_key`` returns the first result
+        and writes nothing; one used on another ledger (the actor was reassigned) is refused. Retries are
+        recognized only among the same client's and actor's own submissions
+        (:class:`McpReceiptSubmission`), so the answer discloses nothing about any other receipt. Expired drafts are left to the retention sweep."""
+        values = validate_draft(values)
+        with self.transaction() as session:
+            owner = self._owner(session, owner, "budget.receipts.add", require_same_target=True)
+            now = self._now()
+            caller = (Submission.client_id == client_id, Submission.actor == self._session_actor)
+            recent = (*caller, Submission.created_at > now - SUBMISSION_TTL_SECONDS)
+            here = (*recent, Submission.owner == owner)
+            raw = json.dumps(values, sort_keys=True, ensure_ascii=True).encode("ascii")
+            fingerprint = hmac.new(_fingerprint_key(session), raw, hashlib.sha256).hexdigest()
+            key_hash = None if idempotency_key is None else hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+            if key_hash is not None:
+                prior = session.scalar(select(Submission).where(*recent, Submission.key_hash == key_hash))
+                if prior is not None:
+                    if prior.owner != owner or prior.fingerprint != fingerprint:
+                        raise SubmissionRefusedError("idempotency_key_reused")
+                    draft = session.scalar(select(Receipt.id).where(Receipt.id == prior.receipt_id,
+                                                                    *self._live_drafts(owner, now)))
+                    return {"receipt_id": prior.receipt_id, "values": values, "created": False,
+                            "draft": draft is not None}
+            if not allow_duplicate and session.scalar(
+                    select(Submission.id).where(*here, Submission.fingerprint == fingerprint).limit(1)) is not None:
+                raise SubmissionRefusedError("possible_duplicate")
+            if session.scalar(select(func.count()).select_from(Submission).where(*here)) >= MAX_SUBMISSIONS:
+                raise SubmissionRefusedError("too_many_receipts")
+            self._check_draft_quota(session, owner, now)
+            identifier = str(uuid.uuid4())
+            row = self._new_draft(session, owner, identifier, values, "cloud_ai", now)
+            self._add_lines(session, owner, identifier, values["lines"])
+            session.execute(delete(Submission).where(*caller, Submission.created_at <= now - SUBMISSION_TTL_SECONDS))
+            session.add(Submission(client_id=client_id, actor=self._session_actor, owner=owner, key_hash=key_hash,
+                                   fingerprint=fingerprint, receipt_id=identifier, created_at=now))
+            write_audit(session, owner, row, "create", None,
+                        {**audit_payload(row, "create", self._actor), "mcp_client": client_id}, now)
+            return {"receipt_id": identifier, "values": values, "created": True, "draft": True}
 
     def parse_text(self, owner, text, *, source_kind="paste", include_fx=False, include_account_label=False):
         stored_kind = {"paste": "live_text", "local_ocr": "local_ocr"}.get(source_kind)
@@ -1409,43 +1511,15 @@ class BudgetReceiptStore(BudgetHTTPStore):
             self._owner(session, owner, "budget.receipts.add", require_same_target=True)
             now = self._now()
             self._purge(session, owner, now)
-            drafts = session.scalar(select(func.count()).select_from(Receipt).where(
-                Receipt.owner == owner, Receipt.status == "draft"))
-            actor_drafts = session.scalar(select(func.count()).select_from(Receipt).where(
-                Receipt.owner == owner, Receipt.status == "draft",
-                Receipt.submitted_by == self._session_actor,
-            ))
-            if (
-                drafts >= MAX_DRAFTS
-                or (self._session_actor != owner and actor_drafts >= MAX_ACTOR_DRAFTS)
-                or (self._session_actor != owner and drafts >= MAX_DRAFTS - OWNER_DRAFT_RESERVE)
-            ):
-                raise ReceiptError("budget_receipt_quota_exceeded", 413)
-            row = Receipt(
-                id=identifier, owner=owner, submitted_by=self._session_actor,
-                shop_id=self._shop_id(session, owner, parsed),
-                raw_shop_name=parsed["raw_shop_name"], raw_nip=parsed["raw_nip"],
-                receipt_kind=parsed["receipt_kind"], receipt_date=parsed["receipt_date"],
-                receipt_time=parsed["receipt_time"], total_amount=parsed["total_amount"],
-                currency=parsed["currency"], payment_method=parsed["payment_method"], status="draft",
-                source_kind=stored_kind, image_relpath=None, image_expires_at=None,
-                raw_ocr_text=None, raw_text_expires_at=None,
-                linked_account_id=None, linked_entry_ref=None, linked_fingerprint=None, version=1,
-                created_at=now, updated_at=now,
-            )
-            session.add(row)
-            session.flush()
+            self._check_draft_quota(session, owner, now)
+            row = self._new_draft(session, owner, identifier, parsed, stored_kind, now)
             if self._match_allowed and candidates and candidates[0].get("match_rule") == "rounded_up":
                 # A concurrent parse may have inserted a competing receipt since the read snapshot.
                 candidates = self._candidates(
                     session, owner, row, parsed, include_fx=include_fx, fx_fields=fx_fields,
                 )
                 no_bank_data = False if candidates else self._no_bank_data(session, owner, row)
-            for values in parsed["lines"]:
-                session.add(Line(receipt_id=identifier, owner=owner, **{
-                    key: value for key, value in values.items() if key != "line_no"
-                }, line_no=values["line_no"]))
-            session.flush()
+            self._add_lines(session, owner, identifier, parsed["lines"])
             write_receipt_conversion(session, owner, identifier, fx_fields)
             write_audit(session, owner, row, "create", None, audit_payload(row, "create", self._actor, token_id=self._device_id), now)
             detail = self._detail(session, row)

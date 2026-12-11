@@ -47,15 +47,20 @@ _LAST_USED_RESOLUTION = 60.0
 
 SCOPE_BUDGET = "hestia.budget.read"
 SCOPE_HOME = "hestia.home.read"
+SCOPE_RECEIPTS = "hestia.receipts.write"
 SCOPE_OFFLINE = "offline_access"
 SCOPE_PERMISSIONS = {
     SCOPE_BUDGET: frozenset({"budget.view"}),
     SCOPE_HOME: frozenset({"alarm.view"}),
+    SCOPE_RECEIPTS: frozenset({"budget.receipts.add"}),
     SCOPE_OFFLINE: frozenset(),
 }
 SCOPE_DESCRIPTIONS = {
     SCOPE_BUDGET: "Read your budget: overview, month budget, transactions, recurring payments and forecast.",
     SCOPE_HOME: "Read the away-alarm status: mode, armed state, household presence and the last event.",
+    SCOPE_RECEIPTS: "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one "
+                    "in Hestia. The photo or PDF goes to the assistant's provider, never to Hestia, so cover "
+                    "card numbers first.",
     SCOPE_OFFLINE: "Stay connected without asking again (refresh tokens, revocable at any time).",
 }
 SCOPES_SUPPORTED = tuple(SCOPE_PERMISSIONS)
@@ -258,8 +263,10 @@ def _client_view(row: McpOAuthClient) -> dict:
     }
 
 
-def create_client(*, name, preset, redirect_uris, auth_method, actor, browser=None) -> tuple:
-    """Register a client and return ``(client view, secret)``; the secret is never stored or shown again."""
+def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_receipts=False, browser=None) -> tuple:
+    """Register a client and return ``(client view, secret)``; the secret is never stored or shown again.
+
+    Only a client registered with ``allow_receipts`` may be granted the scope that writes."""
     if _CONTROL.search(name) or not name.strip():
         raise OAuthError("mcp_client_invalid")
     uris = list(dict.fromkeys([*PRESETS[preset], *redirect_uris]))
@@ -269,7 +276,8 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, browser=No
     row = McpOAuthClient(
         client_id=_CLIENT_PREFIX + secrets.token_urlsafe(16), name=name.strip()[:_MAX_NAME],
         secret_hash=digest(secret), auth_method=auth_method, redirect_uris=json.dumps(uris),
-        scopes=" ".join(SCOPES_SUPPORTED), created_by=actor, created_at=_clock(), revoked_at=None,
+        scopes=" ".join(scope for scope in SCOPES_SUPPORTED if allow_receipts or scope != SCOPE_RECEIPTS),
+        created_by=actor, created_at=_clock(), revoked_at=None,
     )
     with _write() as session:
         _require_browser(session, browser, admin=True)
@@ -372,11 +380,19 @@ def _state_fits(state) -> bool:
     return len(quote_plus(state or "")) <= _MAX_STATE
 
 
+def _allowed_scopes(requested, client) -> list:
+    """The requested scopes this client was registered with. Assistants request every scope the
+    discovery document lists, so one registered without the write scope (or before a scope existed)
+    gets its own set, never an error (RFC 6749 §3.3: the token response says which)."""
+    registered = _scopes(client.scopes)
+    return [scope for scope in requested if scope in registered]
+
+
 def _authorize_error(params, client) -> "str | None":
     if params.get("response_type") != "code":
         return "unsupported_response_type"
     requested = _scopes(params.get("scope"))
-    if not requested or not set(requested) <= set(_scopes(client.scopes)):
+    if not set(requested) <= set(SCOPES_SUPPORTED) or not _allowed_scopes(requested, client):
         return "invalid_scope"
     challenge = params.get("code_challenge", "")
     if (params.get("code_challenge_method") != "S256" or not _CHALLENGE.match(challenge)
@@ -417,7 +433,7 @@ def authorize(pairs) -> str:
         raw = _REQUEST_PREFIX + secrets.token_urlsafe(32)
         session.add(McpOAuthRequest(
             id_hash=digest(raw), client_id=client.client_id, redirect_uri=redirect_uri, state=state,
-            scopes=" ".join(_scopes(params["scope"])), code_challenge=params["code_challenge"],
+            scopes=" ".join(_allowed_scopes(_scopes(params["scope"]), client)), code_challenge=params["code_challenge"],
             resource=params["resource"], created_at=now, expires_at=now + REQUEST_TTL, decided_at=None,
         ))
     return public_origin() + CONSENT_PAGE + "#" + urlencode({"request": raw})
