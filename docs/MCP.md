@@ -131,8 +131,9 @@ To change the URL or the client credentials, remove the connector and add it aga
 ### ChatGPT
 
 1. Plugins → **Add custom MCP server** (where the workspace and role allow custom servers).
-2. MCP server URL: `https://hestia.example/api/mcp`. Authentication: OAuth, with the client ID and
-   secret of the ChatGPT client.
+2. MCP server URL: `https://hestia.example/api/mcp`. Authentication: OAuth. Under **Advanced OAuth
+   settings**, enter the client ID and secret of the ChatGPT client and set the token endpoint
+   authentication method to `client_secret_basic`; ChatGPT preselects `client_secret_post`.
 3. If ChatGPT shows a callback URL other than the preset's, register a **Custom** client with
    exactly that URI and `client_secret_basic`.
 4. Acknowledge the warning, then select **Create as a plugin**.
@@ -145,17 +146,21 @@ consent page, starts during **Scan Tools**.
 ### Gemini
 
 Gemini has no preset: its callback is specific to the account and connector, so register it as a
-**Custom** client with `client_secret_basic`.
+**Custom** client with `client_secret_post`. Gemini sends the secret in the form body, so a
+`client_secret_basic` client is refused with `401 invalid_client` after consent.
 
 1. In the Gemini web app: Connectors → **Custom**, or **Connect to an MCP server** in Developer Mode
    (if Developer Mode does not open, switch the interface to English).
 2. MCP server URL: `https://hestia.example/api/mcp`. Under **Additional settings** → **Show more**,
    select **Copy redirect URI**.
-3. In Hestia, create a **Custom** client with exactly that URI and `client_secret_basic`.
-4. Enter its client ID and secret in the same Gemini form and connect.
-   If the token request fails with `401 invalid_client`, Gemini may be sending the secret in the
-   form body: register a new client with `client_secret_post`.
-5. Approve on the Hestia consent page as above.
+3. In Hestia, create a **Custom** client with exactly that URI and `client_secret_post`.
+4. Enter its client ID and secret in the same Gemini form, select **Next**, accept the warning and
+   select **Connect**. On Google's account-linking screen, the first click on **Agree and continue**
+   may only scroll to the end; select it again.
+5. Approve on the Hestia consent page as above, then save the app when Gemini lists its tools.
+
+"Account linking is required to use this custom app" means the connection failed. Gemini clears the
+client ID and secret after a failure, so enter both again. In a chat, type `@` and choose Hestia.
 
 ## Consent
 
@@ -309,7 +314,7 @@ revocation forms, 4 KiB for consent and administration requests.
   the assistants only when the discovered `resource` actually changes.
 - **`origin_forbidden` (403).** A request carried an `Origin` other than the public origin.
 - **`invalid_client` (401).** Wrong secret, revoked client, or the wrong authentication method (the
-  Claude preset needs `client_secret_post`, ChatGPT `client_secret_basic`).
+  Claude preset and Gemini need `client_secret_post`, the ChatGPT preset `client_secret_basic`).
 - **"Sign in again" keeps coming back.** The session phase is still legacy; see [Consent](#consent).
 - **New tools do not appear in ChatGPT.** Use the app's refresh-tools action after a deploy, where
   the workspace role allows it.
