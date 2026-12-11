@@ -119,7 +119,7 @@ export async function renderGrantEditor(
     }
   };
 
-  for (const name of ["ioc", "calendar", "budget", "receipts", "system"]) {
+  for (const name of ["ioc", "calendar", "alarm", "budget", "receipts", "system"]) {
     const specs = data.catalog.filter((spec) => domain(spec) === name);
     if (specs.length === 0) continue;
     const group = document.createElement("fieldset");

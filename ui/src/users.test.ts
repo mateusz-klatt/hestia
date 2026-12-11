@@ -164,6 +164,32 @@ describe("renderUsersPanel", () => {
     expect(api.fetchUsers).toHaveBeenCalledTimes(2);
   });
 
+  it("offers the alarm permissions and saves a read-only alarm grant", async () => {
+    const data = grantsFor("bob");
+    data.catalog.push(
+      { permission_id: "alarm.view", domain: "alarm", storage_scope: "installation", delegation: null,
+        requires: [], device_eligible: false, label: "View", protected: false },
+      { permission_id: "alarm.control", domain: "alarm", storage_scope: "installation", delegation: null,
+        requires: ["alarm.view"], device_eligible: false, label: "Control", protected: false },
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const api = makeApi(USERS, "admin", { fetchUserGrants: vi.fn().mockResolvedValue(data) });
+    await renderUsersPanel(container, api).refresh();
+    q<HTMLButtonElement>(rowFor(container, "bob"), ".user-grants").click();
+    await flush();
+    const editor = q<HTMLElement>(rowFor(container, "bob"), ".grant-editor");
+    expect(q(editor, ".grant-domain-alarm legend").textContent).toBe("Alarm");
+    q<HTMLInputElement>(editor, '[data-permission="alarm.view"]').click();
+    expect(q<HTMLInputElement>(editor, '[data-permission="alarm.control"]').checked).toBe(false);
+    editor.dispatchEvent(new Event("submit"));
+    await flush();
+    expect(api.saveUserGrants).toHaveBeenCalledWith("bob", [
+      { permission_id: "ioc.control", target_owner: null },
+      { permission_id: "alarm.view", target_owner: null },
+    ]);
+  });
+
   it("withdraws grants that imply an unchecked permission and keeps unrelated and standalone grants", async () => {
     const data = grantsFor("bob");
     data.direct.push({ permission_id: "budget.receipts.add", target_owner: "admin" });
