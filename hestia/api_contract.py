@@ -230,7 +230,7 @@ _DELEGATED_EDIT_NOTES = {
     "exchange": " Only from 0.95.0 may a token, the owner's own included, carry budget.edit.",
 }
 DELEGATED_EDIT_VERSION_LABEL = ".".join(str(part) for part in DELEGATED_EDIT_VERSION)
-CONTRACT_VERSION = DELEGATED_EDIT_VERSION_LABEL
+CONTRACT_VERSION = ALARM_IDLE_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused

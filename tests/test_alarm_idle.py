@@ -17,7 +17,7 @@ from sqlalchemy import delete, event as orm_event, select, text
 
 from hestia import alarm, api_contract, auth, db, store_sql, web
 from hestia.alarm import AlarmEngine
-from hestia.budget import device_token, receipt_api
+from hestia.budget import device_token
 from tests import test_alarm_api
 from tests.test_alarm import _Clock, _live_token, _Registry
 
@@ -513,10 +513,6 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
     _auth_device = test_alarm_api.AlarmApiTests._auth_device
 
     async def asyncSetUp(self):
-        for module, name in ((web, "_CURRENT_CONTRACT_VERSION"), (receipt_api, "_CURRENT_VERSION")):
-            patch = mock.patch.object(module, name, api_contract.ALARM_IDLE_VERSION)
-            patch.start()
-            self.addCleanup(patch.stop)
         await test_alarm_api.AlarmApiTests.asyncSetUp(self)
         self.notifier = self.rt.alarm_engine.notifier = Notifier()
         self.notifier.engine = self.rt.alarm_engine

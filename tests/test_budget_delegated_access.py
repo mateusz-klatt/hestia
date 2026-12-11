@@ -58,8 +58,6 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                 "HESTIA_BUDGET_POLLER_ENABLED": "0", "HESTIA_BUDGET_CONSENT_ENABLED": "0",
             }),
             mock.patch.object(web, "_AUTH_ENABLED", True), mock.patch.object(web, "_SESSION_SECRET", SECRET),
-            mock.patch.object(web, "_CURRENT_CONTRACT_VERSION", api_contract.ALARM_IDLE_VERSION),
-            mock.patch.object(receipt_api, "_CURRENT_VERSION", api_contract.ALARM_IDLE_VERSION),
         ):
             patch.start()
             self.addCleanup(patch.stop)
