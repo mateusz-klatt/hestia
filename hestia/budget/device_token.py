@@ -1061,7 +1061,7 @@ class DeviceTokenStore:
             and alarm.device_token_live(row, moment)
             and alarm.PERMISSION_REPORT in _issued_mask(row)
             and alarm.is_enrolled(session, row.id)
-            and not alarm.permitted(session, caller, alarm.PERMISSION_CONTROL)
+            and not alarm.manager_permitted(session, caller, alarm.PERMISSION_CONTROL)
         )
 
     def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None):

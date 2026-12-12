@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Enrolled presence devices with last report and silent flag
-         * @description Manager session with alarm.control (and account administration) required; device tokens and delegates are refused. Includes silent enrollments. Available from 0.94.0.
+         * @description Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0.
          */
         get: operations["listAlarmPresenceDevices"];
         put?: never;
@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * Remove a device from the presence quorum
-         * @description Manager session with alarm.control required; a cookie session also needs a same-origin Origin header. Withdraws presence.report from the device credential (a presence-only credential is revoked), so the device rejoins only through a fresh opt-in. Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. Available from 0.94.0.
+         * @description Requires a session with alarm.control and system.manage_users. A cookie session also needs a same-origin Origin header. Withdraws presence.report from the device credential (a presence-only credential is revoked), so the device rejoins only through a fresh opt-in. Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. Available from 0.94.0.
          */
         post: operations["unenrollAlarmPresenceDevice"];
         delete?: never;
@@ -53,7 +53,7 @@ export interface paths {
         };
         /**
          * Paged alarm events, newest first
-         * @description Requires alarm.view. Available from 0.90.0.
+         * @description Requires alarm.view. History can omit acknowledgers whose names are outside the caller's alarm status. Available from 0.90.0.
          */
         get: operations["listAlarmEvents"];
         put?: never;
@@ -75,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * Acknowledge a fired alarm event
-         * @description Requires alarm.control. Available from 0.90.0.
+         * @description Requires alarm.control, which includes alarm.view. A cookie session also needs a same-origin Origin header. Available from 0.90.0.
          */
         post: operations["ackAlarmEvent"];
         delete?: never;
@@ -94,7 +94,7 @@ export interface paths {
         get?: never;
         /**
          * Set auto, armed, or disarmed
-         * @description Requires alarm.control. Available from 0.90.0.
+         * @description Requires alarm.control, which includes alarm.view. A cookie session also needs a same-origin Origin header. Available from 0.90.0.
          */
         put: operations["setAlarmMode"];
         post?: never;
@@ -139,12 +139,12 @@ export interface paths {
         put?: never;
         /**
          * Register this installation for alarm push
-         * @description Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.
+         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. In catalog mode, the hdt1 account also needs alarm.view. A cookie session needs a same-origin Origin header. Available from 0.91.0.
          */
         post: operations["registerAlarmPushToken"];
         /**
          * Unregister this installation from alarm push
-         * @description Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.
+         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. In catalog mode, the hdt1 account also needs alarm.view. A cookie session needs a same-origin Origin header. Available from 0.91.0.
          */
         delete: operations["unregisterAlarmPushToken"];
         options?: never;
@@ -161,12 +161,12 @@ export interface paths {
         };
         /**
          * Entry delay, quiet hours, stale window, and watched sensors
-         * @description Requires the admin role. Manager-only. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
+         * @description Requires alarm.view. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
          */
         get: operations["getAlarmSettings"];
         /**
          * Update alarm settings (partial)
-         * @description Requires the admin role. Manager-only. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
+         * @description Requires alarm.control and system.manage_users. A cookie session needs a same-origin Origin header. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
          */
         put: operations["setAlarmSettings"];
         post?: never;
@@ -205,7 +205,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Requires the viewer role. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.
+         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.
          */
         get: operations["audit"];
         put?: never;
@@ -2585,7 +2585,7 @@ export interface paths {
         };
         /**
          * Live updates (Server-Sent Events)
-         * @description Requires the viewer role. An unbounded text/event-stream; each `data:` frame is one LiveEvent. `:`-comment keepalives carry no data. Browser/native clients auto-reconnect (the stream closes on a max-lifetime deadline).
+         * @description In catalog mode, ioc.view permits device updates and alarm.view permits alarm events from 0.90.0. In the roles-only phase, viewers can stream device updates and administrators can stream alarm events. Each `data:` frame is one LiveEvent. `:`-comment keepalives carry no data. Browser/native clients auto-reconnect (the stream closes on a max-lifetime deadline).
          */
         get: operations["events"];
         put?: never;
