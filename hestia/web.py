@@ -339,6 +339,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/calendars/events"): _OPERATOR,
     ("POST", "/api/calendars/events/delete"): _OPERATOR,
     ("POST", _PATH_ALARM_PRESENCE): _VIEWER,
+    ("DELETE", _PATH_ALARM_PRESENCE): _VIEWER,
     ("GET", _PATH_ALARM_STATUS): _ADMIN,
     ("PUT", _PATH_ALARM_MODE): _ADMIN,
     ("GET", _PATH_ALARM_SETTINGS): _ADMIN,

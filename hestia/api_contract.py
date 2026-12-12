@@ -184,6 +184,7 @@ from .db import PAYSLIP_COMPONENT_CODES
 #         phone, whose reports then get the negotiated 403 alarm_presence_replaced (migration 0052).
 # 0.100.0: several reporting phones per person again (#476 lifted): a presence opt-in no longer replaces
 #          anything; a phone replaced under 0.99.0 is still told so (migration 0053).
+# 0.101.0: DELETE /api/alarm/presence (#483): a phone gives up only its own presence reporting. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -244,7 +245,9 @@ PRESENCE_REPLACED_VERSION_LABEL = "0.99.0"
 PRESENCE_REPLACED_VERSION = tuple(int(part) for part in PRESENCE_REPLACED_VERSION_LABEL.split("."))
 PAYSLIP_LIST_LINK_VERSION = tuple(int(part) for part in PAYSLIP_LIST_LINK_VERSION_LABEL.split("."))
 SEVERAL_REPORTERS_VERSION_LABEL = "0.100.0"
-CONTRACT_VERSION = SEVERAL_REPORTERS_VERSION_LABEL
+PRESENCE_WITHDRAW_VERSION_LABEL = "0.101.0"
+PRESENCE_WITHDRAW_VERSION = tuple(int(part) for part in PRESENCE_WITHDRAW_VERSION_LABEL.split("."))
+CONTRACT_VERSION = PRESENCE_WITHDRAW_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1103,6 +1106,17 @@ class AlarmDeviceUnenrollResult(BaseModel):
     effective_armed: bool
 
 
+class AlarmPresenceWithdrawal(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    withdrawn: Annotated[bool, Field(
+        description="False when the token had no presence reporting left to give up, as on a repeat.")]
+    token_revoked: Annotated[bool, Field(
+        description="True when no other permission was left: the server revoked the token.")]
+    issued_permissions: Annotated[list[str], Field(
+        description="Everything the same token may still do, sorted. Empty when token_revoked is true.")]
+
+
 class AlarmPushUnregisterRequest(BaseModel):
     model_config = _STRICT
     device_install_id: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")]
@@ -1132,6 +1146,7 @@ _ALARM_MODELS = (
     AlarmSettingsResult, AlarmAckResult,
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
     AlarmPresenceDevice, AlarmDevicesPage, AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
+    AlarmPresenceWithdrawal,
 )
 
 class McpConsentDecisionRequest(BaseModel):
@@ -5279,6 +5294,7 @@ _PATH_ROLES = {
     ("POST", _P_CALENDAR_EVENTS): "operator",
     ("POST", _P_CALENDAR_DELETE): "operator",
     ("POST", _P_ALARM_PRESENCE): "viewer",
+    ("DELETE", _P_ALARM_PRESENCE): "viewer",
     ("GET", _P_ALARM_STATUS): "admin",
     ("PUT", _P_ALARM_MODE): "admin",
     ("GET", _P_ALARM_SETTINGS): "admin",
@@ -5577,6 +5593,30 @@ def build_openapi() -> dict:
                                 "content": {_APP_JSON: {"schema": _ref("AlarmPresenceResult")}}},
                         "403": {"description": "alarm_presence_replaced when negotiated, or another refusal", **err},
                         "400": {"description": "invalid body or coordinates", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+                "delete": {
+                    "operationId": "withdrawAlarmPresence",
+                    "summary": "Stop this device reporting presence",
+                    "description": "Acts on the calling device token (hdt1.) only, and needs no particular permission. "
+                    "The device leaves the presence quorum and its token loses presence.report, which only a fresh "
+                    "opt-in can bring back. Its alarm push ends too. The token itself stays valid while it has another "
+                    "permission; otherwise it is revoked. Audited as alarm_device_unenrolled. "
+                    f"Available from {PRESENCE_WITHDRAW_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {PRESENCE_WITHDRAW_VERSION_LABEL}.",
+                    }],
+                    "responses": {
+                        "200": {"description": "withdrawn, or nothing was left to withdraw",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmPresenceWithdrawal")}}},
+                        "400": {"description": "invalid contract version", **err},
+                        "401": {"description": "device_token_revoked: the device no longer counts. device_token_expired: "
+                                "it can't report any more. device_token_invalid: unknown, or rotated to a new token, "
+                                "which must then make this call itself", **err},
+                        "403": {"description": "not a modern device token", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
                         "503": alarm_unavailable,
                     },

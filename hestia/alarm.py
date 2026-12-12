@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, event as orm_event, select, text
 
 from . import authz, store_sql
-from .budget.ingress_credential import verify_request_binding
+from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit, BudgetReceiptDeviceToken,
     PermissionGrant, PushToken, User, db_path, init_db,
@@ -742,6 +742,40 @@ class AlarmEngine:
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
+
+    def withdraw_presence(self, device_id: str, username: str) -> dict:
+        """A device gives up its own presence reporting (#483). It keeps its token while any budget scope is left.
+
+        The bound token is checked again under the write lock, so a report or rotation that commits first is
+        seen here, and one that commits later finds neither the enrollment nor the scope.
+        """
+        from .budget.device_token import live_scope, update_issued_permissions
+
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            verify_bound_credential(session)
+            now = self._clock()
+            token = session.get(BudgetReceiptDeviceToken, device_id)
+            issued, live = live_scope(session, token)
+            withdrawn = PERMISSION_REPORT in issued or is_enrolled(session, device_id)
+            remaining = live - {PERMISSION_REPORT}
+            armed_before, _occ, _settings, _mode = self._arming(session, now)
+            if withdrawn:
+                store_sql.append_audit_in_session(
+                    session, actor=username, action="alarm_device_unenrolled", target=device_id, detail=username,
+                    ts=now,
+                )
+            token.presence_replaced_at = None  # that mark would keep the alarm push of a phone replaced under 0.99.0
+            if remaining:
+                update_issued_permissions(session, token, remaining)
+            else:
+                token.revoked_at = now
+                unenroll_device(session, device_id)
+            session.flush()
+            armed, _occ, _settings, _mode = self._settle(session, now)
+            cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
+        self._finish_arming_change(armed_before, armed, cancelled, username)
+        return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
         with self._factory().begin() as session:

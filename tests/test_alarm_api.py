@@ -549,7 +549,7 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             return response.status, (await response.json())["error"]
 
         for versions, code in (((), "budget_forbidden"), (("0.98.0",), "budget_forbidden"),
-                               (("latest",), "budget_forbidden"), (("0.101.0",), "budget_forbidden"),
+                               (("latest",), "budget_forbidden"), (("0.999.0",), "budget_forbidden"),
                                (("0.99.0",), "alarm_presence_replaced"), (("0.100.0",), "alarm_presence_replaced")):
             with self.subTest(versions=versions):
                 self.assertEqual(await report(mixed, *versions), (403, code))

@@ -65,6 +65,8 @@ GROUP_DETAIL_PATH = PREFIX + "/device-token/group-detail"
 IMAGE_PATH = PREFIX + "/image"
 DELETE_PATH = PREFIX + "/delete"
 
+WITHDRAW_PRESENCE = ("DELETE", alarm.PATH_PRESENCE)
+
 ALLOWED = frozenset({
     ("POST", PARSE_PATH),
     ("POST", CONFIRM_PATH),
@@ -214,6 +216,15 @@ def _live_device_mask(issued: frozenset[str], owner_live: frozenset[str], instal
     """Keep budget-eligible owner perms plus installation presence.report when issued and live."""
     return (issued & owner_live & authz.DEVICE_ELIGIBLE_PERMISSIONS) | (
         issued & installation_live & frozenset({alarm.PERMISSION_REPORT})
+    )
+
+
+def live_scope(session, row) -> tuple[frozenset[str], frozenset[str]]:
+    """A modern device's stored scope, and what its person's live grants leave of it."""
+    issued, actor = _issued_mask(row), row.actor or row.owner
+    return issued, _live_device_mask(
+        issued, authz.effective_permissions(session, actor, owner=row.owner),
+        authz.effective_permissions(session, actor),
     )
 
 
@@ -558,11 +569,13 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     modern = _modern_bearer(token) is not None
     route = method, path
     required = _route_permissions(route)
+    # Giving up access (#408, #483) works whatever grants are left, and renews no lease.
+    giving_up = path == REVOKE_PATH or route == WITHDRAW_PRESENCE
     presence_binding = path == ALARM_PUSH_PATH and method in {"POST", "DELETE"}
     native_receipt_read = route in NATIVE_RECEIPT_READ_ALLOWED
     allow = (
         route in ALLOWED
-        or (modern and (route in alarm.DEVICE_TOKEN_ROUTES or presence_binding))
+        or (modern and (route in alarm.DEVICE_TOKEN_ROUTES or route == WITHDRAW_PRESENCE or presence_binding))
         or (modern and (route in NATIVE_READ_ALLOWED or native_receipt_read or route in NATIVE_WRITE_ALLOWED))
     )
     if not modern and _bearer_token(token) is None:
@@ -573,7 +586,7 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
         return {"action": "response", "status": 403, "code": "budget_forbidden"}
     try:
         found = open_store(clock=clock or (lambda: moment), session_secret=secret).identify(
-            token, slide=path != REVOKE_PATH, require_profile=path != REVOKE_PATH, required=required,
+            token, slide=not giving_up, require_profile=not giving_up, required=required,
             receipts=receipts,
         )
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
