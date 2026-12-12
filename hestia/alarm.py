@@ -1107,9 +1107,6 @@ class AlarmEngine:
             self._schedule_fire(event_id, delay)
 
     def _schedule_fire(self, event_id: str, delay: int) -> None:
-        if delay <= 0:
-            self._complete(event_id, EVENT_FIRED)
-            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

@@ -776,6 +776,25 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.notifier.notify_fired.call_args.args[0]["id"], event_id)
         self.assertLess(max(after - before for before, after in itertools.pairwise(ticks)), 1)
 
+    async def test_an_alarm_without_an_entry_delay_is_tried_again_too(self):
+        self.engine.put_settings({"entry_delay_s": 0}, "owner")
+        self.engine.notifier = mock.Mock()
+        self.hold.set()
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
+        record, outcomes = self.engine._record_completion, iter((failure, None))
+
+        def completion(*args):
+            if (error := next(outcomes)) is not None:
+                raise error
+            return record(*args)
+
+        with mock.patch.object(alarm, "WRITE_RETRY_S", 0), \
+                mock.patch.object(self.engine, "_record_completion", side_effect=completion):
+            await self.engine.queue_state(18, {"door": "open"})
+            [timer] = self.engine._pending.values()
+            await asyncio.wait_for(timer, 2)
+        self.engine.notifier.notify_fired.assert_called_once()
+
     async def test_a_write_that_keeps_failing_is_given_up(self):
         failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
         event_id = self.engine.consider_trigger(18, "door")
