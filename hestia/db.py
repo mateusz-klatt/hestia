@@ -1614,6 +1614,7 @@ class PushToken(Base):
     device_install_id: Mapped[str]
     last_seen_at: Mapped[float]
     revoked_at: Mapped[float | None]
+    registration_id: Mapped[str | None]
 
 
 class AlarmPresence(Base):

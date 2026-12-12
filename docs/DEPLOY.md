@@ -99,7 +99,9 @@ Manager sessions with alarm read permission can register using the installation 
 device credential uses its bound device ID as the installation UUID. The presence-device list takes a
 device's platform from the active registration with the same username whose installation UUID equals the
 device ID, and shows `null` when there is none. A `DELETE` with `device_install_id`
-removes the caller's registrations for that installation. Fired alarms go to installations whose users
+removes the caller's registrations for that installation. From contract 0.102.0 an app may add a random
+`registration_id` for each sign-in: every alert carries it, and a `DELETE` with it removes only that registration.
+Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
 tells an alarm from a notice by `kind` (`fired` or `auto_idle`). Vesta for Android 2.1.0 and older show both as alarm

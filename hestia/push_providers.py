@@ -103,6 +103,11 @@ def _jwt(header, claims, sign) -> str:
     return (message + b"." + _base64(sign(message))).decode("ascii")
 
 
+def _registration(destination) -> dict:
+    """Which registration the alert is for (#485), when the app gave it an id."""
+    return {} if destination.registration_id is None else {"registration_id": destination.registration_id}
+
+
 def _retry_after(headers) -> int:
     value = headers.get("Retry-After", "")
     return min(int(value), 60) if re.fullmatch(r"[0-9]{1,9}", value) else 0
@@ -142,7 +147,7 @@ class APNs:
             "POST", f"https://{_APNS_HOST[destination.env]}/3/device/{destination.token}",
             headers={"authorization": self._authorization(), "apns-topic": self.config.topic,
                      "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": alert.collapse_id},
-            json={"aps": {"alert": alert.text(), "sound": "default"}},
+            json={"aps": {"alert": alert.text(), "sound": "default"}, **_registration(destination)},
         )
         response = await self.transport.handle_async_request(request)
         try:
@@ -223,7 +228,7 @@ class FCM:
             return authorization
         url = f"https://fcm.googleapis.com/v1/projects/{self.config.project}/messages:send"
         # No "notification": Android would show that itself, even to an account that has since left the phone.
-        message = {"token": destination.token, "data": {**alert.text(), "kind": alert.kind},
+        message = {"token": destination.token, "data": {**alert.text(), "kind": alert.kind, **_registration(destination)},
                    # A phone that was offline gets the latest alert of each kind, if it is less than a day old.
                    "android": {"priority": "HIGH", "collapse_key": alert.collapse_id, "ttl": "86400s"}}
         async with self.session.post(url, allow_redirects=False, headers={"Authorization": "Bearer " + authorization},

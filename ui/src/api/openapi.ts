@@ -3165,6 +3165,11 @@ export interface components {
              * @enum {string}
              */
             provider: "apns";
+            /**
+             * Registration Id
+             * @description An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.
+             */
+            registration_id?: string;
             /** Token */
             token: string;
         };
@@ -3233,6 +3238,11 @@ export interface components {
              * @enum {string}
              */
             provider: "fcm";
+            /**
+             * Registration Id
+             * @description An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.
+             */
+            registration_id?: string;
             /** Token */
             token: string;
         };
@@ -3411,6 +3421,11 @@ export interface components {
         AlarmPushUnregisterRequest: {
             /** Device Install Id */
             device_install_id: string;
+            /**
+             * Registration Id
+             * @description An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.
+             */
+            registration_id?: string;
         };
         /** AlarmQuietHours */
         AlarmQuietHours: {

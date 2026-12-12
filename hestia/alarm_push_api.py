@@ -36,7 +36,8 @@ async def _write(actor, payload, *, registering):
             if not registered:
                 return _fail(HTTPStatus.CONFLICT, "alarm_push_token_conflict")
         else:
-            await asyncio.to_thread(alarm_push.unregister_install, actor, payload.device_install_id)
+            await asyncio.to_thread(alarm_push.unregister_install, actor, payload.device_install_id,
+                                    payload.registration_id)
     except SQLAlchemyError:
         # The database exception can contain the provider token as a bound parameter.
         return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "alarm_push_unavailable")
@@ -63,6 +64,9 @@ def register(app) -> None:
         if error:
             return parsed
         payload = parsed.root if registering else parsed
+        if payload.registration_id is not None and version < api_contract.PUSH_REGISTRATION_VERSION:
+            # Before the field existed the strict DTO refused it; an older client keeps that answer.
+            return _fail(HTTPStatus.BAD_REQUEST, "alarm_invalid_request")
         if device_id is not None and payload.device_install_id.lower() != device_id:
             return _fail(HTTPStatus.FORBIDDEN, "alarm_device_forbidden")
         retry = alarm.take_quota(("push-token", actor), _RATE, _WINDOW, time.time())
