@@ -16,6 +16,7 @@ from unittest import mock
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 import httpx
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from hestia import alarm, alarm_push as push, api_contract, authz, db, push_providers, web
 from hestia.budget import api as budget_api
@@ -222,28 +223,68 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(push._revoke_rejected(sent), 0)
                 self.assertEqual(push._revoke_rejected(push._destinations(("fcm",))), 1)
 
-    async def test_a_retry_goes_to_the_current_registration(self):
-        def sign_in_again():
-            push.register_token("manager", registration("token", registration_id=OTHER))
+    async def _deliver(self, change, *statuses):
+        """Deliver one alert with ``change`` made during the backoff; the ids sent and the audited counts."""
+        sent, replies, audit = [], iter(statuses), mock.Mock()
 
-        for change, ids, counts in ((sign_in_again, [INSTALL, OTHER], {"sent": 1, "failed": 0, "revoked": 0}),
-                                    (lambda: push.unregister_install("manager", INSTALL), [INSTALL],
-                                     {"sent": 0, "failed": 0, "revoked": 0})):
-            with self.subTest(ids=ids):
+        async def send(destination, _alert):
+            sent.append((destination.token, destination.registration_id))
+            status = next(replies)
+            return push_providers.ProviderResponse(status, revoke=status == 404)
+
+        async def change_during_backoff(_seconds):
+            change()
+
+        notifier = push.PushAlarmNotifier({}, audit, sleep=change_during_backoff)
+        await notifier._deliver("event", push_providers.ACTIVITY, {"fcm": SimpleNamespace(send=send)})
+        audit.assert_called_once()
+        return sent, audit.call_args.kwargs
+
+    async def test_a_retry_follows_the_same_person_on_the_same_phone(self):
+        def signs_in_again(token="token"):
+            push.register_token("manager", registration(token, registration_id=OTHER))
+
+        def hands_over():
+            push.unregister_install("manager", INSTALL)
+            push.register_token("other-manager", registration("token", registration_id=OTHER))
+
+        first = ("token", INSTALL)
+        for name, change, statuses, sent, counts, left in (
+            ("new sign-in", signs_in_again, (503, 200), [first, ("token", OTHER)], (1, 0, 0), ["manager"]),
+            ("new token", lambda: signs_in_again("next"), (503, 200), [first, ("next", OTHER)], (1, 0, 0), ["manager"]),
+            ("rejected then", signs_in_again, (503, 404), [first, ("token", OTHER)], (0, 1, 1), []),
+            ("sign-out", lambda: push.unregister_install("manager", INSTALL), (503,), [first], (0, 0, 0), []),
+            ("next person", hands_over, (503,), [first], (0, 0, 0), ["other-manager"]),
+        ):
+            with self.subTest(name):
                 push.register_token("manager", registration("token", registration_id=INSTALL))
-                sent, audit = [], mock.Mock()
+                self.assertEqual(await self._deliver(change, *statuses),
+                                 (sent, dict(zip(("sent", "failed", "revoked"), counts, strict=True))))
+                self.assertEqual([row.username for row in self._active()], left)
+                for username in ("manager", "other-manager"):
+                    push.unregister_install(username, INSTALL)
 
-                async def send(destination, _alert):
-                    sent.append(destination.registration_id)
-                    return push_providers.ProviderResponse(503 if len(sent) == 1 else 200)
+    async def test_a_later_batch_uses_the_current_registration(self):
+        push.register_token("manager", registration("first"))
+        push.register_token("other-manager", registration("second", registration_id=INSTALL))
+        sent = []
 
-                async def change_during_backoff(_seconds):
-                    change()
+        async def send(destination, _alert):
+            sent.append((destination.token, destination.registration_id))
+            push.register_token("other-manager", registration("second", registration_id=OTHER))
+            return push_providers.ProviderResponse(200)
 
-                notifier = push.PushAlarmNotifier({}, audit, sleep=change_during_backoff)
-                await notifier._deliver("event", push_providers.ACTIVITY, {"fcm": SimpleNamespace(send=send)})
-                self.assertEqual(sent, ids)
-                audit.assert_called_once_with("event", **counts)
+        with mock.patch.object(push, "_CONCURRENCY", 1):
+            await push.PushAlarmNotifier({}, mock.Mock())._deliver(
+                "event", push_providers.ACTIVITY, {"fcm": SimpleNamespace(send=send)})
+        self.assertEqual(sent, [("first", None), ("second", OTHER)])
+
+    async def test_an_alert_is_sent_even_if_its_registration_cannot_be_read_again(self):
+        push.register_token("manager", registration("token", registration_id=INSTALL))
+        known = push._destinations(("fcm",))
+        with mock.patch.object(push, "_destinations", side_effect=[known, SQLAlchemyError("synthetic")]):
+            self.assertEqual(await self._deliver(mock.Mock(), 200),
+                             ([("token", INSTALL)], {"sent": 1, "failed": 0, "revoked": 0}))
 
     def test_recipients_follow_current_alarm_grants(self):
         push.register_token("manager", registration("manager-token"))
@@ -603,7 +644,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         sleep = mock.AsyncMock()
         provider = SimpleNamespace(send=sender)
         notifier = push.PushAlarmNotifier({"fcm": provider}, audit, sleep=sleep)
-        self.assertEqual(await notifier._send(provider, destination, push_providers.ACTIVITY), "failed")
+        self.assertEqual(await notifier._send(provider, destination, push_providers.ACTIVITY), ("failed", destination))
         sender.assert_awaited_once()
         sleep.assert_not_called()
 
@@ -612,7 +653,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
         sender.side_effect = stalled
         with mock.patch.object(push, "_TIMEOUT_S", 0):
-            self.assertEqual(await notifier._send(provider, destination, push_providers.ACTIVITY), "failed")
+            self.assertEqual(await notifier._send(provider, destination, push_providers.ACTIVITY), ("failed", destination))
         for index in range(push._QUEUE_SIZE + 1):
             notifier.notify_fired({"id": str(index)})
         audit.assert_called_once_with(str(push._QUEUE_SIZE), dropped=1)
@@ -636,18 +677,20 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         for index in range(count):
             push.register_token("manager", registration(f"token-{index}", install=f"{index:08x}" + INSTALL[8:]))
         active, peak = 0, 0
+        full = asyncio.Barrier(push._CONCURRENCY)
 
         async def send(_destination, _alert):
             nonlocal active, peak
             active += 1
             peak = max(peak, active)
-            await asyncio.sleep(0)
+            await full.wait()
             active -= 1
             return push_providers.ProviderResponse(200)
 
         audit = mock.Mock()
         notifier = push.PushAlarmNotifier({"fcm": SimpleNamespace(send=send)}, audit)
-        await notifier._deliver("test-event", push_providers.ACTIVITY, notifier.providers)
+        async with asyncio.timeout(10):
+            await notifier._deliver("test-event", push_providers.ACTIVITY, notifier.providers)
         self.assertEqual(peak, push._CONCURRENCY)
         audit.assert_called_once_with("test-event", sent=count, failed=0, revoked=0)
 

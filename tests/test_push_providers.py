@@ -168,9 +168,10 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await provider.send(destination, alert)).status, 200)
         self.assertEqual(len(http.calls), 9)
         for unnamed, with_id in ((http.calls[1], http.calls[-2]), (http.calls[-3], http.calls[-1])):
-            data = unnamed[1]["json"]["message"]["data"]
-            self.assertNotIn("registration_id", data)
-            self.assertEqual(with_id[1]["json"]["message"]["data"], data | {"registration_id": "Synthetic-ID"})
+            message = unnamed[1]["json"]["message"]
+            self.assertNotIn("registration_id", message["data"])
+            data = message["data"] | {"registration_id": "Synthetic-ID"}
+            self.assertEqual(with_id[1]["json"]["message"], message | {"data": data})
         url, exchange = http.calls[0]
         self.assertEqual(url, "https://oauth2.googleapis.com/token")
         self.assertFalse(exchange["allow_redirects"])
