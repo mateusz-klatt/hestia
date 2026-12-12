@@ -246,7 +246,7 @@ class IdleEngineTests(unittest.TestCase):
         self._enroll("other")
         held = self._watch_the_lock()
         for evaluate in (
-            self.engine.status,
+            self.engine._record_evaluation,
             lambda: self.engine.consider_trigger(18, "door"),
             lambda: self.engine.put_settings({"entry_delay_s": 5}, "owner"),
             lambda: self.engine.set_mode("auto", "owner"),
@@ -477,7 +477,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
     _watch_the_lock = IdleEngineTests._watch_the_lock
 
     async def test_the_daily_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
+        with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self._enroll("phone", expires_at=self.clock() + 10)
             self.engine.recover()
             self.addAsyncCleanup(self.engine.shutdown)
@@ -492,8 +492,8 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_daily_evaluation_sends_an_unsent_notice_again(self):
         self._lose_the_notice()
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
-            self.engine._ensure_prune_task()
+        with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
+            self.engine._ensure_evaluations()
             self.addAsyncCleanup(self.engine.shutdown)
             async with asyncio.timeout(10):
                 while not self.notifier.sent:

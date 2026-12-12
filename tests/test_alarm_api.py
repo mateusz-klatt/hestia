@@ -7,13 +7,15 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from aiohttp.test_utils import TestClient, TestServer
 from multidict import CIMultiDict
-from sqlalchemy import delete
+from sqlalchemy import delete, text
+from sqlalchemy.exc import OperationalError
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, proxy, store_sql, web
 from hestia.budget import device_token
@@ -473,6 +475,24 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await response.json(), {"ok": False, "error": "alarm_unavailable"})
         response = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
         self.assertEqual(response.status, 200)
+
+    async def test_status_reads_while_the_database_is_busy(self):
+        self.rt.alarm_engine.status()
+        with db.init_db()[1]() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            status = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
+            self.assertLess(time.monotonic() - started, 2.5)  # a writer would wait 5 s
+            writer.rollback()
+        self.assertEqual(status.status, 200)
+
+    async def test_a_failing_database_is_answered_with_503(self):
+        failure = OperationalError("BEGIN", {}, Exception("locked"))
+        for path, method in ((alarm.PATH_STATUS, "status_projection"), (alarm.PATH_SETTINGS, "get_settings"),
+                             (alarm.PATH_EVENTS, "list_events")):
+            with self.subTest(path), mock.patch.object(self.rt.alarm_engine, method, side_effect=failure):
+                response = await self.client.get(path, headers=self.headers("admin"))
+                self.assertEqual((response.status, (await response.json())["error"]), (503, "alarm_unavailable"))
 
     async def test_no_login_hides_alarm_routes(self):
         with mock.patch.object(web, "_AUTH_ENABLED", False):

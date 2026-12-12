@@ -112,7 +112,7 @@ activity. For an offline phone, FCM keeps the latest of each kind for up to a da
 The same installations are told once, with “Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
 service is noticed at once; one that expired, fell silent or was revoked by a command-line tool is noticed at the
-next alarm evaluation, at the latest after 24 hours. The journal records the notice and the delivery counts.
+next alarm evaluation, within about a minute. The journal records the notice and the delivery counts.
 A notice that could not be sent is tried again at the next start or a day later, if it is still true. A crash
 while it is being sent can repeat it.
 

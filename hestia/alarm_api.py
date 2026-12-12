@@ -217,6 +217,7 @@ async def _body(request, read_json_body, model):
 
 
 def register(app, read_json_body) -> None:
+    @_device_route
     async def presence(request):
         denied = _require_permission(request, "presence.report")
         if denied is not None:
@@ -264,11 +265,14 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.UNAUTHORIZED, "device_token_invalid")
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
     async def status(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
-        return _json(HTTPStatus.OK, _status_response(_engine(request).status(), _version(request)))
+        # A read only: the engine's own timers settle what time has changed.
+        result = await asyncio.to_thread(_engine(request).status_projection)
+        return _json(HTTPStatus.OK, _status_response(result, _version(request)))
 
     @_device_route
     async def mode(request):
@@ -290,12 +294,14 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
     async def settings_get(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
         return _json(HTTPStatus.OK, _settings_response(_engine(request).get_settings(), _version(request)))
 
+    @_device_route
     async def settings_put(request):
         denied = _require_permission(request, "alarm.control")
         if denied is not None:
@@ -318,6 +324,7 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **_settings_response(result, version)})
 
+    @_device_route
     async def events(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:

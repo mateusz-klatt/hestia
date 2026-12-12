@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +15,7 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, exc as db_error
+from sqlalchemy import delete, event as db_event, exc as db_error, text
 
 from hestia import alarm, alarm_api, authz, db, proxy, server, store_sql, web
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
@@ -734,9 +736,87 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_entry_delay_fires_when_still_armed(self):
         self.hold.set()
         event_id = self.engine.consider_trigger(18, "door")
-        await asyncio.sleep(0)
+        await asyncio.wait_for(self.engine._pending[event_id], 2)
         self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+
+    async def test_an_alarm_outlasts_a_busy_database(self):
+        self.addAsyncCleanup(self.engine.shutdown)
+        self.engine.notifier = mock.Mock()
+        self.engine.recover()
+        ticks = []
+
+        async def tick():
+            while True:
+                ticks.append(asyncio.get_running_loop().time())
+                await asyncio.sleep(0.01)
+
+        ticking = asyncio.create_task(tick())
+        self.addAsyncCleanup(asyncio.gather, ticking, return_exceptions=True)
+        self.addCleanup(ticking.cancel)
+
+        async def while_locked(task, begin=None):
+            with self.sessions() as writer, mock.patch.object(alarm, "WRITE_RETRY_S", 0.01):
+                writer.execute(text("BEGIN IMMEDIATE"))
+                if begin is not None:
+                    begin()
+                with self.assertLogs("hestia.alarm", level="WARNING") as logs:
+                    async with asyncio.timeout(10):
+                        while not logs.output:
+                            await asyncio.sleep(0.01)
+                writer.rollback()
+                await asyncio.wait_for(task, 10)
+
+        db_event.listen(self.engine_db, "checkout",
+                        lambda connection, *_: connection.execute("PRAGMA busy_timeout=100"))
+        await while_locked(self.engine.queue_state(18, {"door": "open"}))
+        [(event_id, timer)] = self.engine._pending.items()
+        await while_locked(timer, self.hold.set)
+        self.engine.notifier.notify_fired.assert_called_once()
+        self.assertEqual(self.engine.notifier.notify_fired.call_args.args[0]["id"], event_id)
+        self.assertLess(max(after - before for before, after in itertools.pairwise(ticks)), 1)
+
+    async def test_a_write_that_keeps_failing_is_given_up(self):
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
+        event_id = self.engine.consider_trigger(18, "door")
+        timer = self.engine._pending[event_id]
+        with (mock.patch.object(alarm, "WRITE_ATTEMPTS", 3), mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              mock.patch.object(self.engine, "_record_completion", side_effect=failure) as write,
+              self.assertLogs("hestia.alarm", level="ERROR")):
+            self.hold.set()
+            await asyncio.wait_for(timer, 2)
+        self.assertEqual(write.call_count, 3)
+        self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
+
+    async def test_shutdown_waits_for_a_completion_but_not_for_a_busy_database(self):
+        for busy, state in ((False, "fired"), (True, "pending")):
+            with self.subTest(busy=busy):
+                self.hold.clear()
+                self.engine = AlarmEngine(sessions=self.sessions, sleeper=self._sleep, clock=_Clock(),
+                                          notifier=mock.Mock())
+                with self.sessions.begin() as session:
+                    session.execute(delete(db.AlarmEventRow))
+                self.engine.consider_trigger(18, "door")
+                started, release = asyncio.Event(), threading.Event()
+                loop, record = asyncio.get_running_loop(), self.engine._record_completion
+
+                def completion(*args):
+                    loop.call_soon_threadsafe(started.set)
+                    release.wait(5)
+                    if busy:
+                        raise db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
+                    return record(*args)
+
+                with mock.patch.object(self.engine, "_record_completion", side_effect=completion) as write:
+                    self.hold.set()
+                    await asyncio.wait_for(started.wait(), 2)
+                    stopping = asyncio.create_task(self.engine.shutdown())
+                    await asyncio.sleep(0)
+                    release.set()
+                    await asyncio.wait_for(stopping, 5)
+                write.assert_called_once()
+                self.assertEqual(self.engine.notifier.notify_fired.call_count, 0 if busy else 1)
+                self.assertEqual(self.engine.status()["last_event"]["state"], state)
 
     async def test_queued_trigger_completes_after_armed_refresh_fails(self):
         self.addAsyncCleanup(self.engine.shutdown)
@@ -789,7 +869,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.engine.recover()
         self.assertIn(event_id, self.engine._pending)
         self.hold.set()
-        await asyncio.sleep(0)
+        await asyncio.wait_for(self.engine._pending[event_id], 2)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
 
     async def test_stale_away_during_delay_does_not_fire_on_refresh(self):
@@ -831,7 +911,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state["last_event"]["state"], "cancelled")
 
     async def test_periodic_prune_deletes_expired_events(self):
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
+        with mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0.01):
             self.engine.recover()
             self.engine.recover()
             with self.sessions.begin() as session:

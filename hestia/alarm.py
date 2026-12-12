@@ -21,6 +21,7 @@ from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, event as orm_event, select, text
+from sqlalchemy.exc import OperationalError
 
 from . import authz, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
@@ -73,7 +74,11 @@ DEFAULT_QUIET_START_MIN = 23 * 60
 DEFAULT_QUIET_END_MIN = 6 * 60
 DEBOUNCE_S = 60.0
 EVENT_RETENTION_S = 90 * 86400.0
-PRUNE_INTERVAL_S = 86400.0
+EVALUATION_INTERVAL_S = 60.0
+NOTICE_RETRY_INTERVAL_S = 86400.0
+# An alarm event must outlast a busy database. Each attempt already waits for the lock (busy_timeout).
+WRITE_ATTEMPTS = 60
+WRITE_RETRY_S = 1.0
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
 PERMISSION_CONTROL = "alarm.control"
@@ -505,7 +510,8 @@ class AlarmEngine:
         self._dispatch_tasks: set[asyncio.Task] = set()
         self._last_effective: "bool | None" = None
         self._recovered = False
-        self._prune_task: "asyncio.Task | None" = None
+        self._evaluations: list[asyncio.Task] = []
+        self._stopping = False
 
     def _factory(self):
         if self._sessions is not None:
@@ -793,32 +799,20 @@ class AlarmEngine:
         return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
+        """Settle what time has changed, then :meth:`status_projection`. It may wait for the write lock."""
+        armed, cancelled = self._record_evaluation()
+        self._note_effective(armed, "system")
+        self._dispatch_cancellations(cancelled, "system")
+        return self.status_projection()
+
+    def _record_evaluation(self) -> tuple[bool, list[dict]]:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             now = self._clock()
             self._prune_events(session, now)
-            settings, _sensors = self.load_settings(session)
-            mode_row = self.load_mode(session)
-            occ = self.occupancy(session, now=now, settings=settings)
-            armed = effective_armed(mode_row.mode, occ["household"])
-            self._note_quorum(session, now, occ, auto=mode_row.mode == MODE_AUTO)
-            cancelled = self._cancel_pending_locked(session, armed=armed)
-            last = session.execute(
-                select(AlarmEventRow).order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
-            ).scalar_one_or_none()
-            snapshot = {
-                "mode": mode_row.mode,
-                "mode_set_by": mode_row.set_by,
-                "mode_set_at": mode_row.set_at,
-                "effective_armed": armed,
-                "household": occ["household"],
-                "members": occ["members"],
-                "last_event": None if last is None else event_payload(last),
-                "auto_idle_reason": auto_idle_reason(mode_row.mode, occ),
-            }
-        self._note_effective(armed, "system")
-        self._dispatch_cancellations(cancelled, "system")
-        return snapshot
+            self.load_settings(session)
+            armed, _occ, _settings, _mode = self._settle(session, now)
+            return armed, self._cancel_pending_locked(session, armed=armed)
 
     def status_projection(self, check: "Callable[[object], None] | None" = None) -> dict:
         """The :meth:`status` payload from one read snapshot, without any side effect.
@@ -1046,18 +1040,26 @@ class AlarmEngine:
 
     async def _dispatch_trigger(self, node: int, kind: str) -> None:
         try:
-            event_id, delay, armed, cancelled = await asyncio.to_thread(self._record_trigger, node, kind)
+            event_id, delay, armed, cancelled = await self._persist(self._record_trigger, node, kind)
             try:
-                if armed != self._last_effective:
-                    # A mode or presence update can commit while the worker is returning.
-                    armed = await asyncio.to_thread(self._current_armed)
-                self._note_effective(armed, "system")
-                self._dispatch_cancellations(cancelled, "system")
+                await self._settled_in_worker(armed, cancelled)
             finally:
                 # The event is already committed and completion checks arming again.
                 self._dispatch_recorded_trigger(node, kind, event_id, delay)
         except Exception:
             log.exception("alarm trigger failed")
+
+    async def _persist(self, write, *args):
+        """Run an alarm event's write in a worker, and try again while the database is busy."""
+        for _attempt in range(WRITE_ATTEMPTS - 1):
+            try:
+                return await asyncio.to_thread(write, *args)
+            except OperationalError:
+                if self._stopping:
+                    raise
+                log.warning("alarm database busy, trying again")
+                await asyncio.sleep(WRITE_RETRY_S)
+        return await asyncio.to_thread(write, *args)
 
     def _current_armed(self) -> bool:
         with self._factory().begin() as session:
@@ -1119,22 +1121,40 @@ class AlarmEngine:
 
     async def _finish_after_delay(self, event_id: str, delay: int) -> None:
         await self._sleep(delay)
-        self._complete(event_id, EVENT_FIRED)
+        # Not cancelled from here on: once the worker has committed, the alert must go out.
+        task = asyncio.create_task(self._complete_in_worker(event_id))
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+        await asyncio.shield(task)
+
+    async def _complete_in_worker(self, event_id: str) -> None:
+        try:
+            self._announce(await self._persist(self._record_completion, event_id, EVENT_FIRED))
+        except Exception:  # the event stays pending, and the next start completes it
+            log.exception("alarm completion failed")
 
     def _complete(self, event_id: str, state: str) -> None:
+        self._announce(self._record_completion(event_id, state))
+
+    def _record_completion(self, event_id: str, state: str) -> "dict | None":
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             row = session.get(AlarmEventRow, event_id)
             if row is None or row.state != EVENT_PENDING:
-                return
+                return None
             armed, _occ, _settings, _mode = self._settle(session, self._clock())
             if state == EVENT_FIRED and not armed:
                 state = EVENT_CANCELLED
             row.state = state
-            payload = event_payload(row)
-        action = "alarm_triggered" if state == EVENT_FIRED else "alarm_cancelled"
+            return event_payload(row)
+
+    def _announce(self, payload: "dict | None") -> None:
+        if payload is None:
+            return
+        fired = payload["state"] == EVENT_FIRED
+        action = "alarm_triggered" if fired else "alarm_cancelled"
         self._write_audit("system", action, target=str(payload["node"]), detail=payload["kind"])
-        if state == EVENT_FIRED:
+        if fired:
             try:
                 self._publish({
                     "type": "alarm",
@@ -1172,7 +1192,8 @@ class AlarmEngine:
                 else:
                     later.append((row.id, fire_at - now))
         self._recovered = True
-        self._ensure_prune_task()
+        self._stopping = False
+        self._ensure_evaluations()
         self._tell_auto_idle()  # a notice left unsent
         for event_id in due:
             self._complete(event_id, EVENT_FIRED)
@@ -1180,46 +1201,46 @@ class AlarmEngine:
             if event_id not in self._pending:
                 self._schedule_fire(event_id, delay)
 
-    def _ensure_prune_task(self) -> None:
+    def _ensure_evaluations(self) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = self._prune_task
-        if task is not None and not task.done():
-            return
-        self._prune_task = loop.create_task(self._prune_loop(), name="hestia-alarm-prune")
+        if not self._evaluations:
+            self._evaluations = [loop.create_task(self._evaluate_every(EVALUATION_INTERVAL_S)),
+                                 loop.create_task(self._evaluate_every(NOTICE_RETRY_INTERVAL_S, retell=True))]
 
-    async def _prune_loop(self) -> None:
-        try:
-            while True:
-                await asyncio.sleep(PRUNE_INTERVAL_S)
-                try:
-                    with self._factory().begin() as session:
-                        session.execute(text("BEGIN IMMEDIATE"))
-                        now = self._clock()
-                        self._prune_events(session, now)
-                        # In a quiet house, the latest anyone notices a device that expired or fell silent.
-                        self._settle(session, now)
+    async def _evaluate_every(self, interval: float, *, retell: bool = False) -> None:
+        """In a quiet house, the latest anyone notices a device that expired or fell silent."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                armed, cancelled = await asyncio.to_thread(self._record_evaluation)
+                await self._settled_in_worker(armed, cancelled)
+                if retell:
                     self._tell_auto_idle()  # a notice that could not be sent
-                except Exception:
-                    log.exception("alarm prune failed")
-        except asyncio.CancelledError:
-            raise
+            except Exception:
+                log.exception("alarm evaluation failed")
+
+    async def _settled_in_worker(self, armed: bool, cancelled: list[dict]) -> None:
+        if armed != self._last_effective:
+            # A mode or presence update can commit while the worker is returning.
+            armed = await asyncio.to_thread(self._current_armed)
+        self._note_effective(armed, "system")
+        self._dispatch_cancellations(cancelled, "system")
 
     async def shutdown(self) -> None:
+        self._stopping = True
         if self._dispatch_tasks:
             await asyncio.gather(*self._dispatch_tasks)
-        prune = self._prune_task
-        self._prune_task = None
-        tasks = list(self._pending.values())
-        if prune is not None:
-            prune.cancel()
-            tasks.append(prune)
+        tasks = [*self._pending.values(), *self._evaluations]
+        self._evaluations = []
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if self._dispatch_tasks:  # completions that began meanwhile
+            await asyncio.gather(*self._dispatch_tasks)
         self._pending.clear()
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
