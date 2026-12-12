@@ -322,12 +322,13 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 "event", push_providers.ACTIVITY, {"fcm": SimpleNamespace(send=send)})
         self.assertEqual(sent, [("first", None), ("second", OTHER)])
 
-    async def test_an_alert_is_sent_even_if_its_registration_cannot_be_read_again(self):
+    async def test_a_registration_that_cannot_be_read_is_tried_again(self):
         push.register_token("manager", registration("token", registration_id=INSTALL))
-        known = push._destinations(("fcm",))
-        with mock.patch.object(push, "_destinations", side_effect=[known, SQLAlchemyError("synthetic")]):
-            self.assertEqual(await self._deliver(mock.Mock(), 200),
-                             ([("token", INSTALL)], {"sent": 1, "failed": 0, "revoked": 0}))
+        known, error = push._destinations(("fcm",)), SQLAlchemyError("synthetic")
+        for reads, sent in (([known, error, known], 1), ([known, error, error, error], 0)):
+            with self.subTest(sent=sent), mock.patch.object(push, "_destinations", side_effect=reads):
+                self.assertEqual(await self._deliver(mock.Mock(), 200),
+                                 ([("token", INSTALL)] * sent, {"sent": sent, "failed": 1 - sent, "revoked": 0}))
 
     def test_recipients_follow_current_alarm_grants(self):
         push.register_token("manager", registration("manager-token"))

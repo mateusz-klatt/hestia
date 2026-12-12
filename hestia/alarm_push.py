@@ -138,11 +138,8 @@ def _refreshed(destination) -> Destination | None:
 
     An app that has a newer registration id would drop an alert with the old one.
     """
-    try:
-        return next(iter(_destinations((destination.provider,), PushToken.username == destination.username,
-                                       PushToken.device_install_id == destination.device_install_id)), None)
-    except SQLAlchemyError:
-        return destination  # better an alert with what was known than none
+    return next(iter(_destinations((destination.provider,), PushToken.username == destination.username,
+                                   PushToken.device_install_id == destination.device_install_id)), None)
 
 
 def _revoke_rejected(destinations) -> int:
@@ -227,6 +224,8 @@ class PushAlarmNotifier:
                 destination = current
                 async with asyncio.timeout(_TIMEOUT_S):
                     response = await provider.send(destination, alert)
+            except SQLAlchemyError:  # nothing is sent without knowing who may still get it: try again
+                response = push_providers.ProviderResponse(503)
             except Exception as exc:
                 log.debug("Alarm %s push failed (%s)", destination.provider, type(exc).__name__)
                 return "failed", destination
