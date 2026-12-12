@@ -585,7 +585,7 @@ class V1fStoreTests(unittest.TestCase):
             self.assertEqual(json.loads(session.get(db.AppMeta, _gateway_ref_key(row.id)).value),
                              list(refs[1:]))
 
-    def test_dual_ref_confirmed_registration_changes_only_status_when_totals_match(self):
+    def test_dual_ref_confirmed_registration_learns_refs_and_changes_only_status(self):
         for index, paid_total in enumerate(("120", "121.5"), start=1):
             with self.subTest(paid_total=paid_total):
                 gateway = f"Confirmed Pay {index}"
@@ -595,7 +595,8 @@ class V1fStoreTests(unittest.TestCase):
                 self.assertEqual(self._commit(self._message(index * 3 - 2, payment=registered)), (1, 0, True))
                 row = next(row for row in self._receipts() if row.gateway == gateway)
                 self._confirm(row.id)
-                paid = _gateway_payment(total=paid_total, fee="0", ref=_ref(f"confirmed-payment-{index}"),
+                payment_ref = _ref(f"confirmed-payment-{index}")
+                paid = _gateway_payment(total=paid_total, fee="0", ref=payment_ref,
                                         secondary_ref=transaction_ref, gateway=gateway)
                 self.assertEqual(self._commit(self._message(index * 3 - 1, payment=paid)), (0, 1, True))
                 row = next(row for row in self._receipts() if row.gateway == gateway)
@@ -604,7 +605,23 @@ class V1fStoreTests(unittest.TestCase):
                                  ("paid" if paid_total == "120" else "registered", transaction_ref, "120", "0",
                                   "T-MOBILE POLSKA S.A.", 1, row.created_at))
                 with self.sessions() as session:
-                    self.assertIsNone(session.get(db.AppMeta, _gateway_ref_key(row.id)))
+                    self.assertEqual(json.loads(session.get(db.AppMeta, _gateway_ref_key(row.id)).value),
+                                     [payment_ref])
+                # A later email with only the new ref belongs to the same confirmed receipt.
+                repeat = _gateway_payment(total=paid_total, fee="0", ref=payment_ref, gateway=gateway)
+                self.assertEqual(self._commit(self._message(index * 3, payment=repeat)), (0, 1, True))
+                self.assertEqual([row.id for row in self._receipts() if row.gateway == gateway], [row.id])
+
+    def test_paid_receipt_learns_a_new_ref_from_a_repeat(self):
+        payment_ref, transaction_ref = _ref("repeat-payment"), _ref("repeat-transaction")
+        self.assertEqual(self._commit(self._message(1, payment=_gateway_payment(ref=payment_ref))), (1, 0, True))
+        (before,) = self._receipts()
+        both = _gateway_payment(ref=payment_ref, secondary_ref=transaction_ref)
+        self.assertEqual(self._commit(self._message(2, payment=both)), (0, 1, True))
+        self.assertEqual(self._commit(self._message(3, payment=_gateway_payment(ref=transaction_ref))), (0, 1, True))
+        (row,) = self._receipts()
+        self.assertEqual((row.id, row.gateway_ref_hmac, row.version, row.updated_at),
+                         (before.id, payment_ref, before.version, before.updated_at))
 
     def test_merge_gateway_rejects_incompatible_payees_before_either_upgrade(self):
         for index, confirmed in enumerate((False, True), start=1):
