@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -142,6 +143,7 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._active(), [])
         alarm.reset_limits()
         with self.assertLogs(level="DEBUG") as logs:
+            logging.getLogger("hestia").debug("synthetic marker")  # assertLogs needs at least one record
             self.assertEqual((await self.client.post(PATH, json=REGISTRATION | named, headers=headers)).status, 200)
             self.assertEqual([row.registration_id for row in self._active()], [OTHER])
             late = await self.client.delete(PATH, json=REMOVE | {"registration_id": INSTALL}, headers=headers)
