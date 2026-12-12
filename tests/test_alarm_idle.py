@@ -244,10 +244,11 @@ class IdleEngineTests(unittest.TestCase):
                 alarm.unenroll_device(session, "phone")
 
         self._enroll("other")
+        observed_at = self.clock()
         held = self._watch_the_lock()
         for evaluate in (
             self.engine._record_evaluation,
-            lambda: self.engine.consider_trigger(18, "door"),
+            lambda: self.engine._record_trigger(18, "door", observed_at),
             lambda: self.engine.put_settings({"entry_delay_s": 5}, "owner"),
             lambda: self.engine.set_mode("auto", "owner"),
             lambda: self.engine.report_presence("phone", "owner", "home"),

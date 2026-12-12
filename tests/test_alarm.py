@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import itertools
 import json
 import os
 import threading
@@ -19,6 +18,7 @@ from sqlalchemy import delete, event as db_event, exc as db_error, text
 
 from hestia import alarm, alarm_api, authz, db, proxy, server, store_sql, web
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
+from hestia.protocol import Frame, build_frame, tlv
 
 
 def _live_token(sessions, device_id, username, now, **fields):
@@ -43,6 +43,21 @@ class _Clock:
 
     def advance(self, seconds):
         self.value += seconds
+
+
+class _WorkerBarrier:
+    def __init__(self):
+        self.loop = asyncio.get_running_loop()
+        self.entered = asyncio.Event()
+        self.release = threading.Event()
+
+    def pause(self):
+        self.loop.call_soon_threadsafe(self.entered.set)
+        if not self.release.wait(10):
+            raise TimeoutError("test did not release worker")
+
+    async def wait(self):
+        await asyncio.wait_for(self.entered.wait(), 10)
 
 
 class _Registry:
@@ -771,6 +786,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
             sessions=self.sessions, event_bus=proxy.EventBus(),
             sleeper=self._sleep, clock=_Clock(),
         )
+        self.addAsyncCleanup(self.engine.shutdown)
         self.engine.put_settings({
             "entry_delay_s": 30,
             "enabled_sensors": [{"node": 18, "kind": "door"}],
@@ -802,41 +818,187 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
 
-    async def test_an_alarm_outlasts_a_busy_database(self):
-        self.addAsyncCleanup(self.engine.shutdown)
+    def _barrier(self):
+        barrier = _WorkerBarrier()
+        self.addCleanup(barrier.release.set)
+        return barrier
+
+    def _event_rows(self):
+        with self.sessions() as session:
+            return [(row.occurred_at, row.fire_at, row.state) for row in session.query(db.AlarmEventRow)
+                    .order_by(db.AlarmEventRow.occurred_at)]
+
+    async def test_concurrency_proxy_alarm_outlasts_a_busy_database(self):
         self.engine.notifier = mock.Mock()
-        self.engine.recover()
-        ticks = []
+        rt = proxy.ProxyRuntime()
+        rt.alarm_engine = self.engine
+        proxy_session = proxy.ProxySession(rt, None, mock.Mock(), "cloud.example.test", 1)
+        frame = Frame(build_frame(0x1E, 0x09, tlv(0x0047, b"\x12")
+                                  + tlv(0x0046, bytes.fromhex("7105000000ff061600")))[1:-1])
 
-        async def tick():
-            while True:
-                ticks.append(asyncio.get_running_loop().time())
-                await asyncio.sleep(0.01)
+        async def while_locked(method, start):
+            barrier, retry = self._barrier(), asyncio.Event()
+            original = getattr(self.engine, method)
 
-        ticking = asyncio.create_task(tick())
-        self.addAsyncCleanup(asyncio.gather, ticking, return_exceptions=True)
-        self.addCleanup(ticking.cancel)
+            def write(*args, **kwargs):
+                barrier.pause()
+                return original(*args, **kwargs)
 
-        async def while_locked(task, begin=None):
-            with self.sessions() as writer, mock.patch.object(alarm, "WRITE_RETRY_S", 0.01):
+            with (self.sessions() as writer,
+                  mock.patch.object(self.engine, method, side_effect=write),
+                  mock.patch.object(alarm.log, "warning", side_effect=lambda *_: retry.set())):
                 writer.execute(text("BEGIN IMMEDIATE"))
-                if begin is not None:
-                    begin()
-                with self.assertLogs("hestia.alarm", level="WARNING") as logs:
-                    async with asyncio.timeout(10):
-                        while not logs.output:
-                            await asyncio.sleep(0.01)
+                task = start()
+                await barrier.wait()
+                self.assertFalse(task.done())
+                barrier.release.set()
+                await asyncio.wait_for(retry.wait(), 10)
                 writer.rollback()
                 await asyncio.wait_for(task, 10)
 
+        def observe_frame():
+            proxy_session._observe(frame, "D->C")
+            [task] = self.engine._dispatch_tasks
+            return task
+
+        def finish_entry_delay():
+            self.hold.set()
+            return timer
+
         db_event.listen(self.engine_db, "checkout",
-                        lambda connection, *_: connection.execute("PRAGMA busy_timeout=100"))
-        await while_locked(self.engine.queue_state(18, {"door": "open"}))
-        [(event_id, timer)] = self.engine._pending.items()
-        await while_locked(timer, self.hold.set)
+                        lambda connection, *_: connection.execute("PRAGMA busy_timeout=30"))
+        with mock.patch.object(alarm, "WRITE_RETRY_S", 0.01):
+            await while_locked("_record_trigger", observe_frame)
+            [(event_id, timer)] = self.engine._pending.items()
+            await while_locked("_record_completion", finish_entry_delay)
+        self.assertEqual(self._event_rows(), [(self.engine._clock(), self.engine._clock() + 30, "fired")])
         self.engine.notifier.notify_fired.assert_called_once()
         self.assertEqual(self.engine.notifier.notify_fired.call_args.args[0]["id"], event_id)
-        self.assertLess(max(after - before for before, after in itertools.pairwise(ticks)), 1)
+
+    async def test_concurrency_retries_keep_observation_arming_and_time(self):
+        db_event.listen(self.engine_db, "checkout",
+                        lambda connection, *_: connection.execute("PRAGMA busy_timeout=30"))
+        self.engine.notifier = mock.Mock()
+        clock = self.engine._clock
+        for initially_armed, spacing, count in ((False, None, 0), (True, 59, 1), (True, 61, 2)):
+            with self.subTest(initially_armed=initially_armed, spacing=spacing):
+                self.engine.set_mode("armed" if initially_armed else "disarmed", "owner")
+                self.engine.notifier.reset_mock()
+                self.hold.clear()
+                with self.sessions.begin() as session:
+                    session.execute(delete(db.AlarmEventRow))
+                first = clock()
+                retry = asyncio.Event()
+                with (self.sessions() as writer, mock.patch.object(alarm, "WRITE_RETRY_S", 0.01),
+                      mock.patch.object(alarm.log, "warning", side_effect=lambda *_: retry.set())):
+                    writer.execute(text("BEGIN IMMEDIATE"))
+                    task = self.engine.queue_state(18, {"door": "open"})
+                    await asyncio.wait_for(retry.wait(), 10)
+                    if spacing is not None:
+                        clock.advance(spacing)
+                        second = self.engine.queue_state(18, {"door": "open"})
+                        self.assertIs(second, task if count == 2 else None)
+                    clock.advance(31)
+                    writer.rollback()
+                    if initially_armed:
+                        self.engine.set_mode("disarmed", "owner")
+                    self.engine.set_mode("armed", "owner")
+                    await asyncio.wait_for(task, 10)
+                    await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
+                observed = [first, clock() - 31][:count]
+                self.assertEqual(self._event_rows(), [(at, at + 30, "fired") for at in observed])
+                self.assertEqual(self.engine.notifier.notify_fired.call_count, count)
+
+    async def test_concurrency_out_of_order_observations_debounce_in_both_directions(self):
+        for spacing, count in ((59, 1), (61, 2)):
+            with self.subTest(spacing=spacing):
+                with self.sessions.begin() as session:
+                    session.execute(delete(db.AlarmEventRow))
+                    session.get(db.AlarmMode, 1).mode = "armed"
+                # The first attempt still trusts the database even while the loop cache says disarmed.
+                self.engine._note_effective(False, "system")
+                first = self.engine._clock()
+                barrier, record = self._barrier(), self.engine._record_trigger
+
+                def write(node, kind, observed_at, **kwargs):
+                    if observed_at == first:
+                        barrier.pause()
+                    return record(node, kind, observed_at, **kwargs)
+
+                with mock.patch.object(self.engine, "_record_trigger", side_effect=write):
+                    older = self.engine.queue_state(18, {"door": "open"})
+                    await barrier.wait()
+                    self.engine.set_mode("armed", "owner")
+                    self.engine._clock.advance(spacing)
+                    await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
+                    barrier.release.set()
+                    await asyncio.wait_for(older, 10)
+                self.hold.set()
+                await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
+                observed = [first, first + spacing][-count:]
+                self.assertEqual(self._event_rows(), [(at, at + 30, "fired") for at in observed])
+                self.hold.clear()
+
+    async def test_concurrency_retry_checks_quiet_hours_at_observation(self):
+        clock = self.engine._clock
+        self.engine._zone = ZoneInfo("UTC")
+        self.engine.put_settings({"enabled_sensors": [{"node": 16, "kind": "motion"}],
+                                  "quiet_hours": {"start": "22:14", "end": "23:00"}}, "owner")
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
+        retry = asyncio.Event()
+        first = clock()
+        record = self.engine._record_trigger
+
+        def write(*args, **kwargs):
+            if not retry.is_set():
+                raise failure
+            return record(*args, **kwargs)
+
+        def on_retry(*_args):
+            clock.advance(60)
+            retry.set()
+
+        with (mock.patch.object(self.engine, "_record_trigger", side_effect=write),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              mock.patch.object(alarm.log, "warning", side_effect=on_retry)):
+            await asyncio.wait_for(self.engine.queue_state(16, {"motion": True}), 10)
+        await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
+        self.assertEqual(self._event_rows(), [(first, first + 30, "fired")])
+
+    async def test_concurrency_burst_leaves_workers_for_status_and_due_completion(self):
+        self.engine.notifier = mock.Mock()
+        due = self.engine.consider_trigger(18, "door")
+        barriers = {19: self._barrier(), 20: self._barrier()}
+        trigger_threads = set()
+        record = self.engine._record_trigger
+
+        def write(node, *args, **kwargs):
+            trigger_threads.add(threading.current_thread())
+            barriers[node].pause()
+            return record(node, *args, **kwargs)
+
+        with mock.patch.object(self.engine, "_record_trigger", side_effect=write) as writes:
+            triggers = [self.engine.queue_state(node, {"door": "open"}) for node in barriers]
+            for barrier in barriers.values():
+                await barrier.wait()
+            for _ in range(100):
+                for node in barriers:
+                    self.assertIsNone(self.engine.queue_state(node, {"door": "open"}))
+            self.assertEqual(self.engine._dispatch_tasks, set(triggers))
+            self.assertEqual(len(trigger_threads), 2)
+            status = await asyncio.wait_for(asyncio.to_thread(self.engine.status_projection), 10)
+            self.assertEqual(status["last_event"]["state"], "pending")
+            timer = self.engine._pending[due]
+            self.hold.set()
+            await asyncio.wait_for(timer, 10)
+            self.engine.notifier.notify_fired.assert_called_once()
+            self.assertTrue(all(not task.done() for task in triggers))
+            for barrier in barriers.values():
+                barrier.release.set()
+            await asyncio.wait_for(asyncio.gather(*triggers), 10)
+            self.assertEqual(writes.call_count, 2)
+        await self.engine.shutdown()
+        self.assertTrue(all(not thread.is_alive() for thread in trigger_threads))
 
     async def test_an_alarm_without_an_entry_delay_is_tried_again_too(self):
         self.engine.put_settings({"entry_delay_s": 0}, "owner")
@@ -869,59 +1031,196 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(write.call_count, 3)
         self.assertEqual(self.engine.status()["last_event"]["state"], "pending")
 
-    async def test_shutdown_waits_for_a_completion_but_not_for_a_busy_database(self):
+    async def test_concurrency_shutdown_waits_for_a_completion_but_not_for_a_busy_database(self):
         for busy, state in ((False, "fired"), (True, "pending")):
             with self.subTest(busy=busy):
                 self.hold.clear()
                 self.engine = AlarmEngine(sessions=self.sessions, sleeper=self._sleep, clock=_Clock(),
                                           notifier=mock.Mock())
+                self.addAsyncCleanup(self.engine.shutdown)
                 with self.sessions.begin() as session:
                     session.execute(delete(db.AlarmEventRow))
                 self.engine.consider_trigger(18, "door")
-                started, release = asyncio.Event(), threading.Event()
-                loop, record = asyncio.get_running_loop(), self.engine._record_completion
+                barrier, record = self._barrier(), self.engine._record_completion
 
                 def completion(*args):
-                    loop.call_soon_threadsafe(started.set)
-                    release.wait(5)
+                    barrier.pause()
                     if busy:
                         raise db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
                     return record(*args)
 
                 with mock.patch.object(self.engine, "_record_completion", side_effect=completion) as write:
                     self.hold.set()
-                    await asyncio.wait_for(started.wait(), 2)
+                    await barrier.wait()
                     stopping = asyncio.create_task(self.engine.shutdown())
                     await asyncio.sleep(0)
-                    release.set()
-                    await asyncio.wait_for(stopping, 5)
+                    self.assertFalse(stopping.done())
+                    barrier.release.set()
+                    await asyncio.wait_for(stopping, 10)
                 write.assert_called_once()
                 self.assertEqual(self.engine.notifier.notify_fired.call_count, 0 if busy else 1)
                 self.assertEqual(self.engine.status()["last_event"]["state"], state)
 
-    async def test_queued_trigger_completes_after_armed_refresh_fails(self):
-        self.addAsyncCleanup(self.engine.shutdown)
-        self.engine._last_effective = None  # Force the post-commit arming refresh.
-        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
-        with mock.patch.object(self.engine, "_current_armed", side_effect=failure) as refresh:
-            with self.assertLogs("hestia.alarm", level="ERROR"):
-                await self.engine.queue_state(18, {"door": "open"})
-        refresh.assert_called_once_with()
-        event = self.engine.status()["last_event"]
-        self.assertEqual(event["state"], "pending")
+    async def test_concurrency_shutdown_skips_a_retry_after_sleep(self):
+        retry = asyncio.Event()
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
+        with (mock.patch.object(self.engine, "_record_trigger", side_effect=failure) as write,
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0.1),
+              mock.patch.object(alarm.log, "warning", side_effect=lambda *_: retry.set())):
+            task = self.engine.queue_state(18, {"door": "open"})
+            await asyncio.wait_for(retry.wait(), 10)
+            self.assertFalse(task.done())
+            await self.engine.shutdown()
+            self.assertTrue(task.done())
+            write.assert_called_once()
+        self.assertIsNone(self.engine.queue_state(18, {"door": "open"}))
+        self.assertEqual(self._event_rows(), [])
+
+    async def test_concurrency_shutdown_applies_an_evaluation_that_already_started(self):
+        self.engine._audit = mock.Mock()
+        event_id = self.engine.consider_trigger(18, "door")
+        timer = self.engine._pending[event_id]
+        with self.sessions.begin() as session:
+            session.get(db.AlarmMode, 1).mode = "disarmed"
+        barrier, record = self._barrier(), self.engine._record_evaluation
+
+        def evaluate():
+            result = record()
+            barrier.pause()
+            return result
+
+        with (mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0),
+              mock.patch.object(self.engine, "_record_evaluation", side_effect=evaluate) as evaluation):
+            self.engine._ensure_evaluations()
+            await barrier.wait()
+            self.assertTrue(self.engine._last_effective)
+            stopping = asyncio.create_task(self.engine.shutdown())
+            await asyncio.sleep(0)
+            self.assertFalse(stopping.done())
+            barrier.release.set()
+            await asyncio.wait_for(stopping, 10)
+            evaluation.assert_called_once()
+        self.assertTrue(timer.cancelled())
+        self.assertFalse(self.engine._last_effective)
+        self.assertIn(mock.call("system", "alarm_cancelled", target="18", detail="door", result=None),
+                      self.engine._audit.call_args_list)
+        self.assertEqual(self._event_rows()[0][2], "cancelled")
+
+    async def test_concurrency_shutdown_skips_jobs_queued_at_the_executor(self):
+        barriers = {18: self._barrier(), 19: self._barrier()}
+        record = self.engine._record_trigger
+
+        def write(node, *args, **kwargs):
+            barriers[node].pause()
+            return record(node, *args, **kwargs)
+
+        with (mock.patch.object(self.engine, "_record_trigger", side_effect=write) as writes,
+              mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0),
+              mock.patch.object(self.engine, "_record_evaluation") as evaluation,
+              mock.patch.object(self.engine, "_write_in_worker", wraps=self.engine._write_in_worker) as submit):
+            for node in barriers:
+                self.engine.queue_state(node, {"door": "open"})
+            for barrier in barriers.values():
+                await barrier.wait()
+            self.engine.queue_state(20, {"door": "open"})
+            self.engine._ensure_evaluations()
+            async with asyncio.timeout(10):
+                while submit.await_count < 4:
+                    await asyncio.sleep(0)
+            self.engine.queue_state(21, {"door": "open"})
+            stopping = asyncio.create_task(self.engine.shutdown())
+            await asyncio.sleep(0)
+            self.assertFalse(stopping.done())
+            for barrier in barriers.values():
+                barrier.release.set()
+            await asyncio.wait_for(stopping, 10)
+            evaluation.assert_not_called()
+            self.assertEqual(writes.call_count, 2)
+        self.assertFalse(self.engine._pending)
+        self.assertEqual(self._event_rows()[0][2], "pending")
+
+    async def test_concurrency_late_refresh_rechecks_after_another_arming_change(self):
+        record_barrier, refresh_barrier = self._barrier(), self._barrier()
+        record, current = self.engine._record_trigger, self.engine._current_armed
+        refresh_states = []
+
+        def write(*args, **kwargs):
+            result = record(*args, **kwargs)
+            record_barrier.pause()
+            return result
+
+        def refresh():
+            armed = current()
+            refresh_states.append(armed)
+            if len(refresh_states) == 1:
+                refresh_barrier.pause()
+            return armed
+
+        with (mock.patch.object(self.engine, "_record_trigger", side_effect=write),
+              mock.patch.object(self.engine, "_current_armed", side_effect=refresh)):
+            task = self.engine.queue_state(18, {"door": "open"})
+            await record_barrier.wait()
+            self.engine.set_mode("disarmed", "owner")
+            record_barrier.release.set()
+            await refresh_barrier.wait()
+            self.engine.set_mode("armed", "owner")
+            refresh_barrier.release.set()
+            await asyncio.wait_for(task, 10)
+        self.assertEqual(refresh_states, [False, True])
+        self.assertTrue(self.engine._last_effective)
+
+    async def test_concurrency_failed_refresh_preserves_committed_trigger_and_cancellation(self):
+        self.engine._audit = mock.Mock()
+        self.engine.notifier = mock.Mock()
+        self.engine.consider_trigger(18, "door")
+        [old_timer] = self.engine._pending.values()
+        await asyncio.sleep(0)  # Start the entry delay before advancing the clock.
+        failure = db_error.OperationalError("BEGIN", {}, OSError("test refresh failure"))
+        record = self.engine._record_trigger
+
+        for disarm in (True, False):
+            with self.subTest(disarm=disarm):
+                self.engine._clock.advance(61)
+                if disarm:
+                    with self.sessions.begin() as session:
+                        session.get(db.AlarmMode, 1).mode = "disarmed"
+                barrier = self._barrier()
+
+                def write(*args, **kwargs):
+                    result = record(*args, **kwargs)
+                    barrier.pause()
+                    return result
+
+                with (mock.patch.object(self.engine, "_record_trigger", side_effect=write),
+                      mock.patch.object(self.engine, "_current_armed", side_effect=failure) as refresh,
+                      self.assertLogs("hestia.alarm", level="ERROR")):
+                    task = self.engine.queue_state(18, {"door": "open"})
+                    await barrier.wait()
+                    self.engine.set_mode("armed", "owner")
+                    barrier.release.set()
+                    await asyncio.wait_for(task, 10)
+                refresh.assert_called_once_with()
+                self.assertTrue(self.engine._last_effective)
+
+        self.assertTrue(old_timer.cancelled())
+        self.assertEqual([call.args[1] for call in self.engine._audit.call_args_list].count("alarm_cancelled"), 1)
+        [new_timer] = self.engine._pending.values()
         self.hold.set()
-        await asyncio.wait_for(self.engine._pending[event["id"]], 2)
-        completed = self.engine.status()["last_event"]
-        self.assertEqual((completed["id"], completed["state"]), (event["id"], "fired"))
+        await asyncio.wait_for(new_timer, 10)
+        self.assertEqual([state for _, _, state in self._event_rows()], ["cancelled", "fired"])
+        self.engine.notifier.notify_fired.assert_called_once()
 
     async def test_entry_delay_converts_when_mode_disarmed_in_db(self):
+        self.engine.notifier = mock.Mock()
         event_id = self.engine.consider_trigger(18, "door")
+        completion = self.engine._pending[event_id]
         with self.sessions.begin() as session:
             session.get(db.AlarmMode, 1).mode = "disarmed"
         self.hold.set()
-        await asyncio.sleep(0)
-        self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
-        self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
+        await asyncio.wait_for(completion, 10)
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AlarmEventRow, event_id).state, "cancelled")
+        self.engine.notifier.notify_fired.assert_not_called()
 
     async def test_presence_home_cancels_pending_auto_arm(self):
         _live_token(self.sessions, "iphone", "owner", self.engine._clock())
@@ -937,8 +1236,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
         self.assertEqual(self.engine.status()["last_event"]["state"], "cancelled")
 
-    async def test_shutdown_cancels_timers_and_recover_reschedules(self):
-        await self.engine.shutdown()
+    async def test_concurrency_shutdown_cancels_timers_and_recover_reschedules(self):
         event_id = self.engine.consider_trigger(18, "door")
         self.assertIn(event_id, self.engine._pending)
         self.engine.recover()
@@ -952,6 +1250,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.hold.set()
         await asyncio.wait_for(self.engine._pending[event_id], 2)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+        self.engine._clock.advance(61)
+        await self.engine.queue_state(18, {"door": "open"})
+        [timer] = self.engine._pending.values()
+        await asyncio.wait_for(timer, 10)
+        self.assertEqual([state for _, _, state in self._event_rows()], ["fired", "fired"])
 
     async def test_stale_away_during_delay_does_not_fire_on_refresh(self):
         self.engine.put_settings({"presence_stale_s": 60, "entry_delay_s": 30}, "owner")
