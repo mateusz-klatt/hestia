@@ -568,6 +568,7 @@ class AlarmEngine:
         self._sessions = sessions
         self.event_bus = event_bus
         self.notifier: AlarmNotifier = notifier or NoOpAlarmNotifier()
+        self._record_fired_push = None
         self._audit = audit
         self.registry = registry
         self._clock = clock
@@ -1293,6 +1294,10 @@ class AlarmEngine:
             if state == EVENT_FIRED and (not armed or (armed_at is not None and row.occurred_at < armed_at)):
                 state = EVENT_CANCELLED
             row.state = state
+            record_fired_push = self._record_fired_push
+            if state == EVENT_FIRED and record_fired_push is not None:
+                with _optional_step(session, "alarm push obligation not stored"):
+                    record_fired_push(session, event_id, now)
             return event_payload(row)
 
     def _announce(self, payload: "dict | None") -> None:

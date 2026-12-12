@@ -6,26 +6,31 @@ import json
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from hashlib import sha256
 from itertools import batched
 
 import aiohttp
-from sqlalchemy import and_, or_, select, update
+from alembic.util import CommandError
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from . import alarm, authz, push_providers, store_sql
 from .alarm_api import attach_engine
-from .db import PushToken, init_db
+from .db import AlarmEventRow, AppMeta, PushToken, init_db
 from .proxy import _audit
 
 log = logging.getLogger(__name__)
 
 _CONCURRENCY = 8
-_QUEUE_SIZE = 64
 _TIMEOUT_S = 10
 _BACKOFFS = (1, 2)
+_DRAIN_S = 3
+_REPLAY_MAX_AGE_S = 3600
+_OWED_PREFIX = "alarm_push_owed:"
 
 
 def register_token(username, registration, *, now=None) -> bool:
@@ -157,14 +162,72 @@ def _revoke_rejected(destinations) -> int:
     return revoked
 
 
+def _registration_key(row_id, provider, username, install, registration_id) -> str:
+    # SQLite can reuse a row id after a user is deleted. Bind it to the registration without storing its details.
+    return sha256(json.dumps((row_id, provider, username, install, registration_id)).encode()).hexdigest()
+
+
+def _destination_key(destination) -> str:
+    return _registration_key(destination.id, destination.provider, destination.username,
+                             destination.device_install_id, destination.registration_id)
+
+
+def _owed_ids(sessions) -> list[str]:
+    with sessions() as session:
+        keys = session.scalars(select(AppMeta.key).where(AppMeta.key.startswith(_OWED_PREFIX, autoescape=True)))
+        return [key.removeprefix(_OWED_PREFIX) for key in keys]
+
+
+def _replay_registrations(sessions, event_id, clock) -> tuple[dict | None, str | None]:
+    with sessions() as session:
+        value = session.scalar(select(AppMeta.value).where(AppMeta.key == _OWED_PREFIX + event_id))
+        event = session.get(AlarmEventRow, event_id)
+        if event is None:
+            return None, "event missing"
+        if event.acked_at is not None:
+            return None, "event acknowledged"
+        fired_at, registrations = json.loads(value)
+        if clock() - fired_at > _REPLAY_MAX_AGE_S:
+            return None, "event expired"
+        return registrations, None
+
+
+def _write_progress(sessions, event_id, registration) -> None:
+    key = AppMeta.key == _OWED_PREFIX + event_id
+    statement = (delete(AppMeta).where(key) if registration is None else
+                 update(AppMeta).where(key).values(value=func.json_remove(AppMeta.value, f'$[1]."{registration}"')))
+    with sessions() as session, session.get_bind().connect() as connection:
+        timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        # A progress write still running when the drain ends releases its connection promptly.
+        connection.exec_driver_sql("PRAGMA busy_timeout=250")
+        try:
+            connection.execute(statement)
+            connection.commit()
+        finally:
+            connection.rollback()
+            connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+
+
 class PushAlarmNotifier:
-    def __init__(self, providers, audit, *, sleep=asyncio.sleep):
+    def __init__(self, providers, audit, *, sleep=asyncio.sleep, clock=time.time, sessions=None):
         self.providers = providers
         self.audit = audit
         self._sleep = sleep
+        self._clock = clock
+        self._sessions = sessions
         self._loop = asyncio.get_running_loop()
-        self._events = asyncio.Queue(maxsize=_QUEUE_SIZE)
+        # The queue holds only event ids and whether to revalidate them. A burst cannot discard an alert.
+        self._events = asyncio.Queue()
+        self._progress = asyncio.Queue()
         self._idle = asyncio.Event()
+
+    def record_fired(self, session, event_id, fired_at) -> None:
+        rows = session.execute(select(PushToken.id, PushToken.provider, PushToken.username,
+                                      PushToken.device_install_id, PushToken.registration_id).where(
+            PushToken.revoked_at.is_(None), PushToken.provider.in_(self.providers),
+        ))
+        pending = dict.fromkeys((_registration_key(*row) for row in rows), 1)
+        session.add(AppMeta(key=_OWED_PREFIX + event_id, value=json.dumps((fired_at, pending))))
 
     def notify_fired(self, event) -> None:
         event_id = event["id"]
@@ -177,25 +240,58 @@ class PushAlarmNotifier:
         else:
             self._loop.call_soon_threadsafe(self._enqueue, event_id)
 
-    def _enqueue(self, event_id) -> None:
-        try:
-            self._events.put_nowait(event_id)
-        except asyncio.QueueFull:
-            self.audit(event_id, dropped=1)
+    def _enqueue(self, event_id, *, replay=False) -> None:
+        self._events.put_nowait((event_id, replay))
 
     def notify_auto_idle(self) -> None:
         self._loop.call_soon_threadsafe(self._idle.set)
 
     async def run(self) -> None:
         while True:
-            event_id = await self._events.get()
+            event_id, replay = await self._events.get()
             try:
-                await self._deliver(event_id, push_providers.ACTIVITY, self.providers)
+                await self._deliver_fired(event_id, replay)
             except Exception as exc:
                 log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
                 self.audit(event_id, dispatch_errors=1)
             finally:
                 self._events.task_done()
+
+    async def _deliver_fired(self, event_id, replay) -> None:
+        pending = None
+        if replay:
+            pending, reason = await asyncio.to_thread(
+                _replay_registrations, self._sessions, event_id, self._clock)
+            if reason is not None:
+                log.info("Dropping owed alarm push %s: %s", event_id, reason)
+                self.audit(event_id, dropped=1)
+                self._progress.put_nowait((event_id, None))
+                return
+        await self._deliver(event_id, push_providers.ACTIVITY, self.providers, pending=pending, remember=True)
+        self._progress.put_nowait((event_id, None))
+
+    async def run_progress(self) -> None:
+        # A writer waiting on SQLite cannot take a thread needed to look up live recipients.
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-push-progress")
+        try:
+            while True:
+                event_id, registration = await self._progress.get()
+                try:
+                    await self._loop.run_in_executor(executor, _write_progress, self._sessions, event_id, registration)
+                except Exception as exc:
+                    log.warning("Alarm push progress not stored for %s (%s)", event_id, type(exc).__name__)
+                finally:
+                    self._progress.task_done()
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    async def drain(self) -> None:
+        try:
+            async with asyncio.timeout(_DRAIN_S):
+                await self._events.join()
+                await self._progress.join()
+        except TimeoutError:
+            log.info("Alarm push drain timed out")
 
     async def run_idle(self, engine, providers) -> None:
         """Send the engine's idle notice. Apart from :meth:`run`, and with other ``providers``, so that a fired
@@ -213,13 +309,14 @@ class PushAlarmNotifier:
                 log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
                 self.audit(alarm.PUSH_AUTO_IDLE, dispatch_errors=1)
 
-    async def _send(self, provider, destination, alert, wanted=None) -> tuple[str, Destination]:
+    async def _send(self, provider, destination, alert, wanted=None, *, pending=None) -> tuple[str, Destination]:
         """The outcome, and the registration as it was at the last attempt."""
         attempt = 0
         while True:
             try:
                 current = await asyncio.to_thread(_refreshed, destination)
-                if current is None or (wanted is not None and not await asyncio.to_thread(wanted)):
+                if (current is None or (pending is not None and _destination_key(current) not in pending)
+                        or (wanted is not None and not await asyncio.to_thread(wanted))):
                     return "unwanted", destination
                 destination = current
                 async with asyncio.timeout(_TIMEOUT_S):
@@ -238,15 +335,23 @@ class PushAlarmNotifier:
             await self._sleep(max(_BACKOFFS[attempt], response.retry_after))
             attempt += 1
 
-    async def _deliver(self, event_id, alert, providers, wanted=None) -> bool:
+    async def _deliver(self, event_id, alert, providers, wanted=None, *, pending=None, remember=False) -> bool:
         """Send to every manager's device, as long as it is ``wanted``. False if none got it and some failed."""
         destinations = await asyncio.to_thread(_destinations, tuple(providers))
         sent = failed = 0
         rejected = []
+        if pending is not None:
+            destinations = [destination for destination in destinations if _destination_key(destination) in pending]
+
+        async def send(destination):
+            outcome, current = await self._send(providers[destination.provider], destination, alert, wanted,
+                                                pending=pending)
+            if remember and outcome == "sent":
+                self._progress.put_nowait((event_id, _destination_key(destination)))
+            return outcome, current
+
         for batch in batched(destinations, _CONCURRENCY):
-            results = await asyncio.gather(*(
-                self._send(providers[destination.provider], destination, alert, wanted) for destination in batch
-            ))
+            results = await asyncio.gather(*(send(destination) for destination in batch))
             outcomes = [outcome for outcome, _destination in results]
             sent += outcomes.count("sent")
             failed += len(outcomes) - outcomes.count("sent") - outcomes.count("unwanted")
@@ -267,6 +372,10 @@ async def push_context(rt, engine):
     def audit(event_id, **counts):
         _audit(rt, "system", "alarm_push", target=event_id, detail=json.dumps(counts))
 
+    def session():
+        factory = engine._factory()
+        return factory()
+
     async with AsyncExitStack() as stack:
         async def connect() -> dict:
             providers = {}
@@ -278,18 +387,30 @@ async def push_context(rt, engine):
                 providers["fcm"] = push_providers.FCM(fcm_config, session)
             return providers
 
-        notifier = PushAlarmNotifier(await connect(), audit)
+        notifier = PushAlarmNotifier(await connect(), audit, clock=engine._clock, sessions=session)
         idle_providers = await connect()
         if apns_config is not None:  # one token for both: Apple limits how often a key may sign a new one
             idle_providers["apns"]._authorization = notifier.providers["apns"]._authorization
-        previous = engine.notifier
-        engine.notifier = notifier
-        workers = [asyncio.create_task(run) for run in (notifier.run(), notifier.run_idle(engine, idle_providers))]
+        try:
+            owed = await asyncio.to_thread(_owed_ids, session)
+        except (OSError, SQLAlchemyError, CommandError) as exc:
+            log.warning("Owed alarm pushes could not be loaded (%s)", type(exc).__name__)
+            owed = []
+        previous = engine.notifier, engine._record_fired_push
+        engine.notifier, engine._record_fired_push = notifier, notifier.record_fired
+        idle = asyncio.create_task(notifier.run_idle(engine, idle_providers))
+        workers = [idle, asyncio.create_task(notifier.run()), asyncio.create_task(notifier.run_progress())]
         try:
             attach_engine(rt)
+            for event_id in owed:
+                notifier._enqueue(event_id, replay=True)
             yield
         finally:
-            engine.notifier = previous
-            for worker in workers:
-                worker.cancel()
-            await asyncio.wait(workers)
+            engine.notifier, engine._record_fired_push = previous
+            idle.cancel()
+            try:
+                await notifier.drain()
+            finally:
+                for worker in workers:
+                    worker.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
