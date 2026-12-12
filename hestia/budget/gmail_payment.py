@@ -159,15 +159,16 @@ _GATEWAY_REFS = {
     "tpay": re.compile(r"(?<![\w-])(TR-[A-Z0-9]+-[A-Z0-9]+)(?![\w-])", re.IGNORECASE),
     "autopay": re.compile(
         r"^(?:[-*•]\s+)?Identyfikator[ \t]+transakcji(?:[ \t]+Autopay)?[ \t]*"
-        r"(?::[ \t]*|:?[ \t]*\n+(?=[A-Z-]*+[0-9][A-Z0-9-]*+[ \t]*+$))"
-        r"([A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\w-])",
+        # A ref has a digit, so a placeholder such as N/A or "brak" is not one.
+        r"(?::[ \t]*(?=[A-Z-]*+[0-9])|:?[ \t]*\n+(?=[A-Z-]*+[0-9][A-Z0-9-]*+[ \t]*+$))"
+        r"([A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\w/-])",
         re.IGNORECASE | re.MULTILINE,
     ),
     "paynow": re.compile(rf"(?<![\w-])({_PAYNOW_ID})(?![\w-])", re.IGNORECASE),
 }
 _REF_AUTOPAY_PAYMENT_NO = re.compile(
     r"^(?:[-*•]\s+)?Numer[ \t]+płatności[ \t]*"
-    r"(?::[ \t]*|:?[ \t]*\n+(?=[A-Z._/-]*+[0-9][A-Z0-9._/-]*+[ \t]*+$))"
+    r"(?::[ \t]*(?=[A-Z._/-]*+[0-9])|:?[ \t]*\n+(?=[A-Z._/-]*+[0-9][A-Z0-9._/-]*+[ \t]*+$))"
     r"([A-Z0-9]++(?:[-_/.][A-Z0-9]++)*+)(?![\w-])",
     re.IGNORECASE | re.MULTILINE,
 )

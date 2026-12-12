@@ -248,6 +248,12 @@ class V1fExtractionTests(unittest.TestCase):
             ("Numer płatności: PAY-ONLY-123", "PAY-ONLY-123", None),
             ("Identyfikator transakcji: TX-ONLY-456", "TX-ONLY-456", None),
             ("Numer płatności: same-123\nIdentyfikator transakcji: SAME-123", "SAME-123", None),
+            # A placeholder would otherwise become a ref shared by unrelated payments.
+            ("Numer płatności: pay-321\nIdentyfikator transakcji: N/A", "PAY-321", None),
+            ("Numer płatności: pay-654\nIdentyfikator transakcji: brak", "PAY-654", None),
+            ("Numer płatności: pay-987\nIdentyfikator transakcji: 1/2", "PAY-987", None),
+            ("Numer płatności: N/A\nIdentyfikator transakcji: tx-789", "TX-789", None),
+            ("Numer płatności: N/A\nIdentyfikator transakcji: N/A", None, None),
         ):
             with self.subTest(block=block):
                 inspected = _inspect_text(base + block, "Potwierdzenie", provider="autopay")
