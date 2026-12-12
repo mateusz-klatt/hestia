@@ -40,6 +40,7 @@ OAuth endpoints), `hestia/mcp_admin_api.py` (consent and administration), `hesti
   `initialize`, `ping`, `tools/list` and `tools/call`. Supported protocol versions are `2025-03-26`,
   `2025-06-18` and `2025-11-25`. With `2025-11-25`, `serverInfo` also has `icons`.
 - **Icons.** `/favicon.ico` and `/favicon.svg` need no login, so that assistants can show Hestia's icon.
+  Not all of them do; see [Icons in the assistants](#icons-in-the-assistants).
 - **Request checks on `/api/mcp`, in order:** (1) any `Content-Encoding` other than `identity` gets
   `415 unsupported_content_encoding` (the listener runs with `auto_decompress=False` and never
   inflates a body); (2) a present `Origin` must equal the public origin after normalization, else
@@ -128,25 +129,27 @@ settings and the user's role there.
 
 Claude needs the server on public HTTPS at port 443.
 
-1. Customize → Connectors (or, for an organization, the organization's connector settings) →
-   **Add custom connector**.
-2. Name: `Hestia`. URL: `https://hestia.example/api/mcp`.
-3. Choose **Your own OAuth client** (Hestia clients are pre-registered) and enter the client ID and
-   secret of the Claude client.
-4. Add the connector, then select **Connect** when prompted.
+1. Plugins → Your plugins → **Add** → **Add custom connector** (for an organization, the
+   organization's connector settings).
+2. Server URL: `https://hestia.example/api/mcp`. Select **Continue**.
+3. Claude fills in the name `Hestia` and chooses **OAuth** and **Your own OAuth client** by itself.
+   Enter the client ID and secret of the Claude client.
+4. Select **Add**. If Claude asks, select **Connect**.
 5. The Hestia consent page opens. Sign in if asked, check **Signed in as**, then **Approve**.
 
-To change the URL or the client credentials, remove the connector and add it again.
+To change the URL or the client credentials, remove the connector and add it again; see
+[Reconnecting](#reconnecting).
 
 ### ChatGPT
 
-1. Plugins → **Add custom MCP server** (where the workspace and role allow custom servers).
-2. MCP server URL: `https://hestia.example/api/mcp`. Authentication: OAuth. Under **Advanced OAuth
-   settings**, enter the client ID and secret of the ChatGPT client and set the token endpoint
-   authentication method to `client_secret_basic`; ChatGPT preselects `client_secret_post`.
+1. Plugins → **Add** → **Add custom MCP server** (where the workspace and role allow custom servers).
+2. Icon: upload [`hestia-icon.png`](hestia-icon.png). Name: `Hestia`. MCP server URL:
+   `https://hestia.example/api/mcp`. Authentication: OAuth. Under **Advanced OAuth settings**, enter
+   the client ID and secret of the ChatGPT client. Then set the token endpoint authentication method
+   to `client_secret_basic`: ChatGPT selects `client_secret_post` once the secret is entered.
 3. If ChatGPT shows a callback URL other than the preset's, register a **Custom** client with
    exactly that URI and `client_secret_basic`.
-4. Acknowledge the warning, then select **Create as a plugin**.
+4. Acknowledge the warning, select **Create as a plugin**, then **Connect Hestia**.
 5. Approve on the Hestia consent page as above.
 
 In workspaces still on the legacy Apps flow, enable developer mode, create a new app in the
@@ -159,7 +162,7 @@ Gemini has no preset: its callback is specific to the account and connector, so 
 **Custom** client with `client_secret_post`. Gemini sends the secret in the form body, so a
 `client_secret_basic` client is refused with `401 invalid_client` after consent.
 
-1. In the Gemini web app: Connectors → **Custom**, or **Connect to an MCP server** in Developer Mode
+1. In the Gemini web app: Customise → Connectors → **Custom**, or **Connect to an MCP server** in Developer Mode
    (if Developer Mode does not open, switch the interface to English).
 2. MCP server URL: `https://hestia.example/api/mcp`. Under **Additional settings** → **Show more**,
    select **Copy redirect URI**.
@@ -167,10 +170,38 @@ Gemini has no preset: its callback is specific to the account and connector, so 
 4. Enter its client ID and secret in the same Gemini form, select **Next**, accept the warning and
    select **Connect**. On Google's account-linking screen, the first click on **Agree and continue**
    may only scroll to the end; select it again.
-5. Approve on the Hestia consent page as above, then save the app when Gemini lists its tools.
+5. Approve on the Hestia consent page as above. When Gemini lists the tools, select **Connect** to save
+   the app.
+6. Gemini asks before every tool call. To change that for a tool, open the app under Connectors.
 
 "Account linking is required to use this custom app" means the connection failed. Gemini clears the
 client ID and secret after a failure, so enter both again. In a chat, type `@` and choose Hestia.
+
+### Reconnecting
+
+A lost secret cannot be recovered, so adding an assistant again needs a new client:
+
+1. Remove the connector in the assistant.
+2. Register a new client in Hestia and connect as above. Gemini kept the same redirect URI when this was
+   last tried, but copy it again.
+3. Check that the assistant lists the tools. Then revoke the old client under **AI connectors**, because
+   removing the connector in the assistant may leave its grant in Hestia active. Revoking a client
+   disconnects everyone who still uses it.
+
+The assistant's own settings for when to ask before a tool call start from its defaults again.
+
+### Icons in the assistants
+
+Checked in December 2026:
+
+| Assistant | Icon it shows |
+|---|---|
+| ChatGPT | The PNG uploaded when the server is added (at most 10 KB), otherwise a placeholder |
+| Claude, Gemini | The favicon of the registrable domain, from Google's favicon service. For `hestia.home.example` that is the icon of `home.example` |
+
+So in Claude and Gemini, Hestia cannot set its own icon from a subdomain: every connector under the same
+domain shows the same one. It changes only with the favicon of the domain itself, after Google has
+fetched it again.
 
 ## Consent
 
