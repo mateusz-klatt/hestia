@@ -773,11 +773,11 @@ class DeviceTokenStore:
                 if len(self._budget_slots(session, owner, self_slot, moment)) >= MAX_ACTIVE_TOKENS:
                     raise DeviceTokenError(409, "device_token_limit_reached")
             else:
-                replacing.revoked_at = moment
                 alarm.unenroll_device(session, replacing.id)
+                replacing.revoked_at = moment
         for row in self._budget_slots(session, owner, self_slot, moment)[MAX_ACTIVE_TOKENS - 1:]:
-            row.revoked_at = moment
             alarm.unenroll_device(session, row.id)
+            row.revoked_at = moment
         return rotated
 
     @staticmethod
@@ -989,8 +989,8 @@ class DeviceTokenStore:
         actor_row = session.get(User, actor)
         if not self._owner_ok(session, row.owner) or (modern and (actor_row is None or actor_row.disabled)):
             if write:
-                row.revoked_at = moment
                 alarm.unenroll_device(session, row.id)
+                row.revoked_at = moment
             return {
                 "status": "revoked", "owner": row.owner, "actor": actor, "token_id": row.id,
             }, not write
@@ -1007,8 +1007,8 @@ class DeviceTokenStore:
             allowed = _live_device_mask(permissions, live, installation)
             if not allowed:
                 if write:
-                    row.revoked_at = moment
                     alarm.unenroll_device(session, row.id)
+                    row.revoked_at = moment
                 return {
                     "status": "forbidden", "owner": row.owner, "actor": actor, "token_id": row.id,
                 }, not write
@@ -1102,8 +1102,8 @@ class DeviceTokenStore:
                 if kept:
                     update_issued_permissions(session, row, frozenset({alarm.PERMISSION_REPORT}))
                 else:
-                    row.revoked_at = moment
                     alarm.unenroll_device(session, token_id)
+                    row.revoked_at = moment
             if actor_token_id is None:
                 # An app that drops its own token may come back; a device its owner removed may not.
                 # The first revoke counts: repeating it must not bar a sign-in made since.

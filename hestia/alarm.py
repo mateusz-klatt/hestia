@@ -62,6 +62,8 @@ _QUORUM_KEY = "alarm_quorum"
 _QUORUM_PRESENT = "present"
 _QUORUM_EMPTY = "empty"
 _NOTICE_KEY = "alarm_idle_notice"
+_ARMED_AT_KEY = "alarm_armed_at"
+_CHANGING_QUORUM = "alarm_changing_quorum"
 DEFAULT_TZ = "Europe/Warsaw"
 DEFAULT_ENTRY_DELAY_S = 30
 DEFAULT_STALE_S = 86400
@@ -75,12 +77,14 @@ DEFAULT_QUIET_END = "06:00"
 DEFAULT_QUIET_START_MIN = 23 * 60
 DEFAULT_QUIET_END_MIN = 6 * 60
 DEBOUNCE_S = 60.0
+TRIGGER_MAX_AGE_S = 5 * 60.0
 EVENT_RETENTION_S = 90 * 86400.0
 EVALUATION_INTERVAL_S = 60.0
 NOTICE_RETRY_INTERVAL_S = 86400.0
 # An alarm event must outlast a busy database. Each attempt already waits for the lock (busy_timeout).
 WRITE_ATTEMPTS = 60
 WRITE_RETRY_S = 1.0
+_monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
 PERMISSION_CONTROL = "alarm.control"
@@ -158,10 +162,57 @@ def watching_quorum(engine: "AlarmEngine") -> Iterator[None]:
         _watching.remove(engine)
 
 
-def quorum_changed(session) -> None:
-    """Have the running engine note the quorum in the caller's transaction, so no other change comes between."""
-    for engine in tuple(_watching):
-        engine.note_quorum(session)
+@contextmanager
+def changing_quorum(session, *, clock=None) -> Iterator[None]:
+    """Record an explicit change using the same clock reading on both sides of the mutation."""
+    if session.info.get(_CHANGING_QUORUM):
+        yield
+        return
+    connection = session.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    watchers = tuple(_watching)
+    if clock is None:
+        clock = watchers[0]._clock if watchers else time.time
+    now = clock()
+    before = _projected_arming(session, now)
+    session.info[_CHANGING_QUORUM] = True
+    try:
+        yield
+        session.flush()
+        armed = _projected_arming(session, now)
+        if before is not None and armed is not None:
+            _note_armed_at(session, clock, before=before, armed=armed)
+        for engine in watchers:
+            engine.note_quorum(session, now)
+    finally:
+        del session.info[_CHANGING_QUORUM]
+
+
+def _projected_arming(session, now: float) -> bool | None:
+    """The arming, or None when it can't be read: that must not undo the caller's change, such as a revocation."""
+    try:
+        armed, _occ, _mode = AlarmEngine._arming_projection(session, now)
+        return armed
+    except Exception:
+        log.exception("alarm arming check failed")
+        return None
+
+
+def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: bool) -> None:
+    if armed and not before:
+        session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
+
+
+def _armed_at(session, now: float) -> float | None:
+    row = session.get(AppMeta, _ARMED_AT_KEY)
+    if row is None:
+        return None
+    try:
+        stamp = float(row.value)
+    except ValueError:
+        return None
+    return stamp if 0 <= stamp <= now else None
 
 
 def auto_idle_audit():
@@ -344,7 +395,7 @@ def occupancy_from_reports(
     return {"members": members, "household": household}
 
 
-def enroll_device(session, username: str, device_id: str) -> None:
+def enroll_device(session, username: str, device_id: str, *, clock=None) -> None:
     """Register an hdt1 binding in the occupancy quorum before any report arrives."""
     if not isinstance(device_id, str) or not 1 <= len(device_id) <= 128 or "\x00" in device_id:
         raise ValueError("alarm_device_invalid")
@@ -352,8 +403,8 @@ def enroll_device(session, username: str, device_id: str) -> None:
         raise ValueError("alarm_user_invalid")
     row = session.get(AlarmPresence, device_id)
     if row is None:
-        session.add(AlarmPresence(device_id=device_id, username=username, state=None, reported_at=None))
-        quorum_changed(session)
+        with changing_quorum(session, clock=clock):
+            session.add(AlarmPresence(device_id=device_id, username=username, state=None, reported_at=None))
         return
     if row.username != username:
         raise ValueError("alarm_device_forbidden")
@@ -386,9 +437,11 @@ def _begin_immediate_or_fail(session) -> None:
         session.execute(text(f"PRAGMA busy_timeout={timeout}"))  # the pool reuses this connection
 
 
-def unenroll_device(session, device_id: str) -> None:
-    if drop_enrollment(session, device_id):
-        quorum_changed(session)
+def unenroll_device(session, device_id: str, *, clock=None) -> None:
+    row = session.get(AlarmPresence, device_id)
+    if row is not None:
+        with changing_quorum(session, clock=clock):
+            session.delete(row)
 
 
 def is_enrolled(session, device_id: str) -> bool:
@@ -510,7 +563,7 @@ class AlarmEngine:
         self._zone = zone
         self._pending: dict[str, asyncio.Task] = {}
         self._dispatch_tasks: set[asyncio.Task] = set()
-        self._triggers: dict[tuple[int, str, bool | None], tuple[deque[float], asyncio.Task]] = {}
+        self._triggers: dict[tuple[int, str], tuple[deque[tuple[float, float]], asyncio.Task]] = {}
         self._last_effective: "bool | None" = None
         self._arming_revision = 0
         self._recovered = False
@@ -577,8 +630,9 @@ class AlarmEngine:
         return self._evaluate_occupancy(
             session, now, settings, lambda device_id: drop_enrollment(session, device_id))
 
+    @staticmethod
     def _evaluate_occupancy(
-        self, session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[str], None],
+        session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[str], None],
     ) -> dict:
         """The quorum; ``withdraw`` is called for each ineligible, withdrawn or superseded enrollment
         (:meth:`occupancy` removes it, the read-only projection ignores it)."""
@@ -615,6 +669,14 @@ class AlarmEngine:
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
         return {**occupancy_from_reports(reports, now=now, stale_s=stale_s), "unknown_reason": reason}
+
+    @staticmethod
+    def _arming_projection(session, now: float):
+        settings = session.get(AlarmSettings, 1)
+        mode_row = session.get(AlarmMode, 1)
+        occ = AlarmEngine._evaluate_occupancy(session, now, settings, lambda _device_id: None)
+        mode = MODE_AUTO if mode_row is None else mode_row.mode
+        return effective_armed(mode, occ["household"]), occ, mode_row
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)
@@ -680,7 +742,7 @@ class AlarmEngine:
         with self._factory().begin() as session:
             session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEY, AppMeta.value == notice))
 
-    def note_quorum(self, session) -> None:
+    def note_quorum(self, session, now: float) -> None:
         """Note a device that joined or left in someone else's transaction (a revoked credential, a disabled account).
 
         A failure must not undo a revocation, so it is logged and left to the next evaluation.
@@ -688,18 +750,18 @@ class AlarmEngine:
         if not self._recovered:
             return
         try:
-            with session.begin_nested():  # writes the change first, so the clock is read under the write lock
-                self._settle(session, self._clock())
+            with session.begin_nested():
+                self._settle(session, now)
         except Exception:
             log.exception("alarm quorum check failed")
 
     def enroll(self, device_id: str, username: str) -> None:
         with self._factory().begin() as session:
-            enroll_device(session, username, device_id)
+            enroll_device(session, username, device_id, clock=self._clock)
 
     def unenroll(self, device_id: str) -> None:
         with self._factory().begin() as session:
-            unenroll_device(session, device_id)
+            unenroll_device(session, device_id, clock=self._clock)
 
     def list_devices(self) -> dict:
         """Read enrollments, including silent devices, from one snapshot."""
@@ -756,14 +818,15 @@ class AlarmEngine:
                 session, actor=actor, action="alarm_device_unenrolled", target=device_id, detail=username, ts=now,
             )
             remaining = _issued_mask(token) - {PERMISSION_REPORT}
+            session.delete(row)
+            session.flush()
             if token.issued_permissions is not None and remaining:
                 update_issued_permissions(session, token, remaining)
-            else:
-                if token.issued_permissions is not None:
-                    token.revoked_at = now
-                unenroll_device(session, device_id)
+            elif token.issued_permissions is not None:
+                token.revoked_at = now
             session.flush()
             armed, _occ, _settings, _mode = self._settle(session, now)
+            _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
@@ -802,6 +865,7 @@ class AlarmEngine:
             if withdrawn:
                 session.flush()
                 armed, _occ, _settings, _mode = self._settle(session, now)
+                _note_armed_at(session, self._clock, before=armed_before, armed=armed)
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if withdrawn:
             self._finish_arming_change(armed_before, armed, cancelled, username)
@@ -819,7 +883,6 @@ class AlarmEngine:
             session.execute(text("BEGIN IMMEDIATE"))
             now = self._clock()
             self._prune_events(session, now)
-            self.load_settings(session)
             armed, _occ, _settings, _mode = self._settle(session, now)
             return armed, self._cancel_pending_locked(session, armed=armed)
 
@@ -837,11 +900,8 @@ class AlarmEngine:
             try:
                 if check is not None:
                     check(session)
-                settings = session.get(AlarmSettings, 1)
-                mode_row = session.get(AlarmMode, 1)
-                occ = self._evaluate_occupancy(session, now, settings, lambda _device_id: None)
+                armed, occ, mode_row = self._arming_projection(session, now)
                 mode = MODE_AUTO if mode_row is None else mode_row.mode
-                armed = effective_armed(mode, occ["household"])
                 last = session.execute(
                     select(AlarmEventRow).where(AlarmEventRow.occurred_at >= now - EVENT_RETENTION_S)
                     .order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
@@ -879,6 +939,7 @@ class AlarmEngine:
             row.set_by = actor
             row.set_at = now
             armed, occ, _settings, _mode = self._arming(session, now)
+            _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         action = {MODE_ARMED: "alarm_armed", MODE_DISARMED: "alarm_disarmed", MODE_AUTO: "alarm_auto"}[mode]
         self._write_audit(actor, action, detail=previous, result=mode)
@@ -916,6 +977,7 @@ class AlarmEngine:
             # The daily evaluation notes one that lasts.
             armed, _occ, _settings, _mode = self._settle(session, now)
             if enrolled:
+                _note_armed_at(session, self._clock, before=armed_before, armed=armed)
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
@@ -967,6 +1029,7 @@ class AlarmEngine:
                 row.enabled_sensors = json.dumps(sensors)
             payload = settings_payload(row, sensors)
             armed, _occ, _settings, _mode = self._settle(session, now)
+            _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._write_audit(actor, "alarm_settings", result="ok")
         self._finish_arming_change(armed_before, armed, cancelled, actor)
@@ -1043,16 +1106,16 @@ class AlarmEngine:
         if kind is None or self._stopping:
             return None
         observed_at = self._clock()
-        key = (node, kind, self._last_effective)
+        received_at = _monotonic()
+        observation = (observed_at, received_at + TRIGGER_MAX_AGE_S)
+        key = (node, kind)
         waiting = self._triggers.get(key)
         if waiting is not None:
             observations, task = waiting
-            if 0 <= observed_at - observations[-1] < DEBOUNCE_S:
-                return None
-            # Keep openings outside the debounce window on the same dispatch task.
-            observations.append(observed_at)
+            self._expire_observations(node, kind, observations, received_at)
+            observations.append(observation)
             return task
-        observations = deque([observed_at])
+        observations = deque([observation])
         task = self._start_dispatch(self._dispatch_triggers(key, observations))
         self._triggers[key] = (observations, task)
         return task
@@ -1063,32 +1126,43 @@ class AlarmEngine:
         task.add_done_callback(self._dispatch_tasks.discard)
         return task
 
-    async def _dispatch_triggers(self, key: tuple[int, str, bool | None], observations: deque[float]) -> None:
+    @staticmethod
+    def _expire_observations(node, kind, observations, now):
+        while observations and observations[0][1] <= now:
+            observations.popleft()
+            log.error("alarm observation expired for node %s (%s)", node, kind)
+
+    async def _dispatch_triggers(self, key: tuple[int, str], observations: deque[tuple[float, float]]) -> None:
+        node, kind = key
         try:
-            while observations and not self._stopping:
-                await self._dispatch_trigger(*key, observations[0])
-                observations.popleft()
+            while not self._stopping:
+                self._expire_observations(node, kind, observations, _monotonic())
+                if not observations:
+                    return
+                batch = observations.copy()
+                observations.clear()
+                revision = self._arming_revision
+                try:
+                    try:
+                        result = await self._write_in_worker(self._trigger_workers, self._record_triggers,
+                                                             node, kind, batch)
+                    except OperationalError:
+                        observations.extendleft(reversed(batch))
+                        if not self._stopping:
+                            log.warning("alarm database busy, trying again")
+                            await asyncio.sleep(WRITE_RETRY_S)
+                        continue
+                    if result is None:
+                        return
+                    recorded, armed, cancelled = result
+                    self._dispatch_cancellations(cancelled, "system")
+                    for event_id, fire_at in recorded:
+                        self._dispatch_recorded_trigger(node, kind, event_id, fire_at)
+                    await self._note_worker_effective(revision, armed)
+                except Exception:
+                    log.exception("alarm trigger failed")
         finally:
             del self._triggers[key]
-
-    async def _dispatch_trigger(self, node: int, kind: str, was_armed: bool | None, observed_at: float) -> None:
-        try:
-            revision = self._arming_revision
-            result = await self._persist(
-                self._trigger_workers,
-                lambda retry: self._record_trigger(
-                    node, kind, observed_at, retry_after_disarmed=retry and was_armed is False,
-                ),
-            )
-            if result is None:
-                return
-            event_id, fire_at, armed, cancelled = result
-            self._dispatch_cancellations(cancelled, "system")
-            # The event is committed and completion checks arming again.
-            self._dispatch_recorded_trigger(node, kind, event_id, fire_at)
-            await self._note_worker_effective(revision, armed)
-        except Exception:
-            log.exception("alarm trigger failed")
 
     async def _write_in_worker(self, executor, write, *args):
         def write_if_running():
@@ -1099,12 +1173,12 @@ class AlarmEngine:
 
         return await asyncio.get_running_loop().run_in_executor(executor, write_if_running)
 
-    async def _persist(self, executor, write):
-        """Run an alarm event's write in a worker, and try again while the database is busy."""
+    async def _persist_completion(self, event_id: str):
         attempt = 1
         while not self._stopping:
             try:
-                return await self._write_in_worker(executor, write, attempt > 1)
+                return await self._write_in_worker(self._completion_worker, self._record_completion,
+                                                   event_id, EVENT_FIRED)
             except OperationalError:
                 if self._stopping:
                     return None
@@ -1119,46 +1193,54 @@ class AlarmEngine:
         return self.status_projection()["effective_armed"]
 
     def consider_trigger(self, node: int, kind: str) -> "str | None":
-        event_id, fire_at, armed, cancelled = self._record_trigger(node, kind, self._clock())
+        observations = deque([(self._clock(), _monotonic() + TRIGGER_MAX_AGE_S)])
+        recorded, armed, cancelled = self._record_triggers(node, kind, observations)
         self._note_effective(armed, "system")
         self._dispatch_cancellations(cancelled, "system")
+        if not recorded:
+            return None
+        [(event_id, fire_at)] = recorded
         self._dispatch_recorded_trigger(node, kind, event_id, fire_at)
         return event_id
 
-    def _record_trigger(self, node: int, kind: str, observed_at: float, *, retry_after_disarmed: bool = False):
+    def _record_triggers(self, node: int, kind: str, observations: deque[tuple[float, float]]):
+        recorded = []
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             now = self._clock()
             armed, _occ, _settings, _mode = self._settle(session, now)
             cancelled = self._cancel_pending_locked(session, armed=armed)
             settings, sensors = self.load_settings(session)
-            if not armed or retry_after_disarmed or not any(
-                item["node"] == node and item["kind"] == kind for item in sensors
-            ):
-                return None, 0, armed, cancelled
-            if kind == KIND_MOTION and in_quiet_hours(
-                observed_at, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),
-            ):
-                return None, 0, armed, cancelled
-            recent = session.scalar(select(AlarmEventRow.id).where(
-                AlarmEventRow.node == node, AlarmEventRow.kind == kind,
-                AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S,
-                AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S,
-            ).limit(1))
-            if recent is not None:
-                return None, 0, armed, cancelled
+            self._expire_observations(node, kind, observations, _monotonic())
+            if not armed or not any(item["node"] == node and item["kind"] == kind for item in sensors):
+                return recorded, armed, cancelled
+            armed_at = _armed_at(session, now)
             self._prune_events(session, now)
-            event_id = uuid.uuid4().hex
-            fire_at = observed_at + settings.entry_delay_s
-            session.add(AlarmEventRow(
-                id=event_id, node=node, kind=kind, occurred_at=observed_at, state=EVENT_PENDING, fire_at=fire_at,
-            ))
-        return event_id, fire_at, armed, cancelled
+            for observed_at, _deadline in sorted(observations):
+                if armed_at is not None and observed_at < armed_at:
+                    continue
+                if kind == KIND_MOTION and in_quiet_hours(
+                    observed_at, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),
+                ):
+                    continue
+                recent = session.scalar(select(AlarmEventRow.id).where(
+                    AlarmEventRow.node == node, AlarmEventRow.kind == kind,
+                    AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S,
+                    AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S,
+                ).limit(1))
+                if recent is not None:
+                    continue
+                event_id = uuid.uuid4().hex
+                fire_at = observed_at + settings.entry_delay_s
+                session.add(AlarmEventRow(
+                    id=event_id, node=node, kind=kind, occurred_at=observed_at, state=EVENT_PENDING, fire_at=fire_at,
+                ))
+                recorded.append((event_id, fire_at))
+        return recorded, armed, cancelled
 
     def _dispatch_recorded_trigger(self, node, kind, event_id, fire_at) -> None:
-        if event_id is not None:
-            self._write_audit("system", "alarm_pending", target=str(node), detail=kind)
-            self._schedule_fire(event_id, fire_at)
+        self._write_audit("system", "alarm_pending", target=str(node), detail=kind)
+        self._schedule_fire(event_id, fire_at)
 
     def _schedule_fire(self, event_id: str, fire_at: float) -> None:
         if self._stopping:
@@ -1182,9 +1264,7 @@ class AlarmEngine:
 
     async def _complete_in_worker(self, event_id: str) -> None:
         try:
-            self._announce(await self._persist(
-                self._completion_worker, lambda _retry: self._record_completion(event_id, EVENT_FIRED),
-            ))
+            self._announce(await self._persist_completion(event_id))
         except Exception:  # the event stays pending, and the next start completes it
             log.exception("alarm completion failed")
 

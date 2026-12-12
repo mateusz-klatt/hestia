@@ -2027,8 +2027,33 @@ async def _start(rt, config, session_factory=_proxy_session):
         await handle_control(rt, reader, writer)
 
     proxy_srv = await asyncio.start_server(on_device, config.listen_host, config.listen_port)
-    control_srv = await asyncio.start_server(on_control, config.control_host, config.control_port)
+    try:
+        control_srv = await asyncio.start_server(on_control, config.control_host, config.control_port)
+    except BaseException:
+        proxy_srv.close()
+        await proxy_srv.wait_closed()
+        raise
     return proxy_srv, control_srv
+
+
+async def _serve(rt, config, session_factory=_proxy_session) -> None:
+    from .web import start_web, stop_web
+
+    web_handle = None
+    try:
+        device_srv, control_srv = await _start(rt, config, session_factory)
+        async with device_srv, control_srv:
+            web_handle = await start_web(rt, config.web_host, config.web_port)
+            await asyncio.gather(device_srv.serve_forever(), control_srv.serve_forever())
+    finally:
+        try:
+            engine = getattr(rt, "alarm_engine", None)
+            if engine is not None:
+                await engine.shutdown()
+        finally:
+            rt.event_bus.close()
+            if web_handle is not None:
+                await stop_web(web_handle)
 
 
 def _resolve_cloud(config) -> "tuple[str, bool]":
@@ -2102,7 +2127,6 @@ def _shadow_sync_db(rt) -> None:
 
 
 async def main() -> None:  # pragma: no cover
-    from .web import start_web, stop_web
     from .calendar_sync.runtime import poll_calendars
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = ProxyConfig()
@@ -2127,7 +2151,6 @@ async def main() -> None:  # pragma: no cover
     rt.audit_engine = open_audit_engine()              # Phase-5 #56: who-did-what audit log
     if FLIPPER_ENABLED:                                # create the IR backlog before anything can fire
         rt.ir_queue = asyncio.Queue(maxsize=IR_QUEUE_MAX)
-    proxy_srv, control_srv = await _start(rt, config)
     autosave = asyncio.create_task(_autosave(rt))
     scheduler = asyncio.create_task(_scheduler(rt))
     niania = asyncio.create_task(_niania_poller(rt))   # no-op unless HESTIA_NIANIA_* (suppressed if rtl crib route set)
@@ -2144,13 +2167,7 @@ async def main() -> None:  # pragma: no cover
              config.control_host, config.control_port,
              config.web_host, config.web_port, config.registry_path)
     try:
-        web_handle = await start_web(rt, config.web_host, config.web_port)
-        try:
-            async with proxy_srv, control_srv:
-                await asyncio.gather(proxy_srv.serve_forever(), control_srv.serve_forever())
-        finally:
-            rt.event_bus.close()
-            await stop_web(web_handle)
+        await _serve(rt, config)
     finally:
         autosave.cancel()
         scheduler.cancel()
