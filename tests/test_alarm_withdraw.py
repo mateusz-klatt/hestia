@@ -1,13 +1,15 @@
 """A phone gives up only its own presence reporting: DELETE /api/alarm/presence (#483)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import unittest
 from unittest import mock
 
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
-from hestia import alarm, api_contract, db, store_sql, web
+from hestia import alarm, alarm_push, api_contract, db, store_sql, web
 from hestia.budget import device_token
 from tests import test_alarm_api
 
@@ -22,7 +24,6 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
     _device = test_alarm_api.AlarmApiTests._device
     _hdt1 = test_alarm_api.AlarmApiTests._hdt1
     _auth_device = test_alarm_api.AlarmApiTests._auth_device
-    _replaced = test_alarm_api.AlarmApiTests._replaced
 
     def _scope(self, device, *permissions):
         with self.sessions.begin() as session:
@@ -85,15 +86,17 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
         await self._assert_refused(await self._withdraw(device), 401, "device_token_revoked")
         self.assertEqual(self._audits(), [("admin", device["token_id"], "admin")])
 
-    async def test_alarm_push_ends_even_for_a_phone_replaced_under_0_99(self):
-        for replaced in (False, True):
-            with self.subTest(replaced=replaced):
+    async def test_alarm_push_registrations_stay(self):
+        for number, scope in enumerate((("budget.view", alarm.PERMISSION_REPORT), (alarm.PERMISSION_REPORT,)), 1):
+            with self.subTest(scope=scope):
                 device = self._hdt1()
-                if replaced:
-                    self._replaced(device)
-                self.assertTrue(self._store().identify(device["token"], slide=False)["alarm_push"])
-                self.assertEqual((await self._ok(device))["withdrawn"], not replaced)
-                self.assertFalse(self._store().identify(device["token"], slide=False)["alarm_push"])
+                self._scope(device, *scope)
+                with self.sessions.begin() as session:
+                    session.add(db.PushToken(
+                        username="admin", platform="ios", provider="apns", env="sandbox", token=str(number) * 64,
+                        device_install_id=device["token_id"], last_seen_at=1.0))
+                self.assertEqual((await self._ok(device))["token_revoked"], len(scope) == 1)
+                self.assertIn(str(number) * 64, [row.token for row in alarm_push._destinations(("apns",))])
 
     async def test_lost_grants_never_refuse_the_phone(self):
         for scope, revoked, left in (
@@ -111,6 +114,16 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
                                  (True, revoked, left))
                 with self.sessions.begin() as session:
                     session.add(db.PermissionGrant(username="admin", permission_id=alarm.PERMISSION_REPORT))
+
+    async def test_lost_budget_grants_are_not_listed(self):
+        device = self._hdt1()
+        self._scope(device, alarm.PERMISSION_REPORT, "budget.view", "budget.receipts.view")
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter(  # every grant that implies receipts access
+                db.PermissionGrant.username == "admin", db.PermissionGrant.target_owner == "admin",
+                db.PermissionGrant.permission_id != "budget.view").delete()
+        self.assertEqual((await self._ok(device))["issued_permissions"], ["budget.view"])
+        self.assertEqual(self._row(device), (["budget.view"], False, False))
 
     async def test_only_the_calling_phone_leaves_and_its_lease_is_not_renewed(self):
         first, second = self._hdt1(), self._hdt1()
@@ -134,11 +147,16 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
                 await self._assert_refused(await self._withdraw(device, extra), 400, "contract_version_invalid")
         session_call = await self.client.delete(alarm.PATH_PRESENCE, headers={**self.headers("admin"), **NEW})
         await self._assert_refused(session_call, 401, "auth_unauthenticated")
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(
+                username="viewer", permission_id=alarm.PERMISSION_REPORT).delete()
+        ungranted = await self.client.delete(alarm.PATH_PRESENCE, headers={**self.headers("viewer"), **NEW})
+        await self._assert_refused(ungranted, 401, "auth_unauthenticated")
         with mock.patch.object(alarm, "take_quota", return_value=7):
             limited = await self._withdraw(device)
             await self._assert_refused(limited, 429, "alarm_rate_limited")
             self.assertEqual(limited.headers["Retry-After"], "7")
-        with mock.patch.object(self.rt.alarm_engine, "withdraw_presence",
+        with mock.patch.object(self.rt.alarm_engine, "_withdraw",
                                side_effect=OperationalError("synthetic", {}, Exception("locked"))):
             await self._assert_refused(await self._withdraw(device), 503, "alarm_unavailable")
         self.assertEqual(self._row(device), before)
@@ -146,13 +164,13 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
     async def _withdraw_after(self, device, change):
         """Withdraw with ``change`` committed after ingress accepted the token."""
         engine = self.rt.alarm_engine
-        withdraw = engine.withdraw_presence
+        withdraw = engine._withdraw
 
         def changed(*args):
             change()
             return withdraw(*args)
 
-        with mock.patch.object(engine, "withdraw_presence", side_effect=changed):
+        with mock.patch.object(engine, "_withdraw", side_effect=changed):
             return await self._withdraw(device)
 
     async def test_a_rotation_that_wins_the_race_is_not_undone(self):
@@ -187,7 +205,7 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
                 self._scope(device, *scope)
 
                 def withdraw_then_report(*args, device=device):
-                    engine.withdraw_presence(device["token_id"], "admin")
+                    engine._withdraw(device["token_id"], "admin")
                     return report(*args)
 
                 with mock.patch.object(engine, "report_presence", side_effect=withdraw_then_report):
@@ -209,6 +227,45 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
 
         device = self._hdt1()
         await self._assert_refused(await self._withdraw_after(device, disable), 401, "device_token_invalid")
+
+    async def test_waiting_for_the_write_lock_keeps_the_loop_running_and_rechecks_expiry(self):
+        device = self._hdt1()
+        engine = self.rt.alarm_engine
+        withdraw, loop, waiting = engine._withdraw, asyncio.get_running_loop(), asyncio.Event()
+
+        def entered(*args):
+            loop.call_soon_threadsafe(waiting.set)
+            return withdraw(*args)
+
+        with mock.patch.object(engine, "_withdraw", side_effect=entered):
+            with self.sessions.begin() as session:  # another writer holds the lock
+                session.execute(text("BEGIN IMMEDIATE"))
+                request = asyncio.create_task(self._withdraw(device))
+                await asyncio.wait_for(waiting.wait(), 3)
+                await asyncio.sleep(0.05)
+                self.assertFalse(request.done())
+                session.get(db.BudgetReceiptDeviceToken, device["token_id"]).expires_at = 1.0
+            await self._assert_refused(await asyncio.wait_for(request, 10), 401, "device_token_expired")
+        self.assertTrue(self._row(device)[2])
+
+    def _pending(self, event_id):
+        with self.sessions.begin() as session:
+            session.add(alarm.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=web._now(),
+                                            state=alarm.EVENT_PENDING, fire_at=web._now() + 600))
+
+    def _event_state(self, event_id):
+        with self.sessions() as session:
+            return session.get(alarm.AlarmEventRow, event_id).state
+
+    async def test_leaving_cancels_a_pending_alarm_but_a_repeat_touches_nothing(self):
+        device = self._hdt1()
+        self.assertTrue((await (await self._report(device, "away")).json())["effective_armed"])
+        self._pending("first")
+        await self._ok(device)  # nobody is left to report, so Auto mode is no longer armed
+        self.assertEqual(self._event_state("first"), alarm.EVENT_CANCELLED)
+        self._pending("second")
+        self.assertFalse((await self._ok(device))["withdrawn"])
+        self.assertEqual(self._event_state("second"), alarm.EVENT_PENDING)
 
     async def test_the_alarm_is_evaluated_again(self):
         engine = self.rt.alarm_engine

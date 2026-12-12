@@ -5602,8 +5602,8 @@ def build_openapi() -> dict:
                     "summary": "Stop this device reporting presence",
                     "description": "Acts on the calling device token (hdt1.) only, and needs no particular permission. "
                     "The device leaves the presence quorum and its token loses presence.report, which only a fresh "
-                    "opt-in can bring back. Its alarm push ends too. The token itself stays valid while it has another "
-                    "permission; otherwise it is revoked. Audited as alarm_device_unenrolled. "
+                    "opt-in can bring back. The token itself stays valid while it has another permission; otherwise it is "
+                    "revoked. Existing alarm push registrations don't change. Audited as alarm_device_unenrolled. "
                     f"Available from {PRESENCE_WITHDRAW_VERSION_LABEL}.",
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
@@ -5615,9 +5615,12 @@ def build_openapi() -> dict:
                         "400": {"description": "invalid contract version", **err},
                         "401": {"description": "device_token_revoked: the device no longer counts. device_token_expired: "
                                 "it can't report any more. device_token_invalid: unknown, or rotated to a new token, "
-                                "which must then make this call itself", **err},
-                        "403": {"description": "not a modern device token", **err},
-                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                                "which must then make this call itself. auth_unauthenticated: a session, not a "
+                                "device token", **err},
+                        "403": {"description": "a legacy receipt token", **err},
+                        "429": {"description": "rate limited", "headers": {"Retry-After": {
+                            "description": "Seconds until another withdrawal is allowed.",
+                            "schema": {"type": "integer", "minimum": 1}}}, **err},
                         "503": alarm_unavailable,
                     },
                 },

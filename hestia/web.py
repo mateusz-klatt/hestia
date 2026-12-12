@@ -425,6 +425,7 @@ _AUTHENTICATED_ROUTES = frozenset({
     ("GET", "/api/me/capabilities"),
     ("POST", auth_qr.CODE_PATH),
     ("POST", device_token.EXCHANGE_PATH),
+    ("DELETE", _PATH_ALARM_PRESENCE),  # a device token only: the handler refuses any session
     ("GET", _PATH_SETTINGS),
     ("POST", _PATH_SETTINGS),
     ("POST", "/api/me/password"),

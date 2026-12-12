@@ -120,7 +120,7 @@ export interface paths {
         post: operations["reportAlarmPresence"];
         /**
          * Stop this device reporting presence
-         * @description Acts on the calling device token (hdt1.) only, and needs no particular permission. The device leaves the presence quorum and its token loses presence.report, which only a fresh opt-in can bring back. Its alarm push ends too. The token itself stays valid while it has another permission; otherwise it is revoked. Audited as alarm_device_unenrolled. Available from 0.101.0.
+         * @description Acts on the calling device token (hdt1.) only, and needs no particular permission. The device leaves the presence quorum and its token loses presence.report, which only a fresh opt-in can bring back. The token itself stays valid while it has another permission; otherwise it is revoked. Existing alarm push registrations don't change. Audited as alarm_device_unenrolled. Available from 0.101.0.
          */
         delete: operations["withdrawAlarmPresence"];
         options?: never;
@@ -11074,7 +11074,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description device_token_revoked: the device no longer counts. device_token_expired: it can't report any more. device_token_invalid: unknown, or rotated to a new token, which must then make this call itself */
+            /** @description device_token_revoked: the device no longer counts. device_token_expired: it can't report any more. device_token_invalid: unknown, or rotated to a new token, which must then make this call itself. auth_unauthenticated: a session, not a device token */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -11083,7 +11083,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description not a modern device token */
+            /** @description a legacy receipt token */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11095,7 +11095,7 @@ export interface operations {
             /** @description rate limited */
             429: {
                 headers: {
-                    /** @description Seconds until another password attempt is allowed. */
+                    /** @description Seconds until another withdrawal is allowed. */
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };

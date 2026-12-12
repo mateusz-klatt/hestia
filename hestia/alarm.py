@@ -743,39 +743,48 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
-    def withdraw_presence(self, device_id: str, username: str) -> dict:
+    async def withdraw_presence(self, device_id: str, username: str) -> dict:
         """A device gives up its own presence reporting (#483). It keeps its token while any budget scope is left.
 
-        The bound token is checked again under the write lock, so a report or rotation that commits first is
-        seen here, and one that commits later finds neither the enrollment nor the scope.
+        The write may wait for the lock, so it runs in a worker thread; the alarm timers belong to the loop.
+        """
+        result, change = await asyncio.to_thread(self._withdraw, device_id, username)
+        if change is not None:
+            self._finish_arming_change(*change, username)
+        return result
+
+    def _withdraw(self, device_id: str, username: str) -> "tuple[dict, tuple | None]":
+        """The bound token is checked again under the write lock, so a report or rotation that commits first is
+        seen here, and one that commits later finds neither the enrollment nor the scope. The second item is the
+        arming change to finish, or ``None`` if the device had no reporting left and the alarm isn't evaluated.
         """
         from .budget.device_token import live_scope, update_issued_permissions
 
+        change = None
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             verify_bound_credential(session)
             now = self._clock()
             token = session.get(BudgetReceiptDeviceToken, device_id)
             issued, live = live_scope(session, token)
-            withdrawn = PERMISSION_REPORT in issued or is_enrolled(session, device_id)
             remaining = live - {PERMISSION_REPORT}
-            armed_before, _occ, _settings, _mode = self._arming(session, now)
+            withdrawn = PERMISSION_REPORT in issued or is_enrolled(session, device_id)
             if withdrawn:
+                armed_before, _occ, _settings, _mode = self._arming(session, now)
                 store_sql.append_audit_in_session(
                     session, actor=username, action="alarm_device_unenrolled", target=device_id, detail=username,
                     ts=now,
                 )
-            token.presence_replaced_at = None  # that mark would keep the alarm push of a phone replaced under 0.99.0
-            if remaining:
-                update_issued_permissions(session, token, remaining)
-            else:
+            update_issued_permissions(session, token, remaining)
+            if not remaining:
                 token.revoked_at = now
-                unenroll_device(session, device_id)
-            session.flush()
-            armed, _occ, _settings, _mode = self._settle(session, now)
-            cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
-        self._finish_arming_change(armed_before, armed, cancelled, username)
-        return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
+            if withdrawn:
+                session.flush()
+                armed, _occ, _settings, _mode = self._settle(session, now)
+                change = armed_before, armed, self._cancel_pending_locked(session, armed=armed_before and armed)
+        return {
+            "withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining),
+        }, change
 
     def status(self) -> dict:
         with self._factory().begin() as session:
