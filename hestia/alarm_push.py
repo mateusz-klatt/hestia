@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from itertools import batched
 
 import aiohttp
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
 
 from . import alarm, authz, push_providers, store_sql
 from .alarm_api import attach_engine
@@ -28,7 +29,12 @@ _BACKOFFS = (1, 2)
 
 
 def register_token(username, registration, *, now=None) -> bool:
-    """Refresh an install's registration or replace its previous token atomically."""
+    """Refresh an install's registration or replace its previous token atomically.
+
+    A token registered to someone else is refused, unless an iPhone's token, environment and install id all
+    match: that is the same phone after a sign-out that never arrived, so its next person takes it over (#486).
+    A late request from a sign-in that a newer one has followed on the phone is refused too.
+    """
     moment = time.time() if now is None else now
     install = registration.device_install_id.lower()
     provider = registration.provider
@@ -37,21 +43,45 @@ def register_token(username, registration, *, now=None) -> bool:
         token, platform, environment = token.lower(), "ios", registration.env
     engine, _ = init_db()
     with store_sql._immediate_transaction(engine) as session:
+        if registration.registration_id is not None and _followed(session, username, provider, token, install,
+                                                                  registration.registration_id):
+            return False
         match = session.scalar(select(PushToken).where(
             PushToken.provider == provider, PushToken.token == token, PushToken.revoked_at.is_(None),
         ))
-        if match is not None:
-            if (match.username, match.device_install_id) != (username, install):
+        if match is not None and match.username != username:
+            if provider != "apns" or (match.env, match.device_install_id) != (environment, install):
                 return False
-            match.last_seen_at = moment
-            match.env = environment
-            match.registration_id = registration.registration_id  # none from an older app clears a stored one
-            return True
+            match.revoked_at = moment
+            # Writes the revocation too, before the new row below needs the token.
+            store_sql.append_audit_in_session(session, actor=username, action="alarm_push_takeover",
+                                              target=match.username, ts=moment)
+        elif match is not None:
+            if match.device_install_id != install:
+                return False
+            if match.registration_id == registration.registration_id:
+                match.last_seen_at = moment
+                match.env = environment
+                return True
+            # Another sign-in gets its own row, below, so that the id of this one stays known to _followed.
         _revoke_install(session, username, install, moment, provider=provider)
         session.add(PushToken(username=username, platform=platform, provider=provider, token=token,
                               env=environment, device_install_id=install, last_seen_at=moment,
                               registration_id=registration.registration_id))
     return True
+
+
+def _followed(session, username, provider, token, install, registration_id) -> bool:
+    """Whether a newer sign-in has registered the token on the same phone, even if that one has ended since."""
+    later = aliased(PushToken)
+    return session.scalar(select(PushToken.id).join(later, and_(
+        later.provider == PushToken.provider, later.token == PushToken.token,
+        later.device_install_id == PushToken.device_install_id, later.id > PushToken.id,
+        or_(later.username != PushToken.username, later.registration_id != PushToken.registration_id),
+    )).where(
+        PushToken.username == username, PushToken.provider == provider, PushToken.token == token,
+        PushToken.device_install_id == install, PushToken.registration_id == registration_id,
+    ).limit(1)) is not None
 
 
 def _revoke_install(session, username, install, now, *, provider=None, registration_id=None) -> None:

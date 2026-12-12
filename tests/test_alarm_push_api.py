@@ -126,6 +126,20 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 503)
             self.assertEqual((await response.json())["error"], "alarm_push_unavailable")
 
+    async def test_an_iphone_takeover_needs_the_usual_access_and_records_no_identifiers(self):
+        apple = {"provider": "apns", "env": "sandbox", "token": "a" * 64, "device_install_id": INSTALL}
+        current = {"X-Hestia-Contract-Version": api_contract.PUSH_REGISTRATION_VERSION_LABEL}
+        for actor, status, owner in (("manager", 200, "manager"), ("member", 403, "manager"),
+                                     ("other-manager", 200, "other-manager")):
+            with self.subTest(actor=actor):
+                response = await self.client.post(PATH, json=apple | {"registration_id": OTHER},
+                                                  headers=self._bearer(actor) | current)
+                self.assertEqual(response.status, status)
+                self.assertEqual([row.username for row in self._active()], [owner])
+        with self.sessions() as session:
+            [row] = session.scalars(select(db.Audit).where(db.Audit.action == "alarm_push_takeover"))
+            self.assertEqual((row.actor, row.target, row.detail, row.result), ("other-manager", "manager", None, None))
+
     async def test_registration_id_is_negotiated_and_never_logged(self):
         named = {"registration_id": OTHER}
         current = {"X-Hestia-Contract-Version": api_contract.PUSH_REGISTRATION_VERSION_LABEL}
