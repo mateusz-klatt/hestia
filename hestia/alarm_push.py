@@ -100,6 +100,12 @@ def _destinations(providers) -> list[Destination]:
         return destinations
 
 
+def _refreshed(destination) -> Destination | None:
+    """The token's registration now: an app that has a newer id would drop an alert with the old one."""
+    return next((current for current in _destinations((destination.provider,)) if current.token == destination.token),
+                None)
+
+
 def _revoke_rejected(destinations) -> int:
     _, factory = init_db()
     revoked = 0
@@ -108,6 +114,7 @@ def _revoke_rejected(destinations) -> int:
             # A response to an in-flight send cannot revoke a newer registration for the same token.
             result = session.execute(update(PushToken).where(
                 PushToken.id == destination.id, PushToken.last_seen_at == destination.last_seen_at,
+                PushToken.registration_id.is_not_distinct_from(destination.registration_id),
                 PushToken.revoked_at.is_(None),
             ).values(revoked_at=time.time()))
             revoked += result.rowcount
@@ -176,6 +183,10 @@ class PushAlarmNotifier:
             try:
                 if wanted is not None and not await asyncio.to_thread(wanted):
                     return "unwanted"
+                if attempt:
+                    destination = await asyncio.to_thread(_refreshed, destination)
+                    if destination is None:  # signed out, or no longer allowed, since the last attempt
+                        return "unwanted"
                 async with asyncio.timeout(_TIMEOUT_S):
                     response = await provider.send(destination, alert)
             except Exception as exc:

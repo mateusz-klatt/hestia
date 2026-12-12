@@ -142,6 +142,40 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         push.unregister_install("manager", INSTALL)
         self.assertEqual(ids(), [])
 
+    def test_a_rejection_spares_a_registration_renewed_at_the_same_moment(self):
+        for old, new in ((INSTALL, OTHER), (None, OTHER), (INSTALL, None)):
+            with self.subTest(old=old, new=new):
+                first, second = (registration("token", **({"registration_id": value} if value else {}))
+                                 for value in (old, new))
+                push.register_token("manager", first, now=1.0)
+                sent = push._destinations(("fcm",))
+                push.register_token("manager", second, now=1.0)
+                self.assertEqual(push._revoke_rejected(sent), 0)
+                self.assertEqual(push._revoke_rejected(push._destinations(("fcm",))), 1)
+
+    async def test_a_retry_goes_to_the_current_registration(self):
+        def sign_in_again():
+            push.register_token("manager", registration("token", registration_id=OTHER))
+
+        for change, ids, counts in ((sign_in_again, [INSTALL, OTHER], {"sent": 1, "failed": 0, "revoked": 0}),
+                                    (lambda: push.unregister_install("manager", INSTALL), [INSTALL],
+                                     {"sent": 0, "failed": 0, "revoked": 0})):
+            with self.subTest(ids=ids):
+                push.register_token("manager", registration("token", registration_id=INSTALL))
+                sent, audit = [], mock.Mock()
+
+                async def send(destination, _alert):
+                    sent.append(destination.registration_id)
+                    return push_providers.ProviderResponse(503 if len(sent) == 1 else 200)
+
+                async def change_during_backoff(_seconds):
+                    change()
+
+                notifier = push.PushAlarmNotifier({}, audit, sleep=change_during_backoff)
+                await notifier._deliver("event", push_providers.ACTIVITY, {"fcm": SimpleNamespace(send=send)})
+                self.assertEqual(sent, ids)
+                audit.assert_called_once_with("event", **counts)
+
     def test_recipients_follow_current_alarm_grants(self):
         push.register_token("manager", registration("manager-token"))
         push.register_token("other-manager", registration("other-manager-token"))

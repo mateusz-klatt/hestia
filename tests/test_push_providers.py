@@ -92,7 +92,8 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
                         httpx.Response(400, json={"reason": "BadDeviceToken"}),
                         httpx.Response(400, json={"reason": "BadTopic"}),
                         httpx.Response(400, content=b"invalid"), httpx.Response(400, json=[]),
-                        httpx.Response(429, headers={"Retry-After": "120"}), httpx.Response(200)))
+                        httpx.Response(429, headers={"Retry-After": "120"}), httpx.Response(200),
+                        httpx.Response(200), httpx.Response(200)))
 
         async def handle(request):
             calls.append(request)
@@ -113,9 +114,14 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(3):
                 self.assertFalse((await provider.send(sandbox)).revoke)
             self.assertEqual(await provider.send(sandbox), push.ProviderResponse(429, retry_after=60))
-            self.assertEqual((await provider.send(named, push.AUTO_IDLE)).status, 200)
+            for destination, alert in ((sandbox, push.AUTO_IDLE), (named, push.ACTIVITY), (named, push.AUTO_IDLE)):
+                self.assertEqual((await provider.send(destination, alert)).status, 200)
 
         request = calls[0]
+        for unnamed, with_id in ((calls[0], calls[-2]), (calls[-3], calls[-1])):
+            self.assertNotIn("registration_id", json.loads(unnamed.content))
+            self.assertEqual(json.loads(with_id.content),
+                             json.loads(unnamed.content) | {"registration_id": "Synthetic-ID"})
         self.assertEqual(str(request.url), f"https://api.sandbox.push.apple.com/3/device/{token}")
         self.assertEqual(request.headers["Host"], "api.sandbox.push.apple.com")
         self.assertEqual(calls[2].url.host, "api.push.apple.com")
@@ -147,7 +153,8 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_fcm_exchange_jwt_payload_cache_and_rejection(self):
         oauth = (200, '{"access_token":"synthetic-access","expires_in":3600}', {})
         http = FCMHTTP(oauth, (200, '{}', {}), (404, '', {}), (401, '', {}), oauth,
-                       (400, '{"error":{"details":[1,{"errorCode":"UNREGISTERED"}]}}', {}), (200, '{}', {}))
+                       (400, '{"error":{"details":[1,{"errorCode":"UNREGISTERED"}]}}', {}),
+                       *[(200, '{}', {})] * 3)
         clock = mock.Mock(return_value=10000)
         provider = push.FCM(push.FCMConfig("test-project", "robot@example.test", self.rsa_key), http,
                             clock=clock, monotonic=lambda: 1)
@@ -157,8 +164,13 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await provider.send(token)).revoke)
         self.assertFalse((await provider.send(token)).revoke)
         self.assertTrue((await provider.send(token)).revoke)
-        self.assertEqual((await provider.send(named, push.AUTO_IDLE)).status, 200)
-        self.assertEqual(len(http.calls), 7)
+        for destination, alert in ((token, push.AUTO_IDLE), (named, push.ACTIVITY), (named, push.AUTO_IDLE)):
+            self.assertEqual((await provider.send(destination, alert)).status, 200)
+        self.assertEqual(len(http.calls), 9)
+        for unnamed, with_id in ((http.calls[1], http.calls[-2]), (http.calls[-3], http.calls[-1])):
+            data = unnamed[1]["json"]["message"]["data"]
+            self.assertNotIn("registration_id", data)
+            self.assertEqual(with_id[1]["json"]["message"]["data"], data | {"registration_id": "Synthetic-ID"})
         url, exchange = http.calls[0]
         self.assertEqual(url, "https://oauth2.googleapis.com/token")
         self.assertFalse(exchange["allow_redirects"])

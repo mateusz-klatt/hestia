@@ -243,12 +243,13 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
             busy = await self._withdraw(device)
             self.assertLess(time.monotonic() - started, 2.5)  # the usual wait is 5 s
             await self._assert_refused(busy, 503, "alarm_unavailable")
+            with self.sessions() as session:  # its connection goes back to the pool with the usual wait
+                with self.assertRaises(OperationalError):
+                    alarm._begin_immediate_or_fail(session)
+                self.assertEqual(session.scalar(text("PRAGMA busy_timeout")), 5000)
             writer.rollback()
         self.assertTrue(self._row(device)[2])
         self.assertTrue((await self._ok(device))["withdrawn"])
-        with self.sessions() as session:  # other writers still wait
-            alarm._begin_immediate_or_fail(session)
-            self.assertEqual(session.scalar(text("PRAGMA busy_timeout")), 5000)
 
     async def test_the_quorum_is_settled_once(self):
         engine = self.rt.alarm_engine
