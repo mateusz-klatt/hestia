@@ -184,8 +184,9 @@ A lost secret cannot be recovered, so adding an assistant again needs a new clie
 1. Remove the connector in the assistant.
 2. Register a new client in Hestia and connect as above. Gemini kept the same redirect URI when this was
    last tried, but copy it again.
-3. Check that the assistant lists the tools. Then revoke the old client under **AI connectors**. Removing
-   the connector in the assistant does not revoke anything in Hestia.
+3. Check that the assistant lists the tools. Then revoke the old client under **AI connectors**, because
+   removing the connector in the assistant may leave its grant in Hestia active. Revoking a client
+   disconnects everyone who still uses it.
 
 The assistant's own settings for when to ask before a tool call start from its defaults again.
 
