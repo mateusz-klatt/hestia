@@ -273,6 +273,19 @@ class V1fExtractionTests(unittest.TestCase):
                 inspected = _inspect_text(base + block, "Potwierdzenie", provider="autopay")
                 self.assertEqual((inspected.gateway_ref, inspected.gateway_ref_secondary), (primary, secondary))
 
+    def test_autopay_shared_values_are_never_references(self):
+        base = "Kwota transakcji: 5,00 PLN\n"
+        for value in ("2026.05.01", "2026-05-01", "01/05/2026", "1.5.2026", "01-05-26", "20.00", "20,00", "2026", "20",
+                      "N/A", "N/A...1", "BRAK--1", "NIEUSTALONY", "POTWIERDZENIE", "nieustalon"):
+            for separator in (": ", ":\n", "\n"):
+                with self.subTest(value=value, separator=separator):
+                    for body, expected in (
+                        (f"Numer płatności{separator}{value}\nIdentyfikator transakcji: TX-00123", ("TX-00123", None)),
+                        (f"Numer płatności: PAY-00123\nIdentyfikator transakcji{separator}{value}", ("PAY-00123", None)),
+                    ):
+                        inspected = _inspect_text(base + body, "Potwierdzenie", provider="autopay")
+                        self.assertEqual((inspected.gateway_ref, inspected.gateway_ref_secondary), expected)
+
     def test_autopay_payment_number_and_on_behalf_of_payee_align_registered_and_paid(self):
         registered_body = (
             "Numer płatności: ABcd_123456_PL_22_11_2026\n"

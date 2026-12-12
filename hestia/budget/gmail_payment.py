@@ -155,22 +155,27 @@ _PAYNOW_FAILED = re.compile(
     re.IGNORECASE,
 )
 _REF_LINE_END = r"(?=(?:[^\S\n]|[.,;)])*+$)"
+# Like the bank-side tokens, a ref has at least five characters and is not a date. A decimal amount is not one either.
+_REF_START = (
+    r"(?=[A-Z0-9._/-]{5})(?!(?:[0-9]{1,2}[-_./][0-9]{1,2}[-_./][0-9]{2,4}|[0-9]{4}[-_./][0-9]{1,2}[-_./][0-9]{1,2}"
+    rf"|[0-9]++\.[0-9]++){_REF_LINE_END})"
+)
 _GATEWAY_REFS = {
     "p24": re.compile(r"(?<![\w-])(P24(?:-[A-Z0-9]{3}){3})(?![\w-])", re.IGNORECASE),
     "tpay": re.compile(r"(?<![\w-])(TR-[A-Z0-9]+-[A-Z0-9]+)(?![\w-])", re.IGNORECASE),
     # The ref must fill its line and hold a digit, so a placeholder or a piece of another value is not one.
-    # A random transaction ID may have no digit, so a long inline run of capitals counts too.
+    # A random transaction ID may have no digit, so ten inline capitals count too.
     "autopay": re.compile(
         r"^(?:[-*•]\s+)?Identyfikator[ \t]+transakcji(?:[ \t]+Autopay)?[ \t]*"
-        r"(?::[ \t]*(?=[A-Z-]*+[0-9]|(?-i:[A-Z]{10}))|:?[ \t]*\n+(?=[A-Z-]*+[0-9]))"
-        rf"([A-Z0-9]++(?:-[A-Z0-9]++)*+){_REF_LINE_END}",
+        rf"(?::[ \t]*(?=[A-Z-]*+[0-9]|(?-i:[A-Z]{{10}}){_REF_LINE_END})|:?[ \t]*\n+(?=[A-Z-]*+[0-9]))"
+        rf"{_REF_START}([A-Z0-9]++(?:-[A-Z0-9]++)*+){_REF_LINE_END}",
         re.IGNORECASE | re.MULTILINE,
     ),
     "paynow": re.compile(rf"(?<![\w-])({_PAYNOW_ID})(?![\w-])", re.IGNORECASE),
 }
 _REF_AUTOPAY_PAYMENT_NO = re.compile(
     r"^(?:[-*•]\s+)?Numer[ \t]+płatności[ \t]*(?::[ \t]*|:?[ \t]*\n+)(?=[A-Z._/-]*+[0-9])"
-    rf"([A-Z0-9]++(?:[-_/.][A-Z0-9]++)*+){_REF_LINE_END}",
+    rf"{_REF_START}([A-Z0-9]++(?:[-_/.][A-Z0-9]++)*+){_REF_LINE_END}",
     re.IGNORECASE | re.MULTILINE,
 )
 _REF_PAYU_SUBJECT = re.compile(r"\(([0-9]+)\)")
