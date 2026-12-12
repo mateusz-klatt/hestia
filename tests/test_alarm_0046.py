@@ -62,8 +62,9 @@ class HouseholdPresenceMigrationTests(unittest.TestCase):
     def _assert_state(self, reporters, enrolled, revision="0046"):
         with self.engine.connect() as conn:
             self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), revision)
-            tokens = db.PushToken.__table__
-            self.assertEqual(conn.execute(tokens.select().order_by(tokens.c.id)).mappings().all(), self.push_tokens)
+            # Plain SQL: the model has a column that this revision does not.
+            self.assertEqual(conn.exec_driver_sql("SELECT * FROM push_tokens ORDER BY id").mappings().all(),
+                             self.push_tokens)
             self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
             self.assertEqual(set(conn.exec_driver_sql(
                 "SELECT username FROM permission_grants WHERE permission_id = 'presence.report'"

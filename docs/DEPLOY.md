@@ -99,7 +99,12 @@ Manager sessions with alarm read permission can register using the installation 
 device credential uses its bound device ID as the installation UUID. The presence-device list takes a
 device's platform from the active registration with the same username whose installation UUID equals the
 device ID, and shows `null` when there is none. A `DELETE` with `device_install_id`
-removes the caller's registrations for that installation. Fired alarms go to installations whose users
+removes the caller's registrations for that installation. From contract 0.102.0 an app may add a random
+`registration_id` for each sign-in: every alert carries it, and a `DELETE` with it removes only that registration.
+A token that is registered to another user gets `409 alarm_push_token_conflict`. The exception is an iPhone whose
+APNs token, environment and installation UUID all match: the next person to sign in on it takes the registration
+over, and the journal records `alarm_push_takeover` with the previous user. A late request with the
+`registration_id` of a sign-in that a newer one has followed on the phone gets the same `409`. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
 tells an alarm from a notice by `kind` (`fired` or `auto_idle`). Vesta for Android 2.1.0 and older show both as alarm
