@@ -494,6 +494,66 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.get(path, headers=self.headers("admin"))
                 self.assertEqual((response.status, (await response.json())["error"]), (503, "alarm_unavailable"))
 
+    async def test_session_auth_database_failure_preserves_cookie_for_retry(self):
+        store_sql.provision_budget_owner("admin", path=self.path)
+        token = auth.make_session("admin", now=web._now(), secret=SECRET)
+        headers = {"Cookie": f"hestia_session={token}"}
+        failure = OperationalError("SELECT", {"credential": token}, Exception("database locked"))
+        for path, code in (
+            (alarm.PATH_STATUS, "alarm_unavailable"),
+            ("/api/budget/status", "budget_unavailable"),
+            ("/api/whoami", "auth_unavailable"),
+        ):
+            with self.subTest(path=path):
+                with (
+                    mock.patch.object(store_sql, "load_auth_state", side_effect=failure),
+                    self.assertLogs("hestia.web", level="WARNING") as logs,
+                ):
+                    response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status, 503)
+                self.assertEqual(await response.json(), {"ok": False, "error": code})
+                self.assertNotIn("Set-Cookie", response.headers)
+                self.assertEqual(logs.output, ["WARNING:hestia.web:authentication database unavailable: OperationalError"])
+                self.assertEqual((await self.client.get(path, headers=headers)).status, 200)
+                self.assertEqual((await self.client.get(
+                    path, headers={"Cookie": "hestia_session=invalid"},
+                )).status, 401)
+
+    async def test_phone_auth_database_failure_preserves_token_for_retry(self):
+        store_sql.provision_budget_owner("admin", path=self.path)
+        device = self._hdt1()
+        headers = self._auth_device(device)
+        wrong_headers = {"Authorization": "Bearer hdt1." + "A" * 43}
+        failure = OperationalError("BEGIN IMMEDIATE", {"credential": device["token"]}, Exception("database locked"))
+        for method, path, body, code in (
+            ("POST", alarm.PATH_PRESENCE, {"state": "home"}, "alarm_unavailable"),
+            ("GET", "/api/budget/status", None, "budget_unavailable"),
+        ):
+            with self.subTest(path=path):
+                with self.sessions.begin() as session:
+                    session.get(db.BudgetReceiptDeviceToken, device["token_id"]).last_used_at = None
+                with (
+                    mock.patch.object(device_token.DeviceTokenStore, "_transaction", side_effect=failure),
+                    self.assertLogs("hestia.web", level="WARNING") as logs,
+                ):
+                    response = await self.client.request(method, path, headers=headers, json=body)
+                self.assertEqual(response.status, 503)
+                self.assertEqual(await response.json(), {"ok": False, "error": code})
+                self.assertNotIn("Set-Cookie", response.headers)
+                self.assertEqual(logs.output, ["WARNING:hestia.web:authentication database unavailable: OperationalError"])
+                retried = await self.client.request(method, path, headers=headers, json=body)
+                self.assertEqual(retried.status, 200)
+                if path == alarm.PATH_PRESENCE:
+                    self.assertEqual((await retried.json())["state"], "home")
+                invalid = await self.client.request(method, path, headers=wrong_headers, json=body)
+                self.assertEqual(invalid.status, 401)
+                self.assertEqual((await invalid.json())["error"], "device_token_invalid")
+
+        with mock.patch.object(device_token.DeviceTokenStore, "identify", side_effect=failure) as identify:
+            denied = await self.client.get("/api/whoami", headers=headers)
+        self.assertEqual(denied.status, 403)
+        identify.assert_not_called()
+
     async def test_no_login_hides_alarm_routes(self):
         with mock.patch.object(web, "_AUTH_ENABLED", False):
             self.assertEqual((await self.client.get("/api/alarm/status")).status, 401)

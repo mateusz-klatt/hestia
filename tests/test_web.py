@@ -25,6 +25,7 @@ from unittest import mock
 
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.web_middlewares import middleware
+from sqlalchemy.exc import OperationalError
 
 from hestia import api_contract, auth, authz, db, mcp_api, proxy, store_sql, web
 from hestia.automations import AutomationEngine, AutomationStore, rule_vocab
@@ -3081,6 +3082,51 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+    async def test_public_shell_and_asset_skip_session_lookup(self):
+        dist = Path(self._dir.name) / "dist"
+        (dist / "assets").mkdir(parents=True)
+        (dist / "index.html").write_text("Sign in", encoding="utf-8")
+        (dist / "assets" / "app.js").write_text("export {};", encoding="utf-8")
+        token = auth.make_session("admin", now=web._now(), secret=self.secret)
+        headers = {"Cookie": f"hestia_session={token}"}
+        failure = OperationalError("SELECT", {}, Exception("database locked"))
+        with (
+            mock.patch.object(web, "_ui_dist_dir", return_value=dist),
+            mock.patch.object(store_sql, "load_auth_state", side_effect=failure) as load_auth_state,
+        ):
+            for path, body in (("/", "Sign in"), ("/assets/app.js", "export {};")):
+                response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.text(), body)
+        load_auth_state.assert_not_called()
+
+    async def test_session_database_failure_in_budget_bearer_recheck(self):
+        token = auth.make_session("admin", now=web._now(), secret=self.secret)
+        headers = {"Authorization": f"Bearer {token}"}
+        failure = OperationalError("SELECT", {}, Exception("database locked"))
+        with (
+            mock.patch.object(device_token, "live_session", side_effect=[True, failure]),
+            self.assertLogs("hestia.web", level="WARNING"),
+        ):
+            response = await self.client.get("/api/budget/status", headers=headers)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"ok": False, "error": "budget_unavailable"})
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual((await self.client.get("/api/budget/status", headers=headers)).status, 403)
+
+    async def test_session_phase_lookup_db_error_before_unauthenticated_response(self):
+        headers = {"Cookie": "hestia_session=invalid"}
+        failure = OperationalError("SELECT", {}, Exception("database locked"))
+        with (
+            mock.patch.object(store_sql, "check_supported_policy_phase", side_effect=failure),
+            self.assertLogs("hestia.web", level="WARNING"),
+        ):
+            response = await self.client.get("/api/whoami", headers=headers)
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"ok": False, "error": "auth_unavailable"})
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual((await self.client.get("/api/whoami", headers=headers)).status, 401)
 
     async def test_legacy_phase_login_keeps_v1_and_bearer_cookie_parity(self):
         resp = await self.client.post("/api/login", json={"user": "admin", "password": "adminpw12345", "bearer": True})

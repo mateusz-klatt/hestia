@@ -11201,7 +11201,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description push registration unavailable */
+            /** @description push registration or credential check unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11275,7 +11275,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description push registration unavailable */
+            /** @description push registration or credential check unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -62,6 +62,14 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # Restore the historical descriptions before comparing the pinned snapshots.
+        description, ingress_errors = document["info"]["description"].rsplit("\n\n", 1)
+        self.assertIn("returns 503 and keeps the login", ingress_errors)
+        document["info"]["description"] = description
+        for operation in paths[api_contract.ALARM_PUSH_PATH].values():
+            unavailable = operation["responses"]["503"]
+            self.assertEqual(unavailable["description"], "push registration or credential check unavailable")
+            unavailable["description"] = "push registration unavailable"
         # 0.102.0 (#485): an id for each alarm push registration.
         for name in ("AlarmPushUnregisterRequest", "AlarmApnsRegistration", "AlarmFcmRegistration"):
             self.assertNotIn("registration_id", schemas[name]["required"])

@@ -541,11 +541,9 @@ class DeviceTokenStoreTests(unittest.TestCase):
                 "POST", device_token.PARSE_PATH, device_headers, {}, self.secret, self.moment["now"])
         self.assertEqual(configured["code"], "device_token_invalid")
         with mock.patch.object(device_token, "open_store", side_effect=RuntimeError("boom")), \
-                self.assertLogs("hestia.budget.device_token", level="ERROR") as logs:
-            failed = device_token.decide(
+                self.assertRaisesRegex(RuntimeError, "boom"):
+            device_token.decide(
                 "POST", device_token.PARSE_PATH, device_headers, {}, self.secret, self.moment["now"])
-        self.assertEqual(failed["code"], "budget_unavailable")
-        self.assertFalse(redeemed["token"] in "\n".join(logs.output))
         with mock.patch.object(device_token.DeviceTokenStore, "identify", return_value={"status": "weird"}):
             weird = device_token.decide(
                 "POST", device_token.PARSE_PATH, {"Authorization": "Bearer " + redeemed["token"]},
