@@ -25,6 +25,7 @@ from unittest import mock
 
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp.web_middlewares import middleware
+from alembic.util import CommandError
 from sqlalchemy.exc import OperationalError
 
 from hestia import api_contract, auth, authz, db, mcp_api, proxy, store_sql, web
@@ -3100,6 +3101,21 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(await response.text(), body)
         load_auth_state.assert_not_called()
+
+    async def test_public_route_database_failure_is_a_503(self):
+        for failure in (OperationalError("SELECT", {}, Exception("database locked")), OSError("disk"),
+                        CommandError("migration")):
+            with (
+                self.subTest(failure=type(failure).__name__),
+                mock.patch.object(store_sql, "check_supported_policy_phase", side_effect=failure),
+                self.assertLogs("hestia.web", level="WARNING"),
+            ):
+                response = await self.client.post("/api/login", json={"user": "admin", "password": "adminpw12345"})
+            self.assertEqual(response.status, 503)
+            self.assertEqual(await response.json(), {"ok": False, "error": "auth_unavailable"})
+            self.assertNotIn("Set-Cookie", response.headers)
+        response = await self.client.post("/api/login", json={"user": "admin", "password": "adminpw12345"})
+        self.assertEqual(response.status, 200)
 
     async def test_session_database_failure_in_budget_bearer_recheck(self):
         token = auth.make_session("admin", now=web._now(), secret=self.secret)

@@ -41,6 +41,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
+from alembic.util import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, mcp_rpc, store_sql
@@ -761,7 +762,8 @@ def _session_context_current(ctx: ValidatedSessionContext) -> bool:
 
 
 _BEARER_PREFIX = "Bearer "
-_AUTH_DB_ERRORS = (SQLAlchemyError, sqlite3.Error)
+# Opening the database can also fail on its file or its migrations.
+_AUTH_DB_ERRORS = (SQLAlchemyError, sqlite3.Error, OSError, CommandError)
 
 
 def _request_carrier(request) -> "tuple[str, str]":
@@ -889,6 +891,8 @@ async def _auth_middleware(request, handler):
                 await asyncio.to_thread(store_sql.check_supported_policy_phase)
             except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
                 return _incompatible_bridge_response(request)
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
         return await handler(request)
     carrier, raw_token = _request_carrier(request)
     envelope = auth.decode_session(raw_token, now=_now(), secret=_SESSION_SECRET) if raw_token else None
