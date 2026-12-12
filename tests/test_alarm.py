@@ -233,6 +233,21 @@ class EngineTests(unittest.TestCase):
             self.assertIsNone(session.get(db.AppMeta, alarm._ARMED_AT_KEY))
         self.assertTrue(self.engine.status()["effective_armed"])
 
+    def test_an_arming_time_write_that_ends_the_transaction_fails_the_revocation(self):
+        """SQLite undoes the whole transaction on some errors, such as a full disk."""
+        for device_id, username, state in (("home-phone", "spouse", "home"), ("away-phone", "owner", "away")):
+            self._enroll(device_id, username)
+            self.engine.report_presence(device_id, username, state)
+        with self.sessions.begin() as session:
+            session.execute(text(
+                "CREATE TRIGGER refuse_armed_at BEFORE INSERT ON app_meta WHEN NEW.key = 'alarm_armed_at' "
+                "BEGIN SELECT RAISE(ROLLBACK, 'synthetic full disk'); END"))
+        with alarm.watching_quorum(self.engine), self.assertRaises(db_error.SQLAlchemyError):
+            store_sql.set_user_disabled("spouse", True, path=self.path)
+        with self.sessions() as session:
+            self.assertFalse(session.get(db.User, "spouse").disabled)
+            self.assertTrue(alarm.is_enrolled(session, "home-phone"))
+
     def test_explicit_auto_arming_is_timestamped_in_its_transaction(self):
         def armed_at():
             with self.sessions() as session:
