@@ -248,10 +248,44 @@ class V1fExtractionTests(unittest.TestCase):
             ("Numer płatności: PAY-ONLY-123", "PAY-ONLY-123", None),
             ("Identyfikator transakcji: TX-ONLY-456", "TX-ONLY-456", None),
             ("Numer płatności: same-123\nIdentyfikator transakcji: SAME-123", "SAME-123", None),
+            # A placeholder would otherwise become a ref shared by unrelated payments.
+            ("Numer płatności: pay-321\nIdentyfikator transakcji: N/A", "PAY-321", None),
+            ("Numer płatności: pay-654\nIdentyfikator transakcji: brak", "PAY-654", None),
+            ("Numer płatności: pay-987\nIdentyfikator transakcji: 1/2", "PAY-987", None),
+            ("Numer płatności: N/A\nIdentyfikator transakcji: tx-789", "TX-789", None),
+            ("Numer płatności: N/A\nIdentyfikator transakcji: N/A", None, None),
+            ("Numer płatności: N/A...1\nIdentyfikator transakcji: tx-001", "TX-001", None),
+            ("Numer płatności: N/A...2\nIdentyfikator transakcji: tx-002", "TX-002", None),
+            ("Numer płatności: pay-741\nIdentyfikator transakcji: brak--1", "PAY-741", None),
+            ("Numer płatności:\nN/A...1\nIdentyfikator transakcji:\ntx-001", "TX-001", None),
+            ("Numer płatności:\nN/A...2\nIdentyfikator transakcji:\ntx-002", "TX-002", None),
+            ("Numer płatności:\npay-742\nIdentyfikator transakcji:\nbrak--1", "PAY-742", None),
+            # Only a value that fills its line counts, never its first piece.
+            ("Numer płatności: pay-743\nIdentyfikator transakcji: 2026.05.01", "PAY-743", None),
+            ("Numer płatności: pay-744\nIdentyfikator transakcji: 20,00 PLN", "PAY-744", None),
+            ("Numer płatności: 2026 05 01\nIdentyfikator transakcji: tx-745.", "TX-745", None),
+            ("Numer płatności: pay-746 \r\nIdentyfikator transakcji: tx-746\r", "PAY-746", "TX-746"),
+            ("Identyfikator transakcji: ABCDEFGHIJ", "ABCDEFGHIJ", None),
+            ("Identyfikator transakcji:\nPOTWIERDZENIE", None, None),
+            ("Identyfikator transakcji: nieustalony", None, None),
         ):
             with self.subTest(block=block):
                 inspected = _inspect_text(base + block, "Potwierdzenie", provider="autopay")
                 self.assertEqual((inspected.gateway_ref, inspected.gateway_ref_secondary), (primary, secondary))
+
+    def test_autopay_shared_values_are_never_references(self):
+        base = "Kwota transakcji: 5,00 PLN\n"
+        for value in ("2026.05.01", "2026-05-01", "01/05/2026", "1.5.2026", "01-05-26", "20.00", "20,00", "2026", "20",
+                      "2026.", "2026...", "0....", "AB-1.",
+                      "N/A", "N/A...1", "BRAK--1", "NIEUSTALONY", "POTWIERDZENIE", "nieustalon"):
+            for separator in (": ", ":\n", "\n"):
+                with self.subTest(value=value, separator=separator):
+                    for body, expected in (
+                        (f"Numer płatności{separator}{value}\nIdentyfikator transakcji: TX-00123", ("TX-00123", None)),
+                        (f"Numer płatności: PAY-00123\nIdentyfikator transakcji{separator}{value}", ("PAY-00123", None)),
+                    ):
+                        inspected = _inspect_text(base + body, "Potwierdzenie", provider="autopay")
+                        self.assertEqual((inspected.gateway_ref, inspected.gateway_ref_secondary), expected)
 
     def test_autopay_payment_number_and_on_behalf_of_payee_align_registered_and_paid(self):
         registered_body = (
@@ -585,7 +619,7 @@ class V1fStoreTests(unittest.TestCase):
             self.assertEqual(json.loads(session.get(db.AppMeta, _gateway_ref_key(row.id)).value),
                              list(refs[1:]))
 
-    def test_dual_ref_confirmed_registration_changes_only_status_when_totals_match(self):
+    def test_dual_ref_confirmed_registration_learns_refs_and_changes_only_status(self):
         for index, paid_total in enumerate(("120", "121.5"), start=1):
             with self.subTest(paid_total=paid_total):
                 gateway = f"Confirmed Pay {index}"
@@ -595,7 +629,8 @@ class V1fStoreTests(unittest.TestCase):
                 self.assertEqual(self._commit(self._message(index * 3 - 2, payment=registered)), (1, 0, True))
                 row = next(row for row in self._receipts() if row.gateway == gateway)
                 self._confirm(row.id)
-                paid = _gateway_payment(total=paid_total, fee="0", ref=_ref(f"confirmed-payment-{index}"),
+                payment_ref = _ref(f"confirmed-payment-{index}")
+                paid = _gateway_payment(total=paid_total, fee="0", ref=payment_ref,
                                         secondary_ref=transaction_ref, gateway=gateway)
                 self.assertEqual(self._commit(self._message(index * 3 - 1, payment=paid)), (0, 1, True))
                 row = next(row for row in self._receipts() if row.gateway == gateway)
@@ -604,7 +639,23 @@ class V1fStoreTests(unittest.TestCase):
                                  ("paid" if paid_total == "120" else "registered", transaction_ref, "120", "0",
                                   "T-MOBILE POLSKA S.A.", 1, row.created_at))
                 with self.sessions() as session:
-                    self.assertIsNone(session.get(db.AppMeta, _gateway_ref_key(row.id)))
+                    self.assertEqual(json.loads(session.get(db.AppMeta, _gateway_ref_key(row.id)).value),
+                                     [payment_ref])
+                # A later email with only the new ref belongs to the same confirmed receipt.
+                repeat = _gateway_payment(total=paid_total, fee="0", ref=payment_ref, gateway=gateway)
+                self.assertEqual(self._commit(self._message(index * 3, payment=repeat)), (0, 1, True))
+                self.assertEqual([row.id for row in self._receipts() if row.gateway == gateway], [row.id])
+
+    def test_paid_receipt_learns_a_new_ref_from_a_repeat(self):
+        payment_ref, transaction_ref = _ref("repeat-payment"), _ref("repeat-transaction")
+        self.assertEqual(self._commit(self._message(1, payment=_gateway_payment(ref=payment_ref))), (1, 0, True))
+        (before,) = self._receipts()
+        both = _gateway_payment(ref=payment_ref, secondary_ref=transaction_ref)
+        self.assertEqual(self._commit(self._message(2, payment=both)), (0, 1, True))
+        self.assertEqual(self._commit(self._message(3, payment=_gateway_payment(ref=transaction_ref))), (0, 1, True))
+        (row,) = self._receipts()
+        self.assertEqual((row.id, row.gateway_ref_hmac, row.version, row.updated_at),
+                         (before.id, payment_ref, before.version, before.updated_at))
 
     def test_merge_gateway_rejects_incompatible_payees_before_either_upgrade(self):
         for index, confirmed in enumerate((False, True), start=1):
