@@ -394,6 +394,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         engine.set_mode("armed", "manager")
         fired = engine.consider_trigger(1, "door")
         self.assertIsNotNone(fired)
+        await engine._pending[fired]
         self.assertFalse(apns.send.called)
         worker = asyncio.create_task(notifier.run())
         try:
@@ -605,7 +606,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         engine = alarm.AlarmEngine(notifier=notifier)
         self.addAsyncCleanup(engine.shutdown)
         async with self._working(notifier, engine), asyncio.timeout(5):
-            with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01), \
+            with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01), \
                     mock.patch.object(engine, "_tell_auto_idle", wraps=engine._tell_auto_idle) as tell:
                 engine.recover()
                 await held.wait()

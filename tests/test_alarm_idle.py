@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from contextlib import closing
 import json
 import os
@@ -244,10 +245,11 @@ class IdleEngineTests(unittest.TestCase):
                 alarm.unenroll_device(session, "phone")
 
         self._enroll("other")
+        observed_at = self.clock()
         held = self._watch_the_lock()
         for evaluate in (
-            self.engine.status,
-            lambda: self.engine.consider_trigger(18, "door"),
+            self.engine._record_evaluation,
+            lambda: self.engine._record_triggers(18, "door", deque([(observed_at, float("inf"))])),
             lambda: self.engine.put_settings({"entry_delay_s": 5}, "owner"),
             lambda: self.engine.set_mode("auto", "owner"),
             lambda: self.engine.report_presence("phone", "owner", "home"),
@@ -348,7 +350,7 @@ class IdleEngineTests(unittest.TestCase):
         self._revoke_behind_the_engine("phone")
         restarting = self._engine()
         with self.sessions.begin() as session:
-            restarting.note_quorum(session)
+            restarting.note_quorum(session, self.clock())
         self.assert_notices()
         restarting.recover()
         self.assert_notices("no_device")
@@ -477,7 +479,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
     _watch_the_lock = IdleEngineTests._watch_the_lock
 
     async def test_the_daily_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
+        with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self._enroll("phone", expires_at=self.clock() + 10)
             self.engine.recover()
             self.addAsyncCleanup(self.engine.shutdown)
@@ -492,8 +494,8 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_daily_evaluation_sends_an_unsent_notice_again(self):
         self._lose_the_notice()
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
-            self.engine._ensure_prune_task()
+        with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
+            self.engine._ensure_evaluations()
             self.addAsyncCleanup(self.engine.shutdown)
             async with asyncio.timeout(10):
                 while not self.notifier.sent:

@@ -430,6 +430,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         engine.put_settings({"entry_delay_s": 0, "enabled_sensors": [{"node": 18, "kind": "door"}]}, "admin")
         engine.set_mode("armed", "admin")
         event_id = engine.consider_trigger(18, "door")
+        await engine._pending[event_id]
 
         async def login(user):
             response = await self.client.post("/api/login", json={

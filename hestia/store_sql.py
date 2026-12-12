@@ -527,11 +527,14 @@ def set_user_db(username: str, password_hash: str, role: "str | None" = None, *,
                 return effective_role
             effective_role = row.role if role is None else role
             role_changed = effective_role != row.role
-            row.password_hash = password_hash
-            row.role = effective_role
-            _invalidate_account_credentials(session, row, s_phase=s_phase, include_owner_tokens=False)
-            if role is not None and role_changed:
-                sync_legacy_grants(session)
+            from .alarm import changing_quorum
+
+            with changing_quorum(session):
+                row.password_hash = password_hash
+                row.role = effective_role
+                _invalidate_account_credentials(session, row, s_phase=s_phase, include_owner_tokens=False)
+                if role is not None and role_changed:
+                    sync_legacy_grants(session)
             return effective_role
     finally:
         engine.dispose()
@@ -662,13 +665,13 @@ def set_user_role(username: str, role: str, *, path=None) -> str:
                 return "ok"
             if row.role == "admin" and role != "admin" and _other_enabled_admins(session, username) == 0:
                 return "last_admin"
-            row.role = role
-            from . import alarm as alarm_mod
+            from .alarm import changing_quorum
             from .budget.device_token import revoke_owner_tokens
 
-            revoke_owner_tokens(session, username)
-            sync_legacy_grants(session)
-            alarm_mod.quorum_changed(session)  # the role decides who counts for the alarm household
+            with changing_quorum(session):
+                row.role = role
+                revoke_owner_tokens(session, username)
+                sync_legacy_grants(session)
         return "ok"
     finally:
         engine.dispose()
@@ -685,17 +688,21 @@ def set_user_disabled(username: str, disabled: bool, *, path=None) -> str:
             row = session.get(User, username)
             if row is None:
                 return "not_found"
-            if disabled and not row.disabled:
+            if disabled == row.disabled:
+                return "ok"
+            if disabled:
                 account_manager = (
                     row.role == "admin" if p_phase == authz.POLICY_PHASE_LEGACY
                     else authz.authorize(session, username, "system.manage_users")
                 )
                 if account_manager and _other_enabled_admins(session, username) == 0:
                     return "last_admin"
-                row.disabled = True
-                _invalidate_account_credentials(session, row, s_phase=s_phase, include_owner_tokens=True)
-            else:
+            from .alarm import changing_quorum
+
+            with changing_quorum(session):
                 row.disabled = disabled
+                if disabled:
+                    _invalidate_account_credentials(session, row, s_phase=s_phase, include_owner_tokens=True)
         return "ok"
     finally:
         engine.dispose()
@@ -1300,26 +1307,29 @@ def replace_user_grants(username: str, grants, *, actor: str, path=None) -> dict
             if not grants_changed and not metadata_changed:
                 return {"ok": True, "phase": phase}
 
-            if phase == authz.POLICY_PHASE_COMPAT:
-                _validate_custom_roster(session)
-                _upsert(
-                    session, AppMeta, "key", authz.POLICY_PHASE_KEY,
-                    {"value": authz.POLICY_PHASE_CUSTOM},
-                )
-                phase = authz.POLICY_PHASE_CUSTOM
-            existing = {(row.permission_id, row.target_owner): row for row in rows}
-            for key in current - selected:
-                session.delete(existing[key])
-            for permission_id, target_owner in sorted(selected - current, key=_grant_sort_key):
-                session.add(PermissionGrant(
-                    username=username,
-                    permission_id=permission_id,
-                    target_owner=target_owner,
-                ))
-            _apply_household_metadata(session, username, metadata, current, selected)
-            if grants_changed:
-                _revoke_changed_grant_devices(session, username)
-            session.flush()
+            from .alarm import changing_quorum
+
+            with changing_quorum(session):
+                if phase == authz.POLICY_PHASE_COMPAT:
+                    _validate_custom_roster(session)
+                    _upsert(
+                        session, AppMeta, "key", authz.POLICY_PHASE_KEY,
+                        {"value": authz.POLICY_PHASE_CUSTOM},
+                    )
+                    phase = authz.POLICY_PHASE_CUSTOM
+                existing = {(row.permission_id, row.target_owner): row for row in rows}
+                for key in current - selected:
+                    session.delete(existing[key])
+                for permission_id, target_owner in sorted(selected - current, key=_grant_sort_key):
+                    session.add(PermissionGrant(
+                        username=username,
+                        permission_id=permission_id,
+                        target_owner=target_owner,
+                    ))
+                _apply_household_metadata(session, username, metadata, current, selected)
+                if grants_changed:
+                    _revoke_changed_grant_devices(session, username)
+                session.flush()
             return {"ok": True, "phase": phase}
     finally:
         engine.dispose()
@@ -1362,8 +1372,11 @@ def set_user_password(
                 return False
             if expected_generation is not None and int(row.credential_generation) != expected_generation:
                 return False
-            row.password_hash = password_hash
-            _invalidate_account_credentials(session, row, s_phase=s_phase, include_owner_tokens=False)
+            from .alarm import changing_quorum
+
+            with changing_quorum(session):
+                row.password_hash = password_hash
+                _invalidate_account_credentials(session, row, s_phase=s_phase, include_owner_tokens=False)
         return True
     finally:
         engine.dispose()
