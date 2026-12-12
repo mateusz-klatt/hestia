@@ -182,6 +182,13 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.98.0: optional linked_transaction in the negotiated payslip list (#372). No migration.
 # 0.99.0: one reporting phone per person (#476): a presence opt-in replaces the person's other reporting
 #         phone, whose reports then get the negotiated 403 alarm_presence_replaced (migration 0052).
+# 0.100.0: several reporting phones per person again (#476 lifted): a presence opt-in no longer replaces
+#          anything; a phone replaced under 0.99.0 is still told so (migration 0053).
+# 0.101.0: DELETE /api/alarm/presence (#483): a phone gives up only its own presence reporting. No migration.
+# 0.102.0: optional registration_id on the alarm push registration (#485), echoed in every alert sent to it and
+#          accepted by its DELETE (migration 0054).
+# 0.103.0: POST /api/alarm/events/ack-all (#489) acknowledges fired events through a seen fire, and event pages
+#          include fire_at. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -241,7 +248,14 @@ PAYSLIP_LIST_LINK_VERSION_LABEL = "0.98.0"
 PRESENCE_REPLACED_VERSION_LABEL = "0.99.0"
 PRESENCE_REPLACED_VERSION = tuple(int(part) for part in PRESENCE_REPLACED_VERSION_LABEL.split("."))
 PAYSLIP_LIST_LINK_VERSION = tuple(int(part) for part in PAYSLIP_LIST_LINK_VERSION_LABEL.split("."))
-CONTRACT_VERSION = PRESENCE_REPLACED_VERSION_LABEL
+SEVERAL_REPORTERS_VERSION_LABEL = "0.100.0"
+PRESENCE_WITHDRAW_VERSION_LABEL = "0.101.0"
+PRESENCE_WITHDRAW_VERSION = tuple(int(part) for part in PRESENCE_WITHDRAW_VERSION_LABEL.split("."))
+PUSH_REGISTRATION_VERSION_LABEL = "0.102.0"
+PUSH_REGISTRATION_VERSION = tuple(int(part) for part in PUSH_REGISTRATION_VERSION_LABEL.split("."))
+ALARM_ACK_ALL_VERSION_LABEL = "0.103.0"
+ALARM_ACK_ALL_VERSION = tuple(int(part) for part in ALARM_ACK_ALL_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ALARM_ACK_ALL_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -262,6 +276,7 @@ _P_ALARM_MODE = "/api/alarm/mode"
 _P_ALARM_SETTINGS = "/api/alarm/settings"
 _P_ALARM_EVENTS = "/api/alarm/events"
 _P_ALARM_ACK = "/api/alarm/events/ack"
+_P_ALARM_ACK_ALL = "/api/alarm/events/ack-all"
 ALARM_PUSH_PATH = "/api/alarm/push-token"
 ALARM_DEVICES_PATH = "/api/alarm/devices"
 ALARM_DEVICES_UNENROLL_PATH = "/api/alarm/devices/unenroll"
@@ -965,6 +980,16 @@ class AlarmAckRequest(BaseModel):
     id: Annotated[str, Field(min_length=1, max_length=64)]
 
 
+class AlarmAckAllRequest(BaseModel):
+    model_config = _STRICT
+    through: Annotated[str, Field(
+        min_length=1, max_length=64,
+        description="ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from "
+                    "the loaded fired events and the displayed fired alert, including acknowledged fires, before "
+                    "asking for confirmation. Pending and cancelled events are not eligible.",
+    )]
+
+
 class AlarmMemberPresence(BaseModel):
     model_config = _READ
     username: str
@@ -980,6 +1005,12 @@ class AlarmEventRecord(BaseModel):
     state: Literal["pending", "fired", "cancelled"]
     acked_by: str | None
     acked_at: float | None
+    fire_at: Annotated[float | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"Fire timestamp in Unix seconds, included on event list responses from {ALARM_ACK_ALL_VERSION_LABEL}. "
+                    "For newly fired events this is when the fire was recorded. Null for pending, cancelled, "
+                    "or undated fired events.",
+    )] = None
 
 
 class AlarmStatus(BaseModel):
@@ -1061,6 +1092,12 @@ class AlarmAckResult(BaseModel):
     event: AlarmEventRecord
 
 
+class AlarmAckAllResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    acknowledged: Annotated[int, Field(ge=0)]
+
+
 class AlarmPresenceDevice(BaseModel):
     """One enrolled presence device (contract 0.94.0). No coordinates; no credential material."""
 
@@ -1100,9 +1137,29 @@ class AlarmDeviceUnenrollResult(BaseModel):
     effective_armed: bool
 
 
+class AlarmPresenceWithdrawal(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    withdrawn: Annotated[bool, Field(
+        description="False when the token had no presence reporting left to give up, as on a repeat.")]
+    token_revoked: Annotated[bool, Field(
+        description="True when no other permission was left: the server revoked the token.")]
+    issued_permissions: Annotated[list[str], Field(
+        description="Everything the same token may still do, sorted. Empty when token_revoked is true.")]
+
+
+_PUSH_UUID = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+
+
 class AlarmPushUnregisterRequest(BaseModel):
     model_config = _STRICT
-    device_install_id: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")]
+    device_install_id: Annotated[str, Field(pattern=_PUSH_UUID)]
+    registration_id: Annotated[str, Field(
+        default=None, pattern=_PUSH_UUID, json_schema_extra=_OMIT,
+        description="An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and "
+                    "without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside "
+                    "aps. DELETE with it removes only the registration that has exactly this id, and still answers "
+                    f"ok if there is none. Accepted from {PUSH_REGISTRATION_VERSION_LABEL}.")] = None
 
 
 class AlarmApnsRegistration(AlarmPushUnregisterRequest):
@@ -1126,9 +1183,10 @@ _ALARM_MODELS = (
     AlarmPresenceRequest, AlarmModeRequest, AlarmSensor, AlarmQuietHours,
     AlarmSettingsRequest, AlarmAckRequest, AlarmMemberPresence, AlarmEventRecord, AlarmStatus,
     AlarmSettings, AlarmEventsPage, AlarmOk, AlarmPresenceResult, AlarmModeResult,
-    AlarmSettingsResult, AlarmAckResult,
+    AlarmSettingsResult, AlarmAckResult, AlarmAckAllRequest, AlarmAckAllResult,
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
     AlarmPresenceDevice, AlarmDevicesPage, AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
+    AlarmPresenceWithdrawal,
 )
 
 class McpConsentDecisionRequest(BaseModel):
@@ -1378,9 +1436,8 @@ class AuthDeviceTokenRequest(BaseModel):
     prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
-                    "Omit or send false to exchange without presence. A device that gains presence.report "
-                    "this way replaces the person's other reporting devices: they lose presence.report, "
-                    "and one left with no other permission is revoked.",
+                    "Omit or send false to exchange without presence. A person may have several reporting "
+                    "devices; they are away as soon as one of them reports away.",
         json_schema_extra=_OMIT,
     )] = False
 
@@ -5277,12 +5334,14 @@ _PATH_ROLES = {
     ("POST", _P_CALENDAR_EVENTS): "operator",
     ("POST", _P_CALENDAR_DELETE): "operator",
     ("POST", _P_ALARM_PRESENCE): "viewer",
+    ("DELETE", _P_ALARM_PRESENCE): "viewer",
     ("GET", _P_ALARM_STATUS): "admin",
     ("PUT", _P_ALARM_MODE): "admin",
     ("GET", _P_ALARM_SETTINGS): "admin",
     ("PUT", _P_ALARM_SETTINGS): "admin",
     ("GET", _P_ALARM_EVENTS): "admin",
     ("POST", _P_ALARM_ACK): "admin",
+    ("POST", _P_ALARM_ACK_ALL): "admin",
     ("POST", ALARM_PUSH_PATH): "admin",
     ("DELETE", ALARM_PUSH_PATH): "admin",
     ("GET", ALARM_DEVICES_PATH): "admin",
@@ -5563,8 +5622,10 @@ def build_openapi() -> dict:
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "schema": {"type": "string"},
                         "description": f"From {PRESENCE_REPLACED_VERSION_LABEL}, a device whose reporting another "
-                                       "device of the same person took over gets 403 alarm_presence_replaced. "
-                                       "Older versions get 401 device_token_revoked or 403 budget_forbidden.",
+                                       "device of the same person took over under 0.99.0 gets 403 "
+                                       "alarm_presence_replaced. Older versions get 401 device_token_revoked or "
+                                       f"403 budget_forbidden. From {SEVERAL_REPORTERS_VERSION_LABEL} no device "
+                                       "is replaced any more.",
                     }],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmPresenceRequest")}}},
@@ -5575,6 +5636,34 @@ def build_openapi() -> dict:
                         "400": {"description": "invalid body or coordinates", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
                         "503": alarm_unavailable,
+                    },
+                },
+                "delete": {
+                    "operationId": "withdrawAlarmPresence",
+                    "summary": "Stop this device reporting presence",
+                    "description": "Acts on the calling device token (hdt1.) only, and needs no particular permission. "
+                    "The device leaves the presence quorum and its token loses presence.report, which only a fresh "
+                    "opt-in can bring back. The token itself stays valid while it has another permission; otherwise it is "
+                    "revoked. Existing alarm push registrations don't change. Audited as alarm_device_unenrolled. "
+                    f"Available from {PRESENCE_WITHDRAW_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {PRESENCE_WITHDRAW_VERSION_LABEL}.",
+                    }],
+                    "responses": {
+                        "200": {"description": "withdrawn, or nothing was left to withdraw",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmPresenceWithdrawal")}}},
+                        "400": {"description": "invalid contract version", **err},
+                        "401": {"description": "device_token_revoked: the device no longer counts. device_token_expired: "
+                                "it can't report any more. device_token_invalid: unknown, or rotated to a new token, "
+                                "which must then make this call itself. auth_unauthenticated: a session, not a "
+                                "device token", **err},
+                        "403": {"description": "a legacy receipt token", **err},
+                        "429": {"description": "rate limited", "headers": {"Retry-After": {
+                            "description": "Seconds until another withdrawal is allowed.",
+                            "schema": {"type": "integer", "minimum": 1}}}, **err},
+                        "503": {**alarm_unavailable, "description": "unavailable, or the database was busy: nothing "
+                                "changed, so try again"},
                     },
                 },
             },
@@ -5664,6 +5753,37 @@ def build_openapi() -> dict:
                         "400": {"description": "invalid request", **err},
                         "404": {"description": "unknown event", **err},
                         "409": {"description": "event is not fired", **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            _P_ALARM_ACK_ALL: {
+                "post": {
+                    "operationId": "ackAllAlarmEvents",
+                    "summary": "Acknowledge fired alarm events through a seen fire",
+                    "description": "Requires alarm.control. Before confirmation, capture the newest event shown as "
+                    "fired. The request acknowledges retained, unacknowledged fired events up to and including "
+                    "that boundary in occurred_at and id order. Other events qualify "
+                    "only when their fire_at is known and no later than the boundary's fire_at. A boundary without "
+                    "fire_at can acknowledge only itself. Only five requests "
+                    f"per minute per person. Available from {ALARM_ACK_ALL_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {ALARM_ACK_ALL_VERSION_LABEL}.",
+                    }],
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmAckAllRequest")}}},
+                    "responses": {
+                        "200": {"description": "number of newly acknowledged events, possibly zero",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmAckAllResult")}}},
+                        "400": {"description": "invalid request or contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission or origin denied", **err},
+                        "404": {"description": "unknown or expired boundary event", **err},
+                        "409": {"description": "alarm_event_not_fired: the boundary is pending or cancelled", **err},
+                        "429": {"description": "rate limited", "headers": {"Retry-After": {
+                            "description": "Seconds until another bulk acknowledgement is allowed.",
+                            "schema": {"type": "integer", "minimum": 1}}}, **err},
                         "503": alarm_unavailable,
                     },
                 },

@@ -60,6 +60,7 @@ export type AlarmEventsPage = Schemas["AlarmEventsPage"];
 export type AlarmEventRecord = Schemas["AlarmEventRecord"];
 export type AlarmModeResult = Schemas["AlarmModeResult"];
 export type AlarmAckResult = Schemas["AlarmAckResult"];
+export type AlarmAckAllResult = Schemas["AlarmAckAllResult"];
 export type AlarmSensor = Schemas["AlarmSensor"];
 export type AlarmMemberPresence = Schemas["AlarmMemberPresence"];
 export type AlarmPresenceDevice = Schemas["AlarmPresenceDevice"];

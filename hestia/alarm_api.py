@@ -27,7 +27,9 @@ _RATE_PRESENCE_IP = 10
 _RATE_MODE = 20
 _RATE_SETTINGS = 20
 _RATE_ACK = 20
+_RATE_ACK_ALL = 5
 _RATE_UNENROLL = 20
+_RATE_WITHDRAW = 20
 _RATE_WINDOW = 60.0
 
 
@@ -216,6 +218,7 @@ async def _body(request, read_json_body, model):
 
 
 def register(app, read_json_body) -> None:
+    @_device_route
     async def presence(request):
         denied = _require_permission(request, "presence.report")
         if denied is not None:
@@ -245,11 +248,32 @@ def register(app, read_json_body) -> None:
             return _fail(status, code)
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
+    async def withdraw(request):
+        device_id = request.get(device_token.REQUEST_KEY)
+        if not device_id:
+            return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
+        if _version(request) < api_contract.PRESENCE_WITHDRAW_VERSION:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+        wait = alarm_mod.take_quota(("withdraw", device_id), _RATE_WITHDRAW, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        try:
+            result = _engine(request).withdraw_presence(device_id, _actor(request))
+        except device_token.DeviceTokenError as exc:
+            return _fail(exc.status, exc.code)
+        except BudgetAccessDenied:  # the account was disabled meanwhile; the next request revokes the token
+            return _fail(HTTPStatus.UNAUTHORIZED, "device_token_invalid")
+        return _json(HTTPStatus.OK, {"ok": True, **result})
+
+    @_device_route
     async def status(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
-        return _json(HTTPStatus.OK, _status_response(_engine(request).status(), _version(request)))
+        # A read only: the engine's own timers settle what time has changed.
+        result = await asyncio.to_thread(_engine(request).status_projection)
+        return _json(HTTPStatus.OK, _status_response(result, _version(request)))
 
     @_device_route
     async def mode(request):
@@ -271,12 +295,14 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
     async def settings_get(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
             return denied
         return _json(HTTPStatus.OK, _settings_response(_engine(request).get_settings(), _version(request)))
 
+    @_device_route
     async def settings_put(request):
         denied = _require_permission(request, "alarm.control")
         if denied is not None:
@@ -299,6 +325,7 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **_settings_response(result, version)})
 
+    @_device_route
     async def events(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
@@ -308,7 +335,10 @@ def register(app, read_json_body) -> None:
         except (TypeError, ValueError):
             return _fail(HTTPStatus.BAD_REQUEST, "alarm_page_invalid")
         try:
-            result = _engine(request).list_events(limit=limit, cursor=request.query.get("cursor"))
+            result = _engine(request).list_events(
+                limit=limit, cursor=request.query.get("cursor"),
+                include_fire_at=_version(request) >= api_contract.ALARM_ACK_ALL_VERSION,
+            )
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, result)
@@ -336,6 +366,31 @@ def register(app, read_json_body) -> None:
         except ValueError as exc:
             return _fail(HTTPStatus.CONFLICT, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, "event": result})
+
+    @_device_route
+    async def ack_all(request):
+        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL)
+        if denied is not None:
+            return denied
+        if _version(request) < api_contract.ALARM_ACK_ALL_VERSION:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+        parsed, err = await _body(request, read_json_body, api_contract.AlarmAckAllRequest)
+        if err:
+            return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("ack-all", actor), _RATE_ACK_ALL, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        engine = _engine(request)
+        try:
+            count = await asyncio.to_thread(engine.ack_events_through, parsed.through, actor, _manager_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
+        except KeyError:
+            return _fail(HTTPStatus.NOT_FOUND, "alarm_event_missing")
+        except ValueError as exc:
+            return _fail(HTTPStatus.CONFLICT, str(exc))
+        return _json(HTTPStatus.OK, {"ok": True, "acknowledged": count})
 
     @_device_route
     async def devices(request):
@@ -367,11 +422,13 @@ def register(app, read_json_body) -> None:
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
     app.router.add_post(alarm_mod.PATH_PRESENCE, presence)
+    app.router.add_delete(alarm_mod.PATH_PRESENCE, withdraw)
     app.router.add_get(alarm_mod.PATH_STATUS, status, allow_head=False)
     app.router.add_put(alarm_mod.PATH_MODE, mode)
     app.router.add_get(alarm_mod.PATH_SETTINGS, settings_get, allow_head=False)
     app.router.add_put(alarm_mod.PATH_SETTINGS, settings_put)
     app.router.add_get(alarm_mod.PATH_EVENTS, events, allow_head=False)
     app.router.add_post(alarm_mod.PATH_ACK, ack)
+    app.router.add_post(alarm_mod.PATH_ACK_ALL, ack_all)
     app.router.add_get(alarm_mod.PATH_DEVICES, devices, allow_head=False)
     app.router.add_post(alarm_mod.PATH_DEVICES_UNENROLL, unenroll)

@@ -13,7 +13,7 @@ import {
   type AlarmHandle,
   type AlarmMode,
 } from "./alarm";
-import { ackAlarmEvent, saveAlarmSettings, setAlarmMode } from "./api/client";
+import { ackAlarmEvent, ackAllAlarmEvents, saveAlarmSettings, setAlarmMode } from "./api/client";
 import type {
   AlarmDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmModeResult, AlarmSettings, AlarmSettingsRequest, AlarmStatus,
 } from "./api/types";
@@ -94,6 +94,7 @@ function api(overrides: Partial<AlarmApi> = {}): AlarmApi {
     saveSettings: (body) => Promise.resolve({ ok: true, ...settings(), ...body }),
     fetchEvents: () => Promise.resolve({ events: [], next_cursor: null }),
     ackEvent: (id) => Promise.resolve({ ok: true, event: record({ id, acked_by: "owner", acked_at: 1_800_000_100 }) }),
+    ackAllEvents: () => Promise.resolve({ ok: true, acknowledged: 0 }),
     ...overrides,
   };
 }
@@ -997,6 +998,217 @@ describe("mountAlarm", () => {
     expect(delay?.value).toBe("45");
     expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
     expect(els.panel.querySelector(".alarm-event-state")?.textContent).toBe("Cancelled");
+  });
+
+  it.each([
+    ["empty", true, []],
+    ["read-only", false, [record()]],
+    ["pending, cancelled or acknowledged", true, [
+      record({ id: "pending", state: "pending" }),
+      record({ id: "cancelled", state: "cancelled" }),
+      record({ id: "acked", acked_by: "owner", acked_at: 1_800_000_100 }),
+    ]],
+  ] as const)("hides Acknowledge all for %s history", async (_label, canControl, events) => {
+    const els = harness();
+    mounted(els, api({ fetchEvents: () => Promise.resolve({ events: [...events], next_cursor: null }) }), canControl);
+    await flush();
+    expect(els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all")?.hidden).toBe(true);
+  });
+
+  it("confirms the newest loaded boundary and discards stale pages while preserving newer alerts", async () => {
+    const fired = record({ id: "evt-a", fire_at: 1_800_000_000 });
+    const newest = record({ id: "evt-b", state: "pending", occurred_at: fired.occurred_at + 1 });
+    const later = record({ ...newest, state: "fired", fire_at: newest.occurred_at + 30 });
+    const acked = record({ ...fired, acked_by: "owner", acked_at: 1_800_000_100 });
+    const confirm = vi.fn().mockReturnValueOnce(false);
+    const pending = deferred<Response>();
+    const request = vi.fn<(_url: URL, _init?: RequestInit) => Promise<Response>>(() => pending.promise);
+    vi.stubGlobal("fetch", request);
+    const firstPage = { events: [newest, fired], next_cursor: "older" };
+    const staleHistory = deferred<AlarmEventsPage>();
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>()
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce({ events: [], next_cursor: null })
+      .mockImplementation((_limit, cursor) => cursor === "older" ? staleHistory.promise : Promise.resolve(firstPage));
+    const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>()
+      .mockResolvedValueOnce(status({ last_event: newest })).mockResolvedValue(status({ last_event: later }));
+    const els = harness();
+    const handle = mounted(els, api({ confirm, ackAllEvents: ackAllAlarmEvents, fetchEvents, fetchStatus }));
+    await flush();
+    const button = els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all");
+    expect(button?.hidden).toBe(false);
+    expect(button?.textContent).toBe("Acknowledge all");
+    const loadMore = [...els.panel.querySelectorAll("button")].find((item) => item.textContent === "Load more");
+    loadMore?.click();
+    expect(fetchEvents).toHaveBeenLastCalledWith(20, "older");
+    confirm.mockImplementationOnce(() => {
+      fire(handle, later);
+      return true;
+    });
+    button?.click();
+    expect(confirm).toHaveBeenLastCalledWith("Acknowledge all fired alarms up to the latest event shown?");
+    expect(request).not.toHaveBeenCalled();
+
+    button?.click();
+    expect(button?.disabled).toBe(true);
+    button?.click();
+    expect(request).toHaveBeenCalledTimes(1);
+    const sent = request.mock.calls[0];
+    expect(sent?.[0].pathname).toMatch(/\/alarm\/events\/ack-all$/);
+    expect(sent?.[1]).toMatchObject({ method: "POST", body: JSON.stringify({ through: fired.id }) });
+    expect(new Headers(sent?.[1]?.headers).get("X-Hestia-Contract-Version")).toBe("0.103.0");
+    await flush();
+    const statusReads = fetchStatus.mock.calls.length;
+    const historyReads = fetchEvents.mock.calls.length;
+    fetchEvents.mockResolvedValue({ events: [later, acked], next_cursor: null });
+    pending.resolve(Response.json({ ok: true, acknowledged: 1 }));
+    await flush();
+    staleHistory.resolve({ events: [record({ id: "evt-older", occurred_at: fired.occurred_at - 1 })], next_cursor: null });
+    await flush();
+    expect(button?.disabled).toBe(false);
+    expect(fetchStatus.mock.calls.length).toBeGreaterThan(statusReads);
+    expect(fetchEvents.mock.calls.length).toBeGreaterThan(historyReads);
+    expect(els.panel.querySelector('[data-id="evt-a"] .alarm-event-acked')?.textContent).toContain("owner");
+    expect(els.panel.querySelector('[data-id="evt-b"] .alarm-event-ack')).not.toBeNull();
+    expect(els.panel.querySelector('[data-id="evt-older"]')).toBeNull();
+    expect(els.banner.hidden).toBe(false);
+    expect(els.banner.querySelector("time")?.dateTime).toBe(new Date(later.occurred_at * 1000).toISOString());
+  });
+
+  it.each([
+    { name: "empty history", events: [] },
+    { name: "acknowledged first page", events: [
+      record({ id: "evt-newer", occurred_at: 1_800_000_100, acked_by: "owner", acked_at: 1_800_000_101 }),
+    ] },
+  ])("offers bulk acknowledgement for a banner fire with $name", async ({ events }) => {
+    const els = harness();
+    const ackAllEvents = vi.fn<AlarmApi["ackAllEvents"]>().mockResolvedValue(null);
+    const handle = mounted(els, api({
+      confirm: () => true, ackAllEvents,
+      fetchEvents: () => Promise.resolve({ events, next_cursor: null }),
+    }));
+    await flush();
+    const button = els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all");
+    expect(button?.hidden).toBe(true);
+    fire(handle);
+    expect(button?.hidden).toBe(false);
+    button?.click();
+    expect(ackAllEvents).toHaveBeenCalledWith(events[0]?.id ?? "evt-1");
+  });
+
+  it.each([true, false])("keeps an older alert pending its reload when its later fire time is known=%s", async (known) => {
+    const boundary = record({ id: "boundary", fire_at: 1_800_000_010 });
+    const older = record({
+      id: "older", occurred_at: 1_799_999_990, ...(known ? { fire_at: 1_800_000_020 } : {}),
+    });
+    const els = harness();
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>()
+      .mockResolvedValueOnce({ events: [boundary, older], next_cursor: null });
+    const reload = deferred<AlarmEventsPage>();
+    fetchEvents.mockReturnValue(reload.promise);
+    const ackAllEvents = vi.fn<AlarmApi["ackAllEvents"]>().mockResolvedValue({ ok: true, acknowledged: known ? 1 : 2 });
+    mounted(els, api({ confirm: () => true, ackAllEvents, fetchEvents }));
+    await flush();
+    els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all")?.click();
+    await flush();
+    expect(ackAllEvents).toHaveBeenCalledWith(boundary.id);
+    expect(els.banner.hidden).toBe(false);
+    expect(els.banner.querySelector("time")?.dateTime).toBe(new Date(older.occurred_at * 1000).toISOString());
+    const acked = { acked_by: "owner", acked_at: 1_800_000_100 };
+    reload.resolve({
+      events: [{ ...boundary, ...acked }, known ? older : { ...older, ...acked }],
+      next_cursor: null,
+    });
+    await flush();
+    expect(els.banner.hidden).toBe(!known);
+  });
+
+  it("restores paging and ignores a late single acknowledgement for a row outside the new page", async () => {
+    const newest = record({ id: "newest" });
+    const older = record({ id: "older", occurred_at: newest.occurred_at - 1 });
+    const acked = { acked_by: "owner", acked_at: 1_800_000_100 };
+    const single = deferred<Awaited<ReturnType<AlarmApi["ackEvent"]>>>();
+    const bulk = deferred<Awaited<ReturnType<AlarmApi["ackAllEvents"]>>>();
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>()
+      .mockResolvedValueOnce({ events: [newest, older], next_cursor: null })
+      .mockImplementation((_limit, cursor) => Promise.resolve(cursor === "older-page"
+        ? { events: [{ ...older, ...acked }], next_cursor: null }
+        : { events: [{ ...newest, ...acked }], next_cursor: "older-page" }));
+    const els = harness();
+    mounted(els, api({ confirm: () => true, fetchEvents, ackEvent: () => single.promise, ackAllEvents: () => bulk.promise }));
+    await flush();
+    els.panel.querySelector<HTMLButtonElement>('[data-id="older"] button')?.click();
+    els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all")?.click();
+    bulk.resolve({ ok: true, acknowledged: 2 });
+    await flush();
+    single.resolve({ ok: true, event: { ...older, ...acked } });
+    await flush();
+    expect(els.panel.querySelector('[data-id="older"]')).toBeNull();
+    const more = [...els.panel.querySelectorAll("button")].find((item) => item.textContent === "Load more");
+    expect(more?.hidden).toBe(false);
+    more?.click();
+    await flush();
+    expect(fetchEvents).toHaveBeenLastCalledWith(20, "older-page");
+    expect(els.panel.querySelector('[data-id="older"] .alarm-event-acked')).not.toBeNull();
+  });
+
+  it("keeps visible history on a failed bulk reload and shows empty only after an empty response", async () => {
+    const els = harness();
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>()
+      .mockResolvedValueOnce({ events: [record()], next_cursor: null }).mockResolvedValue(null);
+    const handle = mounted(els, api({
+      confirm: () => true, fetchEvents,
+      ackAllEvents: () => Promise.resolve({ ok: true, acknowledged: 1 }),
+    }));
+    await flush();
+    els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all")?.click();
+    await flush();
+    expect(els.panel.textContent).toContain("Couldn’t load alarm events");
+    expect(els.panel.querySelector(".alarm-event")).not.toBeNull();
+    const empty = els.panel.querySelector<HTMLElement>(".alarm-events-empty");
+    expect(empty?.hidden).toBe(true);
+    fetchEvents.mockResolvedValue({ events: [], next_cursor: null });
+    await handle.refresh();
+    expect(els.panel.querySelector(".alarm-event")).toBeNull();
+    expect(empty?.hidden).toBe(false);
+  });
+
+  it.each([
+    [".alarm-event-ack", "1", "Too many requests. Try again in 1 second."],
+    [".alarm-events-ack-all", "12", "Too many requests. Try again in 12 seconds."],
+    [".alarm-event-ack", null, "Too many requests. Try again in a minute."],
+    [".alarm-events-ack-all", null, "Too many requests. Try again in a minute."],
+  ] as const)("shows rate-limit feedback for %s with Retry-After %s", async (selector, retry, message) => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(null, {
+      status: 429, headers: retry === null ? {} : { "Retry-After": retry },
+    })));
+    const els = harness();
+    mounted(els, api({
+      confirm: () => true,
+      fetchEvents: () => Promise.resolve({ events: [record()], next_cursor: null }),
+      fetchStatus: () => Promise.resolve(status({ last_event: record() })),
+      ackEvent: ackAlarmEvent, ackAllEvents: ackAllAlarmEvents,
+    }));
+    await flush();
+    els.panel.querySelector<HTMLButtonElement>(selector)?.click();
+    await flush();
+    expect(els.panel.querySelector('.status[role="status"].err')?.textContent).toBe(message);
+    if (selector === ".alarm-event-ack") expect(els.banner.textContent).toContain(message);
+  });
+
+  it("reports a failed bulk acknowledgement and leaves it available to retry", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(null, { status: 503 })));
+    const els = harness();
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>().mockResolvedValue({ events: [record()], next_cursor: null });
+    mounted(els, api({ confirm: () => true, fetchEvents, ackAllEvents: ackAllAlarmEvents }));
+    await flush();
+    const button = els.panel.querySelector<HTMLButtonElement>(".alarm-events-ack-all");
+    button?.click();
+    await flush();
+    expect(els.panel.textContent).toContain("Couldn’t acknowledge — try again");
+    expect(button?.disabled).toBe(false);
+    expect(button?.hidden).toBe(false);
+    expect(fetchEvents).toHaveBeenCalledTimes(1);
   });
 
   it("keeps Ack button focus when the same alarm is re-rendered", async () => {

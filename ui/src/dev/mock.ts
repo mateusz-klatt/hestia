@@ -2,7 +2,7 @@
 // responsive-layout check). Activated by `?mock` on the dev server. This module is imported ONLY from
 // the `import.meta.env.DEV` branch in main.ts, so a production `vite build` (DEV === false) dead-eliminates
 // that branch and never bundles this file — it can never affect the shipped app.
-import type { Discovery } from "../api/types";
+import type { AlarmEventRecord, Discovery } from "../api/types";
 import { dateKey, shiftDay } from "../calendar-model";
 import type { CalendarEvent, CalendarPayload } from "../calendar-model";
 import { device, discovery } from "../fixtures";
@@ -109,10 +109,10 @@ const alarmSettings = {
   presence_stale_s: 86400,
   enabled_sensors: [{ node: 11, kind: "door" as const }, { node: 10, kind: "motion" as const }],
 };
-const alarmEvents = [
+const alarmEvents: AlarmEventRecord[] = [
   {
     id: "evt-mock-1", node: 11, kind: "door" as const, occurred_at: 1717588800,
-    state: "fired" as const, acked_by: null as string | null, acked_at: null as number | null,
+    state: "fired", acked_by: null, acked_at: null, fire_at: 1717588830,
   },
 ];
 
@@ -193,6 +193,30 @@ export function installMock(): void {
       event.acked_at = Date.now() / 1000;
       alarmStatus.last_event = event;
       return Promise.resolve(jsonResponse({ ok: true, event }));
+    }
+    if (key === "alarm/events/ack-all" && typeof init?.body === "string") {
+      const body = JSON.parse(init.body) as { through?: string };
+      const boundary = alarmEvents.find((event) => event.id === body.through);
+      if (boundary === undefined) {
+        return Promise.resolve(Response.json({ ok: false, error: "alarm_event_missing" }, { status: 404 }));
+      }
+      if (boundary.state !== "fired") {
+        return Promise.resolve(Response.json({ ok: false, error: "alarm_event_not_fired" }, { status: 409 }));
+      }
+      const now = Date.now() / 1000;
+      let acknowledged = 0;
+      for (const event of alarmEvents) {
+        if (event.state !== "fired" || event.acked_at !== null
+          || event.occurred_at > boundary.occurred_at
+          || (event.occurred_at === boundary.occurred_at && event.id > boundary.id)
+          || (event.id !== boundary.id && (typeof event.fire_at !== "number"
+            || typeof boundary.fire_at !== "number" || event.fire_at > boundary.fire_at))) continue;
+        event.acked_by = "owner";
+        event.acked_at = now;
+        acknowledged += 1;
+      }
+      alarmStatus.last_event = alarmEvents[0] ?? null;
+      return Promise.resolve(jsonResponse({ ok: true, acknowledged }));
     }
     const handler = key !== undefined ? ROUTES[key] : undefined;
     if (handler !== undefined) return Promise.resolve(handler());

@@ -62,6 +62,46 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.103.0 (#489): acknowledge fired events through a seen event.
+        ack_all = paths.pop("/api/alarm/events/ack-all")["post"]
+        self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, ack_all["description"])
+        header, = ack_all["parameters"]
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", True))
+        self.assertEqual(set(ack_all["responses"]), {"200", "400", "401", "403", "404", "409", "429", "503"})
+        record = schemas["AlarmEventRecord"]
+        self.assertNotIn("fire_at", record["required"])
+        fire_at = record["properties"].pop("fire_at")
+        self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, fire_at["description"])
+        self.assertNotIn("default", fire_at)
+        del schemas["AlarmAckAllRequest"], schemas["AlarmAckAllResult"]
+        document["info"]["version"] = "0.102.0"
+        canonical_0_102 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_102).hexdigest(),
+                         "190e082b2fa9b0f5a18393000a6a4cd7121e3841b5aff0971d3170bc6a5518fb")
+        # 0.102.0 (#485): an id for each alarm push registration.
+        for name in ("AlarmPushUnregisterRequest", "AlarmApnsRegistration", "AlarmFcmRegistration"):
+            self.assertNotIn("registration_id", schemas[name]["required"])
+            added = schemas[name]["properties"].pop("registration_id")
+            self.assertNotIn("default", added)
+            self.assertIn(api_contract.PUSH_REGISTRATION_VERSION_LABEL, added["description"])
+        document["info"]["version"] = "0.101.0"
+        # 0.101.0 (#483): a phone gives up only its own presence reporting.
+        self.assertIn(api_contract.PRESENCE_WITHDRAW_VERSION_LABEL,
+                      paths["/api/alarm/presence"].pop("delete")["description"])
+        del schemas["AlarmPresenceWithdrawal"]
+        document["info"]["version"] = "0.100.0"
+        # 0.100.0 (#476 lifted): several reporting phones per person again.
+        opt_in = schemas["AuthDeviceTokenRequest"]["properties"]["presence_opt_in"]
+        several = " A person may have several reporting devices; they are away as soon as one of them reports away."
+        self.assertTrue(opt_in["description"].endswith(several))
+        opt_in["description"] = opt_in["description"].removesuffix(several) + (
+            " A device that gains presence.report this way replaces the person's other reporting devices: they "
+            "lose presence.report, and one left with no other permission is revoked.")
+        header, = paths["/api/alarm/presence"]["post"]["parameters"]
+        lifted = (f" From {api_contract.SEVERAL_REPORTERS_VERSION_LABEL} no device is replaced any more.")
+        self.assertTrue(header["description"].endswith(lifted))
+        header["description"] = header["description"].removesuffix(lifted).replace(" under 0.99.0", "")
+        document["info"]["version"] = "0.99.0"
         # 0.99.0 (#476): one reporting phone per person, and the negotiated refusal of a replaced one.
         presence = paths["/api/alarm/presence"]["post"]
         header, = presence.pop("parameters")
@@ -1690,7 +1730,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "NameRequest", "ResetPasswordRequest", "RoomIconRequest", "RuleInput", "SceneRequest",
         "SetDisabledRequest", "SetRoleRequest", "SettingsUpdate", "WholeHomeRequest",
         "CalendarCreateRequest", "CalendarUpdateRequest", "CalendarDeleteRequest",
-        "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest",
+        "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest", "AlarmAckAllRequest",
         "McpConsentDecisionRequest", "McpClientCreateRequest", "McpClientRevokeRequest", "McpGrantRevokeRequest",
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
         "AlarmDeviceUnenrollRequest",

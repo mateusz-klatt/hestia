@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alarm/events/ack-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge fired alarm events through a seen fire
+         * @description Requires alarm.control. Before confirmation, capture the newest event shown as fired. The request acknowledges retained, unacknowledged fired events up to and including that boundary in occurred_at and id order. Other events qualify only when their fire_at is known and no later than the boundary's fire_at. A boundary without fire_at can acknowledge only itself. Only five requests per minute per person. Available from 0.103.0.
+         */
+        post: operations["ackAllAlarmEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/mode": {
         parameters: {
             query?: never;
@@ -118,7 +138,11 @@ export interface paths {
          * @description Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.
          */
         post: operations["reportAlarmPresence"];
-        delete?: never;
+        /**
+         * Stop this device reporting presence
+         * @description Acts on the calling device token (hdt1.) only, and needs no particular permission. The device leaves the presence quorum and its token loses presence.report, which only a fresh opt-in can bring back. The token itself stays valid while it has another permission; otherwise it is revoked. Existing alarm push registrations don't change. Audited as alarm_device_unenrolled. Available from 0.101.0.
+         */
+        delete: operations["withdrawAlarmPresence"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3133,6 +3157,24 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** AlarmAckAllRequest */
+        AlarmAckAllRequest: {
+            /**
+             * Through
+             * @description ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from the loaded fired events and the displayed fired alert, including acknowledged fires, before asking for confirmation. Pending and cancelled events are not eligible.
+             */
+            through: string;
+        };
+        /** AlarmAckAllResult */
+        AlarmAckAllResult: {
+            /** Acknowledged */
+            acknowledged: number;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
         /** AlarmAckRequest */
         AlarmAckRequest: {
             /** Id */
@@ -3161,6 +3203,11 @@ export interface components {
              * @enum {string}
              */
             provider: "apns";
+            /**
+             * Registration Id
+             * @description An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.
+             */
+            registration_id?: string;
             /** Token */
             token: string;
         };
@@ -3196,6 +3243,11 @@ export interface components {
             acked_at: number | null;
             /** Acked By */
             acked_by: string | null;
+            /**
+             * Fire At
+             * @description Fire timestamp in Unix seconds, included on event list responses from 0.103.0. For newly fired events this is when the fire was recorded. Null for pending, cancelled, or undated fired events.
+             */
+            fire_at?: number | null;
             /** Id */
             id: string;
             /**
@@ -3229,6 +3281,11 @@ export interface components {
              * @enum {string}
              */
             provider: "fcm";
+            /**
+             * Registration Id
+             * @description An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.
+             */
+            registration_id?: string;
             /** Token */
             token: string;
         };
@@ -3378,12 +3435,40 @@ export interface components {
              */
             state: "home" | "away";
         };
+        /** AlarmPresenceWithdrawal */
+        AlarmPresenceWithdrawal: {
+            /**
+             * Issued Permissions
+             * @description Everything the same token may still do, sorted. Empty when token_revoked is true.
+             */
+            issued_permissions: string[];
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /**
+             * Token Revoked
+             * @description True when no other permission was left: the server revoked the token.
+             */
+            token_revoked: boolean;
+            /**
+             * Withdrawn
+             * @description False when the token had no presence reporting left to give up, as on a repeat.
+             */
+            withdrawn: boolean;
+        };
         /** AlarmPushRegisterRequest */
         AlarmPushRegisterRequest: components["schemas"]["AlarmApnsRegistration"] | components["schemas"]["AlarmFcmRegistration"];
         /** AlarmPushUnregisterRequest */
         AlarmPushUnregisterRequest: {
             /** Device Install Id */
             device_install_id: string;
+            /**
+             * Registration Id
+             * @description An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.
+             */
+            registration_id?: string;
         };
         /** AlarmQuietHours */
         AlarmQuietHours: {
@@ -3520,7 +3605,7 @@ export interface components {
             device_name: string;
             /**
              * Presence Opt In
-             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A device that gains presence.report this way replaces the person's other reporting devices: they lose presence.report, and one left with no other permission is revoked.
+             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A person may have several reporting devices; they are away as soon as one of them reports away.
              */
             presence_opt_in?: boolean;
             /** Prior Token */
@@ -10899,6 +10984,98 @@ export interface operations {
             };
         };
     };
+    ackAllAlarmEvents: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.103.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmAckAllRequest"];
+            };
+        };
+        responses: {
+            /** @description number of newly acknowledged events, possibly zero */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmAckAllResult"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unknown or expired boundary event */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm_event_not_fired: the boundary is pending or cancelled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another bulk acknowledgement is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
     setAlarmMode: {
         parameters: {
             query?: never;
@@ -10956,7 +11133,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.99.0, a device whose reporting another device of the same person took over gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. */
+                /** @description From 0.99.0, a device whose reporting another device of the same person took over under 0.99.0 gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. From 0.100.0 no device is replaced any more. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -11007,6 +11184,76 @@ export interface operations {
                 };
             };
             /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    withdrawAlarmPresence: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.101.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description withdrawn, or nothing was left to withdraw */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmPresenceWithdrawal"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description device_token_revoked: the device no longer counts. device_token_expired: it can't report any more. device_token_invalid: unknown, or rotated to a new token, which must then make this call itself. auth_unauthenticated: a session, not a device token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description a legacy receipt token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another withdrawal is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unavailable, or the database was busy: nothing changed, so try again */
             503: {
                 headers: {
                     [name: string]: unknown;
