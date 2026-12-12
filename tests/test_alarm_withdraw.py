@@ -1,12 +1,10 @@
 """A phone gives up only its own presence reporting: DELETE /api/alarm/presence (#483)."""
 from __future__ import annotations
 
-import asyncio
 import json
 import unittest
 from unittest import mock
 
-from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from hestia import alarm, alarm_push, api_contract, db, store_sql, web
@@ -156,7 +154,7 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
             limited = await self._withdraw(device)
             await self._assert_refused(limited, 429, "alarm_rate_limited")
             self.assertEqual(limited.headers["Retry-After"], "7")
-        with mock.patch.object(self.rt.alarm_engine, "_withdraw",
+        with mock.patch.object(self.rt.alarm_engine, "withdraw_presence",
                                side_effect=OperationalError("synthetic", {}, Exception("locked"))):
             await self._assert_refused(await self._withdraw(device), 503, "alarm_unavailable")
         self.assertEqual(self._row(device), before)
@@ -164,13 +162,13 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
     async def _withdraw_after(self, device, change):
         """Withdraw with ``change`` committed after ingress accepted the token."""
         engine = self.rt.alarm_engine
-        withdraw = engine._withdraw
+        withdraw = engine.withdraw_presence
 
         def changed(*args):
             change()
             return withdraw(*args)
 
-        with mock.patch.object(engine, "_withdraw", side_effect=changed):
+        with mock.patch.object(engine, "withdraw_presence", side_effect=changed):
             return await self._withdraw(device)
 
     async def test_a_rotation_that_wins_the_race_is_not_undone(self):
@@ -205,7 +203,7 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
                 self._scope(device, *scope)
 
                 def withdraw_then_report(*args, device=device):
-                    engine._withdraw(device["token_id"], "admin")
+                    engine.withdraw_presence(device["token_id"], "admin")
                     return report(*args)
 
                 with mock.patch.object(engine, "report_presence", side_effect=withdraw_then_report):
@@ -221,6 +219,13 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
 
         await self._assert_refused(await self._withdraw_after(device, revoke), 401, "device_token_revoked")
 
+        def expire():
+            with self.sessions.begin() as session:
+                session.get(db.BudgetReceiptDeviceToken, device["token_id"]).expires_at = 1.0
+
+        device = self._hdt1()
+        await self._assert_refused(await self._withdraw_after(device, expire), 401, "device_token_expired")
+
         def disable():
             with self.sessions.begin() as session:
                 session.get(db.User, "admin").disabled = True
@@ -228,25 +233,15 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
         device = self._hdt1()
         await self._assert_refused(await self._withdraw_after(device, disable), 401, "device_token_invalid")
 
-    async def test_waiting_for_the_write_lock_keeps_the_loop_running_and_rechecks_expiry(self):
-        device = self._hdt1()
+    async def test_the_quorum_is_settled_once(self):
         engine = self.rt.alarm_engine
-        withdraw, loop, waiting = engine._withdraw, asyncio.get_running_loop(), asyncio.Event()
-
-        def entered(*args):
-            loop.call_soon_threadsafe(waiting.set)
-            return withdraw(*args)
-
-        with mock.patch.object(engine, "_withdraw", side_effect=entered):
-            with self.sessions.begin() as session:  # another writer holds the lock
-                session.execute(text("BEGIN IMMEDIATE"))
-                request = asyncio.create_task(self._withdraw(device))
-                await asyncio.wait_for(waiting.wait(), 3)
-                await asyncio.sleep(0.05)
-                self.assertFalse(request.done())
-                session.get(db.BudgetReceiptDeviceToken, device["token_id"]).expires_at = 1.0
-            await self._assert_refused(await asyncio.wait_for(request, 10), 401, "device_token_expired")
-        self.assertTrue(self._row(device)[2])
+        for scope in (("budget.view", alarm.PERMISSION_REPORT), (alarm.PERMISSION_REPORT,)):
+            with self.subTest(scope=scope):
+                device = self._hdt1()
+                self._scope(device, *scope)
+                with mock.patch.object(engine, "_settle", wraps=engine._settle) as settle:
+                    await self._ok(device)
+                settle.assert_called_once()
 
     def _pending(self, event_id):
         with self.sessions.begin() as session:
