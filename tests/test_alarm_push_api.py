@@ -1,9 +1,11 @@
 """Alarm push registration through the web auth and device-token middleware."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -176,7 +178,11 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_replaced_phone_keeps_its_push_while_its_person_may_report(self):
         self._enable_device_exchange()
         device = await self._exchange_device("manager", presence_opt_in=True)
-        await self._exchange_device("manager", presence_opt_in=True)  # the newer phone takes reporting over (#476)
+        with self.sessions.begin() as session:  # replaced under 0.99.0 (#476)
+            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+            row.issued_permissions = json.dumps(sorted(set(device["issued_permissions"]) - {alarm.PERMISSION_REPORT}))
+            row.presence_replaced_at = time.time()
+            session.delete(session.get(db.AlarmPresence, device["token_id"]))
         headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
         own_install = {"device_install_id": device["token_id"]}
         accepted = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
