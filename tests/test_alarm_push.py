@@ -183,6 +183,23 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(push.register_token("manager", again, now=5.0))
         self.assertEqual(self._takeovers()[1:], [("manager", "other-manager", None, None)])
 
+    def test_a_sign_in_that_someone_followed_cannot_register_again(self):
+        for provider, values in (("apns", {"env": "sandbox"}), ("fcm", {})):
+            with self.subTest(provider):
+                first, second, third = (
+                    registration("a" * 64, provider=provider, registration_id=value, **values)
+                    for value in (INSTALL, OTHER, "cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+                self.assertTrue(push.register_token("manager", first))
+                push.unregister_install("manager", INSTALL)
+                self.assertTrue(push.register_token("manager", first))  # alerts turned off and on again
+                push.unregister_install("manager", INSTALL)
+                self.assertTrue(push.register_token("other-manager", second))
+                push.unregister_install("other-manager", INSTALL)
+                self.assertFalse(push.register_token("manager", first))  # late: the next person wants no alerts
+                self.assertEqual(self._active(), [])
+                self.assertTrue(push.register_token("manager", third))
+                push.unregister_install("manager", INSTALL)
+
     def test_a_failed_takeover_changes_nothing(self):
         apple = registration("a" * 64, provider="apns", env="sandbox")
         push.register_token("manager", apple)
