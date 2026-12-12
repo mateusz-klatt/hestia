@@ -127,9 +127,30 @@ class OneReportingPhone0052MigrationTests(unittest.TestCase):
             engine_at_later.report_presence(device_id, username, state)
         self.assertEqual(self.occupancy(sessions, later),
                          ({"guest": "away", "lodger": "away", "owner": "home", "spouse": "away"}, "occupied"))
+        with engine.begin() as conn:  # 0053: several reporting phones per person again
+            conn.exec_driver_sql(_PRESENCE, ("g-second", "guest", None, None))
+
+    def test_0053_downgrade_keeps_one_phone_per_person_again(self):
+        engine, _sessions = self.upgrade([], [])
         with engine.begin() as conn:
-            with self.assertRaises(Exception):  # one reporting phone per person from now on
-                conn.exec_driver_sql(_PRESENCE, ("g-second", "guest", None, None))
+            for number, (device_id, username, created) in enumerate((
+                    ("a-older", "owner", 1.0), ("b-newer", "owner", self.now), ("c-spouse", "spouse", self.now))):
+                conn.exec_driver_sql(_TOKEN, (device_id, username, f"{number:064x}", _REPORT, created, _LIVE, _LIVE,
+                                              None))
+                conn.exec_driver_sql(_PRESENCE, (device_id, username, None, None))
+        engine.dispose()
+        db.reset_engine_cache()
+        db.downgrade_db(self.path, "0052")
+        older = db.make_engine(self.path)
+        with older.connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("SELECT device_id FROM alarm_presence ORDER BY device_id")
+                             .scalars().all(), ["b-newer", "c-spouse"])
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT revoked_at IS NOT NULL, presence_replaced_at IS NOT NULL FROM budget_receipt_device_tokens "
+                "WHERE id = 'a-older'").one(), (1, 1))
+            self.assertIn("CREATE UNIQUE INDEX", conn.exec_driver_sql(
+                "SELECT sql FROM sqlite_schema WHERE name = 'ix_alarm_presence_username'").scalar_one())
+        older.dispose()
 
     def test_downgrade_restores_0051_and_keeps_phones_narrowed(self):
         engine, _sessions = self.upgrade([

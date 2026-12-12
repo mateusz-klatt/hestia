@@ -68,7 +68,13 @@ def _keep(rows, now, silent_s):
 
 def upgrade() -> None:
     op.execute("ALTER TABLE budget_receipt_device_tokens ADD COLUMN presence_replaced_at FLOAT")
-    bind = op.get_bind()
+    upgrade_enrollments(op.get_bind())
+    op.drop_index("ix_alarm_presence_username", table_name="alarm_presence")
+    op.create_index("ix_alarm_presence_username", "alarm_presence", ["username"], unique=True)
+
+
+def upgrade_enrollments(bind) -> None:
+    """Keep one enrollment per person; 0053's downgrade does this again."""
     now = time.time()
     silent_s = bind.exec_driver_sql(
         "SELECT coalesce((SELECT silent_device_threshold_s FROM alarm_settings), ?)", (_DEFAULT_SILENT_S,)).scalar()
@@ -93,8 +99,6 @@ def upgrade() -> None:
             (username, kept[0])).scalars().all()
         for other in others:
             _narrow(bind, other, now)
-    op.drop_index("ix_alarm_presence_username", table_name="alarm_presence")
-    op.create_index("ix_alarm_presence_username", "alarm_presence", ["username"], unique=True)
 
 
 def downgrade() -> None:

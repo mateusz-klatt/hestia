@@ -3520,7 +3520,7 @@ export interface components {
             device_name: string;
             /**
              * Presence Opt In
-             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A device that gains presence.report this way replaces the person's other reporting devices: they lose presence.report, and one left with no other permission is revoked.
+             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A person may have several reporting devices; they are away as soon as one of them reports away.
              */
             presence_opt_in?: boolean;
             /** Prior Token */
@@ -10956,7 +10956,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.99.0, a device whose reporting another device of the same person took over gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. */
+                /** @description From 0.99.0, a device whose reporting another device of the same person took over under 0.99.0 gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. From 0.100.0 no device is replaced any more. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

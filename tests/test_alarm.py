@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, exc as db_error
 
 from hestia import alarm, alarm_api, authz, db, proxy, server, store_sql, web
-from hestia.budget import device_token
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
 
 
@@ -181,8 +180,6 @@ class EngineTests(unittest.TestCase):
         self.engine.set_mode("armed", "owner")
 
     def _enroll(self, device_id, username="owner"):
-        with self.sessions.begin() as session:  # the device exchange replaces the person's other phones (#476)
-            device_token._replace_reporting(session, username, self.clock())
         _live_token(self.sessions, device_id, username, self.clock())
         self.engine.enroll(device_id, username)
 
@@ -202,8 +199,10 @@ class EngineTests(unittest.TestCase):
 
     def test_presence_quorum_auto_arm_and_unknown_blocks(self):
         self._enroll("iphone")
+        self._enroll("android")
         self._enroll("spouse-phone", "spouse")
-        self.engine.report_presence("iphone", "owner", "away")
+        self.engine.report_presence("iphone", "owner", "home")
+        self.engine.report_presence("android", "owner", "away")
         self.engine.report_presence("spouse-phone", "spouse", "away")
         status = self.engine.status()
         self.assertEqual(status["household"], "empty")
@@ -212,11 +211,13 @@ class EngineTests(unittest.TestCase):
         status = self.engine.status()
         self.assertEqual(status["household"], "unknown")
         self.assertFalse(status["effective_armed"])
-        self._enroll("ghost-phone")  # replaces the iPhone and hasn't reported yet
+        self._enroll("ghost-phone")
         status = self.engine.status()
         self.assertEqual(status["household"], "unknown")
         self.assertFalse(status["effective_armed"])
         self.engine.unenroll("ghost-phone")
+        self.engine.unenroll("iphone")
+        self.engine.unenroll("android")
         status = self.engine.status()
         self.assertEqual(status["household"], "unknown")
         self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
@@ -396,6 +397,7 @@ class EngineTests(unittest.TestCase):
         store_sql.add_user("observer", "synthetic", "viewer", path=self.path)
         self._enroll("owner-phone")
         self._enroll("observer-phone", "observer")
+        self._enroll("observer-tablet", "observer")
         with self.sessions.begin() as session:
             session.add(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_CUSTOM))
             session.add_all(db.PermissionGrant(username=username, permission_id=alarm.PERMISSION_REPORT)
@@ -412,6 +414,7 @@ class EngineTests(unittest.TestCase):
             self.engine.report_presence("observer-phone", "observer", "home")
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmPresence, "observer-phone"))
+            self.assertIsNone(session.get(db.AlarmPresence, "observer-tablet"))
         self.assertTrue(self.engine.status()["effective_armed"])
 
     def test_presence_rejects_bad_state_device_and_user(self):
