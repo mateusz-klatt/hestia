@@ -843,6 +843,38 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.status()["last_event"]["id"], event_id)
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
 
+    async def test_debounce_only_counts_pending_or_fired_events_in_the_current_arming(self):
+        clock = self.engine._clock
+        for state, rearm in (("pending", False), ("cancelled", False), ("cancelled", True), ("fired", True)):
+            with self.subTest(state=state, rearm=rearm):
+                previous = len(self._event_rows())
+                clock.advance(61)
+                first = self.engine.consider_trigger(18, "door")
+                timer = self.engine._pending[first]
+                clock.advance(1)
+                if state == "fired":
+                    self.hold.set()
+                    await timer
+                    self.hold.clear()
+                elif state == "cancelled" and not rearm:
+                    self.engine._complete(first, "cancelled")
+                if rearm:
+                    self.engine.set_mode("disarmed", "owner")
+                    self.engine.set_mode("armed", "owner")
+                self.assertEqual(self._event_rows()[-1][2], state)
+
+                second = self.engine.consider_trigger(18, "door")
+                expected = [state]
+                if state == "pending":
+                    self.assertIsNone(second)
+                else:
+                    self.assertIsNotNone(second)
+                    self.assertIsNone(self.engine.consider_trigger(18, "door"))
+                    expected.append("pending")
+                self.assertEqual([row[2] for row in self._event_rows()[previous:]], expected)
+                self.engine.set_mode("disarmed", "owner")
+                self.engine.set_mode("armed", "owner")
+
     def _barrier(self):
         barrier = _WorkerBarrier()
         self.addCleanup(barrier.release.set)
@@ -1149,6 +1181,21 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
         self.assertEqual(self._event_rows(), [(observed, observed + 30, "fired")])
 
+    async def test_an_opening_after_clock_rollback_fires_after_the_clock_catches_up(self):
+        clock = self.engine._clock
+        armed_at = clock()
+        clock.advance(-5)
+        event_id = self.engine.consider_trigger(18, "door")
+        timer = self.engine._pending[event_id]
+        with self.sessions() as session:
+            stored = session.get(db.AppMeta, alarm._ARMED_AT_KEY)
+        clock.advance(30)
+        self.assertGreater(clock(), armed_at)
+        self.hold.set()
+        await timer
+        self.assertEqual(self._event_rows(), [(armed_at - 5, armed_at + 25, "fired")])
+        self.assertIsNone(stored)
+
     async def test_armed_timestamp_missing_or_invalid_keeps_observations(self):
         clock = self.engine._clock
         self.hold.set()
@@ -1276,6 +1323,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_concurrency_shutdown_skips_a_retry_after_sleep(self):
         failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
+        lost = mock.Mock()
         for method in ("_record_triggers", "_record_completion"):
             with self.subTest(method=method):
                 self.engine.recover()
@@ -1287,6 +1335,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     await release.wait()
 
                 with (mock.patch.object(alarm, "asyncio", wraps=asyncio) as engine_asyncio,
+                      mock.patch.object(alarm.log, "error", lost),
                       mock.patch.object(self.engine, method, side_effect=failure) as write):
                     self.engine._evaluations[0].cancel()
                     self.engine._evaluations[1].cancel()
@@ -1297,6 +1346,8 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                         self.engine.consider_trigger(18, "door")
                         self.hold.set()
                     await asyncio.wait_for(sleeping.wait(), 10)
+                    if method == "_record_triggers":
+                        self.engine.queue_state(18, {"door": "open"})
                     stopping = asyncio.create_task(self.engine.shutdown())
                     await asyncio.sleep(0)
                     self.assertFalse(stopping.done())
@@ -1304,6 +1355,8 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(stopping, 10)
                     write.assert_called_once()
                 self.assertIsNone(self.engine.queue_state(18, {"door": "open"}))
+        self.assertEqual(lost.call_args_list, [mock.call("alarm observation lost at shutdown for node %s (%s)",
+                                                         18, "door")] * 2)
         self.assertEqual([state for _, _, state in self._event_rows()], ["pending"])
 
     async def test_concurrency_runtime_drains_fired_alarms_before_closing_the_bus(self):
@@ -1439,9 +1492,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         with (mock.patch.object(self.engine, "_record_triggers", side_effect=write) as writes,
               mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0),
               mock.patch.object(self.engine, "_record_evaluation") as evaluation,
-              mock.patch.object(self.engine, "_write_in_worker", wraps=self.engine._write_in_worker) as submit):
+              mock.patch.object(self.engine, "_write_in_worker", wraps=self.engine._write_in_worker) as submit,
+              self.assertLogs(alarm.log, "ERROR") as logs):
             for node in barriers:
                 self.engine.queue_state(node, {"door": "open"})
+            self.engine.queue_state(19, {"door": "open"})
             for barrier in barriers.values():
                 await barrier.wait()
             self.engine.queue_state(20, {"door": "open"})
@@ -1458,6 +1513,9 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(stopping, 10)
             evaluation.assert_not_called()
             self.assertEqual(writes.call_count, 2)
+        self.assertCountEqual([entry.getMessage() for entry in logs.records], [
+            f"alarm observation lost at shutdown for node {node} (door)" for node in (19, 19, 20, 21)
+        ])
         self.assertFalse(self.engine._pending)
         self.assertEqual(self._event_rows()[0][2], "pending")
 
