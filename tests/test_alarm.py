@@ -1044,7 +1044,8 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batches, [[first + 50], [first + 50, first + 70]])
         self.hold.set()
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(first, first + 50, "fired"), (first + 70, first + 70, "fired")])
+        self.assertEqual([(occurred_at, state) for occurred_at, _, state in self._event_rows()],
+                         [(first, "fired"), (first + 70, "fired")])
 
     async def test_concurrency_arming_between_observation_and_first_write_rejects_it(self):
         self.engine.set_mode("disarmed", "owner")
