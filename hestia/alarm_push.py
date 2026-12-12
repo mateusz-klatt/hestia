@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from itertools import batched
 
 import aiohttp
-from sqlalchemy import and_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
@@ -33,7 +33,7 @@ def register_token(username, registration, *, now=None) -> bool:
 
     A token registered to someone else is refused, unless an iPhone's token, environment and install id all
     match: that is the same phone after a sign-out that never arrived, so its next person takes it over (#486).
-    A late request from a sign-in that someone else has followed on the phone is refused too.
+    A late request from a sign-in that a newer one has followed on the phone is refused too.
     """
     moment = time.time() if now is None else now
     install = registration.device_install_id.lower()
@@ -43,7 +43,7 @@ def register_token(username, registration, *, now=None) -> bool:
         token, platform, environment = token.lower(), "ios", registration.env
     engine, _ = init_db()
     with store_sql._immediate_transaction(engine) as session:
-        if registration.registration_id is not None and _followed(session, username, provider, token,
+        if registration.registration_id is not None and _followed(session, username, provider, token, install,
                                                                   registration.registration_id):
             return False
         match = session.scalar(select(PushToken).where(
@@ -59,10 +59,11 @@ def register_token(username, registration, *, now=None) -> bool:
         elif match is not None:
             if match.device_install_id != install:
                 return False
-            match.last_seen_at = moment
-            match.env = environment
-            match.registration_id = registration.registration_id  # none from an older app clears a stored one
-            return True
+            if match.registration_id == registration.registration_id:
+                match.last_seen_at = moment
+                match.env = environment
+                return True
+            # Another sign-in gets its own row, below, so that the id of this one stays known to _followed.
         _revoke_install(session, username, install, moment, provider=provider)
         session.add(PushToken(username=username, platform=platform, provider=provider, token=token,
                               env=environment, device_install_id=install, last_seen_at=moment,
@@ -70,15 +71,16 @@ def register_token(username, registration, *, now=None) -> bool:
     return True
 
 
-def _followed(session, username, provider, token, registration_id) -> bool:
-    """Whether someone else has registered the token after this sign-in did, even if they have signed out since."""
+def _followed(session, username, provider, token, install, registration_id) -> bool:
+    """Whether a newer sign-in has registered the token on the same phone, even if that one has ended since."""
     later = aliased(PushToken)
     return session.scalar(select(PushToken.id).join(later, and_(
         later.provider == PushToken.provider, later.token == PushToken.token,
-        later.username != PushToken.username, later.id > PushToken.id,
+        later.device_install_id == PushToken.device_install_id, later.id > PushToken.id,
+        or_(later.username != PushToken.username, later.registration_id != PushToken.registration_id),
     )).where(
         PushToken.username == username, PushToken.provider == provider, PushToken.token == token,
-        PushToken.registration_id == registration_id,
+        PushToken.device_install_id == install, PushToken.registration_id == registration_id,
     ).limit(1)) is not None
 
 

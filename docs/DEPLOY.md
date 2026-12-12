@@ -104,7 +104,7 @@ removes the caller's registrations for that installation. From contract 0.102.0 
 A token that is registered to another user gets `409 alarm_push_token_conflict`. The exception is an iPhone whose
 APNs token, environment and installation UUID all match: the next person to sign in on it takes the registration
 over, and the journal records `alarm_push_takeover` with the previous user. A late request with the
-`registration_id` of a sign-in that another user has followed on the phone gets the same `409`. Fired alarms go to installations whose users
+`registration_id` of a sign-in that a newer one has followed on the phone gets the same `409`. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
 tells an alarm from a notice by `kind` (`fired` or `auto_idle`). Vesta for Android 2.1.0 and older show both as alarm

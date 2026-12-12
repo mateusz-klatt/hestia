@@ -94,6 +94,10 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             return list(session.scalars(select(db.PushToken).where(db.PushToken.revoked_at.is_(None))
                                         .order_by(db.PushToken.id)))
 
+    def _forget(self):
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PushToken))
+
     def test_registration_rotation_conflict_and_race_with_rejection(self):
         apple = registration("A" * 64, provider="apns", env="sandbox", install=INSTALL.upper())
         self.assertTrue(push.register_token("manager", apple, now=1.0))
@@ -200,6 +204,28 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(push.register_token("manager", third))
                 push.unregister_install("manager", INSTALL)
 
+    def test_every_earlier_sign_in_stays_refused(self):
+        first, second, third = (
+            registration("a" * 64, provider="apns", env="sandbox", registration_id=value)
+            for value in (INSTALL, OTHER, "cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+        self.assertTrue(push.register_token("manager", first))
+        self.assertTrue(push.register_token("manager", second))
+        self.assertFalse(push.register_token("manager", first))
+        self.assertTrue(push.register_token("other-manager", third))
+        for late in (first, second):
+            self.assertFalse(push.register_token("manager", late))
+        self.assertEqual([(row.username, row.registration_id) for row in self._active()],
+                         [("other-manager", third.registration_id)])
+
+    def test_another_install_does_not_end_a_sign_in(self):
+        apple = registration("a" * 64, provider="apns", env="sandbox", registration_id=INSTALL)
+        push.register_token("manager", apple)
+        push.unregister_install("manager", INSTALL)
+        copied = apple.model_copy(update={"device_install_id": OTHER, "registration_id": OTHER})
+        self.assertTrue(push.register_token("other-manager", copied))
+        push.unregister_install("other-manager", OTHER)
+        self.assertTrue(push.register_token("manager", apple))
+
     def test_a_failed_takeover_changes_nothing(self):
         apple = registration("a" * 64, provider="apns", env="sandbox")
         push.register_token("manager", apple)
@@ -239,6 +265,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 push.register_token("manager", second, now=1.0)
                 self.assertEqual(push._revoke_rejected(sent), 0)
                 self.assertEqual(push._revoke_rejected(push._destinations(("fcm",))), 1)
+                self._forget()
 
     async def _deliver(self, change, *statuses):
         """Deliver one alert with ``change`` made during the backoff; the ids sent and the audited counts."""
@@ -278,8 +305,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self._deliver(change, *statuses),
                                  (sent, dict(zip(("sent", "failed", "revoked"), counts, strict=True))))
                 self.assertEqual([row.username for row in self._active()], left)
-                for username in ("manager", "other-manager"):
-                    push.unregister_install(username, INSTALL)
+                self._forget()
 
     async def test_a_later_batch_uses_the_current_registration(self):
         push.register_token("manager", registration("first"))
