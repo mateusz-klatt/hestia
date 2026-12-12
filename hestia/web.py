@@ -339,6 +339,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/calendars/events"): _OPERATOR,
     ("POST", "/api/calendars/events/delete"): _OPERATOR,
     ("POST", _PATH_ALARM_PRESENCE): _VIEWER,
+    ("DELETE", _PATH_ALARM_PRESENCE): _VIEWER,
     ("GET", _PATH_ALARM_STATUS): _ADMIN,
     ("PUT", _PATH_ALARM_MODE): _ADMIN,
     ("GET", _PATH_ALARM_SETTINGS): _ADMIN,
@@ -424,6 +425,7 @@ _AUTHENTICATED_ROUTES = frozenset({
     ("GET", "/api/me/capabilities"),
     ("POST", auth_qr.CODE_PATH),
     ("POST", device_token.EXCHANGE_PATH),
+    ("DELETE", _PATH_ALARM_PRESENCE),  # a device token only: the handler refuses any session
     ("GET", _PATH_SETTINGS),
     ("POST", _PATH_SETTINGS),
     ("POST", "/api/me/password"),

@@ -62,6 +62,11 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.101.0 (#483): a phone gives up only its own presence reporting.
+        self.assertIn(api_contract.PRESENCE_WITHDRAW_VERSION_LABEL,
+                      paths["/api/alarm/presence"].pop("delete")["description"])
+        del schemas["AlarmPresenceWithdrawal"]
+        document["info"]["version"] = "0.100.0"
         # 0.100.0 (#476 lifted): several reporting phones per person again.
         opt_in = schemas["AuthDeviceTokenRequest"]["properties"]["presence_opt_in"]
         several = " A person may have several reporting devices; they are away as soon as one of them reports away."

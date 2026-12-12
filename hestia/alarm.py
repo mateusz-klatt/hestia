@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, event as orm_event, select, text
 
 from . import authz, store_sql
-from .budget.ingress_credential import verify_request_binding
+from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit, BudgetReceiptDeviceToken,
     PermissionGrant, PushToken, User, db_path, init_db,
@@ -367,6 +367,16 @@ def replaced_code_wanted(headers) -> bool:
     match = re.fullmatch(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", values[0]) if len(values) == 1 else None
     current = tuple(int(part) for part in CONTRACT_VERSION.split("."))
     return match is not None and PRESENCE_REPLACED_VERSION <= (0, int(match[1]), int(match[2])) <= current
+
+
+def _begin_immediate_or_fail(session) -> None:
+    """``BEGIN IMMEDIATE`` that raises ``OperationalError`` at once if another writer holds the lock."""
+    timeout = session.scalar(text("PRAGMA busy_timeout"))
+    session.execute(text("PRAGMA busy_timeout=0"))
+    try:
+        session.execute(text("BEGIN IMMEDIATE"))
+    finally:
+        session.execute(text(f"PRAGMA busy_timeout={timeout}"))  # the pool reuses this connection
 
 
 def unenroll_device(session, device_id: str) -> None:
@@ -742,6 +752,45 @@ class AlarmEngine:
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
+
+    def withdraw_presence(self, device_id: str, username: str) -> dict:
+        """A device gives up its own presence reporting (#483). It keeps its token while any budget scope is left.
+
+        The bound token is checked again under the write lock, so a report or rotation that commits first is
+        seen here, and one that commits later finds neither the enrollment nor the scope. A device with no
+        reporting left changes nothing for the alarm, which is then not evaluated.
+
+        Any device token may call this, so it never waits for the write lock: that would hold up the alarm timers.
+        """
+        from .budget.device_token import live_scope, update_issued_permissions
+
+        with self._factory().begin() as session:
+            _begin_immediate_or_fail(session)
+            verify_bound_credential(session)
+            now = self._clock()
+            token = session.get(BudgetReceiptDeviceToken, device_id)
+            issued, live = live_scope(session, token)
+            remaining = live - {PERMISSION_REPORT}
+            withdrawn = PERMISSION_REPORT in issued or is_enrolled(session, device_id)
+            if withdrawn:
+                armed_before, _occ, _settings, _mode = self._arming(session, now)
+                store_sql.append_audit_in_session(
+                    session, actor=username, action="alarm_device_unenrolled", target=device_id, detail=username,
+                    ts=now,
+                )
+                # Dropped here, so that the quorum is settled once, below, and not also by its watcher.
+                drop_enrollment(session, device_id)
+                session.flush()
+            update_issued_permissions(session, token, remaining)
+            if not remaining:
+                token.revoked_at = now
+            if withdrawn:
+                session.flush()
+                armed, _occ, _settings, _mode = self._settle(session, now)
+                cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
+        if withdrawn:
+            self._finish_arming_change(armed_before, armed, cancelled, username)
+        return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
         with self._factory().begin() as session:

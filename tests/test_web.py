@@ -2265,6 +2265,7 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/api/alarm/events"): 403,
     ("GET", "/api/alarm/settings"): 403,
     ("POST", "/api/alarm/presence"): 401,
+    ("DELETE", "/api/alarm/presence"): 401,
     ("PUT", "/api/alarm/mode"): 403,
     ("PUT", "/api/alarm/settings"): 403,
     ("POST", "/api/alarm/events/ack"): 403,

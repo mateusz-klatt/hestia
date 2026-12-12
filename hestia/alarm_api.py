@@ -28,6 +28,7 @@ _RATE_MODE = 20
 _RATE_SETTINGS = 20
 _RATE_ACK = 20
 _RATE_UNENROLL = 20
+_RATE_WITHDRAW = 20
 _RATE_WINDOW = 60.0
 
 
@@ -245,6 +246,24 @@ def register(app, read_json_body) -> None:
             return _fail(status, code)
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
+    async def withdraw(request):
+        device_id = request.get(device_token.REQUEST_KEY)
+        if not device_id:
+            return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
+        if _version(request) < api_contract.PRESENCE_WITHDRAW_VERSION:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+        wait = alarm_mod.take_quota(("withdraw", device_id), _RATE_WITHDRAW, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        try:
+            result = _engine(request).withdraw_presence(device_id, _actor(request))
+        except device_token.DeviceTokenError as exc:
+            return _fail(exc.status, exc.code)
+        except BudgetAccessDenied:  # the account was disabled meanwhile; the next request revokes the token
+            return _fail(HTTPStatus.UNAUTHORIZED, "device_token_invalid")
+        return _json(HTTPStatus.OK, {"ok": True, **result})
+
     async def status(request):
         denied = _require_permission(request, "alarm.view")
         if denied is not None:
@@ -367,6 +386,7 @@ def register(app, read_json_body) -> None:
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
     app.router.add_post(alarm_mod.PATH_PRESENCE, presence)
+    app.router.add_delete(alarm_mod.PATH_PRESENCE, withdraw)
     app.router.add_get(alarm_mod.PATH_STATUS, status, allow_head=False)
     app.router.add_put(alarm_mod.PATH_MODE, mode)
     app.router.add_get(alarm_mod.PATH_SETTINGS, settings_get, allow_head=False)
