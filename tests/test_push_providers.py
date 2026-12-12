@@ -92,7 +92,8 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
                         httpx.Response(400, json={"reason": "BadDeviceToken"}),
                         httpx.Response(400, json={"reason": "BadTopic"}),
                         httpx.Response(400, content=b"invalid"), httpx.Response(400, json=[]),
-                        httpx.Response(429, headers={"Retry-After": "120"}), httpx.Response(200)))
+                        httpx.Response(429, headers={"Retry-After": "120"}), httpx.Response(200),
+                        httpx.Response(200), httpx.Response(200)))
 
         async def handle(request):
             calls.append(request)
@@ -103,8 +104,9 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.MockTransport(handle) as transport:
             provider = push.APNs(config, transport, clock=clock)
             token = "a" * 64
-            sandbox = SimpleNamespace(env="sandbox", token=token)
-            production = SimpleNamespace(env="production", token=token)
+            sandbox = SimpleNamespace(env="sandbox", token=token, registration_id=None)
+            named = SimpleNamespace(env="sandbox", token=token, registration_id="Synthetic-ID")
+            production = SimpleNamespace(env="production", token=token, registration_id=None)
             self.assertEqual((await provider.send(sandbox)).status, 200)
             self.assertTrue((await provider.send(sandbox)).revoke)
             clock.return_value += 3000
@@ -112,9 +114,14 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(3):
                 self.assertFalse((await provider.send(sandbox)).revoke)
             self.assertEqual(await provider.send(sandbox), push.ProviderResponse(429, retry_after=60))
-            self.assertEqual((await provider.send(sandbox, push.AUTO_IDLE)).status, 200)
+            for destination, alert in ((sandbox, push.AUTO_IDLE), (named, push.ACTIVITY), (named, push.AUTO_IDLE)):
+                self.assertEqual((await provider.send(destination, alert)).status, 200)
 
         request = calls[0]
+        for unnamed, with_id in ((calls[0], calls[-2]), (calls[-3], calls[-1])):
+            self.assertNotIn("registration_id", json.loads(unnamed.content))
+            self.assertEqual(json.loads(with_id.content),
+                             json.loads(unnamed.content) | {"registration_id": "Synthetic-ID"})
         self.assertEqual(str(request.url), f"https://api.sandbox.push.apple.com/3/device/{token}")
         self.assertEqual(request.headers["Host"], "api.sandbox.push.apple.com")
         self.assertEqual(calls[2].url.host, "api.push.apple.com")
@@ -130,6 +137,7 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(calls[-1].content), {
             "aps": {"alert": {"title": "Hestia", "body": "Alarm: Auto mode cannot arm. There is no active presence device."},
                     "sound": "default"},
+            "registration_id": "Synthetic-ID",
         })
         authorization = request.headers["authorization"]
         self.assertEqual(authorization, calls[1].headers["authorization"])
@@ -145,17 +153,25 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_fcm_exchange_jwt_payload_cache_and_rejection(self):
         oauth = (200, '{"access_token":"synthetic-access","expires_in":3600}', {})
         http = FCMHTTP(oauth, (200, '{}', {}), (404, '', {}), (401, '', {}), oauth,
-                       (400, '{"error":{"details":[1,{"errorCode":"UNREGISTERED"}]}}', {}), (200, '{}', {}))
+                       (400, '{"error":{"details":[1,{"errorCode":"UNREGISTERED"}]}}', {}),
+                       *[(200, '{}', {})] * 3)
         clock = mock.Mock(return_value=10000)
         provider = push.FCM(push.FCMConfig("test-project", "robot@example.test", self.rsa_key), http,
                             clock=clock, monotonic=lambda: 1)
-        token = SimpleNamespace(token="synthetic-fcm-token")
+        token = SimpleNamespace(token="synthetic-fcm-token", registration_id=None)
+        named = SimpleNamespace(token=token.token, registration_id="Synthetic-ID")
         self.assertEqual((await provider.send(token)).status, 200)
         self.assertTrue((await provider.send(token)).revoke)
         self.assertFalse((await provider.send(token)).revoke)
         self.assertTrue((await provider.send(token)).revoke)
-        self.assertEqual((await provider.send(token, push.AUTO_IDLE)).status, 200)
-        self.assertEqual(len(http.calls), 7)
+        for destination, alert in ((token, push.AUTO_IDLE), (named, push.ACTIVITY), (named, push.AUTO_IDLE)):
+            self.assertEqual((await provider.send(destination, alert)).status, 200)
+        self.assertEqual(len(http.calls), 9)
+        for unnamed, with_id in ((http.calls[1], http.calls[-2]), (http.calls[-3], http.calls[-1])):
+            message = unnamed[1]["json"]["message"]
+            self.assertNotIn("registration_id", message["data"])
+            data = message["data"] | {"registration_id": "Synthetic-ID"}
+            self.assertEqual(with_id[1]["json"]["message"], message | {"data": data})
         url, exchange = http.calls[0]
         self.assertEqual(url, "https://oauth2.googleapis.com/token")
         self.assertFalse(exchange["allow_redirects"])
@@ -175,7 +191,7 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         _url, idle = http.calls[-1]
         self.assertEqual(idle["json"], {"message": {"token": token.token, "data": {
             "title": "Hestia", "body": "Alarm: Auto mode cannot arm. There is no active presence device.",
-            "kind": "auto_idle"}, "android": {"priority": "HIGH", "collapse_key": "hestia-alarm-auto-idle", "ttl": "86400s"}}})
+            "kind": "auto_idle", "registration_id": "Synthetic-ID"}, "android": {"priority": "HIGH", "collapse_key": "hestia-alarm-auto-idle", "ttl": "86400s"}}})
 
     async def test_fcm_malformed_responses_and_transient_oauth_status(self):
         oauth = (200, '{"access_token":"synthetic-access","expires_in":60}', {})
@@ -188,7 +204,7 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
         )
         now = mock.Mock(return_value=1)
         provider = push.FCM(push.FCMConfig("test-project", "robot@example.test", self.rsa_key), http, monotonic=now)
-        token = SimpleNamespace(token="synthetic-fcm-token")
+        token = SimpleNamespace(token="synthetic-fcm-token", registration_id=None)
         self.assertEqual(await provider.send(token), push.ProviderResponse(429, retry_after=14))
         self.assertEqual(await provider.send(token), push.ProviderResponse(404))
         for _ in range(6):

@@ -12,6 +12,7 @@ from itertools import batched
 
 import aiohttp
 from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import alarm, authz, push_providers, store_sql
 from .alarm_api import attach_engine
@@ -44,25 +45,30 @@ def register_token(username, registration, *, now=None) -> bool:
                 return False
             match.last_seen_at = moment
             match.env = environment
+            match.registration_id = registration.registration_id  # none from an older app clears a stored one
             return True
         _revoke_install(session, username, install, moment, provider=provider)
         session.add(PushToken(username=username, platform=platform, provider=provider, token=token,
-                              env=environment, device_install_id=install, last_seen_at=moment))
+                              env=environment, device_install_id=install, last_seen_at=moment,
+                              registration_id=registration.registration_id))
     return True
 
 
-def _revoke_install(session, username, install, now, *, provider=None) -> None:
+def _revoke_install(session, username, install, now, *, provider=None, registration_id=None) -> None:
     query = update(PushToken).where(PushToken.username == username, PushToken.device_install_id == install,
                                     PushToken.revoked_at.is_(None))
     if provider is not None:
         query = query.where(PushToken.provider == provider)
+    if registration_id is not None:
+        query = query.where(PushToken.registration_id == registration_id)
     session.execute(query.values(revoked_at=now))
 
 
-def unregister_install(username, install) -> None:
+def unregister_install(username, install, registration_id=None) -> None:
+    """Revoke the install's registration, or only the one with ``registration_id``: a late call spares a newer one."""
     _, factory = init_db()
     with factory.begin() as session:
-        _revoke_install(session, username, install.lower(), time.time())
+        _revoke_install(session, username, install.lower(), time.time(), registration_id=registration_id)
 
 
 @dataclass(frozen=True)
@@ -72,15 +78,18 @@ class Destination:
     env: str | None
     token: str = field(repr=False)
     last_seen_at: float
+    registration_id: str | None = field(repr=False)
+    username: str = field(repr=False)
+    device_install_id: str = field(repr=False)
 
 
-def _destinations(providers) -> list[Destination]:
+def _destinations(providers, *where) -> list[Destination]:
     from .web import _catalog_allows
 
     with store_sql.authorization_snapshot() as session:
         legacy = authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
         rows = session.scalars(select(PushToken).where(
-            PushToken.revoked_at.is_(None), PushToken.provider.in_(providers),
+            PushToken.revoked_at.is_(None), PushToken.provider.in_(providers), *where,
         ).order_by(PushToken.id))
         allowed = {}
         destinations = []
@@ -89,8 +98,18 @@ def _destinations(providers) -> list[Destination]:
                 allowed[row.username] = (authz.project_legacy_role(session, row.username) == "admin" if legacy
                                          else _catalog_allows(session, row.username, alarm.PERMISSION_VIEW))
             if allowed[row.username]:
-                destinations.append(Destination(row.id, row.provider, row.env, row.token, row.last_seen_at))
+                destinations.append(Destination(row.id, row.provider, row.env, row.token, row.last_seen_at,
+                                                row.registration_id, row.username, row.device_install_id))
         return destinations
+
+
+def _refreshed(destination) -> Destination | None:
+    """What the same person has registered on the same phone by now, or None if they get no alerts there any more.
+
+    An app that has a newer registration id would drop an alert with the old one.
+    """
+    return next(iter(_destinations((destination.provider,), PushToken.username == destination.username,
+                                   PushToken.device_install_id == destination.device_install_id)), None)
 
 
 def _revoke_rejected(destinations) -> int:
@@ -101,6 +120,7 @@ def _revoke_rejected(destinations) -> int:
             # A response to an in-flight send cannot revoke a newer registration for the same token.
             result = session.execute(update(PushToken).where(
                 PushToken.id == destination.id, PushToken.last_seen_at == destination.last_seen_at,
+                PushToken.registration_id.is_not_distinct_from(destination.registration_id),
                 PushToken.revoked_at.is_(None),
             ).values(revoked_at=time.time()))
             revoked += result.rowcount
@@ -163,23 +183,28 @@ class PushAlarmNotifier:
                 log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
                 self.audit(alarm.PUSH_AUTO_IDLE, dispatch_errors=1)
 
-    async def _send(self, provider, destination, alert, wanted=None) -> str:
+    async def _send(self, provider, destination, alert, wanted=None) -> tuple[str, Destination]:
+        """The outcome, and the registration as it was at the last attempt."""
         attempt = 0
         while True:
             try:
-                if wanted is not None and not await asyncio.to_thread(wanted):
-                    return "unwanted"
+                current = await asyncio.to_thread(_refreshed, destination)
+                if current is None or (wanted is not None and not await asyncio.to_thread(wanted)):
+                    return "unwanted", destination
+                destination = current
                 async with asyncio.timeout(_TIMEOUT_S):
                     response = await provider.send(destination, alert)
+            except SQLAlchemyError:  # nothing is sent without knowing who may still get it: try again
+                response = push_providers.ProviderResponse(503)
             except Exception as exc:
                 log.debug("Alarm %s push failed (%s)", destination.provider, type(exc).__name__)
-                return "failed"
+                return "failed", destination
             if response.revoke:
-                return "rejected"
+                return "rejected", destination
             if 200 <= response.status < 300:
-                return "sent"
+                return "sent", destination
             if attempt == len(_BACKOFFS) or not (response.status == 429 or 500 <= response.status < 600):
-                return "failed"
+                return "failed", destination
             await self._sleep(max(_BACKOFFS[attempt], response.retry_after))
             attempt += 1
 
@@ -189,13 +214,13 @@ class PushAlarmNotifier:
         sent = failed = 0
         rejected = []
         for batch in batched(destinations, _CONCURRENCY):
-            outcomes = await asyncio.gather(*(
+            results = await asyncio.gather(*(
                 self._send(providers[destination.provider], destination, alert, wanted) for destination in batch
             ))
+            outcomes = [outcome for outcome, _destination in results]
             sent += outcomes.count("sent")
             failed += len(outcomes) - outcomes.count("sent") - outcomes.count("unwanted")
-            rejected.extend(destination for destination, outcome in zip(batch, outcomes, strict=True)
-                            if outcome == "rejected")
+            rejected.extend(destination for outcome, destination in results if outcome == "rejected")
         revoked = await asyncio.to_thread(_revoke_rejected, rejected) if rejected else 0
         self.audit(event_id, sent=sent, failed=failed, revoked=revoked)
         return sent > 0 or failed == 0

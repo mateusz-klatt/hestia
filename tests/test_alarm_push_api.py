@@ -1,9 +1,12 @@
 """Alarm push registration through the web auth and device-token middleware."""
 from __future__ import annotations
 
+import json
+import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -123,6 +126,39 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 503)
             self.assertEqual((await response.json())["error"], "alarm_push_unavailable")
 
+    async def test_registration_id_is_negotiated_and_never_logged(self):
+        named = {"registration_id": OTHER}
+        current = {"X-Hestia-Contract-Version": api_contract.PUSH_REGISTRATION_VERSION_LABEL}
+        for headers in (self._bearer(), self._bearer() | {
+                "X-Hestia-Contract-Version": api_contract.PRESENCE_WITHDRAW_VERSION_LABEL}):
+            for method, body in (("POST", REGISTRATION), ("DELETE", REMOVE)):
+                with self.subTest(version=headers["X-Hestia-Contract-Version"], method=method):
+                    refused = await self.client.request(method, PATH, json=body | named, headers=headers)
+                    self.assertEqual((refused.status, (await refused.json())["error"]), (400, "alarm_invalid_request"))
+        headers = self._bearer() | current
+        for invalid in (None, "", "short", OTHER + "0", 7):
+            with self.subTest(invalid=invalid):
+                response = await self.client.post(PATH, json=REGISTRATION | {"registration_id": invalid}, headers=headers)
+                self.assertEqual(response.status, 400)
+        self.assertEqual(self._active(), [])
+        alarm.reset_limits()
+        with self.assertLogs(level="DEBUG") as logs:
+            logging.getLogger("hestia").debug("synthetic marker")  # assertLogs needs at least one record
+            self.assertEqual((await self.client.post(PATH, json=REGISTRATION | named, headers=headers)).status, 200)
+            self.assertEqual([row.registration_id for row in self._active()], [OTHER])
+            late = await self.client.delete(PATH, json=REMOVE | {"registration_id": INSTALL}, headers=headers)
+            self.assertEqual((late.status, await late.json()), (200, {"ok": True}))
+            self.assertEqual(len(self._active()), 1)
+            self.assertEqual((await self.client.delete(PATH, json=REMOVE | named, headers=headers)).status, 200)
+            self.assertEqual(self._active(), [])
+            # An older app still registers and removes without one.
+            self.assertEqual((await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())).status, 200)
+            self.assertEqual([row.registration_id for row in self._active()], [None])
+            self.assertEqual((await self.client.delete(PATH, json=REMOVE, headers=self._bearer())).status, 200)
+            self.assertEqual(self._active(), [])
+        self.assertNotIn(OTHER, "\n".join(logs.output))
+        self.assertNotIn(OTHER, json.dumps(store_sql.recent_audit(db.init_db()[0])))
+
     async def test_catalog_alarm_view_required_even_for_legacy_admin(self):
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
@@ -176,7 +212,11 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_replaced_phone_keeps_its_push_while_its_person_may_report(self):
         self._enable_device_exchange()
         device = await self._exchange_device("manager", presence_opt_in=True)
-        await self._exchange_device("manager", presence_opt_in=True)  # the newer phone takes reporting over (#476)
+        with self.sessions.begin() as session:  # replaced under 0.99.0 (#476)
+            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+            row.issued_permissions = json.dumps(sorted(set(device["issued_permissions"]) - {alarm.PERMISSION_REPORT}))
+            row.presence_replaced_at = time.time()
+            session.delete(session.get(db.AlarmPresence, device["token_id"]))
         headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
         own_install = {"device_install_id": device["token_id"]}
         accepted = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
