@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import time
 import unittest
 from unittest import mock
 
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from hestia import alarm, alarm_push, api_contract, db, store_sql, web
@@ -232,6 +234,21 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
 
         device = self._hdt1()
         await self._assert_refused(await self._withdraw_after(device, disable), 401, "device_token_invalid")
+
+    async def test_a_held_write_lock_is_refused_at_once(self):
+        device = self._hdt1()
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            busy = await self._withdraw(device)
+            self.assertLess(time.monotonic() - started, 2.5)  # the usual wait is 5 s
+            await self._assert_refused(busy, 503, "alarm_unavailable")
+            writer.rollback()
+        self.assertTrue(self._row(device)[2])
+        self.assertTrue((await self._ok(device))["withdrawn"])
+        with self.sessions() as session:  # other writers still wait
+            alarm._begin_immediate_or_fail(session)
+            self.assertEqual(session.scalar(text("PRAGMA busy_timeout")), 5000)
 
     async def test_the_quorum_is_settled_once(self):
         engine = self.rt.alarm_engine
