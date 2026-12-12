@@ -605,6 +605,41 @@
         "title": "AlarmPresenceResult",
         "type": "object"
       },
+      "AlarmPresenceWithdrawal": {
+        "properties": {
+          "issued_permissions": {
+            "description": "Everything the same token may still do, sorted. Empty when token_revoked is true.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Issued Permissions",
+            "type": "array"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "token_revoked": {
+            "description": "True when no other permission was left: the server revoked the token.",
+            "title": "Token Revoked",
+            "type": "boolean"
+          },
+          "withdrawn": {
+            "description": "False when the token had no presence reporting left to give up, as on a repeat.",
+            "title": "Withdrawn",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "withdrawn",
+          "token_revoked",
+          "issued_permissions"
+        ],
+        "title": "AlarmPresenceWithdrawal",
+        "type": "object"
+      },
       "AlarmPushRegisterRequest": {
         "discriminator": {
           "mapping": {
@@ -988,7 +1023,7 @@
             "type": "string"
           },
           "presence_opt_in": {
-            "description": "From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A device that gains presence.report this way replaces the person's other reporting devices: they lose presence.report, and one left with no other permission is revoked.",
+            "description": "From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A person may have several reporting devices; they are away as soon as one of them reports away.",
             "title": "Presence Opt In",
             "type": "boolean"
           },
@@ -22034,7 +22069,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.99.0"
+    "version": "0.101.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -22433,12 +22468,101 @@
       }
     },
     "/api/alarm/presence": {
+      "delete": {
+        "description": "Acts on the calling device token (hdt1.) only, and needs no particular permission. The device leaves the presence quorum and its token loses presence.report, which only a fresh opt-in can bring back. The token itself stays valid while it has another permission; otherwise it is revoked. Existing alarm push registrations don't change. Audited as alarm_device_unenrolled. Available from 0.101.0.",
+        "operationId": "withdrawAlarmPresence",
+        "parameters": [
+          {
+            "description": "At least 0.101.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmPresenceWithdrawal"
+                }
+              }
+            },
+            "description": "withdrawn, or nothing was left to withdraw"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "device_token_revoked: the device no longer counts. device_token_expired: it can't report any more. device_token_invalid: unknown, or rotated to a new token, which must then make this call itself. auth_unauthenticated: a session, not a device token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "a legacy receipt token"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another withdrawal is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "unavailable, or the database was busy: nothing changed, so try again"
+          }
+        },
+        "summary": "Stop this device reporting presence",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
+      },
       "post": {
         "description": "Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.",
         "operationId": "reportAlarmPresence",
         "parameters": [
           {
-            "description": "From 0.99.0, a device whose reporting another device of the same person took over gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden.",
+            "description": "From 0.99.0, a device whose reporting another device of the same person took over under 0.99.0 gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. From 0.100.0 no device is replaced any more.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

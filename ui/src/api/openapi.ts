@@ -118,7 +118,11 @@ export interface paths {
          * @description Requires an opted-in device token (hdt1.) with presence.report. Coordinates are rejected. Available from 0.90.0.
          */
         post: operations["reportAlarmPresence"];
-        delete?: never;
+        /**
+         * Stop this device reporting presence
+         * @description Acts on the calling device token (hdt1.) only, and needs no particular permission. The device leaves the presence quorum and its token loses presence.report, which only a fresh opt-in can bring back. The token itself stays valid while it has another permission; otherwise it is revoked. Existing alarm push registrations don't change. Audited as alarm_device_unenrolled. Available from 0.101.0.
+         */
+        delete: operations["withdrawAlarmPresence"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3378,6 +3382,29 @@ export interface components {
              */
             state: "home" | "away";
         };
+        /** AlarmPresenceWithdrawal */
+        AlarmPresenceWithdrawal: {
+            /**
+             * Issued Permissions
+             * @description Everything the same token may still do, sorted. Empty when token_revoked is true.
+             */
+            issued_permissions: string[];
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /**
+             * Token Revoked
+             * @description True when no other permission was left: the server revoked the token.
+             */
+            token_revoked: boolean;
+            /**
+             * Withdrawn
+             * @description False when the token had no presence reporting left to give up, as on a repeat.
+             */
+            withdrawn: boolean;
+        };
         /** AlarmPushRegisterRequest */
         AlarmPushRegisterRequest: components["schemas"]["AlarmApnsRegistration"] | components["schemas"]["AlarmFcmRegistration"];
         /** AlarmPushUnregisterRequest */
@@ -3520,7 +3547,7 @@ export interface components {
             device_name: string;
             /**
              * Presence Opt In
-             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A device that gains presence.report this way replaces the person's other reporting devices: they lose presence.report, and one left with no other permission is revoked.
+             * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A person may have several reporting devices; they are away as soon as one of them reports away.
              */
             presence_opt_in?: boolean;
             /** Prior Token */
@@ -10956,7 +10983,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.99.0, a device whose reporting another device of the same person took over gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. */
+                /** @description From 0.99.0, a device whose reporting another device of the same person took over under 0.99.0 gets 403 alarm_presence_replaced. Older versions get 401 device_token_revoked or 403 budget_forbidden. From 0.100.0 no device is replaced any more. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -11007,6 +11034,76 @@ export interface operations {
                 };
             };
             /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    withdrawAlarmPresence: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.101.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description withdrawn, or nothing was left to withdraw */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmPresenceWithdrawal"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description device_token_revoked: the device no longer counts. device_token_expired: it can't report any more. device_token_invalid: unknown, or rotated to a new token, which must then make this call itself. auth_unauthenticated: a session, not a device token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description a legacy receipt token */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another withdrawal is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unavailable, or the database was busy: nothing changed, so try again */
             503: {
                 headers: {
                     [name: string]: unknown;

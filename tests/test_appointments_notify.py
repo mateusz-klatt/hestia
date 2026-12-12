@@ -567,7 +567,7 @@ class OwnerInboxContractNegotiationHTTPTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             # 3. Invalid or future contract version headers -> 400 budget_analytics_contract_version_invalid.
-            for bad_ver in ("bad", "0.100.0", "1.0.0"):
+            for bad_ver in ("bad", "0.999.0", "1.0.0"):
                 r_bad = await self.client.get(
                     f"{analytics_api.PREFIX}/inbox",
                     headers=self.headers() | {"X-Hestia-Contract-Version": bad_ver},
