@@ -27,7 +27,11 @@ _BACKOFFS = (1, 2)
 
 
 def register_token(username, registration, *, now=None) -> bool:
-    """Refresh an install's registration or replace its previous token atomically."""
+    """Refresh an install's registration or replace its previous token atomically.
+
+    A token registered to someone else is refused, unless an iPhone's token, environment and install id all
+    match: that is the same phone after a sign-out that never arrived, so its next person takes it over (#486).
+    """
     moment = time.time() if now is None else now
     install = registration.device_install_id.lower()
     provider = registration.provider
@@ -39,8 +43,15 @@ def register_token(username, registration, *, now=None) -> bool:
         match = session.scalar(select(PushToken).where(
             PushToken.provider == provider, PushToken.token == token, PushToken.revoked_at.is_(None),
         ))
-        if match is not None:
-            if (match.username, match.device_install_id) != (username, install):
+        if match is not None and match.username != username:
+            if provider != "apns" or (match.env, match.device_install_id) != (environment, install):
+                return False
+            match.revoked_at = moment
+            # Writes the revocation too, before the new row below needs the token.
+            store_sql.append_audit_in_session(session, actor=username, action="alarm_push_takeover",
+                                              target=match.username, ts=moment)
+        elif match is not None:
+            if match.device_install_id != install:
                 return False
             match.last_seen_at = moment
             match.env = environment

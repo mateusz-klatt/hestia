@@ -95,7 +95,6 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
     def test_registration_rotation_conflict_and_race_with_rejection(self):
         apple = registration("A" * 64, provider="apns", env="sandbox", install=INSTALL.upper())
         self.assertTrue(push.register_token("manager", apple, now=1.0))
-        self.assertFalse(push.register_token("other-manager", apple, now=2.0))
         self.assertFalse(push.register_token("manager", apple.model_copy(update={"device_install_id": OTHER}), now=2.0))
         [original] = push._destinations(("apns",))
         self.assertEqual(original.token, "a" * 64)
@@ -141,6 +140,62 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ids(), [first])
         push.unregister_install("manager", INSTALL)
         self.assertEqual(ids(), [])
+
+    def _takeovers(self):
+        with self.sessions() as session:
+            return [(row.actor, row.target, row.detail, row.result) for row in session.scalars(
+                select(db.Audit).where(db.Audit.action == "alarm_push_takeover"))]
+
+    def test_the_next_person_on_an_iphone_takes_its_registration_over(self):
+        apple = registration("a" * 64, provider="apns", env="sandbox", registration_id=INSTALL)
+        push.register_token("manager", apple, now=1.0)
+        push.register_token("manager", registration("manager-android", install=OTHER), now=1.0)
+        # The next person was signed in on this phone before, with an older token.
+        push.register_token("other-manager", registration("b" * 64, provider="apns", env="sandbox"), now=1.0)
+        before = [(row.id, row.username, row.token) for row in self._active()]
+        for name, other in (("environment", {"env": "production"}), ("install", {"device_install_id": OTHER})):
+            with self.subTest(differs=name):
+                self.assertFalse(push.register_token("other-manager", apple.model_copy(update=other), now=2.0))
+        self.assertFalse(push.register_token("other-manager", registration("manager-android", install=OTHER), now=2.0))
+        self.assertEqual([(row.id, row.username, row.token) for row in self._active()], before)
+        self.assertEqual(self._takeovers(), [])
+
+        sending = push._destinations(("apns",))
+        taken = apple.model_copy(update={"registration_id": OTHER, "device_install_id": INSTALL.upper()})
+        self.assertTrue(push.register_token("other-manager", taken, now=3.0))
+        # The previous person gets nothing more here, and keeps their other phone.
+        self.assertEqual([(row.username, row.token) for row in self._active()],
+                         [("manager", "manager-android"), ("other-manager", "a" * 64)])
+        [current] = push._destinations(("apns",))
+        self.assertEqual((current.token, current.registration_id), ("a" * 64, OTHER))
+        # A late sign-out or provider rejection of the old registration leaves the new one alone.
+        push.unregister_install("manager", INSTALL)
+        push.unregister_install("manager", INSTALL, INSTALL)
+        self.assertEqual(push._revoke_rejected(sending), 0)
+        self.assertEqual(push._destinations(("apns",)), [current])
+        self.assertEqual(self._takeovers(), [("other-manager", "manager", None, None)])
+
+    def test_a_failed_takeover_changes_nothing(self):
+        apple = registration("a" * 64, provider="apns", env="sandbox")
+        push.register_token("manager", apple)
+        with mock.patch.object(push, "_revoke_install", side_effect=RuntimeError("synthetic")), \
+                self.assertRaises(RuntimeError):
+            push.register_token("other-manager", apple)
+        self.assertEqual([row.username for row in self._active()], ["manager"])
+        self.assertEqual(self._takeovers(), [])
+
+    async def test_concurrent_takeovers_leave_one_registration(self):
+        with self.sessions.begin() as session:
+            session.add(db.User(username="third-manager", password_hash="synthetic", role="admin"))
+        apple = registration("a" * 64, provider="apns", env="sandbox")
+        push.register_token("manager", apple)
+        actors = ("other-manager", "third-manager")
+        taken = await asyncio.gather(*(asyncio.to_thread(push.register_token, actor, apple) for actor in actors))
+        self.assertEqual(taken, [True, True])
+        [active] = self._active()
+        first, second = self._takeovers()
+        self.assertEqual((first[1], second[1]), ("manager", first[0]))
+        self.assertEqual(active.username, second[0])
 
     def test_recipients_follow_current_alarm_grants(self):
         push.register_token("manager", registration("manager-token"))
