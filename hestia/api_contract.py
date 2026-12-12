@@ -5621,7 +5621,8 @@ def build_openapi() -> dict:
                         "429": {"description": "rate limited", "headers": {"Retry-After": {
                             "description": "Seconds until another withdrawal is allowed.",
                             "schema": {"type": "integer", "minimum": 1}}}, **err},
-                        "503": alarm_unavailable,
+                        "503": {**alarm_unavailable, "description": "unavailable, or the database was busy: nothing "
+                                "changed, so try again"},
                     },
                 },
             },

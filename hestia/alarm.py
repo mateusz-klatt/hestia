@@ -369,6 +369,16 @@ def replaced_code_wanted(headers) -> bool:
     return match is not None and PRESENCE_REPLACED_VERSION <= (0, int(match[1]), int(match[2])) <= current
 
 
+def _begin_immediate_or_fail(session) -> None:
+    """``BEGIN IMMEDIATE`` that raises ``OperationalError`` at once if another writer holds the lock."""
+    timeout = session.scalar(text("PRAGMA busy_timeout"))
+    session.execute(text("PRAGMA busy_timeout=0"))
+    try:
+        session.execute(text("BEGIN IMMEDIATE"))
+    finally:
+        session.execute(text(f"PRAGMA busy_timeout={timeout}"))  # the pool reuses this connection
+
+
 def unenroll_device(session, device_id: str) -> None:
     if drop_enrollment(session, device_id):
         quorum_changed(session)
@@ -749,11 +759,13 @@ class AlarmEngine:
         The bound token is checked again under the write lock, so a report or rotation that commits first is
         seen here, and one that commits later finds neither the enrollment nor the scope. A device with no
         reporting left changes nothing for the alarm, which is then not evaluated.
+
+        Any device token may call this, so it never waits for the write lock: that would hold up the alarm timers.
         """
         from .budget.device_token import live_scope, update_issued_permissions
 
         with self._factory().begin() as session:
-            session.execute(text("BEGIN IMMEDIATE"))
+            _begin_immediate_or_fail(session)
             verify_bound_credential(session)
             now = self._clock()
             token = session.get(BudgetReceiptDeviceToken, device_id)
