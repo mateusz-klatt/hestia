@@ -164,7 +164,7 @@ describe("renderUsersPanel", () => {
     expect(api.fetchUsers).toHaveBeenCalledTimes(2);
   });
 
-  it("offers the alarm permissions and saves a read-only alarm grant", async () => {
+  it.each(["alarm.view", "alarm.control"])("offers %s without account administration", async (permission) => {
     const data = grantsFor("bob");
     data.catalog.push(
       { permission_id: "alarm.view", domain: "alarm", storage_scope: "installation", delegation: null,
@@ -180,13 +180,13 @@ describe("renderUsersPanel", () => {
     await flush();
     const editor = q<HTMLElement>(rowFor(container, "bob"), ".grant-editor");
     expect(q(editor, ".grant-domain-alarm legend").textContent).toBe("Alarm");
-    q<HTMLInputElement>(editor, '[data-permission="alarm.view"]').click();
-    expect(q<HTMLInputElement>(editor, '[data-permission="alarm.control"]').checked).toBe(false);
+    q<HTMLInputElement>(editor, `[data-permission="${permission}"]`).click();
+    expect(q<HTMLInputElement>(editor, '[data-permission="alarm.view"]').checked).toBe(true);
     editor.dispatchEvent(new Event("submit"));
     await flush();
     expect(api.saveUserGrants).toHaveBeenCalledWith("bob", [
       { permission_id: "ioc.control", target_owner: null },
-      { permission_id: "alarm.view", target_owner: null },
+      { permission_id: permission, target_owner: null },
     ]);
   });
 

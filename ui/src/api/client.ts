@@ -517,7 +517,7 @@ export function saveAlarmSettings(body: AlarmSettingsRequest): Promise<AlarmSett
   return alarmMutate<AlarmSettingsResult>("alarm/settings", "PUT", body, ALARM_DEVICES_CONTRACT_VERSION);
 }
 
-/** GET `/api/alarm/devices` — enrolled presence devices (alarm.control managers). */
+/** GET `/api/alarm/devices` — requires alarm.control and system.manage_users. */
 export function fetchAlarmDevices(): Promise<AlarmDevicesPage | null> {
   return alarmGet<AlarmDevicesPage>("alarm/devices", ALARM_DEVICES_CONTRACT_VERSION);
 }

@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from hestia import alarm, alarm_api, auth, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
+from hestia import alarm, alarm_api, auth, authz, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
 from hestia.budget import ingress_credential
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
@@ -151,6 +151,21 @@ class TransportTests(_Rpc, McpHttpBase):
             self.assertEqual((await self.call("alarm_status"))["structuredContent"]["error"]["code"], "unauthorized")
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         denied = await self.call("alarm_status", token=viewer)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "forbidden")
+
+    async def test_alarm_status_with_only_the_home_scope_and_alarm_view(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.replace_user_grants("viewer", [{"permission_id": alarm.PERMISSION_VIEW, "target_owner": None}],
+                                     actor="admin", path=self.path)
+        token = self.tokens(self.client_id, self.secret, user="viewer", scope=mcp_oauth.SCOPE_HOME)[0]["access_token"]
+        listed = (await (await self.rpc("tools/list", token=token)).json())["result"]["tools"]
+        self.assertEqual([tool["name"] for tool in listed], ["alarm_status"])
+        self.assertFalse((await self.call("alarm_status", token=token))["isError"])
+
+        with self.sessions() as session:
+            self.assertFalse(authz.authorize(session, "viewer", "system.manage_users"))
+        store_sql.replace_user_grants("viewer", [], actor="admin", path=self.path)
+        denied = await self.call("alarm_status", token=token)
         self.assertEqual(denied["structuredContent"]["error"]["code"], "forbidden")
 
     async def test_alarm_status_is_a_side_effect_free_projection(self):
