@@ -254,6 +254,9 @@ class V1fExtractionTests(unittest.TestCase):
             ("Numer płatności: pay-987\nIdentyfikator transakcji: 1/2", "PAY-987", None),
             ("Numer płatności: N/A\nIdentyfikator transakcji: tx-789", "TX-789", None),
             ("Numer płatności: N/A\nIdentyfikator transakcji: N/A", None, None),
+            ("Numer płatności: N/A...1\nIdentyfikator transakcji: tx-001", "TX-001", None),
+            ("Numer płatności: N/A...2\nIdentyfikator transakcji: tx-002", "TX-002", None),
+            ("Numer płatności: pay-741\nIdentyfikator transakcji: brak--1", "PAY-741", None),
         ):
             with self.subTest(block=block):
                 inspected = _inspect_text(base + block, "Potwierdzenie", provider="autopay")
