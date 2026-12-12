@@ -32,12 +32,10 @@ def _authorize(request, device_id):
 
 
 def _device_write_check(session):
+    """Re-check the phone's credential. Whether its person may see an alert is checked at each send."""
     credential = ingress_credential.bound_credential()
     ingress_credential.verify_ingress_credential(session, credential)
     store_sql.auth_session_phase(session)
-    if (authz.policy_phase(session) != authz.POLICY_PHASE_LEGACY
-            and not alarm.permitted(session, credential.username, alarm.PERMISSION_VIEW)):
-        raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
     row = session.get(BudgetReceiptDeviceToken, credential.device_id)
     _, permissions = device_token.live_scope(session, row)
     replaced = row.presence_replaced_at is not None and authz.authorize(

@@ -95,8 +95,8 @@ Omit a provider's variables to disable it. Startup requires all three APNs signi
 APNs variable is set. For FCM, grant the service account permission to send FCM HTTP v1 messages in its project.
 
 The API registers installations at `/api/alarm/push-token` with `X-Hestia-Contract-Version: 0.91.0`.
-Sessions with `alarm.view` can register using the installation UUID. In catalog mode, a presence-scoped
-device credential also needs its account to hold `alarm.view` and uses its bound device ID as the installation UUID.
+Sessions with `alarm.view` can register using the installation UUID. A presence-scoped device credential uses its
+bound device ID as the installation UUID. Alerts go only to accounts that hold `alarm.view` at the time of sending.
 The presence-device list takes a device's platform from the active registration with the same username
 whose installation UUID equals the device ID. It shows `null` when there is none. A `DELETE` with `device_install_id`
 removes the caller's registrations for that installation. From contract 0.102.0 an app may add a random

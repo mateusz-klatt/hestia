@@ -247,7 +247,7 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((refused.status, (await refused.json())["error"]), (503, "authorization_bridge_incompatible"))
         self.assertEqual(self._active(), [])
 
-    async def test_a_device_needs_alarm_view_to_register_and_still_may_report_presence(self):
+    async def test_a_device_registers_without_alarm_view_but_gets_no_alert(self):
         self._enable_device_exchange()
         device = await self._exchange_device("manager", presence_opt_in=True)
         headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
@@ -257,8 +257,10 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
                 db.PermissionGrant.username == "manager",
                 db.PermissionGrant.permission_id.in_((alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL)),
             ))
-        self.assertEqual((await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)).status, 403)
-        self.assertEqual((await self.client.delete(PATH, json=own_install, headers=headers)).status, 403)
+        self.assertEqual((await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)).status, 200)
+        self.assertEqual(len(self._active()), 1)
+        self.assertEqual(alarm_push._destinations((self._active()[0].provider,)), [])
+        self.assertEqual((await self.client.delete(PATH, json=own_install, headers=headers)).status, 200)
         reported = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers=headers)
         self.assertEqual(reported.status, 200, await reported.text())
         self.assertEqual(self._active(), [])

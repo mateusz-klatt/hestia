@@ -139,12 +139,12 @@ export interface paths {
         put?: never;
         /**
          * Register this installation for alarm push
-         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. In catalog mode, the hdt1 account also needs alarm.view. A cookie session needs a same-origin Origin header. Available from 0.91.0.
+         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. A cookie session needs a same-origin Origin header. Available from 0.91.0.
          */
         post: operations["registerAlarmPushToken"];
         /**
          * Unregister this installation from alarm push
-         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. In catalog mode, the hdt1 account also needs alarm.view. A cookie session needs a same-origin Origin header. Available from 0.91.0.
+         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. A cookie session needs a same-origin Origin header. Available from 0.91.0.
          */
         delete: operations["unregisterAlarmPushToken"];
         options?: never;
