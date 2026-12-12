@@ -201,8 +201,14 @@ def _projected_arming(session, now: float) -> bool | None:
 
 
 def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: bool) -> None:
-    if armed and not before:
-        session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
+    if not armed or before:
+        return
+    session.flush()  # the caller's own change must succeed on its own
+    try:
+        with session.begin_nested():
+            session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
+    except Exception:  # a failure must not undo that change, which may be a revocation
+        log.exception("alarm arming time not stored")
 
 
 def _armed_at(session, now: float) -> float | None:
@@ -1315,7 +1321,9 @@ class AlarmEngine:
                 return None
             now = self._clock()
             armed, _occ, _settings, _mode = self._settle(session, now)
-            if state == EVENT_FIRED and not armed:
+            armed_at = _armed_at(session, now)
+            # An event from before the last arming belongs to a time that has ended.
+            if state == EVENT_FIRED and (not armed or (armed_at is not None and row.occurred_at < armed_at)):
                 state = EVENT_CANCELLED
             row.state = state
             # While pending, fire_at is the timer deadline. A completed fire records when it happened.

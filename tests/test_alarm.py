@@ -215,6 +215,24 @@ class EngineTests(unittest.TestCase):
                     self.assertFalse(alarm.is_enrolled(session, "phone"))
                     self.assertIsNone(session.get(db.AppMeta, alarm._ARMED_AT_KEY))
 
+    def test_a_failed_arming_time_write_does_not_undo_a_revocation(self):
+        for device_id, username, state in (("home-phone", "spouse", "home"), ("away-phone", "owner", "away")):
+            self._enroll(device_id, username)
+            self.engine.report_presence(device_id, username, state)
+        self.assertFalse(self.engine.status()["effective_armed"])
+        with self.sessions.begin() as session:
+            session.execute(text(
+                "CREATE TRIGGER refuse_armed_at BEFORE INSERT ON app_meta WHEN NEW.key = 'alarm_armed_at' "
+                "BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END"))
+        with alarm.watching_quorum(self.engine), self.assertLogs(alarm.log, "ERROR") as logs:
+            self.assertEqual(store_sql.set_user_disabled("spouse", True, path=self.path), "ok")
+        self.assertIn("alarm arming time not stored", logs.output[0])
+        with self.sessions() as session:
+            self.assertTrue(session.get(db.User, "spouse").disabled)
+            self.assertFalse(alarm.is_enrolled(session, "home-phone"))
+            self.assertIsNone(session.get(db.AppMeta, alarm._ARMED_AT_KEY))
+        self.assertTrue(self.engine.status()["effective_armed"])
+
     def test_explicit_auto_arming_is_timestamped_in_its_transaction(self):
         def armed_at():
             with self.sessions() as session:
@@ -1136,6 +1154,28 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry.getMessage() for entry in logs.records], ["alarm observation expired for node 18 (door)"])
         self.assertEqual(self._event_rows(), [])
 
+    async def test_an_event_from_before_the_last_arming_does_not_fire(self):
+        clock = self.engine._clock
+        self.engine.notifier = mock.Mock()
+        store_sql.add_user("neighbor", "h", "operator", path=self.path)
+        for device_id, username in (("phone", "owner"), ("new-phone", "neighbor")):
+            _live_token(self.sessions, device_id, username, clock(), owner="owner", actor=username)
+        self.engine.enroll("phone", "owner")
+        self.engine.report_presence("phone", "owner", "away")
+        self.engine.set_mode("auto", "owner")
+        clock.advance(1)
+        event_id = self.engine.consider_trigger(18, "door")
+        self.engine.enroll("new-phone", "neighbor")  # Auto is idle until this phone reports
+        self.assertFalse(self.engine.status_projection()["effective_armed"])
+        clock.advance(31)
+        self.engine.unenroll("new-phone")
+        self.assertTrue(self.engine.status_projection()["effective_armed"])
+        timer = self.engine._pending[event_id]
+        self.hold.set()
+        await asyncio.wait_for(timer, 10)
+        self.assertEqual([state for _, _, state in self._event_rows()], ["cancelled"])
+        self.engine.notifier.notify_fired.assert_not_called()
+
     async def test_time_only_arming_does_not_replace_an_explicit_timestamp(self):
         clock = self.engine._clock
         first_arm = clock()
@@ -1375,6 +1415,8 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     self.hold.set()
                     await barrier.wait()
                     if startup_fails:
+                        # A gateway accepted now would hold up the teardown.
+                        self.assertFalse(any(srv.is_serving() for srv in servers))
                         fail_now.set()
                     else:
                         running.cancel()
@@ -1393,10 +1435,10 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         real_start = asyncio.start_server
         servers = []
 
-        async def start(*args):
+        async def start(*args, **kwargs):
             if servers:
                 raise OSError("synthetic control bind failure")
-            srv = await real_start(*args)
+            srv = await real_start(*args, **kwargs)
             servers.append(srv)
             return srv
 
