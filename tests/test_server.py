@@ -583,6 +583,7 @@ class StandaloneIntegrationTest(unittest.IsolatedAsyncioTestCase):
         config = ProxyConfig(listen_host="127.0.0.1", listen_port=0,
                              control_host="127.0.0.1", control_port=0)
         device_srv, control_srv = await proxy._start(rt, config, server._standalone_session)
+        await device_srv.start_serving()
         port = device_srv.sockets[0].getsockname()[1]
 
         reader, writer = await asyncio.open_connection("127.0.0.1", port)

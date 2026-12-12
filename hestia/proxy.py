@@ -2012,7 +2012,7 @@ def _proxy_session(rt, reader, writer, config):
 
 
 async def _start(rt, config, session_factory=_proxy_session):
-    """Create and start the device + control servers; return them (serve or test).
+    """Bind the device + control servers; return them (serve or test). They accept connections once serving.
 
     ``session_factory(rt, reader, writer, config)`` builds the per-connection session
     — a `ProxySession` (proxy mode) or a standalone session — both exposing ``.run()``
@@ -2026,9 +2026,10 @@ async def _start(rt, config, session_factory=_proxy_session):
     async def on_control(reader, writer):
         await handle_control(rt, reader, writer)
 
-    proxy_srv = await asyncio.start_server(on_device, config.listen_host, config.listen_port)
+    proxy_srv = await asyncio.start_server(on_device, config.listen_host, config.listen_port, start_serving=False)
     try:
-        control_srv = await asyncio.start_server(on_control, config.control_host, config.control_port)
+        control_srv = await asyncio.start_server(
+            on_control, config.control_host, config.control_port, start_serving=False)
     except BaseException:
         proxy_srv.close()
         await proxy_srv.wait_closed()
@@ -2052,7 +2053,7 @@ async def _serve(rt, config, session_factory=_proxy_session) -> None:
                 await engine.shutdown()
         finally:
             rt.event_bus.close()
-            if web_handle is not None:
+            if web_handle is not None:  # pragma: no branch - serving only ends with an exception
                 await stop_web(web_handle)
 
 
