@@ -394,6 +394,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         engine.set_mode("armed", "manager")
         fired = engine.consider_trigger(1, "door")
         self.assertIsNotNone(fired)
+        await engine._pending[fired]
         self.assertFalse(apns.send.called)
         worker = asyncio.create_task(notifier.run())
         try:
