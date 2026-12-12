@@ -276,6 +276,7 @@ class V1fExtractionTests(unittest.TestCase):
     def test_autopay_shared_values_are_never_references(self):
         base = "Kwota transakcji: 5,00 PLN\n"
         for value in ("2026.05.01", "2026-05-01", "01/05/2026", "1.5.2026", "01-05-26", "20.00", "20,00", "2026", "20",
+                      "2026.", "2026...", "0....", "AB-1.",
                       "N/A", "N/A...1", "BRAK--1", "NIEUSTALONY", "POTWIERDZENIE", "nieustalon"):
             for separator in (": ", ":\n", "\n"):
                 with self.subTest(value=value, separator=separator):

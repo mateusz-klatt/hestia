@@ -157,7 +157,7 @@ _PAYNOW_FAILED = re.compile(
 _REF_LINE_END = r"(?=(?:[^\S\n]|[.,;)])*+$)"
 # Like the bank-side tokens, a ref has at least five characters and is not a date. A decimal amount is not one either.
 _REF_START = (
-    r"(?=[A-Z0-9._/-]{5})(?!(?:[0-9]{1,2}[-_./][0-9]{1,2}[-_./][0-9]{2,4}|[0-9]{4}[-_./][0-9]{1,2}[-_./][0-9]{1,2}"
+    r"(?=[A-Z0-9._/-]{4}[._/-]*+[A-Z0-9])(?!(?:[0-9]{1,2}[-_./][0-9]{1,2}[-_./][0-9]{2,4}|[0-9]{4}[-_./][0-9]{1,2}[-_./][0-9]{1,2}"
     rf"|[0-9]++\.[0-9]++){_REF_LINE_END})"
 )
 _GATEWAY_REFS = {
