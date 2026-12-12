@@ -129,7 +129,7 @@ class ReceiptGroupAPITests(api_fixture.unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("group_candidates", old_body)
             self.assertNotIn("link_group", old_body["receipt"])
 
-        bad_ver_resp = await self._post_receipt("group/candidates", {"receipt_id": r1}, version="0.100.0")
+        bad_ver_resp = await self._post_receipt("group/candidates", {"receipt_id": r1}, version="0.999.0")
         self.assertEqual(bad_ver_resp.status, 400)
         self.assertEqual((await bad_ver_resp.json())["error"], "budget_receipt_contract_version_invalid")
 

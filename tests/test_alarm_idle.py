@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from contextlib import closing
 import json
 import os
@@ -13,7 +14,7 @@ import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, event as orm_event, func, select, text
+from sqlalchemy import delete, event as orm_event, select, text
 
 from hestia import alarm, api_contract, auth, db, store_sql, web
 from hestia.alarm import AlarmEngine
@@ -31,9 +32,6 @@ def idle_rows(sessions):
     with sessions() as session:
         return [(row.actor, row.target, row.detail) for row in session.scalars(
             select(db.Audit).where(db.Audit.action == alarm.AUDIT_AUTO_IDLE).order_by(db.Audit.id))]
-
-
-OPERATOR_PHONE = "00000000-0000-4000-8000-000000000001"
 
 
 class Notifier:
@@ -198,7 +196,7 @@ class IdleEngineTests(unittest.TestCase):
             with self.subTest(name):
                 self._enroll("phone", expires_at=self.clock() + 10)
                 if name == "removal of another device":
-                    self._enroll("other", "spouse", expires_at=self.clock() + 10)
+                    self._enroll("other", expires_at=self.clock() + 10)
                 self.engine.report_presence("phone", "owner", "home")
                 with self.sessions.begin() as session:
                     session.merge(db.AlarmEventRow(id="pending", node=18, kind="door", occurred_at=self.clock(),
@@ -246,11 +244,12 @@ class IdleEngineTests(unittest.TestCase):
             with self.sessions.begin() as session:
                 alarm.unenroll_device(session, "phone")
 
-        self._enroll("other", "spouse")
+        self._enroll("other")
+        observed_at = self.clock()
         held = self._watch_the_lock()
         for evaluate in (
-            self.engine.status,
-            lambda: self.engine.consider_trigger(18, "door"),
+            self.engine._record_evaluation,
+            lambda: self.engine._record_triggers(18, "door", deque([(observed_at, float("inf"))])),
             lambda: self.engine.put_settings({"entry_delay_s": 5}, "owner"),
             lambda: self.engine.set_mode("auto", "owner"),
             lambda: self.engine.report_presence("phone", "owner", "home"),
@@ -299,8 +298,8 @@ class IdleEngineTests(unittest.TestCase):
         self.assert_notices("no_device")
 
     def test_the_push_waits_for_the_outermost_commit(self):
-        for device_id, username in (("phone", "owner"), ("tablet", "spouse")):
-            self._enroll(device_id, username)
+        for device_id in ("phone", "tablet"):
+            self._enroll(device_id)
         self.notifier.woken = 0
         with self.sessions.begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -351,7 +350,7 @@ class IdleEngineTests(unittest.TestCase):
         self._revoke_behind_the_engine("phone")
         restarting = self._engine()
         with self.sessions.begin() as session:
-            restarting.note_quorum(session)
+            restarting.note_quorum(session, self.clock())
         self.assert_notices()
         restarting.recover()
         self.assert_notices("no_device")
@@ -480,7 +479,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
     _watch_the_lock = IdleEngineTests._watch_the_lock
 
     async def test_the_daily_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
+        with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self._enroll("phone", expires_at=self.clock() + 10)
             self.engine.recover()
             self.addAsyncCleanup(self.engine.shutdown)
@@ -495,8 +494,8 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_daily_evaluation_sends_an_unsent_notice_again(self):
         self._lose_the_notice()
-        with mock.patch.object(alarm, "PRUNE_INTERVAL_S", 0.01):
-            self.engine._ensure_prune_task()
+        with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
+            self.engine._ensure_evaluations()
             self.addAsyncCleanup(self.engine.shutdown)
             async with asyncio.timeout(10):
                 while not self.notifier.sent:
@@ -638,11 +637,7 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
         self.assert_notices(1)
 
     async def test_two_devices_revoked_at_once_are_one_notice(self):
-        store_sql.activate_catalog_compat(path=self.path)
-        _live_token(self.sessions, OPERATOR_PHONE, "admin", web._now(), actor="operator",
-                    issued_permissions=PRESENCE_SCOPE)
-        self.rt.alarm_engine.enroll(OPERATOR_PHONE, "operator")
-        devices = [self._hdt1()["token_id"], OPERATOR_PHONE]  # one phone each (#476)
+        devices = [self._hdt1()["token_id"] for _ in range(2)]
         self.assert_notices(0)
         together = threading.Barrier(2)
 
@@ -652,14 +647,6 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.gather(*(asyncio.to_thread(revoke, token_id) for token_id in devices))
         self.assert_notices(1)
-
-    async def test_a_replaced_phone_is_no_departure(self):
-        self._hdt1()
-        self._hdt1()  # takes reporting over from the first in one transaction (#476)
-        self.assert_notices(0)
-        with self.sessions() as session:
-            self.assertEqual(session.scalar(select(func.count()).select_from(db.Audit).where(
-                db.Audit.action == alarm.AUDIT_AUTO_IDLE)), 0)
 
     async def test_the_service_stops_watching_when_it_stops(self):
         device = self._hdt1()

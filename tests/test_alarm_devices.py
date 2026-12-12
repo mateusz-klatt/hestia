@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import event, text
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, store_sql, web
-from hestia.budget import device_token
 from hestia.alarm import AlarmEngine
 from tests.test_alarm import _Clock, _live_token, _Registry
 from tests import test_alarm_api
@@ -42,8 +41,6 @@ class DeviceEngineTests(unittest.TestCase):
         )
 
     def _enroll(self, device_id, username="owner", **fields):
-        with self.sessions.begin() as session:  # the device exchange replaces the person's other phones (#476)
-            device_token._replace_reporting(session, username, self.clock())
         _live_token(self.sessions, device_id, username, self.clock(), **fields)
         self.engine.enroll(device_id, username)
 
@@ -114,10 +111,8 @@ class DeviceEngineTests(unittest.TestCase):
         store_sql.add_user("guest", "synthetic", "viewer", path=self.path)
         self._enroll("owner-iphone", device_name="Synthetic iPhone")
         self._enroll("spouse-pixel", "spouse", device_name="Synthetic Pixel")
-        for username in ("owner2", "owner3"):
-            store_sql.add_user(username, "synthetic", "admin", path=self.path)
-        self._enroll("owner-tablet", "owner2")
-        self._enroll("revoked-phone", "owner3")
+        self._enroll("owner-tablet")
+        self._enroll("revoked-phone")
         with self.sessions.begin() as session:
             session.add(db.AlarmPresence(device_id="guest-phone", username="guest"))
         _live_token(self.sessions, "guest-phone", "guest", self.clock())
@@ -150,10 +145,9 @@ class DeviceEngineTests(unittest.TestCase):
         budget_scope = json.dumps(sorted({"budget.receipts.view", alarm.PERMISSION_REPORT}))
         self._enroll("mixed-phone", issued_permissions=budget_scope)
         self._enroll("presence-phone", "spouse", issued_permissions=json.dumps([alarm.PERMISSION_REPORT]))
-        store_sql.add_user("owner2", "synthetic", "admin", path=self.path)
-        self._enroll("legacy-phone", "owner2")
+        self._enroll("legacy-phone")
         for device_id, username in (("mixed-phone", "owner"), ("presence-phone", "spouse"),
-                                    ("legacy-phone", "owner2")):
+                                    ("legacy-phone", "owner")):
             with self.subTest(device=device_id):
                 result = self.engine.remove_device(device_id, "manager")
                 self.assertEqual((result["device_id"], result["username"]), (device_id, username))
@@ -162,7 +156,7 @@ class DeviceEngineTests(unittest.TestCase):
              for row in store_sql.recent_audit(self.engine_db)],
             [("manager", "alarm_device_unenrolled", "mixed-phone", "owner"),
              ("manager", "alarm_device_unenrolled", "presence-phone", "spouse"),
-             ("manager", "alarm_device_unenrolled", "legacy-phone", "owner2"),
+             ("manager", "alarm_device_unenrolled", "legacy-phone", "owner"),
              ("system", "alarm_auto_idle", None, "no_device")],
         )
         with self.sessions() as session:
@@ -188,17 +182,16 @@ class DeviceEngineTests(unittest.TestCase):
             self.engine.remove_device("revoked-phone", "manager")
         self.assertEqual(store_sql.recent_audit(self.engine_db), [])
 
-    def test_a_new_phone_replaces_an_expired_one_at_once(self):
+    def test_manager_can_remove_expired_enrollment_before_replacement_is_reconciled(self):
         self._enroll("old-phone", expires_at=self.clock() + 1,
                      issued_permissions=json.dumps([alarm.PERMISSION_REPORT]))
         self.clock.advance(1)
         self._enroll("new-phone")
+        self.assertIn("old-phone", self._devices())
+        self.engine.remove_device("old-phone", "manager")
         self.assertEqual(list(self._devices()), ["new-phone"])
-        with self.assertRaises(KeyError):
-            self.engine.remove_device("old-phone", "manager")
-        with self.sessions() as session:
-            old = session.get(db.BudgetReceiptDeviceToken, "old-phone")
-            self.assertEqual((old.revoked_at, old.presence_replaced_at), (self.clock(), self.clock()))
+        audit, = store_sql.recent_audit(self.engine_db)
+        self.assertEqual(audit["target"], "old-phone")
 
     def test_audit_failure_rolls_back_unenrollment_and_revocation(self):
         self._enroll("presence-phone", issued_permissions=json.dumps([alarm.PERMISSION_REPORT]))
@@ -437,6 +430,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         engine.put_settings({"entry_delay_s": 0, "enabled_sensors": [{"node": 18, "kind": "door"}]}, "admin")
         engine.set_mode("armed", "admin")
         event_id = engine.consider_trigger(18, "door")
+        await engine._pending[event_id]
 
         async def login(user):
             response = await self.client.post("/api/login", json={

@@ -54,6 +54,8 @@ class ProxyIntegrationTest(unittest.IsolatedAsyncioTestCase):
             control_host="127.0.0.1", control_port=0,
         )
         proxy_srv, control_srv = await proxy._start(rt, config)
+        await proxy_srv.start_serving()
+        await control_srv.start_serving()
         dev_port = proxy_srv.sockets[0].getsockname()[1]
         ctl_port = control_srv.sockets[0].getsockname()[1]
 

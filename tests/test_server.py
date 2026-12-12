@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sqlite3
 import threading
-import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -414,7 +412,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
             publish.side_effect = on_loop
             engine = rt.alarm_engine = alarm.AlarmEngine(
                 sessions=sessions, event_bus=rt.event_bus, audit=audit,
-                notifier=notifier, sleeper=sleep,
+                notifier=notifier, sleeper=sleep, clock=lambda: 1_700_000_000.0,
             )
             try:
                 engine.put_settings({"enabled_sensors": [{"node": 18, "kind": "door"}]}, "owner")
@@ -437,13 +435,13 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("alarm_triggered", [call.args[1] for call in audit.call_args_list])
                 self.assertEqual(set(callback_threads), {threading.get_ident()})
                 self.assertIsNone(engine.queue_state(18, {"door": "closed"}))
-                with mock.patch.object(engine, "_record_trigger", side_effect=OSError("test database failure")):
+                with mock.patch.object(engine, "_record_triggers", side_effect=OSError("test database failure")):
                     with self.assertLogs("hestia.alarm", level="ERROR"):
                         await engine.queue_state(18, {"door": "open"})
             finally:
                 await engine.shutdown()
 
-    async def test_ack_not_blocked_by_alarm_store(self):
+    async def test_concurrency_ack_not_blocked_by_alarm_store(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.addCleanup(db.reset_engine_cache)
@@ -453,32 +451,33 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         db.init_db(path)
         rt = ProxyRuntime()
         rt.alarm_engine = alarm.AlarmEngine()
-        held = threading.Event()
+        self.addAsyncCleanup(rt.alarm_engine.shutdown)
+        started = asyncio.Event()
         release = threading.Event()
+        self.addCleanup(release.set)
+        loop = asyncio.get_running_loop()
 
-        def lock_db():
-            conn = sqlite3.connect(str(path), timeout=0.1)
-            conn.execute("BEGIN IMMEDIATE")
-            held.set()
-            release.wait(6)
-            conn.rollback()
-            conn.close()
+        record = rt.alarm_engine._record_triggers
 
-        locker = threading.Thread(target=lock_db)
-        locker.start()
-        self.addCleanup(lambda: release.set() or locker.join(6))
-        self.assertTrue(held.wait(2))
+        def write(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(10):
+                raise TimeoutError("test did not release alarm worker")
+            return record(*args, **kwargs)
+
+        class AckWriter(FakeWriter):
+            async def drain(self):
+                await started.wait()
+
         sess = make_session(rt, chunks=[DOOR_EVENT])
-        started = time.monotonic()
-        await asyncio.wait_for(sess.run(), 1.0)
-        self.assertLess(time.monotonic() - started, 1.0)
-        self.assertTrue(sess.writer.buf)
-        release.set()
-        await rt.alarm_engine.shutdown()
-        task = getattr(sess, "_alarm_dispatch_task", None)
-        if task is not None:
-            await asyncio.wait_for(task, 6.0)
-        locker.join(6)
+        sess.writer = AckWriter()
+        with mock.patch.object(rt.alarm_engine, "_record_triggers", side_effect=write):
+            await asyncio.wait_for(sess.run(), 10)
+            replies = [(Frame(body).type, Frame(body).cmd) for body in iter_frames(bytes(sess.writer.buf))]
+            self.assertIn((0x1E, 0x0A), replies)
+            self.assertFalse(sess._alarm_dispatch_task.done())
+            release.set()
+            await asyncio.wait_for(sess._alarm_dispatch_task, 10)
 
     async def test_processes_frames_and_cleans_up(self):
         rt = ProxyRuntime()
@@ -584,6 +583,7 @@ class StandaloneIntegrationTest(unittest.IsolatedAsyncioTestCase):
         config = ProxyConfig(listen_host="127.0.0.1", listen_port=0,
                              control_host="127.0.0.1", control_port=0)
         device_srv, control_srv = await proxy._start(rt, config, server._standalone_session)
+        await device_srv.start_serving()
         port = device_srv.sockets[0].getsockname()[1]
 
         reader, writer = await asyncio.open_connection("127.0.0.1", port)

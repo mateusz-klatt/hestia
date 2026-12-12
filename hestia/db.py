@@ -1614,6 +1614,7 @@ class PushToken(Base):
     device_install_id: Mapped[str]
     last_seen_at: Mapped[float]
     revoked_at: Mapped[float | None]
+    registration_id: Mapped[str | None]
 
 
 class AlarmPresence(Base):
@@ -1621,7 +1622,7 @@ class AlarmPresence(Base):
 
     __tablename__ = "alarm_presence"
     __table_args__ = (
-        Index("ix_alarm_presence_username", "username", unique=True),  # one reporting phone per person (#476)
+        Index("ix_alarm_presence_username", "username"),
         CheckConstraint(
             "typeof(device_id) = 'text' AND length(device_id) BETWEEN 1 AND 128 "
             "AND instr(device_id, char(0)) = 0",
