@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from contextlib import closing
 import json
 import os
@@ -248,7 +249,7 @@ class IdleEngineTests(unittest.TestCase):
         held = self._watch_the_lock()
         for evaluate in (
             self.engine._record_evaluation,
-            lambda: self.engine._record_trigger(18, "door", observed_at),
+            lambda: self.engine._record_triggers(18, "door", deque([(observed_at, float("inf"))])),
             lambda: self.engine.put_settings({"entry_delay_s": 5}, "owner"),
             lambda: self.engine.set_mode("auto", "owner"),
             lambda: self.engine.report_presence("phone", "owner", "home"),
@@ -349,7 +350,7 @@ class IdleEngineTests(unittest.TestCase):
         self._revoke_behind_the_engine("phone")
         restarting = self._engine()
         with self.sessions.begin() as session:
-            restarting.note_quorum(session)
+            restarting.note_quorum(session, self.clock())
         self.assert_notices()
         restarting.recover()
         self.assert_notices("no_device")

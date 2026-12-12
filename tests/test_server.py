@@ -435,7 +435,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("alarm_triggered", [call.args[1] for call in audit.call_args_list])
                 self.assertEqual(set(callback_threads), {threading.get_ident()})
                 self.assertIsNone(engine.queue_state(18, {"door": "closed"}))
-                with mock.patch.object(engine, "_record_trigger", side_effect=OSError("test database failure")):
+                with mock.patch.object(engine, "_record_triggers", side_effect=OSError("test database failure")):
                     with self.assertLogs("hestia.alarm", level="ERROR"):
                         await engine.queue_state(18, {"door": "open"})
             finally:
@@ -457,7 +457,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(release.set)
         loop = asyncio.get_running_loop()
 
-        record = rt.alarm_engine._record_trigger
+        record = rt.alarm_engine._record_triggers
 
         def write(*args, **kwargs):
             loop.call_soon_threadsafe(started.set)
@@ -471,7 +471,7 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
 
         sess = make_session(rt, chunks=[DOOR_EVENT])
         sess.writer = AckWriter()
-        with mock.patch.object(rt.alarm_engine, "_record_trigger", side_effect=write):
+        with mock.patch.object(rt.alarm_engine, "_record_triggers", side_effect=write):
             await asyncio.wait_for(sess.run(), 10)
             replies = [(Frame(body).type, Frame(body).cmd) for body in iter_frames(bytes(sess.writer.buf))]
             self.assertIn((0x1E, 0x0A), replies)

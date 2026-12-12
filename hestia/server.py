@@ -22,7 +22,7 @@ import uuid
 from . import commands
 from .protocol import Deframer, Frame, build_frame, tlv
 from .proxy import (INJECT_GAP_SECS, ProxyConfig, ProxyRuntime, _admit_event_node, _close, _echo_command_frame,
-                    _feed_discovery, _start, dispatch_alarm_state, summarize)
+                    _feed_discovery, _serve, dispatch_alarm_state, summarize)
 from .state import tlv_value
 
 log = logging.getLogger("hestia.server")
@@ -240,7 +240,6 @@ async def main() -> None:  # pragma: no cover
                         _ir_worker, _niania_poller, _persist, _persist_state, _persist_store,
                         _scheduler, _sensor433_poller, _shadow_sync_db, _thermostat_poller,
                         _weather_poller, seed_device_state)
-    from .web import start_web, stop_web
     from .calendar_sync.runtime import poll_calendars
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = ProxyConfig()
@@ -255,7 +254,6 @@ async def main() -> None:  # pragma: no cover
     rt.audit_engine = open_audit_engine()              # Phase-5 #56: who-did-what audit log
     if FLIPPER_ENABLED:                                # create the IR backlog before anything can fire
         rt.ir_queue = asyncio.Queue(maxsize=IR_QUEUE_MAX)
-    device_srv, control_srv = await _start(rt, config, _standalone_session)
     autosave = asyncio.create_task(_autosave(rt))
     scheduler = asyncio.create_task(_scheduler(rt))
     niania = asyncio.create_task(_niania_poller(rt))   # no-op unless HESTIA_NIANIA_* (suppressed if rtl crib route set)
@@ -271,13 +269,7 @@ async def main() -> None:  # pragma: no cover
              config.listen_port, config.control_host, config.control_port,
              config.web_host, config.web_port, config.registry_path)
     try:
-        web_handle = await start_web(rt, config.web_host, config.web_port)
-        try:
-            async with device_srv, control_srv:
-                await asyncio.gather(device_srv.serve_forever(), control_srv.serve_forever())
-        finally:
-            rt.event_bus.close()
-            await stop_web(web_handle)
+        await _serve(rt, config, _standalone_session)
     finally:
         autosave.cancel()
         scheduler.cancel()
