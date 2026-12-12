@@ -64,6 +64,43 @@
         "title": "AddUserRequest",
         "type": "object"
       },
+      "AlarmAckAllRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "through": {
+            "description": "The newest event seen by the caller.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Through",
+            "type": "string"
+          }
+        },
+        "required": [
+          "through"
+        ],
+        "title": "AlarmAckAllRequest",
+        "type": "object"
+      },
+      "AlarmAckAllResult": {
+        "properties": {
+          "acknowledged": {
+            "minimum": 0,
+            "title": "Acknowledged",
+            "type": "integer"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "acknowledged"
+        ],
+        "title": "AlarmAckAllResult",
+        "type": "object"
+      },
       "AlarmAckRequest": {
         "additionalProperties": false,
         "properties": {
@@ -22087,7 +22124,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.102.0"
+    "version": "0.103.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -22411,6 +22448,117 @@
           }
         },
         "summary": "Acknowledge a fired alarm event",
+        "x-required-permission": "alarm.control",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/alarm/events/ack-all": {
+      "post": {
+        "description": "Requires alarm.control. Acknowledges retained, unacknowledged fired events up to and including the supplied event, ordered by occurred_at and then id. Only five requests per minute per person. Available from 0.103.0.",
+        "operationId": "ackAllAlarmEvents",
+        "parameters": [
+          {
+            "description": "At least 0.103.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlarmAckAllRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmAckAllResult"
+                }
+              }
+            },
+            "description": "number of newly acknowledged events, possibly zero"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid request or contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "permission or origin denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "unknown or expired boundary event"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another bulk acknowledgement is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
+          }
+        },
+        "summary": "Acknowledge fired alarm events through a seen event",
         "x-required-permission": "alarm.control",
         "x-required-role": "admin"
       }

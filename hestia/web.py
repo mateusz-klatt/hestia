@@ -49,6 +49,7 @@ from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
 from . import alarm
 from .alarm import PATH_ACK as _PATH_ALARM_ACK
+from .alarm import PATH_ACK_ALL as _PATH_ALARM_ACK_ALL
 from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
 from .alarm import PATH_MODE as _PATH_ALARM_MODE
 from .alarm import PATH_PRESENCE as _PATH_ALARM_PRESENCE
@@ -346,6 +347,7 @@ _ROUTE_MIN_ROLE = {
     ("PUT", _PATH_ALARM_SETTINGS): _ADMIN,
     ("GET", _PATH_ALARM_EVENTS): _ADMIN,
     ("POST", _PATH_ALARM_ACK): _ADMIN,
+    ("POST", _PATH_ALARM_ACK_ALL): _ADMIN,
     ("POST", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
@@ -502,7 +504,7 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         path == _PATH_ALARM_SETTINGS and method == "GET"
     ):
         return "alarm.view"
-    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, api_contract.ALARM_DEVICES_PATH,
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, _PATH_ALARM_ACK_ALL, api_contract.ALARM_DEVICES_PATH,
                 api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "PUT"
     ):
@@ -555,6 +557,7 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
 _NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
     ("PUT", _PATH_ALARM_MODE),
     ("POST", _PATH_ALARM_ACK),
+    ("POST", _PATH_ALARM_ACK_ALL),
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
@@ -950,10 +953,10 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
-    elif carrier == "cookie" and (route in _MCP_MUTATION_ROUTES or route in {
-        ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
-        ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
-    }):
+    elif carrier == "cookie" and (
+        route in _MCP_MUTATION_ROUTES or route in _NATIVE_OR_BROWSER_MUTATION_ROUTES
+        or route == ("PUT", _PATH_ALARM_SETTINGS)
+    ):
         origin_err = _check_core_origin(request)
         if origin_err is not None:
             return origin_err

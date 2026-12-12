@@ -27,6 +27,7 @@ _RATE_PRESENCE_IP = 10
 _RATE_MODE = 20
 _RATE_SETTINGS = 20
 _RATE_ACK = 20
+_RATE_ACK_ALL = 5
 _RATE_UNENROLL = 20
 _RATE_WITHDRAW = 20
 _RATE_WINDOW = 60.0
@@ -364,6 +365,29 @@ def register(app, read_json_body) -> None:
         return _json(HTTPStatus.OK, {"ok": True, "event": result})
 
     @_device_route
+    async def ack_all(request):
+        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL)
+        if denied is not None:
+            return denied
+        if _version(request) < api_contract.ALARM_ACK_ALL_VERSION:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+        parsed, err = await _body(request, read_json_body, api_contract.AlarmAckAllRequest)
+        if err:
+            return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("ack-all", actor), _RATE_ACK_ALL, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        engine = _engine(request)
+        try:
+            count = await asyncio.to_thread(engine.ack_events_through, parsed.through, actor, _manager_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
+        except KeyError:
+            return _fail(HTTPStatus.NOT_FOUND, "alarm_event_missing")
+        return _json(HTTPStatus.OK, {"ok": True, "acknowledged": count})
+
+    @_device_route
     async def devices(request):
         denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
         if denied is not None:
@@ -400,5 +424,6 @@ def register(app, read_json_body) -> None:
     app.router.add_put(alarm_mod.PATH_SETTINGS, settings_put)
     app.router.add_get(alarm_mod.PATH_EVENTS, events, allow_head=False)
     app.router.add_post(alarm_mod.PATH_ACK, ack)
+    app.router.add_post(alarm_mod.PATH_ACK_ALL, ack_all)
     app.router.add_get(alarm_mod.PATH_DEVICES, devices, allow_head=False)
     app.router.add_post(alarm_mod.PATH_DEVICES_UNENROLL, unenroll)

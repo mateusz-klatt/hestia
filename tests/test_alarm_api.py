@@ -413,6 +413,53 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(limited.status, 429)
             self.assertEqual(limited.headers["Retry-After"], "12")
 
+    async def test_ack_all_requires_permission_version_and_strict_body(self):
+        body = {"through": "synthetic"}
+        version = {"X-Hestia-Contract-Version": "0.103.0"}
+        refused = await self.client.post(alarm.PATH_ACK_ALL, json=body, headers=version)
+        self.assertEqual(refused.status, 401)
+        refused = await self.client.post(
+            alarm.PATH_ACK_ALL, json=body, headers={**self.headers("operator"), **version},
+        )
+        self.assertEqual(refused.status, 403)
+        for requested_version in ({}, {"X-Hestia-Contract-Version": "0.102.0"},
+                                  {"X-Hestia-Contract-Version": "invalid"}):
+            refused = await self.client.post(
+                alarm.PATH_ACK_ALL, json=body, headers={**self.headers("admin"), **requested_version},
+            )
+            self.assertEqual((refused.status, (await refused.json())["error"]), (400, "contract_version_invalid"))
+        headers = {**self.headers("admin"), **version}
+        for invalid in ({}, {"through": 7}, {"through": None}, {"through": ""},
+                        {"through": "x" * 65}, {**body, "id": "extra"}):
+            with self.subTest(body=invalid):
+                refused = await self.client.post(alarm.PATH_ACK_ALL, json=invalid, headers=headers)
+                self.assertEqual((refused.status, (await refused.json())["error"]), (400, "alarm_invalid_request"))
+        missing = await self.client.post(alarm.PATH_ACK_ALL, json=body, headers=headers)
+        self.assertEqual((missing.status, (await missing.json())["error"]), (404, "alarm_event_missing"))
+
+    async def test_ack_all_has_its_own_five_per_minute_quota_per_person(self):
+        store_sql.add_user("manager", "unused", "admin", path=self.path)
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="synthetic", node=18, kind="door", occurred_at=web._now(), state="fired",
+            ))
+        version = {"X-Hestia-Contract-Version": "0.103.0"}
+        headers = {**self.headers("admin"), **version}
+        for count in (1, 0, 0, 0, 0):
+            response = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "synthetic"}, headers=headers)
+            self.assertEqual(response.status, 200, await response.text())
+            result = api_contract.AlarmAckAllResult.model_validate(await response.json())
+            self.assertEqual(result.acknowledged, count)
+        limited = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "synthetic"}, headers=headers)
+        self.assertEqual((limited.status, (await limited.json())["error"]), (429, "alarm_rate_limited"))
+        self.assertGreater(int(limited.headers["Retry-After"]), 0)
+        self.assertEqual((await self.client.post(
+            alarm.PATH_ACK_ALL, json={"through": "synthetic"}, headers={**self.headers("manager"), **version},
+        )).status, 200)
+        self.assertEqual((await self.client.post(
+            alarm.PATH_ACK, json={"id": "synthetic"}, headers=headers,
+        )).status, 200)
+
     async def test_device_token_presence_and_catalog_denials(self):
         receipt = self._device()
         rejected = await self.client.post(
@@ -493,6 +540,12 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path), mock.patch.object(self.rt.alarm_engine, method, side_effect=failure):
                 response = await self.client.get(path, headers=self.headers("admin"))
                 self.assertEqual((response.status, (await response.json())["error"]), (503, "alarm_unavailable"))
+        with mock.patch.object(self.rt.alarm_engine, "ack_events_through", side_effect=failure):
+            response = await self.client.post(
+                alarm.PATH_ACK_ALL, json={"through": "synthetic"},
+                headers={**self.headers("admin"), "X-Hestia-Contract-Version": "0.103.0"},
+            )
+        self.assertEqual((response.status, (await response.json())["error"]), (503, "alarm_unavailable"))
 
     async def test_no_login_hides_alarm_routes(self):
         with mock.patch.object(web, "_AUTH_ENABLED", False):
@@ -511,6 +564,8 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.post(
                 "/api/alarm/events/ack", json={"id": "x"},
             )).status, 401)
+            refused = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "x"})
+            self.assertEqual((refused.status, (await refused.json())["error"]), (401, "auth_unauthenticated"))
 
     async def test_audit_feed_hides_alarm_rows_without_alarm_view(self):
         self.rt.audit_engine = object()
@@ -759,7 +814,13 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(
             "/api/alarm/events/ack", json={"id": "x"}, headers=cookie_header,
         )).status, 403)
+        ack_all_headers = {**cookie_header, "X-Hestia-Contract-Version": "0.103.0"}
+        refused = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "x"}, headers=ack_all_headers)
+        self.assertEqual((refused.status, (await refused.json())["error"]), (403, "origin_required"))
         origin = f"http://{self.client.host}:{self.client.port}"
+        allowed = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "x"},
+                                         headers={**ack_all_headers, "Origin": origin})
+        self.assertEqual((allowed.status, (await allowed.json())["error"]), (404, "alarm_event_missing"))
         allowed = await self.client.put(
             "/api/alarm/mode", json={"mode": "auto"},
             headers={**cookie_header, "Origin": origin},
@@ -771,6 +832,9 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         cookie = login.cookies["hestia_session"].value
         self.client.session.cookie_jar.clear()
         cookie_header = {"Cookie": f"hestia_session={cookie}"}
+        refused = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "x"},
+                                         headers={**cookie_header, "X-Hestia-Contract-Version": "0.103.0"})
+        self.assertEqual((refused.status, (await refused.json())["error"]), (403, "origin_required"))
         self.assertEqual((await self.client.put(
             "/api/alarm/mode", json={"mode": "auto"}, headers=cookie_header,
         )).status, 403)

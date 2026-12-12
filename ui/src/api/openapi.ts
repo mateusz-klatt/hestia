@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alarm/events/ack-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge fired alarm events through a seen event
+         * @description Requires alarm.control. Acknowledges retained, unacknowledged fired events up to and including the supplied event, ordered by occurred_at and then id. Only five requests per minute per person. Available from 0.103.0.
+         */
+        post: operations["ackAllAlarmEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/mode": {
         parameters: {
             query?: never;
@@ -3136,6 +3156,24 @@ export interface components {
             role: "viewer" | "operator" | "admin";
             /** Username */
             username: string;
+        };
+        /** AlarmAckAllRequest */
+        AlarmAckAllRequest: {
+            /**
+             * Through
+             * @description The newest event seen by the caller.
+             */
+            through: string;
+        };
+        /** AlarmAckAllResult */
+        AlarmAckAllResult: {
+            /** Acknowledged */
+            acknowledged: number;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
         };
         /** AlarmAckRequest */
         AlarmAckRequest: {
@@ -10924,6 +10962,89 @@ export interface operations {
             /** @description event is not fired */
             409: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    ackAllAlarmEvents: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.103.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmAckAllRequest"];
+            };
+        };
+        responses: {
+            /** @description number of newly acknowledged events, possibly zero */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmAckAllResult"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unknown or expired boundary event */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another bulk acknowledgement is allowed. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

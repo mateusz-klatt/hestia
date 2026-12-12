@@ -367,7 +367,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(alarm_api, "_require_permission", side_effect=require):
             request = asyncio.create_task(self.client.request(
                 method, path, data=body(),
-                headers={**headers, **NEW, "Content-Type": "application/json", "Content-Length": str(len(payload))},
+                headers={**NEW, **headers, "Content-Type": "application/json", "Content-Length": str(len(payload))},
             ))
             await asyncio.wait_for(checked.wait(), 10)
         await revoke()
@@ -445,13 +445,17 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                 row = session.get(alarm.AlarmEventRow, event_id)
                 return engine.status()["mode"], row.state, row.acked_by
 
-        writes = (("PUT", alarm.PATH_MODE, {"mode": "disarmed"}), ("POST", alarm.PATH_ACK, {"id": event_id}))
+        writes = (
+            ("PUT", alarm.PATH_MODE, {"mode": "disarmed"}),
+            ("POST", alarm.PATH_ACK, {"id": event_id}),
+            ("POST", alarm.PATH_ACK_ALL, {"through": event_id}),
+        )
         before = stored()
         self.assertEqual(before, ("armed", alarm.EVENT_FIRED, None))
         for method, path, body in writes:
             for case in ("logout", "demoted", "disabled"):
                 with self.subTest(path=path, case=case):
-                    headers = await login("manager")
+                    headers = {**await login("manager"), "X-Hestia-Contract-Version": "0.103.0"}
 
                     async def revoke():
                         if case == "logout":
@@ -480,16 +484,25 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         patch = mock.patch.object(engine, "ack_event", side_effect=ack_event)
         patch.start()
         self.addCleanup(patch.stop)
-        headers = await login("manager")
+        real_bulk = engine.ack_events_through
+
+        def ack_events_through(*args):
+            threads.append(threading.get_ident())
+            return real_bulk(*args)
+
+        patch = mock.patch.object(engine, "ack_events_through", side_effect=ack_events_through)
+        patch.start()
+        self.addCleanup(patch.stop)
+        headers = {**await login("manager"), "X-Hestia-Contract-Version": "0.103.0"}
         for method, path, body in reversed(writes):
             response = await self.client.request(method, path, json=body, headers=headers)
             self.assertEqual(response.status, 200, await response.text())
         self.assertEqual(stored(), ("disarmed", alarm.EVENT_FIRED, "manager"))
-        self.assertEqual(len(threads), 1)
+        self.assertEqual(len(threads), 2)
         self.assertEqual(
-            [(row["actor"], row["target"]) for row in store_sql.recent_audit(self.engine_db)
+            [(row["actor"], row["target"], row["detail"]) for row in store_sql.recent_audit(self.engine_db)
              if row["action"] == "alarm_acked"],
-            [("manager", event_id)],   # one row: the refused attempts left none
+            [("manager", event_id, None), ("manager", event_id, "1")],
         )
         self.assertNotIn(threading.get_ident(), threads)
 

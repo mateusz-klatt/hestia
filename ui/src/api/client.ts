@@ -1,5 +1,6 @@
-import { AlarmAccessError } from "../alarm";
+import { AlarmAccessError, type AlarmRateLimit } from "../alarm";
 import type {
+  AlarmAckAllResult,
   AlarmAckResult,
   AlarmDevicesPage,
   AlarmDeviceUnenrollResult,
@@ -51,6 +52,7 @@ export const ALARM_CONTRACT_VERSION = "0.90.0";
 export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
 /** Why Auto mode is idle: on the alarm status and as a row of the audit feed. */
 export const ALARM_IDLE_CONTRACT_VERSION = "0.96.0";
+const ALARM_ACK_ALL_CONTRACT_VERSION = "0.103.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -482,15 +484,21 @@ async function alarmGet<T>(path: string, version: string = ALARM_CONTRACT_VERSIO
   }
 }
 
-async function alarmMutate<T>(
+function sendAlarmMutation(
   path: string, method: "PUT" | "POST", body: unknown, version: string = ALARM_CONTRACT_VERSION,
+): Promise<Response> {
+  return fetch(apiUrl(path), {
+    method,
+    headers: { "Content-Type": "application/json", [CONTRACT_HEADER]: version },
+    body: JSON.stringify(body),
+  });
+}
+
+async function alarmMutate<T>(
+  path: string, method: "PUT" | "POST", body: unknown, version?: string,
 ): Promise<T | null> {
   try {
-    const response = await fetch(apiUrl(path), {
-      method,
-      headers: { "Content-Type": "application/json", [CONTRACT_HEADER]: version },
-      body: JSON.stringify(body),
-    });
+    const response = await sendAlarmMutation(path, method, body, version);
     return response.ok ? ((await response.json()) as T) : null;
   } catch {
     return null;
@@ -545,6 +553,24 @@ export async function fetchAlarmEvents(limit = 20, cursor?: string): Promise<Ala
 }
 
 /** POST `/api/alarm/events/ack` — fired events only. */
-export function ackAlarmEvent(id: string): Promise<AlarmAckResult | null> {
-  return alarmMutate<AlarmAckResult>("alarm/events/ack", "POST", { id });
+export function ackAlarmEvent(id: string): Promise<AlarmAckResult | AlarmRateLimit | null> {
+  return alarmAcknowledge<AlarmAckResult>("alarm/events/ack", { id });
+}
+
+export function ackAllAlarmEvents(through: string): Promise<AlarmAckAllResult | AlarmRateLimit | null> {
+  return alarmAcknowledge<AlarmAckAllResult>("alarm/events/ack-all", { through }, ALARM_ACK_ALL_CONTRACT_VERSION);
+}
+
+async function alarmAcknowledge<T>(path: string, body: unknown, version?: string): Promise<T | AlarmRateLimit | null> {
+  try {
+    const response = await sendAlarmMutation(path, "POST", body, version);
+    if (response.status === 429) {
+      const retry = response.headers.get("Retry-After");
+      const seconds = retry !== null && /^\d+$/.test(retry) ? Number(retry) : NaN;
+      return { retryAfter: Number.isSafeInteger(seconds) ? seconds : null };
+    }
+    return response.ok ? ((await response.json()) as T) : null;
+  } catch {
+    return null;
+  }
 }

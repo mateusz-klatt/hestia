@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, event as orm_event, select, text
+from sqlalchemy import delete, event as orm_event, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from . import authz, store_sql
@@ -90,6 +90,7 @@ PATH_MODE = "/api/alarm/mode"
 PATH_SETTINGS = "/api/alarm/settings"
 PATH_EVENTS = "/api/alarm/events"
 PATH_ACK = "/api/alarm/events/ack"
+PATH_ACK_ALL = "/api/alarm/events/ack-all"
 PATH_DEVICES = "/api/alarm/devices"
 PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 DEVICE_TOKEN_ROUTES = frozenset({
@@ -1016,6 +1017,31 @@ class AlarmEngine:
                 row.acked_at = now
             append_audit_in_session(session, actor=actor, action="alarm_acked", target=event_id, ts=now)
             return event_payload(row)
+
+    def ack_events_through(self, through: str, actor: str, check: Callable[[object], None]) -> int:
+        """Acknowledge retained fires through the given event in history order, with one audit row."""
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            check(session)
+            now = self._clock()
+            cutoff = now - EVENT_RETENTION_S
+            boundary = session.get(AlarmEventRow, through)
+            if boundary is None or boundary.occurred_at < cutoff:
+                raise KeyError("alarm_event_missing")
+            count = session.execute(
+                update(AlarmEventRow).where(
+                    AlarmEventRow.state == EVENT_FIRED,
+                    AlarmEventRow.acked_at.is_(None),
+                    AlarmEventRow.occurred_at >= cutoff,
+                    (AlarmEventRow.occurred_at < boundary.occurred_at)
+                    | ((AlarmEventRow.occurred_at == boundary.occurred_at) & (AlarmEventRow.id <= through)),
+                ).values(acked_at=now, acked_by=actor)
+            ).rowcount
+            if count:
+                store_sql.append_audit_in_session(
+                    session, actor=actor, action="alarm_acked", target=through, detail=str(count), ts=now,
+                )
+            return count
 
     @staticmethod
     def _trigger_kind(fields: Mapping[str, object]) -> "str | None":

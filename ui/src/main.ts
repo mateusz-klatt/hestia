@@ -6,6 +6,7 @@ import { mountBudget } from "./budget/budget";
 
 import {
   ackAlarmEvent,
+  ackAllAlarmEvents,
   addUser,
   changeOwnPassword,
   deleteRule,
@@ -229,6 +230,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         unenrollDevice: unenrollAlarmDevice,
         fetchEvents: fetchAlarmEvents,
         ackEvent: ackAlarmEvent,
+        ackAllEvents: ackAllAlarmEvents,
       },
       canControlAlarm,
     )

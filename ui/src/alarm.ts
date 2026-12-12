@@ -1,4 +1,5 @@
 import type {
+  AlarmAckAllResult,
   AlarmAckResult,
   AlarmDevicesPage,
   AlarmDeviceUnenrollResult,
@@ -16,7 +17,7 @@ import type {
   DeviceInfo,
   LiveEvent,
 } from "./api/types";
-import { currentLocale, t } from "./i18n";
+import { currentLocale, t, tPlural } from "./i18n";
 import type { MessageKey } from "./i18n/locales/en";
 import { typeLabel } from "./render/format";
 
@@ -36,17 +37,22 @@ export class AlarmAccessError extends Error {
 export const ALARM_POLL_FAST_MS = 5_000;
 export const ALARM_POLL_SLOW_MS = 45_000;
 
+export interface AlarmRateLimit {
+  retryAfter: number | null;
+}
+
 export interface AlarmApi {
   fetchStatus: () => Promise<AlarmStatus | null>;
   setMode: (mode: AlarmMode) => Promise<AlarmModeResult | null>;
   fetchSettings: () => Promise<AlarmSettings | null>;
   saveSettings: (body: AlarmSettingsRequest) => Promise<AlarmSettingsResult | null>;
   fetchEvents: (limit?: number, cursor?: string) => Promise<AlarmEventsPage | null>;
-  ackEvent: (id: string) => Promise<AlarmAckResult | null>;
+  ackEvent: (id: string) => Promise<AlarmAckResult | AlarmRateLimit | null>;
+  ackAllEvents: (through: string) => Promise<AlarmAckAllResult | AlarmRateLimit | null>;
   /** Contract 0.94.0 presence-device management; the section is omitted without both. */
   fetchDevices?: () => Promise<AlarmDevicesPage | null>;
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
-  /** Confirms an unenroll; defaults to `window.confirm`. */
+  /** Confirms a bulk acknowledgement or an unenroll; defaults to `window.confirm`. */
   confirm?: (message: string) => boolean;
 }
 
@@ -193,7 +199,8 @@ function newestFirst(
   a: Pick<AlarmEventRecord, "id" | "occurred_at">,
   b: Pick<AlarmEventRecord, "id" | "occurred_at">,
 ): number {
-  return b.occurred_at - a.occurred_at || b.id.localeCompare(a.id);
+  // Event IDs are hex. Use the same binary tie-break as SQLite.
+  return b.occurred_at - a.occurred_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 }
 
 class AlarmActivity {
@@ -262,6 +269,17 @@ class AlarmActivity {
     return this.acknowledgements.get(event.id) ?? event;
   }
 
+  firedIdsThrough(through: AlarmEventRecord): string[] {
+    return [...this.fired.values()].filter((event) => newestFirst(through, event) <= 0).map((event) => event.id);
+  }
+
+  clearFires(ids: string[]): void {
+    for (const id of ids) {
+      this.clearedIds.add(id);
+      this.fired.delete(id);
+    }
+  }
+
   reconcileScan(events: AlarmEventRecord[]): AlarmEventRecord[] {
     const resolved = [];
     for (const event of events) {
@@ -292,7 +310,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   const activity = new AlarmActivity();
   let devices: Record<string, DeviceInfo> = {};
   let nextCursor: string | null = null;
-  let olderEventsLoading = false;
+  let olderEventsGen: number | null = null;
   let checkingRemoteAcks = false;
   // Where the bounded remote-ack scan for the displayed fire resumes on the next poll.
   let ackScan: { alertId: string; cursor: string } | null = null;
@@ -307,6 +325,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let appliedStatusGen = 0;
   let settingsGen = 0;
   let eventsGen = 0;
+  let resetEventsGen = 0;
   let modeQueue: Promise<void> = Promise.resolve();
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let bannerPaintKey: string | null = null;
@@ -418,6 +437,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   eventsEmpty.hidden = true;
   const eventsStatus = statusRegion();
   const eventAckStatus = statusRegion();
+  const ackAll = el("button", "alarm-events-ack-all");
+  ackAll.type = "button";
+  ackAll.textContent = t("alarm.events.ackAll");
+  ackAll.hidden = true;
   const loadMore = el("button");
   loadMore.type = "button";
   loadMore.textContent = t("alarm.events.loadMore");
@@ -425,7 +448,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   const devicesApi = canControl && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
     ? { fetch: api.fetchDevices, unenroll: api.unenrollDevice }
     : null;
-  const confirmUnenroll = api.confirm ?? ((message: string): boolean => window.confirm(message));
+  const confirm = api.confirm ?? ((message: string): boolean => window.confirm(message));
   const devicesSection = el("section", "alarm-devices");
   const devicesTitle = el("h3");
   devicesTitle.textContent = t("alarm.devices.title");
@@ -447,7 +470,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let removing = false;
   els.panel.replaceChildren(
     panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
-    eventsTitle, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
+    eventsTitle, ackAll, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
   );
 
   const bannerTitle = el("strong", "alarm-banner-title");
@@ -607,6 +630,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     return "alarm.events.state.cancelled";
   }
 
+  function canAckEvent(event: AlarmEventRecord): boolean {
+    return canControl && event.state === "fired" && event.acked_at === null && event.acked_by === null;
+  }
+
   function eventRow(event: AlarmEventRecord): HTMLLIElement {
     const row = el("li", "alarm-event");
     row.dataset.id = event.id;
@@ -625,7 +652,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       const acked = el("span", "alarm-event-acked");
       acked.textContent = t("alarm.events.ackedBy", { user: event.acked_by });
       row.appendChild(acked);
-    } else if (event.state === "fired" && event.acked_at === null && canControl) {
+    } else if (canAckEvent(event)) {
       const ack = el("button", "alarm-event-ack");
       ack.type = "button";
       ack.textContent = t("alarm.events.ack");
@@ -641,6 +668,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     const records = [...eventsById.values()].sort(newestFirst);
     eventsList.replaceChildren(...records.map(eventRow));
     eventsEmpty.hidden = records.length !== 0;
+    ackAll.hidden = !records.some(canAckEvent);
     loadMore.hidden = nextCursor === null;
   }
 
@@ -660,23 +688,60 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     paintEventsList();
   }
 
+  function showAckError(result: AlarmRateLimit | null, id?: string): void {
+    const message = result === null
+      ? t("alarm.events.ackError")
+      : result.retryAfter === null
+        ? t("alarm.events.ackRetryMinute")
+        : tPlural("alarm.events.ackRetrySeconds", result.retryAfter);
+    if (bannerEventId === id) {
+      bannerError.textContent = message;
+      bannerError.className = "status err";
+    }
+    eventAckStatus.textContent = message;
+    eventAckStatus.className = "status err";
+  }
+
   async function ackId(id: string): Promise<void> {
     if (!canControl) return;
     const result = await callApi("write", () => api.ackEvent(id));
     if (stopped) return;
-    if (result === null) {
-      if (bannerEventId === id) {
-        bannerError.textContent = t("alarm.events.ackError");
-        bannerError.className = "status err";
-      }
-      eventAckStatus.textContent = t("alarm.events.ackError");
-      eventAckStatus.className = "status err";
+    if (result === null || "retryAfter" in result) {
+      showAckError(result, id);
       return;
     }
     eventAckStatus.textContent = "";
     eventsById.set(id, activity.confirmAck(result.event));
     paintBanner();
     paintEventsList();
+  }
+
+  async function acknowledgeAll(): Promise<void> {
+    if (stopped || ackAll.hidden || ackAll.disabled) return;
+    const through = [...eventsById.values()].sort(newestFirst)[0];
+    if (through === undefined || !confirm(t("alarm.events.ackAllConfirm"))) return;
+    const firedIds = activity.firedIdsThrough(through);
+    ackAll.disabled = true;
+    eventAckStatus.textContent = "";
+    const result = await callApi("write", () => api.ackAllEvents(through.id));
+    if (isStopped()) return;
+    ackAll.disabled = false;
+    if (result === null || "retryAfter" in result) {
+      showAckError(result);
+      return;
+    }
+    // Drop cached history and pre-write reads. The reload supplies actual acknowledgement metadata.
+    activity.clearFires(firedIds);
+    appliedStatusGen = statusGen;
+    resetEventsGen = ++eventsGen;
+    olderEventsGen = null;
+    historyRecovery = null;
+    ackScan = null;
+    eventsById.clear();
+    nextCursor = null;
+    paintBanner();
+    paintEventsList();
+    refreshActivity();
   }
 
   async function refreshStatus(): Promise<void> {
@@ -741,15 +806,15 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function refreshEvents(append: boolean): Promise<AlarmEventsPage | null> {
-    if (stopped || (append && (olderEventsLoading || nextCursor === null))) return null;
+    if (stopped || (append && (olderEventsGen !== null || nextCursor === null))) return null;
     const gen = append ? eventsGen : ++eventsGen;
-    if (append) olderEventsLoading = true;
+    if (append) olderEventsGen = gen;
     try {
       const cursor = append ? nextCursor : null;
       const page = await callApi("read", () => cursor === null
         ? api.fetchEvents(EVENT_PAGE)
         : api.fetchEvents(EVENT_PAGE, cursor));
-      if (isStopped() || (!append && gen !== eventsGen)) return null;
+      if (isStopped() || (append ? gen < resetEventsGen : gen !== eventsGen)) return null;
       if (page === null) {
         eventsStatus.textContent = t("alarm.events.error");
         eventsStatus.className = "status err";
@@ -760,7 +825,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       reconcileEvents(page, append);
       return page;
     } finally {
-      if (append) olderEventsLoading = false;
+      if (append && olderEventsGen === gen) olderEventsGen = null;
     }
   }
 
@@ -821,11 +886,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     // that hits the cap resumes from its cursor on the next poll for the same fire;
     // older hidden fires are checked once they become the displayed alert.
     const alertId = activity.alert?.id;
+    const resetGen = resetEventsGen;
     let cursor = ackScan !== null && ackScan.alertId === alertId ? ackScan.cursor : undefined;
     ackScan = null;
     for (let pages = 1; ; pages += 1) {
       const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
-      if (stopped || page === null) return;
+      if (stopped || page === null || resetGen !== resetEventsGen) return;
       reconcileScannedEvents(page.events);
       const oldest = page.events.at(-1);
       const next = page.next_cursor ?? undefined;
@@ -938,7 +1004,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     if (devicesApi === null || stopped || removing) return;
     const question = t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username });
     // Always warn: occupancy can change between the last reload and the write.
-    if (!confirmUnenroll(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
+    if (!confirm(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
     const hadFocus = rowButton(device.device_id) === document.activeElement;
     removalStatus.textContent = "";
     removalStatus.className = "status";
@@ -1033,6 +1099,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   loadMore.addEventListener("click", () => {
     void refreshEvents(true);
+  });
+  ackAll.addEventListener("click", () => {
+    void acknowledgeAll();
   });
 
   function refreshActivity(): void {

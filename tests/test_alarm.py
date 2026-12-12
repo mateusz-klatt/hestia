@@ -510,6 +510,68 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.engine.ack_event("expired-ack", "owner")
 
+    def test_ack_events_through_respects_history_order_and_audits_only_new_acks(self):
+        now = self.clock()
+        with self.sessions.begin() as session:
+            for event_id, ts, state in (
+                ("tie-z", now, "fired"), ("tie-b", now, "fired"), ("tie-a", now, "fired"),
+                ("pending", now - 1, "pending"), ("cancelled", now - 1, "cancelled"),
+                ("already", now - 2, "fired"), ("oldest", now - alarm.EVENT_RETENTION_S, "fired"),
+            ):
+                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=ts, state=state))
+            already = session.get(db.AlarmEventRow, "already")
+            already.acked_by, already.acked_at = "spouse", now - 1
+        page = self.engine.list_events(limit=2)
+        self.assertEqual([event["id"] for event in page["events"]], ["tie-z", "tie-b"])
+        with self.sessions.begin() as session:
+            session.add_all([
+                db.AlarmEventRow(id="later", node=18, kind="door", occurred_at=now + 1, state="fired"),
+                db.AlarmEventRow(id="expired", node=18, kind="door",
+                                 occurred_at=now - alarm.EVENT_RETENTION_S - 1, state="fired"),
+            ])
+
+        check = mock.Mock()
+        self.assertEqual(self.engine.ack_events_through("tie-b", "owner", check), 3)
+        check.assert_called_once()
+        self.assertEqual(self.engine.ack_events_through("tie-b", "spouse", check), 0)
+        # An existing boundary of any state can cap the operation.
+        self.assertEqual(self.engine.ack_events_through("pending", "owner", check), 0)
+        for missing in ("unknown", "expired"):
+            with self.assertRaisesRegex(KeyError, "alarm_event_missing"):
+                self.engine.ack_events_through(missing, "owner", check)
+        with self.sessions() as session:
+            for event_id in ("tie-a", "tie-b", "oldest"):
+                row = session.get(db.AlarmEventRow, event_id)
+                self.assertEqual((row.acked_by, row.acked_at), ("owner", now))
+            for event_id in ("tie-z", "later", "pending", "cancelled", "expired"):
+                row = session.get(db.AlarmEventRow, event_id)
+                self.assertEqual((row.acked_by, row.acked_at), (None, None))
+            already = session.get(db.AlarmEventRow, "already")
+            self.assertEqual((already.acked_by, already.acked_at), ("spouse", now - 1))
+        self.assertEqual(
+            [(row["actor"], row["action"], row["target"], row["detail"])
+             for row in store_sql.recent_audit(self.engine_db)],
+            [("owner", "alarm_acked", "tie-b", "3")],
+        )
+
+    def test_ack_events_through_rolls_back_events_and_audit_together(self):
+        with self.sessions.begin() as session:
+            for event_id in ("first", "second"):
+                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door",
+                                            occurred_at=self.clock(), state="fired"))
+        write_audit = store_sql.append_audit_in_session
+
+        def fail_after_audit(session, **fields):
+            write_audit(session, **fields)
+            self.assertEqual(session.get(db.AlarmEventRow, "first").acked_by, "owner")
+            raise RuntimeError("synthetic audit failure")
+
+        with mock.patch.object(store_sql, "append_audit_in_session", side_effect=fail_after_audit):
+            with self.assertRaisesRegex(RuntimeError, "synthetic audit failure"):
+                self.engine.ack_events_through("second", "owner", mock.Mock())
+        self.assertEqual(store_sql.recent_audit(self.engine_db), [])
+        self.assertEqual([event["acked_at"] for event in self.engine.list_events()["events"]], [None, None])
+
     def test_triggers_quiet_hours_unwatched_and_handle_state(self):
         self._arm_sensors()
         from datetime import datetime
