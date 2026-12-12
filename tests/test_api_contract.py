@@ -62,6 +62,13 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.102.0 (#485): an id for each alarm push registration.
+        for name in ("AlarmPushUnregisterRequest", "AlarmApnsRegistration", "AlarmFcmRegistration"):
+            self.assertNotIn("registration_id", schemas[name]["required"])
+            added = schemas[name]["properties"].pop("registration_id")
+            self.assertNotIn("default", added)
+            self.assertIn(api_contract.PUSH_REGISTRATION_VERSION_LABEL, added["description"])
+        document["info"]["version"] = "0.101.0"
         # 0.101.0 (#483): a phone gives up only its own presence reporting.
         self.assertIn(api_contract.PRESENCE_WITHDRAW_VERSION_LABEL,
                       paths["/api/alarm/presence"].pop("delete")["description"])

@@ -44,25 +44,30 @@ def register_token(username, registration, *, now=None) -> bool:
                 return False
             match.last_seen_at = moment
             match.env = environment
+            match.registration_id = registration.registration_id  # none from an older app clears a stored one
             return True
         _revoke_install(session, username, install, moment, provider=provider)
         session.add(PushToken(username=username, platform=platform, provider=provider, token=token,
-                              env=environment, device_install_id=install, last_seen_at=moment))
+                              env=environment, device_install_id=install, last_seen_at=moment,
+                              registration_id=registration.registration_id))
     return True
 
 
-def _revoke_install(session, username, install, now, *, provider=None) -> None:
+def _revoke_install(session, username, install, now, *, provider=None, registration_id=None) -> None:
     query = update(PushToken).where(PushToken.username == username, PushToken.device_install_id == install,
                                     PushToken.revoked_at.is_(None))
     if provider is not None:
         query = query.where(PushToken.provider == provider)
+    if registration_id is not None:
+        query = query.where(PushToken.registration_id == registration_id)
     session.execute(query.values(revoked_at=now))
 
 
-def unregister_install(username, install) -> None:
+def unregister_install(username, install, registration_id=None) -> None:
+    """Revoke the install's registration, or only the one with ``registration_id``: a late call spares a newer one."""
     _, factory = init_db()
     with factory.begin() as session:
-        _revoke_install(session, username, install.lower(), time.time())
+        _revoke_install(session, username, install.lower(), time.time(), registration_id=registration_id)
 
 
 @dataclass(frozen=True)
@@ -72,6 +77,7 @@ class Destination:
     env: str | None
     token: str = field(repr=False)
     last_seen_at: float
+    registration_id: str | None = field(default=None, repr=False)
 
 
 def _destinations(providers) -> list[Destination]:
@@ -89,7 +95,8 @@ def _destinations(providers) -> list[Destination]:
                 allowed[row.username] = (authz.project_legacy_role(session, row.username) == "admin" if legacy
                                          else _catalog_allows(session, row.username, alarm.PERMISSION_VIEW))
             if allowed[row.username]:
-                destinations.append(Destination(row.id, row.provider, row.env, row.token, row.last_seen_at))
+                destinations.append(Destination(row.id, row.provider, row.env, row.token, row.last_seen_at,
+                                                row.registration_id))
         return destinations
 
 

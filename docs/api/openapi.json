@@ -119,6 +119,12 @@
             "title": "Provider",
             "type": "string"
           },
+          "registration_id": {
+            "description": "An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.",
+            "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+            "title": "Registration Id",
+            "type": "string"
+          },
           "token": {
             "pattern": "^[0-9a-fA-F]{64}$",
             "title": "Token",
@@ -305,6 +311,12 @@
           "provider": {
             "const": "fcm",
             "title": "Provider",
+            "type": "string"
+          },
+          "registration_id": {
+            "description": "An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.",
+            "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+            "title": "Registration Id",
             "type": "string"
           },
           "token": {
@@ -664,6 +676,12 @@
           "device_install_id": {
             "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
             "title": "Device Install Id",
+            "type": "string"
+          },
+          "registration_id": {
+            "description": "An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside aps. DELETE with it removes only the registration that has exactly this id, and still answers ok if there is none. Accepted from 0.102.0.",
+            "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+            "title": "Registration Id",
             "type": "string"
           }
         },
@@ -22069,7 +22087,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.",
     "title": "hestia API",
-    "version": "0.101.0"
+    "version": "0.102.0"
   },
   "openapi": "3.1.0",
   "paths": {

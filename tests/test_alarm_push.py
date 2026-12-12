@@ -114,6 +114,34 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._active(), [])
         self.assertTrue(push.register_token("other-manager", apple))
 
+    def test_each_registration_keeps_its_latest_id(self):
+        def ids():
+            return [destination.registration_id for destination in push._destinations(("apns", "fcm"))]
+
+        first, second = INSTALL, OTHER.upper()
+        self.assertTrue(push.register_token("manager", registration("token", registration_id=first), now=1.0))
+        self.assertEqual(ids(), [first])
+        [sent] = push._destinations(("fcm",))
+        self.assertNotIn(first, repr(sent))
+        # The same token registered again, as after a quick sign-out and sign-in.
+        self.assertTrue(push.register_token("manager", registration("token", registration_id=second), now=2.0))
+        self.assertEqual(ids(), [second])  # exactly as sent
+        push.unregister_install("manager", INSTALL, first)
+        push.unregister_install("manager", INSTALL, second.lower())
+        push.unregister_install("other-manager", INSTALL, second)
+        self.assertEqual(ids(), [second])
+        # An older app sends none, which must not leave a stale one behind.
+        self.assertTrue(push.register_token("manager", registration("token"), now=3.0))
+        self.assertEqual(ids(), [None])
+        push.unregister_install("manager", INSTALL, second)
+        self.assertEqual(ids(), [None])
+        push.register_token("manager", registration("token", registration_id=second))
+        push.register_token("manager", registration("b" * 64, provider="apns", env="sandbox", registration_id=first))
+        push.unregister_install("manager", INSTALL, second)
+        self.assertEqual(ids(), [first])
+        push.unregister_install("manager", INSTALL)
+        self.assertEqual(ids(), [])
+
     def test_recipients_follow_current_alarm_grants(self):
         push.register_token("manager", registration("manager-token"))
         push.register_token("other-manager", registration("other-manager-token"))

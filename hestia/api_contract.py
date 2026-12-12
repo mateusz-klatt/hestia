@@ -185,6 +185,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.100.0: several reporting phones per person again (#476 lifted): a presence opt-in no longer replaces
 #          anything; a phone replaced under 0.99.0 is still told so (migration 0053).
 # 0.101.0: DELETE /api/alarm/presence (#483): a phone gives up only its own presence reporting. No migration.
+# 0.102.0: optional registration_id on the alarm push registration (#485), echoed in every alert sent to it and
+#          accepted by its DELETE (migration 0054).
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -247,7 +249,9 @@ PAYSLIP_LIST_LINK_VERSION = tuple(int(part) for part in PAYSLIP_LIST_LINK_VERSIO
 SEVERAL_REPORTERS_VERSION_LABEL = "0.100.0"
 PRESENCE_WITHDRAW_VERSION_LABEL = "0.101.0"
 PRESENCE_WITHDRAW_VERSION = tuple(int(part) for part in PRESENCE_WITHDRAW_VERSION_LABEL.split("."))
-CONTRACT_VERSION = PRESENCE_WITHDRAW_VERSION_LABEL
+PUSH_REGISTRATION_VERSION_LABEL = "0.102.0"
+PUSH_REGISTRATION_VERSION = tuple(int(part) for part in PUSH_REGISTRATION_VERSION_LABEL.split("."))
+CONTRACT_VERSION = PUSH_REGISTRATION_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1117,9 +1121,18 @@ class AlarmPresenceWithdrawal(BaseModel):
         description="Everything the same token may still do, sorted. Empty when token_revoked is true.")]
 
 
+_PUSH_UUID = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+
+
 class AlarmPushUnregisterRequest(BaseModel):
     model_config = _STRICT
-    device_install_id: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")]
+    device_install_id: Annotated[str, Field(pattern=_PUSH_UUID)]
+    registration_id: Annotated[str, Field(
+        default=None, pattern=_PUSH_UUID, json_schema_extra=_OMIT,
+        description="An opaque random id that the app makes for each sign-in. POST stores it exactly as sent, and "
+                    "without it clears a stored one. Alerts carry it as registration_id, in the FCM data or beside "
+                    "aps. DELETE with it removes only the registration that has exactly this id, and still answers "
+                    f"ok if there is none. Accepted from {PUSH_REGISTRATION_VERSION_LABEL}.")] = None
 
 
 class AlarmApnsRegistration(AlarmPushUnregisterRequest):
