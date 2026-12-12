@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -23,7 +24,7 @@ from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, event as orm_event, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import authz, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
@@ -84,6 +85,7 @@ NOTICE_RETRY_INTERVAL_S = 86400.0
 # An alarm event must outlast a busy database. Each attempt already waits for the lock (busy_timeout).
 WRITE_ATTEMPTS = 60
 WRITE_RETRY_S = 1.0
+_DATABASE_ERRORS = (SQLAlchemyError, sqlite3.Error)
 _monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
@@ -200,6 +202,12 @@ def _optional_step(session, failure: str) -> Iterator[None]:
         if not connection.in_transaction:  # SQLite undid everything (a full disk), so the caller must fail too
             raise
         log.exception(failure)
+
+
+def _database_busy(error) -> bool:
+    original = getattr(error, "orig", error)
+    code = getattr(original, "sqlite_errorcode", 0)
+    return code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
 def _projected_arming(session, now: float) -> bool | None:
@@ -1188,8 +1196,10 @@ class AlarmEngine:
         while not self._stopping:
             try:
                 return await self._write_in_worker(self._completion_worker, self._record_completion,
-                                                   event_id, EVENT_FIRED)
-            except OperationalError:
+                                                   event_id, EVENT_FIRED, attempt)
+            except _DATABASE_ERRORS as exc:
+                if not isinstance(exc, OperationalError) and not _database_busy(exc):
+                    raise
                 if self._stopping:
                     return None
                 if attempt == WRITE_ATTEMPTS:
@@ -1281,7 +1291,23 @@ class AlarmEngine:
     def _complete(self, event_id: str, state: str) -> None:
         self._announce(self._record_completion(event_id, state))
 
-    def _record_completion(self, event_id: str, state: str) -> "dict | None":
+    def _record_completion(self, event_id: str, state: str, attempt: int = 1) -> "dict | None":
+        record_push = self._record_fired_push
+        if record_push is None:
+            return self._commit_completion(event_id, state, None)
+        # Reserve the last two attempts for the smaller transaction, always trying both writes first.
+        if attempt <= max(1, WRITE_ATTEMPTS - 2):
+            try:
+                return self._commit_completion(event_id, state, record_push)
+            except _DATABASE_ERRORS as exc:
+                if _database_busy(exc):
+                    raise
+        payload = self._commit_completion(event_id, state, None)
+        if payload and payload["state"] == EVENT_FIRED:
+            log.error("Alarm %s fired without storing its push obligation", event_id)
+        return payload
+
+    def _commit_completion(self, event_id, state, record_push):
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             row = session.get(AlarmEventRow, event_id)
@@ -1294,10 +1320,8 @@ class AlarmEngine:
             if state == EVENT_FIRED and (not armed or (armed_at is not None and row.occurred_at < armed_at)):
                 state = EVENT_CANCELLED
             row.state = state
-            record_fired_push = self._record_fired_push
-            if state == EVENT_FIRED and record_fired_push is not None:
-                with _optional_step(session, "alarm push obligation not stored"):
-                    record_fired_push(session, event_id, now)
+            if state == EVENT_FIRED and record_push is not None:
+                record_push(session, event_id, now)
             return event_payload(row)
 
     def _announce(self, payload: "dict | None") -> None:
@@ -1352,7 +1376,13 @@ class AlarmEngine:
         self._tell_auto_idle()  # a notice left unsent
         # Settle overdue events before startup enables other database writers.
         for event_id in due:
-            self._complete(event_id, EVENT_FIRED)
+            try:
+                self._complete(event_id, EVENT_FIRED)
+            except _DATABASE_ERRORS as exc:
+                if not _database_busy(exc):
+                    raise
+                # Retry a contended completion off the startup path.
+                later.append((event_id, now))
         for event_id, fire_at in later:
             if event_id not in self._pending:
                 self._schedule_fire(event_id, fire_at)
