@@ -154,24 +154,23 @@ _PAYNOW_FAILED = re.compile(
     r"(?:\s++została)?\s++)?(?:straciła\s++ważność|odrzucona|anulowana)[.!]?",
     re.IGNORECASE,
 )
+_REF_LINE_END = r"(?=(?:[^\S\n]|[.,;)])*+$)"
 _GATEWAY_REFS = {
     "p24": re.compile(r"(?<![\w-])(P24(?:-[A-Z0-9]{3}){3})(?![\w-])", re.IGNORECASE),
     "tpay": re.compile(r"(?<![\w-])(TR-[A-Z0-9]+-[A-Z0-9]+)(?![\w-])", re.IGNORECASE),
+    # The ref must fill its line and hold a digit, so a placeholder or a piece of another value is not one.
+    # A random transaction ID may have no digit, so a long inline run of capitals counts too.
     "autopay": re.compile(
         r"^(?:[-*•]\s+)?Identyfikator[ \t]+transakcji(?:[ \t]+Autopay)?[ \t]*"
-        r"(?::[ \t]*|:?[ \t]*\n+(?=[A-Z0-9-]++[ \t]*+$))"
-        # The captured ref must hold a digit, so a placeholder such as N/A or "brak" is not one.
-        r"(?=(?:[A-Z]|-(?=[A-Z0-9]))*+[0-9])"
-        r"([A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\w/-])",
+        r"(?::[ \t]*(?=[A-Z-]*+[0-9]|(?-i:[A-Z]{10}))|:?[ \t]*\n+(?=[A-Z-]*+[0-9]))"
+        rf"([A-Z0-9]++(?:-[A-Z0-9]++)*+){_REF_LINE_END}",
         re.IGNORECASE | re.MULTILINE,
     ),
     "paynow": re.compile(rf"(?<![\w-])({_PAYNOW_ID})(?![\w-])", re.IGNORECASE),
 }
 _REF_AUTOPAY_PAYMENT_NO = re.compile(
-    r"^(?:[-*•]\s+)?Numer[ \t]+płatności[ \t]*"
-    r"(?::[ \t]*|:?[ \t]*\n+(?=[A-Z0-9._/-]++[ \t]*+$))"
-    r"(?=(?:[A-Z]|[-_/.](?=[A-Z0-9]))*+[0-9])"
-    r"([A-Z0-9]++(?:[-_/.][A-Z0-9]++)*+)(?![\w-])",
+    r"^(?:[-*•]\s+)?Numer[ \t]+płatności[ \t]*(?::[ \t]*|:?[ \t]*\n+)(?=[A-Z._/-]*+[0-9])"
+    rf"([A-Z0-9]++(?:[-_/.][A-Z0-9]++)*+){_REF_LINE_END}",
     re.IGNORECASE | re.MULTILINE,
 )
 _REF_PAYU_SUBJECT = re.compile(r"\(([0-9]+)\)")
