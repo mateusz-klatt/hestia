@@ -335,7 +335,10 @@ def register(app, read_json_body) -> None:
         except (TypeError, ValueError):
             return _fail(HTTPStatus.BAD_REQUEST, "alarm_page_invalid")
         try:
-            result = _engine(request).list_events(limit=limit, cursor=request.query.get("cursor"))
+            result = _engine(request).list_events(
+                limit=limit, cursor=request.query.get("cursor"),
+                include_fire_at=_version(request) >= api_contract.ALARM_ACK_ALL_VERSION,
+            )
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, result)
@@ -385,6 +388,8 @@ def register(app, read_json_body) -> None:
             return _access_withdrawn(exc)
         except KeyError:
             return _fail(HTTPStatus.NOT_FOUND, "alarm_event_missing")
+        except ValueError as exc:
+            return _fail(HTTPStatus.CONFLICT, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, "acknowledged": count})
 
     @_device_route

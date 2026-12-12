@@ -67,7 +67,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, ack_all["description"])
         header, = ack_all["parameters"]
         self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", True))
-        self.assertEqual(set(ack_all["responses"]), {"200", "400", "401", "403", "404", "429", "503"})
+        self.assertEqual(set(ack_all["responses"]), {"200", "400", "401", "403", "404", "409", "429", "503"})
+        record = schemas["AlarmEventRecord"]
+        self.assertNotIn("fire_at", record["required"])
+        fire_at = record["properties"].pop("fire_at")
+        self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, fire_at["description"])
+        self.assertNotIn("default", fire_at)
         del schemas["AlarmAckAllRequest"], schemas["AlarmAckAllResult"]
         document["info"]["version"] = "0.102.0"
         canonical_0_102 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")

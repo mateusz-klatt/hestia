@@ -451,8 +451,8 @@ def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None"
     return occupancy["unknown_reason"]
 
 
-def event_payload(row: AlarmEventRow) -> dict:
-    return {
+def event_payload(row: AlarmEventRow, *, include_fire_at: bool = False) -> dict:
+    payload = {
         "id": row.id,
         "node": row.node,
         "kind": row.kind,
@@ -461,6 +461,9 @@ def event_payload(row: AlarmEventRow) -> dict:
         "acked_by": row.acked_by,
         "acked_at": row.acked_at,
     }
+    if include_fire_at:
+        payload["fire_at"] = row.fire_at if row.state == EVENT_FIRED else None
+    return payload
 
 
 def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
@@ -973,7 +976,7 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return payload
 
-    def list_events(self, *, limit: int = 50, cursor: "str | None" = None) -> dict:
+    def list_events(self, *, limit: int = 50, cursor: "str | None" = None, include_fire_at: bool = False) -> dict:
         if not 1 <= limit <= 100:
             raise ValueError("alarm_page_invalid")
         with self._factory().begin() as session:
@@ -1001,7 +1004,7 @@ class AlarmEngine:
             if extra and page:
                 last = page[-1]
                 next_cursor = f"{last.occurred_at}:{last.id}"
-            events = [event_payload(row) for row in page]
+            events = [event_payload(row, include_fire_at=include_fire_at) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
     def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
@@ -1037,6 +1040,12 @@ class AlarmEngine:
             boundary = session.get(AlarmEventRow, through)
             if boundary is None or boundary.occurred_at < cutoff:
                 raise KeyError("alarm_event_missing")
+            if boundary.state != EVENT_FIRED:
+                raise ValueError("alarm_event_not_fired")
+            # An undated fire is eligible only when it is the one the caller chose.
+            through_fire = AlarmEventRow.id == through
+            if boundary.fire_at is not None:
+                through_fire = through_fire | (AlarmEventRow.fire_at <= boundary.fire_at)
             count = session.execute(
                 update(AlarmEventRow).where(
                     AlarmEventRow.state == EVENT_FIRED,
@@ -1044,6 +1053,7 @@ class AlarmEngine:
                     AlarmEventRow.occurred_at >= cutoff,
                     (AlarmEventRow.occurred_at < boundary.occurred_at)
                     | ((AlarmEventRow.occurred_at == boundary.occurred_at) & (AlarmEventRow.id <= through)),
+                    through_fire,
                 ).values(acked_at=now, acked_by=actor)
             ).rowcount
             if count:
@@ -1223,10 +1233,14 @@ class AlarmEngine:
             row = session.get(AlarmEventRow, event_id)
             if row is None or row.state != EVENT_PENDING:
                 return None
-            armed, _occ, _settings, _mode = self._settle(session, self._clock())
+            now = self._clock()
+            armed, _occ, _settings, _mode = self._settle(session, now)
             if state == EVENT_FIRED and not armed:
                 state = EVENT_CANCELLED
             row.state = state
+            # While pending, fire_at is the timer deadline. A completed fire records when it happened.
+            if state == EVENT_FIRED:
+                row.fire_at = now
             return event_payload(row)
 
     def _announce(self, payload: "dict | None") -> None:

@@ -112,7 +112,7 @@ const alarmSettings = {
 const alarmEvents: AlarmEventRecord[] = [
   {
     id: "evt-mock-1", node: 11, kind: "door" as const, occurred_at: 1717588800,
-    state: "fired", acked_by: null, acked_at: null,
+    state: "fired", acked_by: null, acked_at: null, fire_at: 1717588830,
   },
 ];
 
@@ -200,12 +200,17 @@ export function installMock(): void {
       if (boundary === undefined) {
         return Promise.resolve(Response.json({ ok: false, error: "alarm_event_missing" }, { status: 404 }));
       }
+      if (boundary.state !== "fired") {
+        return Promise.resolve(Response.json({ ok: false, error: "alarm_event_not_fired" }, { status: 409 }));
+      }
       const now = Date.now() / 1000;
       let acknowledged = 0;
       for (const event of alarmEvents) {
         if (event.state !== "fired" || event.acked_at !== null
           || event.occurred_at > boundary.occurred_at
-          || (event.occurred_at === boundary.occurred_at && event.id > boundary.id)) continue;
+          || (event.occurred_at === boundary.occurred_at && event.id > boundary.id)
+          || (event.id !== boundary.id && (typeof event.fire_at !== "number"
+            || typeof boundary.fire_at !== "number" || event.fire_at > boundary.fire_at))) continue;
         event.acked_by = "owner";
         event.acked_at = now;
         acknowledged += 1;

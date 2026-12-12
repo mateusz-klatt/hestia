@@ -187,7 +187,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 # 0.101.0: DELETE /api/alarm/presence (#483): a phone gives up only its own presence reporting. No migration.
 # 0.102.0: optional registration_id on the alarm push registration (#485), echoed in every alert sent to it and
 #          accepted by its DELETE (migration 0054).
-# 0.103.0: POST /api/alarm/events/ack-all (#489) acknowledges fired events through a seen event. No migration.
+# 0.103.0: POST /api/alarm/events/ack-all (#489) acknowledges fired events through a seen fire, and event pages
+#          include fire_at. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -981,7 +982,12 @@ class AlarmAckRequest(BaseModel):
 
 class AlarmAckAllRequest(BaseModel):
     model_config = _STRICT
-    through: Annotated[str, Field(min_length=1, max_length=64, description="The newest event seen by the caller.")]
+    through: Annotated[str, Field(
+        min_length=1, max_length=64,
+        description="ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from "
+                    "the loaded fired events and the displayed fired alert, including acknowledged fires, before "
+                    "asking for confirmation. Pending and cancelled events are not eligible.",
+    )]
 
 
 class AlarmMemberPresence(BaseModel):
@@ -999,6 +1005,12 @@ class AlarmEventRecord(BaseModel):
     state: Literal["pending", "fired", "cancelled"]
     acked_by: str | None
     acked_at: float | None
+    fire_at: Annotated[float | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"Fire timestamp in Unix seconds, included on event list responses from {ALARM_ACK_ALL_VERSION_LABEL}. "
+                    "For newly fired events this is when the fire was recorded. Null for pending, cancelled, "
+                    "or undated fired events.",
+    )] = None
 
 
 class AlarmStatus(BaseModel):
@@ -5748,9 +5760,12 @@ def build_openapi() -> dict:
             _P_ALARM_ACK_ALL: {
                 "post": {
                     "operationId": "ackAllAlarmEvents",
-                    "summary": "Acknowledge fired alarm events through a seen event",
-                    "description": "Requires alarm.control. Acknowledges retained, unacknowledged fired events up "
-                    "to and including the supplied event, ordered by occurred_at and then id. Only five requests "
+                    "summary": "Acknowledge fired alarm events through a seen fire",
+                    "description": "Requires alarm.control. Before confirmation, capture the newest event shown as "
+                    "fired. The request acknowledges retained, unacknowledged fired events up to and including "
+                    "that boundary in occurred_at and id order. Other events qualify "
+                    "only when their fire_at is known and no later than the boundary's fire_at. A boundary without "
+                    "fire_at can acknowledge only itself. Only five requests "
                     f"per minute per person. Available from {ALARM_ACK_ALL_VERSION_LABEL}.",
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
@@ -5765,6 +5780,7 @@ def build_openapi() -> dict:
                         "401": {"description": "authentication required", **err},
                         "403": {"description": "permission or origin denied", **err},
                         "404": {"description": "unknown or expired boundary event", **err},
+                        "409": {"description": "alarm_event_not_fired: the boundary is pending or cancelled", **err},
                         "429": {"description": "rate limited", "headers": {"Retry-After": {
                             "description": "Seconds until another bulk acknowledgement is allowed.",
                             "schema": {"type": "integer", "minimum": 1}}}, **err},

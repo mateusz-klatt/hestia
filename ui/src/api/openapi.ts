@@ -94,8 +94,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Acknowledge fired alarm events through a seen event
-         * @description Requires alarm.control. Acknowledges retained, unacknowledged fired events up to and including the supplied event, ordered by occurred_at and then id. Only five requests per minute per person. Available from 0.103.0.
+         * Acknowledge fired alarm events through a seen fire
+         * @description Requires alarm.control. Before confirmation, capture the newest event shown as fired. The request acknowledges retained, unacknowledged fired events up to and including that boundary in occurred_at and id order. Other events qualify only when their fire_at is known and no later than the boundary's fire_at. A boundary without fire_at can acknowledge only itself. Only five requests per minute per person. Available from 0.103.0.
          */
         post: operations["ackAllAlarmEvents"];
         delete?: never;
@@ -3161,7 +3161,7 @@ export interface components {
         AlarmAckAllRequest: {
             /**
              * Through
-             * @description The newest event seen by the caller.
+             * @description ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from the loaded fired events and the displayed fired alert, including acknowledged fires, before asking for confirmation. Pending and cancelled events are not eligible.
              */
             through: string;
         };
@@ -3243,6 +3243,11 @@ export interface components {
             acked_at: number | null;
             /** Acked By */
             acked_by: string | null;
+            /**
+             * Fire At
+             * @description Fire timestamp in Unix seconds, included on event list responses from 0.103.0. For newly fired events this is when the fire was recorded. Null for pending, cancelled, or undated fired events.
+             */
+            fire_at?: number | null;
             /** Id */
             id: string;
             /**
@@ -11033,6 +11038,15 @@ export interface operations {
             };
             /** @description unknown or expired boundary event */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm_event_not_fired: the boundary is pending or cancelled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

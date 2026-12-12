@@ -68,7 +68,7 @@
         "additionalProperties": false,
         "properties": {
           "through": {
-            "description": "The newest event seen by the caller.",
+            "description": "ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from the loaded fired events and the displayed fired alert, including acknowledged fires, before asking for confirmation. Pending and cancelled events are not eligible.",
             "maxLength": 64,
             "minLength": 1,
             "title": "Through",
@@ -266,6 +266,18 @@
               }
             ],
             "title": "Acked By"
+          },
+          "fire_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fire timestamp in Unix seconds, included on event list responses from 0.103.0. For newly fired events this is when the fire was recorded. Null for pending, cancelled, or undated fired events.",
+            "title": "Fire At"
           },
           "id": {
             "title": "Id",
@@ -22454,7 +22466,7 @@
     },
     "/api/alarm/events/ack-all": {
       "post": {
-        "description": "Requires alarm.control. Acknowledges retained, unacknowledged fired events up to and including the supplied event, ordered by occurred_at and then id. Only five requests per minute per person. Available from 0.103.0.",
+        "description": "Requires alarm.control. Before confirmation, capture the newest event shown as fired. The request acknowledges retained, unacknowledged fired events up to and including that boundary in occurred_at and id order. Other events qualify only when their fire_at is known and no later than the boundary's fire_at. A boundary without fire_at can acknowledge only itself. Only five requests per minute per person. Available from 0.103.0.",
         "operationId": "ackAllAlarmEvents",
         "parameters": [
           {
@@ -22528,6 +22540,16 @@
             },
             "description": "unknown or expired boundary event"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm_event_not_fired: the boundary is pending or cancelled"
+          },
           "429": {
             "content": {
               "application/json": {
@@ -22558,7 +22580,7 @@
             "description": "alarm database or authorization unavailable"
           }
         },
-        "summary": "Acknowledge fired alarm events through a seen event",
+        "summary": "Acknowledge fired alarm events through a seen fire",
         "x-required-permission": "alarm.control",
         "x-required-role": "admin"
       }

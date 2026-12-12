@@ -460,6 +460,49 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             alarm.PATH_ACK, json={"id": "synthetic"}, headers=headers,
         )).status, 200)
 
+    async def test_ack_all_refuses_nonfires_and_leaves_later_fires_unacknowledged(self):
+        engine = self.rt.alarm_engine
+        engine.set_mode(alarm.MODE_ARMED, "admin")
+        now = web._now()
+        with self.sessions.begin() as session:
+            for event_id, occurred_at, state, fire_at in (
+                ("older", now - 60, "pending", now - 30),
+                ("boundary", now - 20, "fired", now - 10),
+                ("newer", now - 15, "pending", now - 5),
+                ("cancelled", now - 40, "cancelled", now - 30),
+                ("undated", now - 80, "fired", None),
+                ("another-undated", now - 90, "fired", None),
+            ):
+                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=occurred_at,
+                                             state=state, fire_at=fire_at))
+
+        base = self.headers("admin")
+        headers = {**base, "X-Hestia-Contract-Version": "0.103.0"}
+        legacy = await self.client.get(alarm.PATH_EVENTS, headers={**base, "X-Hestia-Contract-Version": "0.102.0"})
+        self.assertTrue(all("fire_at" not in event for event in (await legacy.json())["events"]))
+        listed = await self.client.get(alarm.PATH_EVENTS, headers=headers)
+        page = api_contract.AlarmEventsPage.model_validate(await listed.json())
+        self.assertEqual({event.id: event.fire_at for event in page.events}, {
+            "older": None, "boundary": now - 10, "newer": None, "cancelled": None,
+            "undated": None, "another-undated": None,
+        })
+
+        for event_id in ("newer", "cancelled"):
+            refused = await self.client.post(alarm.PATH_ACK_ALL, json={"through": event_id}, headers=headers)
+            self.assertEqual((refused.status, (await refused.json())["error"]), (409, "alarm_event_not_fired"))
+        for event_id in ("newer", "older"):
+            engine._complete(event_id, alarm.EVENT_FIRED)
+        for event_id in ("boundary", "undated"):
+            response = await self.client.post(alarm.PATH_ACK_ALL, json={"through": event_id}, headers=headers)
+            self.assertEqual((response.status, await response.json()), (200, {"ok": True, "acknowledged": 1}))
+        listed = await self.client.get(alarm.PATH_EVENTS, headers=headers)
+        events = {event["id"]: event for event in (await listed.json())["events"]}
+        for event_id in ("older", "newer"):
+            self.assertEqual(events[event_id]["state"], "fired")
+            self.assertGreaterEqual(events[event_id]["fire_at"], now)
+            self.assertIsNone(events[event_id]["acked_at"])
+        self.assertIsNone(events["another-undated"]["acked_at"])
+
     async def test_device_token_presence_and_catalog_denials(self):
         receipt = self._device()
         rejected = await self.client.post(

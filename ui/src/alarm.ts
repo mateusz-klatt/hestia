@@ -191,7 +191,7 @@ function hhmm(value: string): string {
   return value.length >= 5 ? value.slice(0, 5) : value;
 }
 
-type AlertEvent = Pick<AlarmEventRecord, "id" | "kind" | "node" | "occurred_at"> & {
+type AlertEvent = Pick<AlarmEventRecord, "id" | "kind" | "node" | "occurred_at" | "fire_at"> & {
   state: "pending" | "fired";
 };
 
@@ -256,7 +256,7 @@ class AlarmActivity {
 
   recordFire(event: AlertEvent): void {
     if (this.isCleared(event)) return;
-    this.fired.set(event.id, event);
+    this.fired.set(event.id, { ...this.fired.get(event.id), ...event });
     if (this.pending?.id === event.id) this.pending = null;
   }
 
@@ -269,8 +269,11 @@ class AlarmActivity {
     return this.acknowledgements.get(event.id) ?? event;
   }
 
-  firedIdsThrough(through: AlarmEventRecord): string[] {
-    return [...this.fired.values()].filter((event) => newestFirst(through, event) <= 0).map((event) => event.id);
+  firedIdsThrough(through: Pick<AlertEvent, "id" | "occurred_at" | "fire_at">): string[] {
+    return [...this.fired.values()].filter((event) => event.id === through.id
+      || (newestFirst(through, event) <= 0 && typeof event.fire_at === "number"
+        && typeof through.fire_at === "number" && event.fire_at <= through.fire_at))
+      .map((event) => event.id);
   }
 
   clearFires(ids: string[]): void {
@@ -326,6 +329,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let settingsGen = 0;
   let eventsGen = 0;
   let resetEventsGen = 0;
+  let replaceHistory = false;
   let modeQueue: Promise<void> = Promise.resolve();
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let bannerPaintKey: string | null = null;
@@ -545,6 +549,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   function paintBanner(): void {
     const event = activity.alert;
+    ackAll.hidden = !canControl || (event?.state !== "fired" && ![...eventsById.values()].some(canAckEvent));
     if (event === null) {
       hideBanner();
       return;
@@ -667,12 +672,15 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   function paintEventsList(): void {
     const records = [...eventsById.values()].sort(newestFirst);
     eventsList.replaceChildren(...records.map(eventRow));
-    eventsEmpty.hidden = records.length !== 0;
-    ackAll.hidden = !records.some(canAckEvent);
+    if (records.length !== 0) eventsEmpty.hidden = true;
     loadMore.hidden = nextCursor === null;
   }
 
   function reconcileEvents(page: AlarmEventsPage, append: boolean): void {
+    if (!append && replaceHistory) {
+      eventsById.clear();
+      replaceHistory = false;
+    }
     const incomingIds = new Set(page.events.map((event) => event.id));
     // Keep the cursor for older pages when the newest page only covers part of the list.
     if (append || [...eventsById.keys()].every((id) => incomingIds.has(id))) {
@@ -686,6 +694,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }
     paintBanner();
     paintEventsList();
+    eventsEmpty.hidden = eventsById.size !== 0;
   }
 
   function showAckError(result: AlarmRateLimit | null, id?: string): void {
@@ -704,6 +713,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   async function ackId(id: string): Promise<void> {
     if (!canControl) return;
+    const resetGen = replaceHistory ? null : resetEventsGen;
     const result = await callApi("write", () => api.ackEvent(id));
     if (stopped) return;
     if (result === null || "retryAfter" in result) {
@@ -711,16 +721,23 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       return;
     }
     eventAckStatus.textContent = "";
-    eventsById.set(id, activity.confirmAck(result.event));
+    const existing = eventsById.get(id);
+    const confirmed = activity.confirmAck({ ...existing, ...result.event });
+    if (resetGen === resetEventsGen || existing !== undefined) eventsById.set(id, confirmed);
     paintBanner();
     paintEventsList();
   }
 
   async function acknowledgeAll(): Promise<void> {
     if (stopped || ackAll.hidden || ackAll.disabled) return;
-    const through = [...eventsById.values()].sort(newestFirst)[0];
-    if (through === undefined || !confirm(t("alarm.events.ackAllConfirm"))) return;
+    const candidates: Pick<AlertEvent, "id" | "occurred_at" | "fire_at">[] =
+      [...eventsById.values()].filter((event) => event.state === "fired");
+    const alert = activity.alert;
+    if (alert?.state === "fired") candidates.push(alert);
+    const through = candidates.sort(newestFirst)[0];
+    if (through === undefined) return;
     const firedIds = activity.firedIdsThrough(through);
+    if (!confirm(t("alarm.events.ackAllConfirm"))) return;
     ackAll.disabled = true;
     eventAckStatus.textContent = "";
     const result = await callApi("write", () => api.ackAllEvents(through.id));
@@ -730,15 +747,16 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       showAckError(result);
       return;
     }
-    // Drop cached history and pre-write reads. The reload supplies actual acknowledgement metadata.
+    // Replace cached history on a successful reload. Pre-write reads may still be in flight.
     activity.clearFires(firedIds);
     appliedStatusGen = statusGen;
     resetEventsGen = ++eventsGen;
     olderEventsGen = null;
     historyRecovery = null;
     ackScan = null;
-    eventsById.clear();
+    replaceHistory = true;
     nextCursor = null;
+    eventsEmpty.hidden = true;
     paintBanner();
     paintEventsList();
     refreshActivity();
@@ -764,9 +782,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     paintChip(status);
     members.textContent = status.members.map(memberLine).join(" · ");
     const event = status.last_event;
-    if (event !== null && event.acked_at !== null && eventsById.get(event.id)?.acked_at === null) {
-      eventsById.set(event.id, event);
-      paintEventsList();
+    if (event !== null && event.acked_at !== null) {
+      const previous = eventsById.get(event.id);
+      if (previous?.acked_at === null) {
+        eventsById.set(event.id, { ...previous, ...event });
+        paintEventsList();
+      }
     }
     paintBanner();
   }

@@ -543,7 +543,7 @@ export async function fetchAlarmEvents(limit = 20, cursor?: string): Promise<Ala
     const target = apiUrl("alarm/events");
     target.searchParams.set("limit", String(limit));
     if (cursor !== undefined && cursor !== "") target.searchParams.set("cursor", cursor);
-    const response = await fetch(target, { headers: { [CONTRACT_HEADER]: ALARM_CONTRACT_VERSION } });
+    const response = await fetch(target, { headers: { [CONTRACT_HEADER]: ALARM_ACK_ALL_CONTRACT_VERSION } });
     throwIfAlarmDenied(response);
     return response.ok ? ((await response.json()) as AlarmEventsPage) : null;
   } catch (err) {

@@ -533,7 +533,8 @@ class EngineTests(unittest.TestCase):
                 ("pending", now - 1, "pending"), ("cancelled", now - 1, "cancelled"),
                 ("already", now - 2, "fired"), ("oldest", now - alarm.EVENT_RETENTION_S, "fired"),
             ):
-                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=ts, state=state))
+                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=ts, state=state,
+                                             fire_at=ts))
             already = session.get(db.AlarmEventRow, "already")
             already.acked_by, already.acked_at = "spouse", now - 1
         page = self.engine.list_events(limit=2)
@@ -549,8 +550,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine.ack_events_through("tie-b", "owner", check), 3)
         check.assert_called_once()
         self.assertEqual(self.engine.ack_events_through("tie-b", "spouse", check), 0)
-        # An existing boundary of any state can cap the operation.
-        self.assertEqual(self.engine.ack_events_through("pending", "owner", check), 0)
+        with self.assertRaisesRegex(ValueError, "alarm_event_not_fired"):
+            self.engine.ack_events_through("pending", "owner", check)
         for missing in ("unknown", "expired"):
             with self.assertRaisesRegex(KeyError, "alarm_event_missing"):
                 self.engine.ack_events_through(missing, "owner", check)
@@ -573,7 +574,7 @@ class EngineTests(unittest.TestCase):
         with self.sessions.begin() as session:
             for event_id in ("first", "second"):
                 session.add(db.AlarmEventRow(id=event_id, node=18, kind="door",
-                                            occurred_at=self.clock(), state="fired"))
+                                            occurred_at=self.clock(), state="fired", fire_at=self.clock()))
         write_audit = store_sql.append_audit_in_session
 
         def fail_after_audit(session, **fields):
@@ -870,8 +871,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(alarm, "WRITE_RETRY_S", 0.01):
             await while_locked("_record_trigger", observe_frame)
             [(event_id, timer)] = self.engine._pending.items()
+            observed_at = self.engine._clock()
+            self.assertEqual(self._event_rows(), [(observed_at, observed_at + 30, "pending")])
+            self.engine._clock.advance(45)
             await while_locked("_record_completion", finish_entry_delay)
-        self.assertEqual(self._event_rows(), [(self.engine._clock(), self.engine._clock() + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(observed_at, observed_at + 45, "fired")])
         self.engine.notifier.notify_fired.assert_called_once()
         self.assertEqual(self.engine.notifier.notify_fired.call_args.args[0]["id"], event_id)
 
@@ -906,7 +910,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(task, 10)
                     await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
                 observed = [first, clock() - 31][:count]
-                self.assertEqual(self._event_rows(), [(at, at + 30, "fired") for at in observed])
+                self.assertEqual(self._event_rows(), [(at, clock(), "fired") for at in observed])
                 self.assertEqual(self.engine.notifier.notify_fired.call_count, count)
 
     async def test_concurrency_out_of_order_observations_debounce_in_both_directions(self):
@@ -936,7 +940,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 self.hold.set()
                 await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
                 observed = [first, first + spacing][-count:]
-                self.assertEqual(self._event_rows(), [(at, at + 30, "fired") for at in observed])
+                self.assertEqual(self._event_rows(), [(at, self.engine._clock(), "fired") for at in observed])
                 self.hold.clear()
 
     async def test_concurrency_retry_checks_quiet_hours_at_observation(self):
@@ -963,7 +967,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
               mock.patch.object(alarm.log, "warning", side_effect=on_retry)):
             await asyncio.wait_for(self.engine.queue_state(16, {"motion": True}), 10)
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(first, first + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(first, clock(), "fired")])
 
     async def test_concurrency_burst_leaves_workers_for_status_and_due_completion(self):
         self.engine.notifier = mock.Mock()
