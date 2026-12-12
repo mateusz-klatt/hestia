@@ -282,6 +282,15 @@ def receipt_ref_hmacs(session, receipt) -> frozenset[str]:
     return frozenset(ref for ref in (primary, *_stored_gateway_ref_hmacs(secondary)) if ref is not None)
 
 
+def _add_gateway_ref_hmacs(session, row, primary, payment):
+    """Store the row's known refs and the payment's under this primary, dropping the oldest past the bound."""
+    stored = session.get(AppMeta, _gateway_ref_key(row.id))
+    refs = (*_stored_gateway_ref_hmacs(stored), row.gateway_ref_hmac,
+            payment.gateway_ref_hmac, payment.gateway_ref_secondary_hmac)
+    others = tuple(dict.fromkeys(ref for ref in refs if ref is not None and ref != primary))
+    _write_gateway_ref_hmacs(session, row.id, primary, others[-(MAX_GATEWAY_REFS - 1):])
+
+
 def _write_gateway_ref_hmacs(session, receipt_id, primary, refs):
     secondary = [ref for ref in dict.fromkeys(refs) if ref is not None and ref != primary]
     key = _gateway_ref_key(receipt_id)
@@ -731,10 +740,12 @@ class GmailStore(BudgetStore):
         session.execute(delete(AppMeta).where(AppMeta.key.in_(
             [_failed_gateway_key(owner, gateway, ref) for ref in refs],
         )))
-        if row.gateway_status == "registered":
-            if row.status == "imported":
-                self._upgrade_gateway(session, owner, row, payment, now)
-            elif row.total_amount == payment.fields.total_amount:
+        if row.gateway_status == "registered" and row.status == "imported":
+            self._upgrade_gateway(session, owner, row, payment, now)
+        else:
+            # A later email may carry only the ref that is new here.
+            _add_gateway_ref_hmacs(session, row, row.gateway_ref_hmac, payment)
+            if row.gateway_status == "registered" and row.total_amount == payment.fields.total_amount:
                 # Owner-confirmed amounts never move; only the status annotation may.
                 row.gateway_status = "paid"
         if payment.strong_order_reference and row.total_amount == payment.fields.total_amount:
@@ -745,20 +756,12 @@ class GmailStore(BudgetStore):
     def _upgrade_gateway(self, session, owner, row, payment, now):
         fields = payment.fields
         before = audit_payload(row, "gateway_upgrade")
-        incoming = tuple(dict.fromkeys(ref for ref in (
-            payment.gateway_ref_hmac, payment.gateway_ref_secondary_hmac,
-        ) if ref is not None))
-        stored_refs = session.get(AppMeta, _gateway_ref_key(row.id))
-        existing = tuple(ref for ref in (*_stored_gateway_ref_hmacs(stored_refs), row.gateway_ref_hmac)
-                         if ref is not None)
         collision = session.scalar(select(BudgetReceipt.id).where(
             BudgetReceipt.owner == owner, BudgetReceipt.gateway == row.gateway,
             BudgetReceipt.gateway_ref_hmac == payment.gateway_ref_hmac, BudgetReceipt.id != row.id,
         ).limit(1))
         primary = row.gateway_ref_hmac if collision is not None else payment.gateway_ref_hmac
-        others = tuple(dict.fromkeys(ref for ref in (*existing, *incoming) if ref != primary))
-        refs = (*others[-(MAX_GATEWAY_REFS - 1):], primary)
-        _write_gateway_ref_hmacs(session, row.id, primary, refs)
+        _add_gateway_ref_hmacs(session, row, primary, payment)
         row.gateway_ref_hmac = primary
         if payment.payee_hmac is not None:
             stored_payee = session.get(AppMeta, _payment_payee_key(row.id))
