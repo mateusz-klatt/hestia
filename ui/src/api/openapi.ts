@@ -11118,7 +11118,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description alarm database or authorization unavailable */
+            /** @description unavailable, or the database was busy: nothing changed, so try again */
             503: {
                 headers: {
                     [name: string]: unknown;

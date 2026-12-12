@@ -22568,7 +22568,7 @@
                 }
               }
             },
-            "description": "alarm database or authorization unavailable"
+            "description": "unavailable, or the database was busy: nothing changed, so try again"
           }
         },
         "summary": "Stop this device reporting presence",

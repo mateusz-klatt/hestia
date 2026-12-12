@@ -31,6 +31,7 @@ def register_token(username, registration, *, now=None) -> bool:
 
     A token registered to someone else is refused, unless an iPhone's token, environment and install id all
     match: that is the same phone after a sign-out that never arrived, so its next person takes it over (#486).
+    A sign-in whose registration has ended can't take it back, so a late request from the previous person is refused.
     """
     moment = time.time() if now is None else now
     install = registration.device_install_id.lower()
@@ -45,6 +46,11 @@ def register_token(username, registration, *, now=None) -> bool:
         ))
         if match is not None and match.username != username:
             if provider != "apns" or (match.env, match.device_install_id) != (environment, install):
+                return False
+            if registration.registration_id is not None and session.scalar(select(PushToken.id).where(
+                PushToken.username == username, PushToken.provider == provider, PushToken.token == token,
+                PushToken.registration_id == registration.registration_id,
+            ).limit(1)) is not None:
                 return False
             match.revoked_at = moment
             # Writes the revocation too, before the new row below needs the token.
@@ -111,6 +117,12 @@ def _destinations(providers) -> list[Destination]:
         return destinations
 
 
+def _refreshed(destination) -> Destination | None:
+    """The token's registration now: an app that has a newer id would drop an alert with the old one."""
+    return next((current for current in _destinations((destination.provider,)) if current.token == destination.token),
+                None)
+
+
 def _revoke_rejected(destinations) -> int:
     _, factory = init_db()
     revoked = 0
@@ -119,6 +131,7 @@ def _revoke_rejected(destinations) -> int:
             # A response to an in-flight send cannot revoke a newer registration for the same token.
             result = session.execute(update(PushToken).where(
                 PushToken.id == destination.id, PushToken.last_seen_at == destination.last_seen_at,
+                PushToken.registration_id.is_not_distinct_from(destination.registration_id),
                 PushToken.revoked_at.is_(None),
             ).values(revoked_at=time.time()))
             revoked += result.rowcount
@@ -187,6 +200,10 @@ class PushAlarmNotifier:
             try:
                 if wanted is not None and not await asyncio.to_thread(wanted):
                     return "unwanted"
+                if attempt:
+                    destination = await asyncio.to_thread(_refreshed, destination)
+                    if destination is None:  # signed out, or no longer allowed, since the last attempt
+                        return "unwanted"
                 async with asyncio.timeout(_TIMEOUT_S):
                     response = await provider.send(destination, alert)
             except Exception as exc:
