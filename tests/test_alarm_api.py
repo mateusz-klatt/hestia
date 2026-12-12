@@ -462,8 +462,9 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ack_all_refuses_nonfires_and_leaves_later_fires_unacknowledged(self):
         engine = self.rt.alarm_engine
-        engine.set_mode(alarm.MODE_ARMED, "admin")
         now = web._now()
+        with mock.patch.object(engine, "_clock", return_value=now - 100):
+            engine.set_mode(alarm.MODE_ARMED, "admin")
         with self.sessions.begin() as session:
             for event_id, occurred_at, state, fire_at in (
                 ("older", now - 60, "pending", now - 30),
