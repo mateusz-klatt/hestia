@@ -159,8 +159,9 @@ _GATEWAY_REFS = {
     "tpay": re.compile(r"(?<![\w-])(TR-[A-Z0-9]+-[A-Z0-9]+)(?![\w-])", re.IGNORECASE),
     "autopay": re.compile(
         r"^(?:[-*•]\s+)?Identyfikator[ \t]+transakcji(?:[ \t]+Autopay)?[ \t]*"
+        r"(?::[ \t]*|:?[ \t]*\n+(?=[A-Z0-9-]++[ \t]*+$))"
         # The captured ref must hold a digit, so a placeholder such as N/A or "brak" is not one.
-        r"(?::[ \t]*(?=(?:[A-Z]|-(?=[A-Z0-9]))*+[0-9])|:?[ \t]*\n+(?=[A-Z-]*+[0-9][A-Z0-9-]*+[ \t]*+$))"
+        r"(?=(?:[A-Z]|-(?=[A-Z0-9]))*+[0-9])"
         r"([A-Z0-9]+(?:-[A-Z0-9]+)*)(?![\w/-])",
         re.IGNORECASE | re.MULTILINE,
     ),
@@ -168,7 +169,8 @@ _GATEWAY_REFS = {
 }
 _REF_AUTOPAY_PAYMENT_NO = re.compile(
     r"^(?:[-*•]\s+)?Numer[ \t]+płatności[ \t]*"
-    r"(?::[ \t]*(?=(?:[A-Z]|[-_/.](?=[A-Z0-9]))*+[0-9])|:?[ \t]*\n+(?=[A-Z._/-]*+[0-9][A-Z0-9._/-]*+[ \t]*+$))"
+    r"(?::[ \t]*|:?[ \t]*\n+(?=[A-Z0-9._/-]++[ \t]*+$))"
+    r"(?=(?:[A-Z]|[-_/.](?=[A-Z0-9]))*+[0-9])"
     r"([A-Z0-9]++(?:[-_/.][A-Z0-9]++)*+)(?![\w-])",
     re.IGNORECASE | re.MULTILINE,
 )
