@@ -179,7 +179,6 @@ def changing_quorum(session, *, clock=None) -> Iterator[None]:
     session.info[_CHANGING_QUORUM] = True
     try:
         yield
-        session.flush()
         armed = _projected_arming(session, now)
         if before is not None and armed is not None:
             _note_armed_at(session, clock, before=before, armed=armed)
@@ -189,25 +188,32 @@ def changing_quorum(session, *, clock=None) -> Iterator[None]:
         del session.info[_CHANGING_QUORUM]
 
 
-def _projected_arming(session, now: float) -> bool | None:
-    """The arming, or None when it can't be read: that must not undo the caller's change, such as a revocation."""
+@contextmanager
+def _optional_step(session, failure: str) -> Iterator[None]:
+    """Log a failure instead of undoing the caller's change, which may be a revocation."""
+    session.flush()  # the caller's own change must succeed on its own
+    connection = session.connection().connection.driver_connection
     try:
+        with session.begin_nested():
+            yield
+    except Exception:
+        if not connection.in_transaction:  # SQLite undid everything (a full disk), so the caller must fail too
+            raise
+        log.exception(failure)
+
+
+def _projected_arming(session, now: float) -> bool | None:
+    """The arming, or None when it can't be read."""
+    with _optional_step(session, "alarm arming check failed"):
         armed, _occ, _mode = AlarmEngine._arming_projection(session, now)
         return armed
-    except Exception:
-        log.exception("alarm arming check failed")
-        return None
+    return None
 
 
 def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: bool) -> None:
-    if not armed or before:
-        return
-    session.flush()  # the caller's own change must succeed on its own
-    try:
-        with session.begin_nested():
+    if armed and not before:
+        with _optional_step(session, "alarm arming time not stored"):
             session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
-    except Exception:  # a failure must not undo that change, which may be a revocation
-        log.exception("alarm arming time not stored")
 
 
 def _armed_at(session, now: float) -> float | None:
@@ -751,15 +757,12 @@ class AlarmEngine:
     def note_quorum(self, session, now: float) -> None:
         """Note a device that joined or left in someone else's transaction (a revoked credential, a disabled account).
 
-        A failure must not undo a revocation, so it is logged and left to the next evaluation.
+        A failure is logged and left to the next evaluation.
         """
         if not self._recovered:
             return
-        try:
-            with session.begin_nested():
-                self._settle(session, now)
-        except Exception:
-            log.exception("alarm quorum check failed")
+        with _optional_step(session, "alarm quorum check failed"):
+            self._settle(session, now)
 
     def enroll(self, device_id: str, username: str) -> None:
         with self._factory().begin() as session:
