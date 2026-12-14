@@ -1725,6 +1725,37 @@ describe("mountAlarm", () => {
     expect(els.banner.classList.contains("pending")).toBe(true);
   });
 
+  it("reloads page one and its cursor when a poll supersedes the panel's status read", async () => {
+    vi.useFakeTimers();
+    const stale = deferred<AlarmStatus>();
+    const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>().mockResolvedValue(status());
+    const latest = record({ id: "latest", state: "cancelled" });
+    const fetchEvents = vi.fn<AlarmApi["fetchEvents"]>()
+      .mockResolvedValueOnce({ events: [], next_cursor: null })
+      .mockResolvedValueOnce({ events: [latest], next_cursor: "older" })
+      .mockResolvedValue({ events: [], next_cursor: null });
+    const els = harness();
+    const handle = mounted(els, api({ fetchStatus, fetchEvents }));
+    await flush();
+    fetchEvents.mockClear();
+    fetchStatus.mockReturnValueOnce(stale.promise);
+    const refresh = handle.refresh();
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_FAST_MS);
+    expect(fetchStatus).toHaveBeenCalledTimes(3);
+    expect(fetchEvents).not.toHaveBeenCalled();
+
+    stale.resolve(status({ mode: "disarmed" }));
+    await refresh;
+    expect(fetchEvents.mock.calls).toEqual([[20]]);
+    expect(els.home.querySelector(".alarm-chip")?.textContent).toBe("Home");
+    expect(els.panel.querySelector('[data-id="latest"]')).not.toBeNull();
+    const more = [...els.panel.querySelectorAll("button")].find((item) => item.textContent === "Load more");
+    expect(more?.hidden).toBe(false);
+    more?.click();
+    await flush();
+    expect(fetchEvents).toHaveBeenLastCalledWith(20, "older");
+  });
+
   it("refreshes history on reconnect and fired frames while retaining loaded pages", async () => {
     const first = record({ state: "pending" });
     const older = record({ id: "evt-older", occurred_at: first.occurred_at - 10 });

@@ -945,12 +945,11 @@ export function mountAlarm(
     const gen = await readStatus();
     if (isStopped()) return;
     const updates: Promise<unknown>[] = [refreshSettings(), refreshDevices()];
-    if (gen === appliedStatusGen) {
-      // Opening the panel still needs page one if the scan is busy or already on a later page.
-      const scanReloadsFirstPage = statusConfirmed && historyRecovery?.cursor === null && !historyRecovery.running;
-      if (!scanReloadsFirstPage) updates.push(refreshEvents(false));
-      if (statusConfirmed) updates.push(recoverFires());
-    }
+    const canRecover = gen === appliedStatusGen && statusConfirmed;
+    // A superseded status read still needs page one unless recovery is already fetching it.
+    const scanCoversFirstPage = historyRecovery?.cursor === null && (historyRecovery.running || canRecover);
+    if (!scanCoversFirstPage) updates.push(refreshEvents(false));
+    if (canRecover) updates.push(recoverFires());
     await Promise.all(updates);
   }
 
