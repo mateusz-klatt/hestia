@@ -13,7 +13,6 @@ import hashlib
 import hmac
 import ipaddress
 import json
-import logging
 import math
 import os
 import re
@@ -35,8 +34,6 @@ from ..db import User
 from . import consent_context
 from .config import BudgetConfigError, _read_secret
 from .ingress_credential import verify_bound_credential
-
-log = logging.getLogger("hestia.budget.device_token")
 
 FLAG = "HESTIA_BUDGET_RECEIPTS_ENABLED"
 PREFIX = "/api/budget/receipts"
@@ -544,8 +541,8 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     ``moment`` is the ingress time. ``clock`` gives the current time once the renewal lock is held, so a
     token that expired while waiting for it is refused, not renewed (#432).
 
-    Login sessions pass through to the web session policy.
-    Device-shaped credentials are forbidden outside the receipts allowlist.
+    Login sessions pass through to the web session policy. Database errors propagate to the caller.
+    Device-shaped credentials are restricted to allowlisted budget and alarm routes.
     """
     from ..api_contract import ALARM_PUSH_PATH
     from .views import BudgetUsersBackendRequired
@@ -593,9 +590,6 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
         return {"action": "response", "status": 503, "code": "authorization_bridge_incompatible"}
     except (BudgetUsersBackendRequired, BudgetConfigError):
         found = {"status": "unknown"}
-    except Exception as exc:
-        log.error("device token check failed: %s", type(exc).__name__)
-        return {"action": "response", "status": 503, "code": "budget_unavailable"}
     if found.get("status") == "unknown":
         return {"action": "response", "status": 401, "code": "device_token_invalid"}
     if (route == ("POST", alarm.PATH_PRESENCE) and found.get("presence_replaced")
@@ -1061,7 +1055,7 @@ class DeviceTokenStore:
             and alarm.device_token_live(row, moment)
             and alarm.PERMISSION_REPORT in _issued_mask(row)
             and alarm.is_enrolled(session, row.id)
-            and not alarm.permitted(session, caller, alarm.PERMISSION_CONTROL)
+            and not alarm.manager_permitted(session, caller, alarm.PERMISSION_CONTROL)
         )
 
     def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None):

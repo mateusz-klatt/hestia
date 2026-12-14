@@ -1,4 +1,5 @@
 import type {
+  AlarmAckAllResult,
   AlarmAckResult,
   AlarmDevicesPage,
   AlarmDeviceUnenrollResult,
@@ -16,7 +17,7 @@ import type {
   DeviceInfo,
   LiveEvent,
 } from "./api/types";
-import { currentLocale, t } from "./i18n";
+import { currentLocale, t, tPlural } from "./i18n";
 import type { MessageKey } from "./i18n/locales/en";
 import { typeLabel } from "./render/format";
 
@@ -36,17 +37,22 @@ export class AlarmAccessError extends Error {
 export const ALARM_POLL_FAST_MS = 5_000;
 export const ALARM_POLL_SLOW_MS = 45_000;
 
+export interface AlarmRateLimit {
+  retryAfter: number | null;
+}
+
 export interface AlarmApi {
   fetchStatus: () => Promise<AlarmStatus | null>;
   setMode: (mode: AlarmMode) => Promise<AlarmModeResult | null>;
   fetchSettings: () => Promise<AlarmSettings | null>;
   saveSettings: (body: AlarmSettingsRequest) => Promise<AlarmSettingsResult | null>;
   fetchEvents: (limit?: number, cursor?: string) => Promise<AlarmEventsPage | null>;
-  ackEvent: (id: string) => Promise<AlarmAckResult | null>;
+  ackEvent: (id: string) => Promise<AlarmAckResult | AlarmRateLimit | null>;
+  ackAllEvents: (through: string) => Promise<AlarmAckAllResult | AlarmRateLimit | null>;
   /** Contract 0.94.0 presence-device management; the section is omitted without both. */
   fetchDevices?: () => Promise<AlarmDevicesPage | null>;
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
-  /** Confirms an unenroll; defaults to `window.confirm`. */
+  /** Confirms a bulk acknowledgement or an unenroll; defaults to `window.confirm`. */
   confirm?: (message: string) => boolean;
 }
 
@@ -77,9 +83,8 @@ const MODE_KEYS: Record<AlarmMode, MessageKey> = {
   disarmed: "alarm.mode.disarmed",
 };
 
-/** Manager-only surface: an alarm grant plus account administration. */
 export function canShowAlarmUi(permissions: readonly string[]): boolean {
-  return permissions.includes("system.manage_users") && permissions.includes("alarm.view");
+  return permissions.includes("alarm.view");
 }
 
 export function canControlAlarmUi(permissions: readonly string[]): boolean {
@@ -185,7 +190,7 @@ function hhmm(value: string): string {
   return value.length >= 5 ? value.slice(0, 5) : value;
 }
 
-type AlertEvent = Pick<AlarmEventRecord, "id" | "kind" | "node" | "occurred_at"> & {
+type AlertEvent = Pick<AlarmEventRecord, "id" | "kind" | "node" | "occurred_at" | "fire_at"> & {
   state: "pending" | "fired";
 };
 
@@ -193,7 +198,8 @@ function newestFirst(
   a: Pick<AlarmEventRecord, "id" | "occurred_at">,
   b: Pick<AlarmEventRecord, "id" | "occurred_at">,
 ): number {
-  return b.occurred_at - a.occurred_at || b.id.localeCompare(a.id);
+  // Event IDs are hex. Use the same binary tie-break as SQLite.
+  return b.occurred_at - a.occurred_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 }
 
 class AlarmActivity {
@@ -249,7 +255,7 @@ class AlarmActivity {
 
   recordFire(event: AlertEvent): void {
     if (this.isCleared(event)) return;
-    this.fired.set(event.id, event);
+    this.fired.set(event.id, { ...this.fired.get(event.id), ...event });
     if (this.pending?.id === event.id) this.pending = null;
   }
 
@@ -260,6 +266,20 @@ class AlarmActivity {
       if (this.pending?.id === event.id) this.pending = null;
     }
     return this.acknowledgements.get(event.id) ?? event;
+  }
+
+  firedIdsThrough(through: Pick<AlertEvent, "id" | "occurred_at" | "fire_at">): string[] {
+    return [...this.fired.values()].filter((event) => event.id === through.id
+      || (newestFirst(through, event) <= 0 && typeof event.fire_at === "number"
+        && typeof through.fire_at === "number" && event.fire_at <= through.fire_at))
+      .map((event) => event.id);
+  }
+
+  clearFires(ids: string[]): void {
+    for (const id of ids) {
+      this.clearedIds.add(id);
+      this.fired.delete(id);
+    }
   }
 
   reconcileScan(events: AlarmEventRecord[]): AlarmEventRecord[] {
@@ -288,11 +308,13 @@ class AlarmActivity {
   }
 }
 
-export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): AlarmHandle {
+export function mountAlarm(
+  els: AlarmEls, api: AlarmApi, { canControl, canManage }: { canControl: boolean; canManage: boolean },
+): AlarmHandle {
   const activity = new AlarmActivity();
   let devices: Record<string, DeviceInfo> = {};
   let nextCursor: string | null = null;
-  let olderEventsLoading = false;
+  let olderEventsGen: number | null = null;
   let checkingRemoteAcks = false;
   // Where the bounded remote-ack scan for the displayed fire resumes on the next poll.
   let ackScan: { alertId: string; cursor: string } | null = null;
@@ -303,10 +325,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let stopped = false;
   let statusConfirmed = false;
   let statusGen = 0;
-  // A live fire or confirmed mode write invalidates every status read started so far.
+  // Live fires, confirmed mode writes and new recovery scans invalidate prior status reads.
   let appliedStatusGen = 0;
   let settingsGen = 0;
   let eventsGen = 0;
+  let resetEventsGen = 0;
+  let replaceHistory = false;
   let modeQueue: Promise<void> = Promise.resolve();
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let bannerPaintKey: string | null = null;
@@ -332,16 +356,14 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     btn.type = "button";
     btn.dataset.mode = mode;
     btn.textContent = t(MODE_KEYS[mode]);
-    btn.disabled = !canControl;
     btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", () => {
-      if (!canControl || stopped) return;
       queueMode(mode);
     });
     modeBtns.set(mode, btn);
     modeGroup.appendChild(btn);
   }
-  els.home.replaceChildren(chip, idleReason, members, modeGroup, modeStatus);
+  els.home.replaceChildren(chip, idleReason, members, ...(canControl ? [modeGroup, modeStatus] : []));
 
   const panelTitle = el("h2");
   panelTitle.textContent = t("alarm.settings.title");
@@ -418,14 +440,18 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   eventsEmpty.hidden = true;
   const eventsStatus = statusRegion();
   const eventAckStatus = statusRegion();
+  const ackAll = el("button", "alarm-events-ack-all");
+  ackAll.type = "button";
+  ackAll.textContent = t("alarm.events.ackAll");
+  ackAll.hidden = true;
   const loadMore = el("button");
   loadMore.type = "button";
   loadMore.textContent = t("alarm.events.loadMore");
   loadMore.hidden = true;
-  const devicesApi = canControl && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
+  const devicesApi = canManage && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
     ? { fetch: api.fetchDevices, unenroll: api.unenrollDevice }
     : null;
-  const confirmUnenroll = api.confirm ?? ((message: string): boolean => window.confirm(message));
+  const confirm = api.confirm ?? ((message: string): boolean => window.confirm(message));
   const devicesSection = el("section", "alarm-devices");
   const devicesTitle = el("h3");
   devicesTitle.textContent = t("alarm.devices.title");
@@ -446,8 +472,8 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
   els.panel.replaceChildren(
-    panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
-    eventsTitle, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
+    ...(canManage ? [panelTitle, form] : []), ...(devicesApi === null ? [] : [devicesSection]),
+    eventsTitle, ackAll, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
   );
 
   const bannerTitle = el("strong", "alarm-banner-title");
@@ -522,6 +548,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   function paintBanner(): void {
     const event = activity.alert;
+    ackAll.hidden = !canControl || (event?.state !== "fired" && ![...eventsById.values()].some(canAckEvent));
     if (event === null) {
       hideBanner();
       return;
@@ -564,7 +591,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   function canEditSettings(): boolean {
-    return canControl && lastSettings !== null && !settingsSaving && !stopped;
+    return canManage && lastSettings !== null && !settingsSaving && !stopped;
   }
 
   function updateSettingsLock(): void {
@@ -607,6 +634,10 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     return "alarm.events.state.cancelled";
   }
 
+  function canAckEvent(event: AlarmEventRecord): boolean {
+    return canControl && event.state === "fired" && event.acked_at === null && event.acked_by === null;
+  }
+
   function eventRow(event: AlarmEventRecord): HTMLLIElement {
     const row = el("li", "alarm-event");
     row.dataset.id = event.id;
@@ -621,11 +652,13 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     const state = el("span", "alarm-event-state");
     state.textContent = t(eventStateKey(event.state));
     row.append(when, kind, sensor, state);
-    if (event.acked_by !== null) {
+    if (event.acked_by !== null || event.acked_at !== null) {
       const acked = el("span", "alarm-event-acked");
-      acked.textContent = t("alarm.events.ackedBy", { user: event.acked_by });
+      acked.textContent = event.acked_by === null
+        ? t("audit.action.alarm_acked")
+        : t("alarm.events.ackedBy", { user: event.acked_by });
       row.appendChild(acked);
-    } else if (event.state === "fired" && event.acked_at === null && canControl) {
+    } else if (canAckEvent(event)) {
       const ack = el("button", "alarm-event-ack");
       ack.type = "button";
       ack.textContent = t("alarm.events.ack");
@@ -640,11 +673,22 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   function paintEventsList(): void {
     const records = [...eventsById.values()].sort(newestFirst);
     eventsList.replaceChildren(...records.map(eventRow));
-    eventsEmpty.hidden = records.length !== 0;
+    if (records.length !== 0) eventsEmpty.hidden = true;
     loadMore.hidden = nextCursor === null;
   }
 
+  function invalidateEventReads(): void {
+    resetEventsGen = ++eventsGen;
+    olderEventsGen = null;
+  }
+
   function reconcileEvents(page: AlarmEventsPage, append: boolean): void {
+    if (!append && replaceHistory) {
+      // Load more could have used the old cursor while this replacement was in flight.
+      invalidateEventReads();
+      eventsById.clear();
+      replaceHistory = false;
+    }
     const incomingIds = new Set(page.events.map((event) => event.id));
     // Keep the cursor for older pages when the newest page only covers part of the list.
     if (append || [...eventsById.keys()].every((id) => incomingIds.has(id))) {
@@ -658,32 +702,75 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }
     paintBanner();
     paintEventsList();
+    eventsEmpty.hidden = eventsById.size !== 0;
+  }
+
+  function showAckError(result: AlarmRateLimit | null, id?: string): void {
+    const message = result === null
+      ? t("alarm.events.ackError")
+      : result.retryAfter === null
+        ? t("alarm.events.ackRetryMinute")
+        : tPlural("alarm.events.ackRetrySeconds", result.retryAfter);
+    if (bannerEventId === id) {
+      bannerError.textContent = message;
+      bannerError.className = "status err";
+    }
+    eventAckStatus.textContent = message;
+    eventAckStatus.className = "status err";
   }
 
   async function ackId(id: string): Promise<void> {
     if (!canControl) return;
+    const resetGen = replaceHistory ? null : resetEventsGen;
     const result = await callApi("write", () => api.ackEvent(id));
     if (stopped) return;
-    if (result === null) {
-      if (bannerEventId === id) {
-        bannerError.textContent = t("alarm.events.ackError");
-        bannerError.className = "status err";
-      }
-      eventAckStatus.textContent = t("alarm.events.ackError");
-      eventAckStatus.className = "status err";
+    if (result === null || "retryAfter" in result) {
+      showAckError(result, id);
       return;
     }
     eventAckStatus.textContent = "";
-    eventsById.set(id, activity.confirmAck(result.event));
+    const existing = eventsById.get(id);
+    const confirmed = activity.confirmAck({ ...existing, ...result.event });
+    if (resetGen === resetEventsGen || existing !== undefined) eventsById.set(id, confirmed);
     paintBanner();
     paintEventsList();
   }
 
-  async function refreshStatus(): Promise<void> {
-    if (stopped) return;
+  async function acknowledgeAll(): Promise<void> {
+    if (stopped || ackAll.hidden || ackAll.disabled) return;
+    const candidates: Pick<AlertEvent, "id" | "occurred_at" | "fire_at">[] =
+      [...eventsById.values()].filter((event) => event.state === "fired");
+    const alert = activity.alert;
+    if (alert?.state === "fired") candidates.push(alert);
+    const through = candidates.sort(newestFirst)[0];
+    if (through === undefined) return;
+    const firedIds = activity.firedIdsThrough(through);
+    if (!confirm(t("alarm.events.ackAllConfirm"))) return;
+    ackAll.disabled = true;
+    eventAckStatus.textContent = "";
+    const result = await callApi("write", () => api.ackAllEvents(through.id));
+    if (isStopped()) return;
+    ackAll.disabled = false;
+    if (result === null || "retryAfter" in result) {
+      showAckError(result);
+      return;
+    }
+    // Replace cached history on a successful reload. Pre-write reads may still be in flight.
+    activity.clearFires(firedIds);
+    invalidateEventReads();
+    beginRecovery();
+    replaceHistory = true;
+    eventsEmpty.hidden = true;
+    paintBanner();
+    paintEventsList();
+    void refreshStatus();
+  }
+
+  async function readStatus(): Promise<number | null> {
+    if (stopped) return null;
     const gen = ++statusGen;
     const status = await callApi("read", api.fetchStatus);
-    if (isStopped() || gen <= appliedStatusGen) return;
+    if (isStopped() || gen <= appliedStatusGen) return null;
     appliedStatusGen = gen;
     statusConfirmed = status !== null;
     if (status === null) {
@@ -691,7 +778,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       chip.dataset.state = "error";
       paintIdleReason(null);
       paintMode(null);
-      return;
+      return gen;
     }
     const wasDisarmed = activity.mode === "disarmed";
     activity.reconcile(status);
@@ -699,11 +786,20 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     paintChip(status);
     members.textContent = status.members.map(memberLine).join(" · ");
     const event = status.last_event;
-    if (event !== null && event.acked_at !== null && eventsById.get(event.id)?.acked_at === null) {
-      eventsById.set(event.id, event);
-      paintEventsList();
+    if (event !== null && event.acked_at !== null) {
+      const previous = eventsById.get(event.id);
+      if (previous?.acked_at === null) {
+        eventsById.set(event.id, { ...previous, ...event });
+        paintEventsList();
+      }
     }
     paintBanner();
+    return gen;
+  }
+
+  async function refreshStatus(): Promise<void> {
+    const gen = await readStatus();
+    if (gen === appliedStatusGen && statusConfirmed) void recoverFires();
   }
 
   function populateSettings(settings: AlarmSettings): void {
@@ -721,7 +817,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function refreshSettings(): Promise<void> {
-    if (stopped || settingsSaving) return;
+    if (!canManage || stopped || settingsSaving) return;
     const gen = ++settingsGen;
     const settings = await callApi("read", api.fetchSettings);
     if (isStopped() || gen !== settingsGen) return;
@@ -741,15 +837,15 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function refreshEvents(append: boolean): Promise<AlarmEventsPage | null> {
-    if (stopped || (append && (olderEventsLoading || nextCursor === null))) return null;
+    if (stopped || (append && (olderEventsGen !== null || nextCursor === null))) return null;
     const gen = append ? eventsGen : ++eventsGen;
-    if (append) olderEventsLoading = true;
+    if (append) olderEventsGen = gen;
     try {
       const cursor = append ? nextCursor : null;
       const page = await callApi("read", () => cursor === null
         ? api.fetchEvents(EVENT_PAGE)
         : api.fetchEvents(EVENT_PAGE, cursor));
-      if (isStopped() || (!append && gen !== eventsGen)) return null;
+      if (isStopped() || (append ? gen < resetEventsGen : gen !== eventsGen)) return null;
       if (page === null) {
         eventsStatus.textContent = t("alarm.events.error");
         eventsStatus.className = "status err";
@@ -760,13 +856,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       reconcileEvents(page, append);
       return page;
     } finally {
-      if (append) olderEventsLoading = false;
+      if (append && olderEventsGen === gen) olderEventsGen = null;
     }
   }
 
   async function pollActivity(): Promise<void> {
     await refreshStatus();
-    if (statusConfirmed) void recoverFires();
     if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
     checkingRemoteAcks = true;
     try {
@@ -778,9 +873,14 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   function reconcileScannedEvents(events: AlarmEventRecord[]): void {
     const resolved = activity.reconcileScan(events);
-    for (const event of resolved) eventsById.set(event.id, event);
+    let updated = false;
+    for (const event of resolved) {
+      if (!eventsById.has(event.id)) continue;
+      eventsById.set(event.id, event);
+      updated = true;
+    }
     paintBanner();
-    if (resolved.length > 0) paintEventsList();
+    if (updated) paintEventsList();
   }
 
   async function recoverFires(): Promise<void> {
@@ -809,11 +909,11 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     }
   }
 
-  async function restartRecovery(): Promise<void> {
-    if (stopped) return;
+  // Register the scan before requesting status so a later successful read can resume it.
+  function beginRecovery(): void {
+    appliedStatusGen = ++statusGen;
     historyRecovery = { cursor: null, running: false };
     ackScan = null;
-    await recoverFires();
   }
 
   async function refreshRemoteAcks(): Promise<void> {
@@ -821,11 +921,12 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     // that hits the cap resumes from its cursor on the next poll for the same fire;
     // older hidden fires are checked once they become the displayed alert.
     const alertId = activity.alert?.id;
+    const resetGen = resetEventsGen;
     let cursor = ackScan !== null && ackScan.alertId === alertId ? ackScan.cursor : undefined;
     ackScan = null;
     for (let pages = 1; ; pages += 1) {
       const page = await callApi("read", () => api.fetchEvents(EVENT_PAGE, cursor));
-      if (stopped || page === null) return;
+      if (stopped || page === null || resetGen !== resetEventsGen) return;
       reconcileScannedEvents(page.events);
       const oldest = page.events.at(-1);
       const next = page.next_cursor ?? undefined;
@@ -840,11 +941,16 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
 
   async function refresh(recover = false): Promise<void> {
     if (stopped) return;
-    await refreshStatus();
+    if (recover) beginRecovery();
+    const gen = await readStatus();
     if (isStopped()) return;
-    await Promise.all([
-      refreshSettings(), refreshDevices(), recover ? restartRecovery() : refreshEvents(false),
-    ]);
+    const updates: Promise<unknown>[] = [refreshSettings(), refreshDevices()];
+    const canRecover = gen === appliedStatusGen && statusConfirmed;
+    // A superseded status read still needs page one unless recovery is already fetching it.
+    const scanCoversFirstPage = historyRecovery?.cursor === null && (historyRecovery.running || canRecover);
+    if (!scanCoversFirstPage) updates.push(refreshEvents(false));
+    if (canRecover) updates.push(recoverFires());
+    await Promise.all(updates);
   }
 
   function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
@@ -938,7 +1044,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     if (devicesApi === null || stopped || removing) return;
     const question = t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username });
     // Always warn: occupancy can change between the last reload and the write.
-    if (!confirmUnenroll(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
+    if (!confirm(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
     const hadFocus = rowButton(device.device_id) === document.activeElement;
     removalStatus.textContent = "";
     removalStatus.className = "status";
@@ -965,8 +1071,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function writeMode(mode: AlarmMode): Promise<void> {
-    const result = await callApi("write", () => api.setMode(mode));
     if (stopped) return;
+    const result = await callApi("write", () => api.setMode(mode));
+    if (isStopped()) return;
     if (result === null) {
       modeStatus.textContent = t("alarm.mode.error");
       modeStatus.className = "status err";
@@ -1034,6 +1141,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   loadMore.addEventListener("click", () => {
     void refreshEvents(true);
   });
+  ackAll.addEventListener("click", () => {
+    void acknowledgeAll();
+  });
 
   function refreshActivity(): void {
     void refreshStatus();
@@ -1072,7 +1182,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
       paintBanner();
     },
     onReconnect: (): void => {
-      if (!stopped) void refreshStatus().then(restartRecovery);
+      if (stopped) return;
+      beginRecovery();
+      void refreshStatus();
     },
     dispose: revoke,
   };

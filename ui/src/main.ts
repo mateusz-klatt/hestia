@@ -6,6 +6,7 @@ import { mountBudget } from "./budget/budget";
 
 import {
   ackAlarmEvent,
+  ackAllAlarmEvents,
   addUser,
   changeOwnPassword,
   deleteRule,
@@ -229,8 +230,9 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         unenrollDevice: unenrollAlarmDevice,
         fetchEvents: fetchAlarmEvents,
         ackEvent: ackAlarmEvent,
+        ackAllEvents: ackAllAlarmEvents,
       },
-      canControlAlarm,
+      { canControl: canControlAlarm, canManage: canControlAlarm && canManageUsers },
     )
     : null;
 
@@ -249,15 +251,19 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
       adminEl: el("admin-view"),
       calendarEl: el("calendar-view"),
       ...(budget === null ? {} : { budgetEl: el("budget-view") }),
+      ...(alarmHandle === null ? {} : { alarmEl: el("alarm-view") }),
     },
     (view) => {
       currentView = view;
       calendar.setActive(view === "calendar");
       budget?.setActive(view === "budget");
+      if (alarmHandle !== null) el(view === "alarm" ? "alarm-view" : "rooms-view").prepend(el("alarm-home"));
       if (view === "rooms") {
         roomsView.goToLanding(); // tapping the rooms tab always returns to the list
       } else if (view === "events") {
         void audit.refresh(); // 📜 the event log is its own top-level view now
+      } else if (view === "alarm") {
+        void alarmHandle?.refresh();
       } else if (view === "admin") {
         if (isAdmin) {
           void rf433.refresh();
@@ -265,7 +271,6 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         }
         void users?.refresh();
         void mcp?.refresh();
-        void alarmHandle?.refresh();
       }
     },
     { showAdmin: isAdmin || canManageUsers },
@@ -443,7 +448,7 @@ void (async () => {
     : discovered.status === 404 && canControl);
   canManageUsers = authOff || (discovered.ok
     && discovered.data.installation_permissions.includes("system.manage_users"));
-  // Alarm is manager-only on H1 and 401s when auth is off — never treat loopback as full alarm access.
+  // The alarm requires an authenticated account with alarm permissions.
   canViewAlarm = !authOff && discovered.ok && canShowAlarmUi(discovered.data.installation_permissions);
   canControlAlarm = !authOff && discovered.ok && canControlAlarmUi(discovered.data.installation_permissions);
   // Own ledger or a delegated one, read-only or editable (#413, #432); a server without delegated_budget keeps today's gate.

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -323,6 +324,30 @@ class DiscoveryHTTPTests(unittest.IsolatedAsyncioTestCase):
     def _cookie(self, username):
         token = auth.make_session(username, now=web._now(), secret=b"route-secret")
         return {"Cookie": f"hestia_session={token}"}
+
+    async def test_authorization_database_error_uses_route_error_shape(self):
+        headers = self._cookie("admin")
+        failure = sqlite3.OperationalError("database unavailable")
+        for method, path, body in (
+            ("GET", "/api/calendars", {"error": "auth_unavailable"}),
+            ("GET", "/api/calendars/instances", {"error": "auth_unavailable"}),
+            ("POST", "/api/auth/qr-code", {"error": {"code": "auth_unavailable"}}),
+        ):
+            with (
+                self.subTest(path=path),
+                mock.patch.object(web, "_catalog_request_allowed", side_effect=failure),
+                self.assertLogs("hestia.web", level="WARNING"),
+            ):
+                response = await self.client.request(method, path, headers=headers)
+                self.assertEqual(response.status, 503)
+                self.assertEqual(await response.json(), body)
+                self.assertNotIn("Set-Cookie", response.headers)
+
+        request = make_mocked_request("GET", "/api/whoami", headers=headers)
+        handler = mock.AsyncMock(side_effect=failure)
+        with self.assertRaises(sqlite3.OperationalError):
+            await web._auth_middleware(request, handler)
+        handler.assert_awaited_once_with(request)
 
     async def test_http_ingress_matrix_disabled_unknown_and_public_routes(self):
         routes = list(_registered_routes(self.client.server.app))

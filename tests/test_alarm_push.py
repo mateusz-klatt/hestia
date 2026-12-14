@@ -332,6 +332,22 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([row.username for row in self._active()], left)
                 self._forget()
 
+    async def test_a_retry_stops_when_the_members_alarm_view_is_withdrawn(self):
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+            session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW))
+        push.register_token("member", registration("token", registration_id=INSTALL))
+
+        def revoke_view():
+            with self.sessions.begin() as session:
+                session.execute(delete(db.PermissionGrant).where(
+                    db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == alarm.PERMISSION_VIEW,
+                ))
+
+        self.assertEqual(await self._deliver(revoke_view, 503),
+                         ([("token", INSTALL)], {"sent": 0, "failed": 0, "revoked": 0}))
+        self.assertEqual([row.username for row in self._active()], ["member"])
+
     async def test_a_later_batch_uses_the_current_registration(self):
         push.register_token("manager", registration("first"))
         push.register_token("other-manager", registration("second", registration_id=INSTALL))
@@ -371,14 +387,15 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             session.merge(db.PermissionGrant(username="member", permission_id="alarm.view"))
             session.get(db.User, "other-manager").disabled = True
         push.register_token("manager", registration("next-manager-token", install=OTHER))
-        self.assertEqual([d.token for d in push._destinations(("fcm",))], ["manager-token", "next-manager-token"])
+        self.assertEqual([d.token for d in push._destinations(("fcm",))],
+                         ["manager-token", "member-token", "next-manager-token"])
+        self.assertEqual([d.token for d in push._destinations(("fcm",), managers_only=True)],
+                         ["manager-token", "next-manager-token"])
         self.assertEqual(push._destinations(("apns",)), [])
         with self.sessions.begin() as session:
             session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
             session.add(db.PermissionGrant(username="member", permission_id="system.manage_users"))
-        # Push recipients follow alarm-manager access, not presence-quorum membership:
-        # managers without presence.report (and a viewer-role manager) still receive alarms.
-        self.assertEqual([d.token for d in push._destinations(("fcm",))],
+        self.assertEqual([d.token for d in push._destinations(("fcm",), managers_only=True)],
                          ["manager-token", "member-token", "next-manager-token"])
         with self.sessions.begin() as session:
             session.execute(delete(db.PermissionGrant).where(
@@ -469,6 +486,13 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
     async def test_auto_idle_notice_goes_to_alarm_managers_from_any_thread(self):
         push.register_token("manager", registration("manager-token"))
         push.register_token("member", registration("member-token"))
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+            session.add_all([
+                db.PermissionGrant(username="manager", permission_id=alarm.PERMISSION_VIEW),
+                db.PermissionGrant(username="manager", permission_id="system.manage_users"),
+                db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW),
+            ])
         provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(200)))
         audit = mock.Mock()
         notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
@@ -481,10 +505,14 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(notifier.notify_auto_idle)
             await until(lambda: engine.sent == ["first", "second"])
             notifier.notify_auto_idle()  # nothing left to send
+            notifier.notify_fired({"id": "synthetic-fired"})
+            await asyncio.wait_for(notifier._events.join(), 2)
             await asyncio.sleep(0.05)
         self.assertEqual([(call.args[0].token, call.args[1]) for call in provider.send.await_args_list],
-                         [("manager-token", push_providers.AUTO_IDLE)] * 2)
-        self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=1, failed=0, revoked=0)] * 2)
+                         [("manager-token", push_providers.AUTO_IDLE)] * 2
+                         + [("manager-token", push_providers.ACTIVITY), ("member-token", push_providers.ACTIVITY)])
+        self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=1, failed=0, revoked=0)] * 2
+                         + [mock.call("synthetic-fired", sent=2, failed=0, revoked=0)])
 
     async def test_auto_idle_notice_is_sent_unless_every_send_fails(self):
         replies = {"good": 200, "bad": 403}

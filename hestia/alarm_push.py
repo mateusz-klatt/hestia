@@ -20,7 +20,7 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 
-from . import alarm, authz, push_providers, store_sql
+from . import alarm, push_providers, store_sql
 from .alarm_api import attach_engine
 from .db import AlarmEventRow, AppMeta, PushToken, init_db
 from .proxy import _audit
@@ -37,7 +37,7 @@ _PROGRESS_RETRY_S = 1
 _OWED_PREFIX = "alarm_push_owed:"
 
 
-def register_token(username, registration, *, now=None) -> bool:
+def register_token(username, registration, *, now=None, check=None) -> bool:
     """Refresh an install's registration or replace its previous token atomically.
 
     A token registered to someone else is refused, unless an iPhone's token, environment and install id all
@@ -52,6 +52,8 @@ def register_token(username, registration, *, now=None) -> bool:
         token, platform, environment = token.lower(), "ios", registration.env
     engine, _ = init_db()
     with store_sql._immediate_transaction(engine) as session:
+        if check is not None:
+            check(session)
         if registration.registration_id is not None and _followed(session, username, provider, token, install,
                                                                   registration.registration_id):
             return False
@@ -103,10 +105,12 @@ def _revoke_install(session, username, install, now, *, provider=None, registrat
     session.execute(query.values(revoked_at=now))
 
 
-def unregister_install(username, install, registration_id=None) -> None:
+def unregister_install(username, install, registration_id=None, *, check=None) -> None:
     """Revoke the install's registration, or only the one with ``registration_id``: a late call spares a newer one."""
-    _, factory = init_db()
-    with factory.begin() as session:
+    engine, _ = init_db()
+    with store_sql._immediate_transaction(engine) as session:
+        if check is not None:
+            check(session)
         _revoke_install(session, username, install.lower(), time.time(), registration_id=registration_id)
 
 
@@ -122,11 +126,9 @@ class Destination:
     device_install_id: str = field(repr=False)
 
 
-def _destinations(providers, *where) -> list[Destination]:
-    from .web import _catalog_allows
-
+def _destinations(providers, *where, managers_only=False) -> list[Destination]:
+    permits = alarm.manager_permitted if managers_only else alarm.permitted
     with store_sql.authorization_snapshot() as session:
-        legacy = authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY
         rows = session.scalars(select(PushToken).where(
             PushToken.revoked_at.is_(None), PushToken.provider.in_(providers), *where,
         ).order_by(PushToken.id))
@@ -134,21 +136,21 @@ def _destinations(providers, *where) -> list[Destination]:
         destinations = []
         for row in rows:
             if row.username not in allowed:
-                allowed[row.username] = (authz.project_legacy_role(session, row.username) == "admin" if legacy
-                                         else _catalog_allows(session, row.username, alarm.PERMISSION_VIEW))
+                allowed[row.username] = permits(session, row.username, alarm.PERMISSION_VIEW)
             if allowed[row.username]:
                 destinations.append(Destination(row.id, row.provider, row.env, row.token, row.last_seen_at,
                                                 row.registration_id, row.username, row.device_install_id))
         return destinations
 
 
-def _refreshed(destination) -> Destination | None:
+def _refreshed(destination, *, managers_only) -> Destination | None:
     """What the same person has registered on the same phone by now, or None if they get no alerts there any more.
 
     An app that has a newer registration id would drop an alert with the old one.
     """
     return next(iter(_destinations((destination.provider,), PushToken.username == destination.username,
-                                   PushToken.device_install_id == destination.device_install_id)), None)
+                                   PushToken.device_install_id == destination.device_install_id,
+                                   managers_only=managers_only)), None)
 
 
 def _revoke_rejected(destinations) -> int:
@@ -362,7 +364,7 @@ class PushAlarmNotifier:
         attempt = 0
         while True:
             try:
-                current = await asyncio.to_thread(_refreshed, destination)
+                current = await asyncio.to_thread(_refreshed, destination, managers_only=alert == push_providers.AUTO_IDLE)
                 if (current is None or (pending is not None and _destination_key(current) not in pending)
                         or (wanted is not None and not await asyncio.to_thread(wanted))):
                     return "unwanted", destination
@@ -384,8 +386,9 @@ class PushAlarmNotifier:
             attempt += 1
 
     async def _deliver(self, event_id, alert, providers, wanted=None, *, pending=None, retry=None) -> bool:
-        """Send to every manager's device, as long as it is ``wanted``. False if none got it and some failed."""
-        destinations = await asyncio.to_thread(_destinations, tuple(providers))
+        """Send to eligible registrations while the alert is wanted. False if every attempted send failed."""
+        destinations = await asyncio.to_thread(_destinations, tuple(providers),
+                                               managers_only=alert == push_providers.AUTO_IDLE)
         sent = failed = 0
         rejected = []
         if pending is not None:

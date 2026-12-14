@@ -34,12 +34,15 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
+from alembic.util import CommandError
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, mcp_rpc, store_sql
 from .budget import api as budget_api
@@ -49,6 +52,7 @@ from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
 from . import alarm
 from .alarm import PATH_ACK as _PATH_ALARM_ACK
+from .alarm import PATH_ACK_ALL as _PATH_ALARM_ACK_ALL
 from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
 from .alarm import PATH_MODE as _PATH_ALARM_MODE
 from .alarm import PATH_PRESENCE as _PATH_ALARM_PRESENCE
@@ -346,6 +350,7 @@ _ROUTE_MIN_ROLE = {
     ("PUT", _PATH_ALARM_SETTINGS): _ADMIN,
     ("GET", _PATH_ALARM_EVENTS): _ADMIN,
     ("POST", _PATH_ALARM_ACK): _ADMIN,
+    ("POST", _PATH_ALARM_ACK_ALL): _ADMIN,
     ("POST", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
@@ -461,6 +466,10 @@ _OWNER_ONLY_ROUTES = frozenset({
 })
 
 
+_ALARM_MANAGER_CONTROL = "alarm.control + system.manage_users"
+_EVENT_STREAM = "ioc.view or alarm.view"
+
+
 def _operation_requirement(method: str, path: str, floor: str) -> str:
     route = method, path
     if method == "POST" and path in (
@@ -488,6 +497,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "budget.view" if method == "GET" or path.endswith("/transactions-by-keys") else "budget.edit"
     if route == ("GET", "/api/audit"):
         return "system.audit.view"
+    if route == ("GET", "/api/events"):
+        return _EVENT_STREAM
     if route in _USER_ADMIN_ROUTES:
         return "system.manage_users"
     if path == "/api/calendars":
@@ -497,16 +508,17 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
     if path in ("/api/calendars/events", "/api/calendars/events/delete"):
         return "calendar.edit"
     if path == _PATH_ALARM_PRESENCE:
-        return "presence.report"
+        return alarm.PERMISSION_REPORT
     if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS, api_contract.ALARM_PUSH_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "GET"
     ):
-        return "alarm.view"
-    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, api_contract.ALARM_DEVICES_PATH,
-                api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
+        return alarm.PERMISSION_VIEW
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, _PATH_ALARM_ACK_ALL):
+        return alarm.PERMISSION_CONTROL
+    if path in (api_contract.ALARM_DEVICES_PATH, api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "PUT"
     ):
-        return "alarm.control"
+        return _ALARM_MANAGER_CONTROL
     return {_VIEWER: "ioc.view", _OPERATOR: "ioc.control", _ADMIN: "ioc.configure"}[floor]
 
 
@@ -555,6 +567,7 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
 _NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
     ("PUT", _PATH_ALARM_MODE),
     ("POST", _PATH_ALARM_ACK),
+    ("POST", _PATH_ALARM_ACK_ALL),
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
@@ -713,11 +726,12 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         # A delegate reads its sole target ledger; self-only permissions still need target == actor (#413).
         target = authz.resolve_budget_target(session, actor)
         return target is not None and authz.authorize(session, actor, requirement, owner=target)
-    if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL):
-        return (
-            authz.authorize(session, actor, requirement)
-            and authz.authorize(session, actor, "system.manage_users")
-        )
+    if requirement == _ALARM_MANAGER_CONTROL:
+        return alarm.manager_permitted(session, actor, alarm.PERMISSION_CONTROL)
+    if requirement == _EVENT_STREAM:
+        return authz.authorize(session, actor, "ioc.view") or alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
+    if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL, alarm.PERMISSION_REPORT):
+        return alarm.permitted(session, actor, requirement)
     return authz.authorize(session, actor, requirement)
 
 
@@ -759,6 +773,8 @@ def _session_context_current(ctx: ValidatedSessionContext) -> bool:
 
 
 _BEARER_PREFIX = "Bearer "
+# Opening the database can also fail on its file or its migrations.
+_AUTH_DB_ERRORS = (SQLAlchemyError, sqlite3.Error, OSError, CommandError)
 
 
 def _request_carrier(request) -> "tuple[str, str]":
@@ -795,6 +811,18 @@ def _unauthenticated_session(request):
     return _session_policy_error(request, HTTPStatus.UNAUTHORIZED, _BROWSER_SESSION_REQUIRED, legacy_empty=True)
 
 
+def _auth_database_unavailable(request, exc):
+    log.warning("authentication database unavailable: %s", type(exc).__name__)
+    status = HTTPStatus.SERVICE_UNAVAILABLE
+    if request.path.startswith("/api/alarm/"):
+        return _json(status, {"ok": False, "error": "alarm_unavailable"})
+    if request.path.startswith(ingress_credential.BUDGET_PREFIX):
+        return budget_api._error(status, "budget_unavailable")
+    if request.path == "/api/calendars" or request.path.startswith("/api/calendars/"):
+        return _json(status, {"error": "auth_unavailable"})
+    return _session_policy_error(request, status, "auth_unavailable")
+
+
 @web.middleware
 async def _auth_middleware(request, handler):
     """Authenticate + authorize requests across legacy and active session/policy bridge phases."""
@@ -825,11 +853,14 @@ async def _auth_middleware(request, handler):
         )
     ):
         target = request.raw_path.partition("?")[0]
-        decision = await asyncio.to_thread(
-            device_token.decide,
-            request.method, target, request.headers, request.cookies, _SESSION_SECRET,
-            _now(), clock=_now,
-        )
+        try:
+            decision = await asyncio.to_thread(
+                device_token.decide,
+                request.method, target, request.headers, request.cookies, _SESSION_SECRET,
+                _now(), clock=_now,
+            )
+        except _AUTH_DB_ERRORS as exc:
+            return _auth_database_unavailable(request, exc)
         if decision["action"] == "response":
             if request.path.startswith(_AUTH_API_PREFIX):
                 return _auth_error(decision["status"], decision["code"])
@@ -847,16 +878,20 @@ async def _auth_middleware(request, handler):
             # Every budget store re-checks this token row, HMAC included, in its own transaction (#413).
             with ingress_credential.bound(ingress_credential.from_device_decision(decision)):
                 return await handler(request)
-        if (request.path.startswith("/api/budget/")
+        if (request.path.startswith(ingress_credential.BUDGET_PREFIX)
                 and (request.method, target) not in (
                     ("POST", device_token.REDEEM_PATH), ("POST", device_token.LOGIN_PATH),
                     ("GET", consent_api.CALLBACK),
                 )
-                and authorization.startswith(_BEARER_PREFIX)
-                and await asyncio.to_thread(
+                and authorization.startswith(_BEARER_PREFIX)):
+            try:
+                live = await asyncio.to_thread(
                     device_token.live_session, authorization[len(_BEARER_PREFIX):], _now(), _SESSION_SECRET,
-                )):
-            return device_token.json_error({"status": 403, "code": "budget_browser_session_required"})
+                )
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
+            if live:
+                return device_token.json_error({"status": 403, "code": "budget_browser_session_required"})
     public = _is_public_route(request.method, request.path)
     # A redeem request carrying a browser session must also clear the owner
     # role floor. The handler returns the generic rejection for any cookie.
@@ -867,6 +902,8 @@ async def _auth_middleware(request, handler):
                 await asyncio.to_thread(store_sql.check_supported_policy_phase)
             except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
                 return _incompatible_bridge_response(request)
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
         return await handler(request)
     carrier, raw_token = _request_carrier(request)
     envelope = auth.decode_session(raw_token, now=_now(), secret=_SESSION_SECRET) if raw_token else None
@@ -876,6 +913,8 @@ async def _auth_middleware(request, handler):
                 await asyncio.to_thread(store_sql.check_supported_policy_phase)
             except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
                 return _incompatible_bridge_response(request)
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
         if redeem_cookie:
             return await handler(request)
         return _unauthenticated_session(request)
@@ -883,6 +922,8 @@ async def _auth_middleware(request, handler):
         auth_state = await asyncio.to_thread(store_sql.load_auth_state, envelope.username, jti=envelope.jti)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _incompatible_bridge_response(request)
+    except _AUTH_DB_ERRORS as exc:
+        return _auth_database_unavailable(request, exc)
     if (
         not auth_state.enabled
         or auth_state.role is None
@@ -929,6 +970,8 @@ async def _auth_middleware(request, handler):
             return _incompatible_bridge_response(request)
         except BudgetAccessDenied:
             return budget_api._error(HTTPStatus.UNAUTHORIZED, "budget_not_signed_in")
+        except _AUTH_DB_ERRORS as exc:
+            return _auth_database_unavailable(request, exc)
     if not allowed:
         if auth_state.policy_phase != authz.POLICY_PHASE_LEGACY and request.path.startswith("/api/budget/"):
             return _json(HTTPStatus.FORBIDDEN, {"error": {"code": "budget_forbidden"}})
@@ -950,10 +993,10 @@ async def _auth_middleware(request, handler):
             origin_err = _check_core_origin(request)
             if origin_err is not None:
                 return origin_err
-    elif carrier == "cookie" and (route in _MCP_MUTATION_ROUTES or route in {
-        ("PUT", _PATH_ALARM_MODE), ("PUT", _PATH_ALARM_SETTINGS), ("POST", _PATH_ALARM_ACK),
-        ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
-    }):
+    elif carrier == "cookie" and (
+        route in _MCP_MUTATION_ROUTES or route in _NATIVE_OR_BROWSER_MUTATION_ROUTES
+        or route == ("PUT", _PATH_ALARM_SETTINGS)
+    ):
         origin_err = _check_core_origin(request)
         if origin_err is not None:
             return origin_err
@@ -1479,14 +1522,11 @@ async def _audit_feed(request):
     if actor is not None:
         try:
             state = await asyncio.to_thread(store_sql.load_auth_state, actor)
-            manager = (
-                state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
-                else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
-            )
-            can_alarm = (
-                state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
-                else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_ALARM_STATUS)
-            )
+            if state.policy_phase == authz.POLICY_PHASE_LEGACY:
+                manager = can_alarm = state.role == _ADMIN
+            else:
+                manager = await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
+                can_alarm = manager and await asyncio.to_thread(_alarm_audit_allowed, actor)
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
         if not manager:
@@ -1497,6 +1537,11 @@ async def _audit_feed(request):
     if not can_alarm:
         events = [event for event in events if not str(event.get("action", "")).startswith("alarm_")]
     return _json(HTTPStatus.OK, {"events": events})
+
+
+def _alarm_audit_allowed(actor: str) -> bool:
+    with store_sql.authorization_snapshot() as session:
+        return alarm.manager_permitted(session, actor, alarm.PERMISSION_VIEW)
 
 
 async def _rf433_feed(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
@@ -2123,17 +2168,19 @@ def _filter_sse_event(
     return {**event, "fields": fields}
 
 
-def _sse_allow_alarm(request) -> bool:
+def _sse_permissions(request) -> tuple[bool, bool]:
+    """Whether the stream can carry IoC updates and alarm events, respectively."""
     actor = request.get(_USER_KEY)
     if actor is None:
-        return False
+        return True, False
     try:
         state = store_sql.load_auth_state(actor)
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
-            return _role_allows(state.role, _ADMIN)
-        return _catalog_request_allowed(actor, "GET", _PATH_ALARM_STATUS)
+            return _role_allows(state.role, _VIEWER), _role_allows(state.role, _ADMIN)
+        with store_sql.authorization_snapshot() as session:
+            return authz.authorize(session, actor, "ioc.view"), alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
-        return False
+        return False, False
 
 
 def _sse_payload(
@@ -2181,7 +2228,7 @@ async def _events(request):
     include_crib_extras = version >= _CRIB_HUMIDITY_VERSION
     include_crib_battery = include_crib_extras and _battery_warn_enabled()
     include_alarm = version >= _ALARM_SSE_VERSION
-    allow_alarm = _sse_allow_alarm(request)
+    allow_ioc, allow_alarm = await asyncio.to_thread(_sse_permissions, request)
     sub = await _rt(request).event_bus.try_subscribe()
     if sub is None:                            # cap reached or bus closing
         return _empty(HTTPStatus.TOO_MANY_REQUESTS)
@@ -2202,14 +2249,17 @@ async def _events(request):
         session_context = request.get(_SESSION_CONTEXT_KEY)
         while _clock() < deadline:
             event = await _wait_event(sub.queue)
-            if session_context is not None and _clock() >= next_authz_check:
+            if event is _CLOSED_SENTINEL:
+                break                          # graceful shutdown
+            alarm_event = event is not None and event.get("type") == "alarm"
+            if session_context is not None and (_clock() >= next_authz_check or (include_alarm and alarm_event)):
                 current = await asyncio.to_thread(_session_context_current, session_context)
                 if not current:
                     break
                 next_authz_check = _clock() + SSE_IDLE_TIMEOUT
-                allow_alarm = _sse_allow_alarm(request)
-            if event is _CLOSED_SENTINEL:
-                break                          # graceful shutdown
+                allow_ioc, allow_alarm = await asyncio.to_thread(_sse_permissions, request)
+            if not allow_ioc and event is not None and not alarm_event:
+                continue
             payload = _sse_payload(
                 event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
                 include_alarm=include_alarm, allow_alarm=allow_alarm,

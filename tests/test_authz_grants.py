@@ -612,6 +612,23 @@ class GrantEditorHTTPTests(unittest.IsolatedAsyncioTestCase):
         after = await self.client.get("/api/users/grants?username=viewer", headers=self._headers())
         self.assertEqual(_grant_keys(await after.json()), {("ioc.control", None)})
 
+    async def test_manager_can_grant_alarm_access_on_its_own(self):
+        for direct, effective in (
+            (["alarm.view"], {"alarm.view"}),
+            (["alarm.view", "alarm.control"], {"alarm.view", "alarm.control"}),
+            (["alarm.control"], {"alarm.view", "alarm.control"}),
+        ):
+            with self.subTest(direct=direct):
+                saved = await self.client.post(
+                    "/api/users/grants", json={"username": "viewer", "grants": [_grant(pid) for pid in direct]},
+                    headers=self._headers(origin=True),
+                )
+                self.assertEqual(saved.status, 200, await saved.text())
+                current = await self.client.get("/api/users/grants?username=viewer", headers=self._headers())
+                self.assertEqual(_grant_keys(await current.json(), "effective"), {(pid, None) for pid in effective})
+        denied = await self.client.get("/api/users", headers=self._headers("viewer"))
+        self.assertEqual(denied.status, 403)
+
     async def test_grant_audit_is_manager_only(self):
         self.client.server.app[web._RT_KEY].audit_engine = self.engine
         changed = await self.client.post(

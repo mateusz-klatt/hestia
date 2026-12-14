@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Enrolled presence devices with last report and silent flag
-         * @description Manager session with alarm.control (and account administration) required; device tokens and delegates are refused. Includes silent enrollments. Available from 0.94.0.
+         * @description Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0.
          */
         get: operations["listAlarmPresenceDevices"];
         put?: never;
@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * Remove a device from the presence quorum
-         * @description Manager session with alarm.control required; a cookie session also needs a same-origin Origin header. Withdraws presence.report from the device credential (a presence-only credential is revoked), so the device rejoins only through a fresh opt-in. Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. Available from 0.94.0.
+         * @description Requires a session with alarm.control and system.manage_users. A cookie session also needs a same-origin Origin header. Withdraws presence.report from the device credential (a presence-only credential is revoked), so the device rejoins only through a fresh opt-in. Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. Available from 0.94.0.
          */
         post: operations["unenrollAlarmPresenceDevice"];
         delete?: never;
@@ -53,7 +53,7 @@ export interface paths {
         };
         /**
          * Paged alarm events, newest first
-         * @description Requires alarm.view. Available from 0.90.0.
+         * @description Requires alarm.view. History can omit acknowledgers whose names are outside the caller's alarm status. Available from 0.90.0.
          */
         get: operations["listAlarmEvents"];
         put?: never;
@@ -75,9 +75,29 @@ export interface paths {
         put?: never;
         /**
          * Acknowledge a fired alarm event
-         * @description Requires alarm.control. Available from 0.90.0.
+         * @description Requires alarm.control, which includes alarm.view. A cookie session also needs a same-origin Origin header. Available from 0.90.0.
          */
         post: operations["ackAlarmEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/events/ack-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge fired alarm events through a seen fire
+         * @description Requires alarm.control. Before confirmation, capture the newest event shown as fired. The request acknowledges retained, unacknowledged fired events up to and including that boundary in occurred_at and id order. Other events qualify only when their fire_at is known and no later than the boundary's fire_at. A boundary without fire_at can acknowledge only itself. Only five requests per minute per person. Available from 0.103.0.
+         */
+        post: operations["ackAllAlarmEvents"];
         delete?: never;
         options?: never;
         head?: never;
@@ -94,7 +114,7 @@ export interface paths {
         get?: never;
         /**
          * Set auto, armed, or disarmed
-         * @description Requires alarm.control. Available from 0.90.0.
+         * @description Requires alarm.control, which includes alarm.view. A cookie session also needs a same-origin Origin header. Available from 0.90.0.
          */
         put: operations["setAlarmMode"];
         post?: never;
@@ -139,12 +159,12 @@ export interface paths {
         put?: never;
         /**
          * Register this installation for alarm push
-         * @description Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.
+         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. A cookie session needs a same-origin Origin header. Available from 0.91.0.
          */
         post: operations["registerAlarmPushToken"];
         /**
          * Unregister this installation from alarm push
-         * @description Requires a manager session with alarm.view or a presence-scoped hdt1 token whose binding ID matches device_install_id. Available from 0.91.0.
+         * @description Requires a session with alarm.view or a self-bound presence-scoped hdt1 token whose binding ID matches device_install_id. A cookie session needs a same-origin Origin header. Available from 0.91.0.
          */
         delete: operations["unregisterAlarmPushToken"];
         options?: never;
@@ -161,12 +181,12 @@ export interface paths {
         };
         /**
          * Entry delay, quiet hours, stale window, and watched sensors
-         * @description Requires the admin role. Manager-only. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
+         * @description Requires alarm.view. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
          */
         get: operations["getAlarmSettings"];
         /**
          * Update alarm settings (partial)
-         * @description Requires the admin role. Manager-only. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
+         * @description Requires alarm.control and system.manage_users. A cookie session needs a same-origin Origin header. Available from 0.90.0. From 0.94.0, silent_device_threshold_s is negotiated with X-Hestia-Contract-Version.
          */
         put: operations["setAlarmSettings"];
         post?: never;
@@ -205,7 +225,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Requires the viewer role. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.
+         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.
          */
         get: operations["audit"];
         put?: never;
@@ -2585,7 +2605,7 @@ export interface paths {
         };
         /**
          * Live updates (Server-Sent Events)
-         * @description Requires the viewer role. An unbounded text/event-stream; each `data:` frame is one LiveEvent. `:`-comment keepalives carry no data. Browser/native clients auto-reconnect (the stream closes on a max-lifetime deadline).
+         * @description In catalog mode, ioc.view permits device updates and alarm.view permits alarm events from 0.90.0. In the roles-only phase, viewers can stream device updates and administrators can stream alarm events. Each `data:` frame is one LiveEvent. `:`-comment keepalives carry no data. Browser/native clients auto-reconnect (the stream closes on a max-lifetime deadline).
          */
         get: operations["events"];
         put?: never;
@@ -3137,6 +3157,24 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** AlarmAckAllRequest */
+        AlarmAckAllRequest: {
+            /**
+             * Through
+             * @description ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from the loaded fired events and the displayed fired alert, including acknowledged fires, before asking for confirmation. Pending and cancelled events are not eligible.
+             */
+            through: string;
+        };
+        /** AlarmAckAllResult */
+        AlarmAckAllResult: {
+            /** Acknowledged */
+            acknowledged: number;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
         /** AlarmAckRequest */
         AlarmAckRequest: {
             /** Id */
@@ -3205,6 +3243,11 @@ export interface components {
             acked_at: number | null;
             /** Acked By */
             acked_by: string | null;
+            /**
+             * Fire At
+             * @description Fire timestamp in Unix seconds, included on event list responses from 0.103.0. For newly fired events this is when the fire was recorded. Null for pending, cancelled, or undated fired events.
+             */
+            fire_at?: number | null;
             /** Id */
             id: string;
             /**
@@ -10941,6 +10984,98 @@ export interface operations {
             };
         };
     };
+    ackAllAlarmEvents: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.103.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmAckAllRequest"];
+            };
+        };
+        responses: {
+            /** @description number of newly acknowledged events, possibly zero */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmAckAllResult"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unknown or expired boundary event */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm_event_not_fired: the boundary is pending or cancelled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another bulk acknowledgement is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
     setAlarmMode: {
         parameters: {
             query?: never;
@@ -11201,7 +11336,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description push registration unavailable */
+            /** @description push registration or credential check unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11275,7 +11410,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description push registration unavailable */
+            /** @description push registration or credential check unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

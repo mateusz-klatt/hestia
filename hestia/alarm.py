@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, event as orm_event, select, text
+from sqlalchemy import delete, event as orm_event, select, text, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import authz, store_sql
@@ -98,6 +98,7 @@ PATH_MODE = "/api/alarm/mode"
 PATH_SETTINGS = "/api/alarm/settings"
 PATH_EVENTS = "/api/alarm/events"
 PATH_ACK = "/api/alarm/events/ack"
+PATH_ACK_ALL = "/api/alarm/events/ack-all"
 PATH_DEVICES = "/api/alarm/devices"
 PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 DEVICE_TOKEN_ROUTES = frozenset({
@@ -113,7 +114,7 @@ _bucket_lock = threading.Lock()
 
 
 class AlarmNotifier(Protocol):
-    """Fan-out to the alarm managers. H2 implements APNs/FCM; H1 uses a no-op."""
+    """Fan-out to registered phones with current alarm access."""
 
     def notify_fired(self, event: Mapping[str, object]) -> None:  # pragma: no cover
         ...
@@ -141,13 +142,15 @@ _LEGACY_GRANTS = {
 
 
 def permitted(session, actor: str, permission_id: str) -> bool:
-    """Whether ``actor`` holds ``permission_id``; a catalog alarm manager also needs system.manage_users."""
+    """Check a permission using the current alarm policy phase."""
     if authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY:
         return permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
-    allowed = authz.authorize(session, actor, permission_id)
-    if allowed and permission_id in (PERMISSION_VIEW, PERMISSION_CONTROL):
-        allowed = authz.authorize(session, actor, "system.manage_users")
-    return allowed
+    return authz.authorize(session, actor, permission_id)
+
+
+def manager_permitted(session, actor: str, permission_id: str) -> bool:
+    """Check both the alarm permission and account administration."""
+    return permitted(session, actor, permission_id) and permitted(session, actor, "system.manage_users")
 
 
 # The running engines, told of every device that joins or leaves the quorum.
@@ -224,7 +227,7 @@ def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: 
             session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
 
 
-def _armed_at(session, now: float) -> float | None:
+def _armed_at(session, now: float, *, clear_future: bool = False) -> float | None:
     row = session.get(AppMeta, _ARMED_AT_KEY)
     if row is None:
         return None
@@ -232,6 +235,8 @@ def _armed_at(session, now: float) -> float | None:
         stamp = float(row.value)
     except ValueError:
         return None
+    if clear_future and stamp > now:
+        session.delete(row)
     return stamp if 0 <= stamp <= now else None
 
 
@@ -523,16 +528,24 @@ def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None"
     return occupancy["unknown_reason"]
 
 
-def event_payload(row: AlarmEventRow) -> dict:
-    return {
+def event_payload(
+    row: AlarmEventRow,
+    visible_users: "set[str | None] | None" = None,
+    *,
+    include_fire_at: bool = False,
+) -> dict:
+    payload = {
         "id": row.id,
         "node": row.node,
         "kind": row.kind,
         "occurred_at": row.occurred_at,
         "state": row.state,
-        "acked_by": row.acked_by,
+        "acked_by": row.acked_by if visible_users is None or row.acked_by in visible_users else None,
         "acked_at": row.acked_at,
     }
+    if include_fire_at:
+        payload["fire_at"] = row.fire_at if row.state == EVENT_FIRED else None
+    return payload
 
 
 def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
@@ -920,10 +933,7 @@ class AlarmEngine:
                     check(session)
                 armed, occ, mode_row = self._arming_projection(session, now)
                 mode = MODE_AUTO if mode_row is None else mode_row.mode
-                last = session.execute(
-                    select(AlarmEventRow).where(AlarmEventRow.occurred_at >= now - EVENT_RETENTION_S)
-                    .order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
-                ).scalar_one_or_none()
+                last = self._last_event(session, now)
                 event = None if last is None else event_payload(last)
                 if event is not None and not armed and event["state"] == EVENT_PENDING:
                     event["state"] = EVENT_CANCELLED
@@ -939,6 +949,22 @@ class AlarmEngine:
                 }
             finally:
                 session.rollback()
+
+    @staticmethod
+    def _last_event(session, now: float) -> "AlarmEventRow | None":
+        return session.scalar(
+            select(AlarmEventRow).where(AlarmEventRow.occurred_at >= now - EVENT_RETENTION_S)
+            .order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
+        )
+
+    def _journal_users(self, session, actor: "str | None", now: float) -> "set[str | None] | None":
+        """A member can see their own name and the names already shared in the status."""
+        if actor is None or manager_permitted(session, actor, PERMISSION_VIEW):
+            return None
+        _armed, occ, mode = self._arming_projection(session, now)
+        last = self._last_event(session, now)
+        return {actor, None if mode is None else mode.set_by, None if last is None else last.acked_by,
+                *(member["username"] for member in occ["members"])}
 
     def set_mode(self, mode: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
         """Set the mode. ``check`` runs first in the write transaction, as in ``remove_device``."""
@@ -1007,9 +1033,11 @@ class AlarmEngine:
             row, sensors = self.load_settings(session)
             return settings_payload(row, sensors)
 
-    def put_settings(self, body: dict, actor: str) -> dict:
+    def put_settings(self, body: dict, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
             now = self._clock()
             armed_before, _occ, _settings, _mode = self._arming(session, now)
             row, sensors = self.load_settings(session)
@@ -1053,7 +1081,14 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return payload
 
-    def list_events(self, *, limit: int = 50, cursor: "str | None" = None) -> dict:
+    def list_events(
+        self,
+        *,
+        limit: int = 50,
+        cursor: "str | None" = None,
+        actor: "str | None" = None,
+        include_fire_at: bool = False,
+    ) -> dict:
         if not 1 <= limit <= 100:
             raise ValueError("alarm_page_invalid")
         with self._factory().begin() as session:
@@ -1081,7 +1116,8 @@ class AlarmEngine:
             if extra and page:
                 last = page[-1]
                 next_cursor = f"{last.occurred_at}:{last.id}"
-            events = [event_payload(row) for row in page]
+            visible_users = self._journal_users(session, actor, now)
+            events = [event_payload(row, visible_users, include_fire_at=include_fire_at) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
     def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
@@ -1105,7 +1141,40 @@ class AlarmEngine:
                 row.acked_by = actor
                 row.acked_at = now
             append_audit_in_session(session, actor=actor, action="alarm_acked", target=event_id, ts=now)
-            return event_payload(row)
+            visible_users = self._journal_users(session, actor, now) if check is not None else None
+            return event_payload(row, visible_users)
+
+    def ack_events_through(self, through: str, actor: str, check: Callable[[object], None]) -> int:
+        """Acknowledge retained fires through the given event in history order, with one audit row."""
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            check(session)
+            now = self._clock()
+            cutoff = now - EVENT_RETENTION_S
+            boundary = session.get(AlarmEventRow, through)
+            if boundary is None or boundary.occurred_at < cutoff:
+                raise KeyError("alarm_event_missing")
+            if boundary.state != EVENT_FIRED:
+                raise ValueError("alarm_event_not_fired")
+            # An undated fire is eligible only when it is the one the caller chose.
+            through_fire = AlarmEventRow.id == through
+            if boundary.fire_at is not None:
+                through_fire = through_fire | (AlarmEventRow.fire_at <= boundary.fire_at)
+            count = session.execute(
+                update(AlarmEventRow).where(
+                    AlarmEventRow.state == EVENT_FIRED,
+                    AlarmEventRow.acked_at.is_(None),
+                    AlarmEventRow.occurred_at >= cutoff,
+                    (AlarmEventRow.occurred_at < boundary.occurred_at)
+                    | ((AlarmEventRow.occurred_at == boundary.occurred_at) & (AlarmEventRow.id <= through)),
+                    through_fire,
+                ).values(acked_at=now, acked_by=actor)
+            ).rowcount
+            if count:
+                store_sql.append_audit_in_session(
+                    session, actor=actor, action="alarm_acked", target=through, detail=str(count), ts=now,
+                )
+            return count
 
     @staticmethod
     def _trigger_kind(fields: Mapping[str, object]) -> "str | None":
@@ -1152,6 +1221,7 @@ class AlarmEngine:
 
     async def _dispatch_triggers(self, key: tuple[int, str], observations: deque[tuple[float, float]]) -> None:
         node, kind = key
+        batch = deque()
         try:
             while not self._stopping:
                 self._expire_observations(node, kind, observations, _monotonic())
@@ -1166,12 +1236,14 @@ class AlarmEngine:
                                                              node, kind, batch)
                     except OperationalError:
                         observations.extendleft(reversed(batch))
+                        batch = deque()
                         if not self._stopping:
                             log.warning("alarm database busy, trying again")
                             await asyncio.sleep(WRITE_RETRY_S)
                         continue
                     if result is None:
                         return
+                    batch = deque()
                     recorded, armed, cancelled = result
                     self._dispatch_cancellations(cancelled, "system")
                     for event_id, fire_at in recorded:
@@ -1181,6 +1253,9 @@ class AlarmEngine:
                     log.exception("alarm trigger failed")
         finally:
             del self._triggers[key]
+            if self._stopping:
+                for _ in range(len(batch) + len(observations)):
+                    log.error("alarm observation lost at shutdown for node %s (%s)", node, kind)
 
     async def _write_in_worker(self, executor, write, *args):
         def write_if_running():
@@ -1234,8 +1309,14 @@ class AlarmEngine:
             self._expire_observations(node, kind, observations, _monotonic())
             if not armed or not any(item["node"] == node and item["kind"] == kind for item in sensors):
                 return recorded, armed, cancelled
-            armed_at = _armed_at(session, now)
+            armed_at = _armed_at(session, now, clear_future=True)
             self._prune_events(session, now)
+            recent_event = select(AlarmEventRow.id).where(
+                AlarmEventRow.node == node, AlarmEventRow.kind == kind,
+                AlarmEventRow.state.in_((EVENT_PENDING, EVENT_FIRED)),
+            ).limit(1)
+            if armed_at is not None:
+                recent_event = recent_event.where(AlarmEventRow.occurred_at >= armed_at)
             for observed_at, _deadline in sorted(observations):
                 if armed_at is not None and observed_at < armed_at:
                     continue
@@ -1243,11 +1324,10 @@ class AlarmEngine:
                     observed_at, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),
                 ):
                     continue
-                recent = session.scalar(select(AlarmEventRow.id).where(
-                    AlarmEventRow.node == node, AlarmEventRow.kind == kind,
+                recent = session.scalar(recent_event.where(
                     AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S,
                     AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S,
-                ).limit(1))
+                ))
                 if recent is not None:
                     continue
                 event_id = uuid.uuid4().hex
@@ -1320,8 +1400,11 @@ class AlarmEngine:
             if state == EVENT_FIRED and (not armed or (armed_at is not None and row.occurred_at < armed_at)):
                 state = EVENT_CANCELLED
             row.state = state
-            if state == EVENT_FIRED and record_push is not None:
-                record_push(session, event_id, now)
+            # While pending, fire_at is the timer deadline. A completed fire records when it happened.
+            if state == EVENT_FIRED:
+                row.fire_at = now
+                if record_push is not None:
+                    record_push(session, event_id, now)
             return event_payload(row)
 
     def _announce(self, payload: "dict | None") -> None:
