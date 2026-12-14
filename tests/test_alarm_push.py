@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import json
 import os
 import sqlite3
@@ -21,7 +21,7 @@ import httpx
 from sqlalchemy import delete, event as db_event, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
-from hestia import alarm, alarm_push as push, api_contract, authz, db, proxy, push_providers, web
+from hestia import alarm, alarm_push as push, api_contract, authz, db, proxy, push_providers, store_sql, web
 from hestia.budget import api as budget_api
 from tests.app_startup import quiet_startup
 
@@ -508,9 +508,10 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             notifier.notify_fired({"id": "synthetic-fired"})
             await asyncio.wait_for(notifier._events.join(), 2)
             await asyncio.sleep(0.05)
-        self.assertEqual([(call.args[0].token, call.args[1]) for call in provider.send.await_args_list],
-                         [("manager-token", push_providers.AUTO_IDLE)] * 2
-                         + [("manager-token", push_providers.ACTIVITY), ("member-token", push_providers.ACTIVITY)])
+        sent = [(call.args[0].token, call.args[1]) for call in provider.send.await_args_list]
+        self.assertEqual(sent[:2], [("manager-token", push_providers.AUTO_IDLE)] * 2)
+        self.assertCountEqual(sent[2:], [("manager-token", push_providers.ACTIVITY),
+                                         ("member-token", push_providers.ACTIVITY)])
         self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=1, failed=0, revoked=0)] * 2
                          + [mock.call("synthetic-fired", sent=2, failed=0, revoked=0)])
 
@@ -604,6 +605,11 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
     async def _service(self, *, apns=None, fcm=None):
         """``push_context`` with an idle notice to send: the engine, and the calls that write the journal."""
         self._leave_an_idle_notice()
+        now = time.time()
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="fired", node=1, kind=alarm.KIND_DOOR, occurred_at=now, fire_at=now, state=alarm.EVENT_FIRED,
+            ))
         engine = alarm.AlarmEngine()
         self.addAsyncCleanup(engine.shutdown)
         with (mock.patch.object(push_providers, "load_config", return_value=(apns, fcm)),
@@ -854,14 +860,16 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
     @asynccontextmanager
     async def _push_web(self, *, fcm=None, apns=None, clock=lambda: NOW, minutes=None):
+        timer_patch = mock.patch.object(
+            push.PushAlarmNotifier, "retry_every_minute",
+            lambda notifier, timer=push.PushAlarmNotifier.retry_every_minute: timer(notifier, minutes.sleep),
+        ) if minutes is not None else nullcontext()
         if minutes is not None:
             clock = lambda: minutes.now
-            timer = push.PushAlarmNotifier.retry_every_minute
-            self.enterContext(mock.patch.object(push.PushAlarmNotifier, "retry_every_minute",
-                                                lambda notifier: timer(notifier, minutes.sleep)))
         engine = self._engine(clock)
         rt = SimpleNamespace(alarm_engine=engine, audit_engine=None)
         with (quiet_startup(),
+              timer_patch,
               mock.patch.object(push_providers, "load_config", return_value=(apns, fcm)),
               mock.patch.object(push_providers, "FCM", return_value=fcm),
               mock.patch.object(push_providers, "APNs", return_value=apns),
@@ -1605,11 +1613,11 @@ asyncio.run(crash_after_fire())
         replay_threads = []
         real_replay = push._replay_registrations
 
-        def blocked_replay(sessions, event_id, clock):
+        def blocked_replay(*args, **kwargs):
             replay_threads.append(threading.current_thread().name)
             loop.call_soon_threadsafe(entered.set)
             release.wait()
-            return real_replay(sessions, event_id, clock)
+            return real_replay(*args, **kwargs)
 
         provider = self._provider()
         with mock.patch.object(push, "_replay_registrations", side_effect=blocked_replay):
@@ -1648,14 +1656,478 @@ asyncio.run(crash_after_fire())
         self.assertEqual(self._owed(), {})
 
     async def test_live_delivery_without_a_persisted_row_does_not_create_one_on_retry(self):
-        push.register_token("manager", registration("synthetic-token"))
-        provider = self._provider(OSError("offline"))
+        push.register_token("manager", registration("ok-token"))
+        push.register_token("manager", registration("retry-token", install=OTHER))
         minutes = Minutes()
+        attempts = {"retry-token": 0}
+
+        async def send(destination, _alert):
+            if destination.token == "retry-token":
+                attempts["retry-token"] += 1
+                if attempts["retry-token"] == 1:
+                    raise OSError("offline")
+            return push_providers.ProviderResponse(200)
+
+        provider = self._provider(send)
         async with self._push_web(fcm=provider, minutes=minutes) as (engine, audit):
-            engine.notifier.notify_fired({"id": "no-row"})
+            self._pending("no-row")
+            with mock.patch.object(engine, "_record_fired_push", side_effect=SQLAlchemyError("synthetic disk full")), \
+                    self.assertLogs(alarm.log, "ERROR"):
+                engine._complete("no-row", alarm.EVENT_FIRED)
+            await self._join_push(engine)
+            self.assertEqual(self._owed(), {})
+            await minutes.advance()
+            await self._join_push(engine)
+        sent_tokens = [call.args[0].token for call in provider.send.await_args_list]
+        self.assertEqual(sent_tokens.count("ok-token"), 1)
+        self.assertEqual(sent_tokens.count("retry-token"), 2)
+        self.assertEqual(self._counts(audit), [
+            ("no-row", {"sent": 1, "failed": 1, "revoked": 0}),
+            ("no-row", {"sent": 1, "failed": 0, "revoked": 0}),
+        ])
+        self.assertEqual(self._owed(), {})
+
+    async def test_in_memory_fallback_retry_stops_on_ack_expiry_missing_and_recovers_dispatch_error(self):
+        push.register_token("manager", registration("synthetic-token"))
+        minutes = Minutes()
+        fail_destinations = True
+        real_destinations = push._destinations
+
+        def destinations(*args, **kwargs):
+            nonlocal fail_destinations
+            if fail_destinations:
+                fail_destinations = False
+                raise SQLAlchemyError("synthetic lookup error")
+            return real_destinations(*args, **kwargs)
+
+        provider = self._provider(OSError("offline"))
+        async with self._push_web(fcm=provider, minutes=minutes) as (engine, audit):
+            self._pending("ack-mem", "expire-mem", "missing-mem", "dispatch-mem")
+            with mock.patch.object(engine, "_record_fired_push", side_effect=SQLAlchemyError("synthetic")), \
+                    self.assertLogs(alarm.log, "ERROR"):
+                for event_id in ("ack-mem", "expire-mem", "missing-mem"):
+                    engine._complete(event_id, alarm.EVENT_FIRED)
+                await self._join_push(engine)
+                with mock.patch.object(push, "_destinations", side_effect=destinations), \
+                        self.assertLogs(push.log, "ERROR"):
+                    engine._complete("dispatch-mem", alarm.EVENT_FIRED)
+                    await self._join_push(engine)
+            with self.sessions.begin() as session:
+                session.add(db.AlarmEventRow(
+                    id="legacy-no-fire-at", node=1, kind=alarm.KIND_DOOR,
+                    occurred_at=NOW, fire_at=None, state=alarm.EVENT_FIRED,
+                ))
+            engine.notifier.notify_fired({"id": "legacy-no-fire-at"})
+            await self._join_push(engine)
+            self.assertEqual(self._owed(), {})
+            engine.ack_event("ack-mem", "manager")
+            with self.sessions.begin() as session:
+                session.execute(delete(db.AlarmEventRow).where(db.AlarmEventRow.id == "missing-mem"))
+            provider.send.side_effect = lambda _d, _a: push_providers.ProviderResponse(200)
+            with self.assertLogs(push.log, "WARNING") as logs:
+                await minutes.advance(3599)
+                await self._join_push(engine)
+                # expire-mem and legacy-no-fire-at succeeded at 3599s; dispatch-mem retried and succeeded too.
+                # Verify an unacknowledged rowless event expires at 3600s.
+                self._pending("expire-at-hour")
+                provider.send.side_effect = OSError("offline")
+                with mock.patch.object(engine, "_record_fired_push", side_effect=SQLAlchemyError("synthetic")), \
+                        self.assertLogs(alarm.log, "ERROR"):
+                    engine._complete("expire-at-hour", alarm.EVENT_FIRED)
+                await self._join_push(engine)
+                await minutes.advance(3600)
+                await self._join_push(engine)
+        dropped = [event_id for event_id, counts in self._counts(audit) if counts.get("dropped")]
+        self.assertCountEqual(dropped, ["ack-mem", "missing-mem", "expire-at-hour"])
+        self.assertTrue(any("event acknowledged" in line for line in logs.output), logs.output)
+        self.assertTrue(any("event missing" in line for line in logs.output), logs.output)
+        self.assertTrue(any("event expired" in line for line in logs.output), logs.output)
+        self.assertIn(("dispatch-mem", {"sent": 1, "failed": 0, "revoked": 0}), self._counts(audit))
+        self.assertIn(("legacy-no-fire-at", {"sent": 1, "failed": 0, "revoked": 0}), self._counts(audit))
+        self.assertEqual(self._owed(), {})
+
+    async def test_owed_lookup_failure_retries_until_discovery_without_duplicating_live_pushes(self):
+        push.register_token("manager", registration("synthetic-token"))
+        self._pending("owed-before-start", "overdue-at-start")
+        self._fire_without_announcement(("owed-before-start",))
+        real_owed_ids = push._owed_ids
+        lookup_calls = 0
+
+        def flaky_owed_ids(sessions):
+            nonlocal lookup_calls
+            lookup_calls += 1
+            if lookup_calls == 1:
+                raise SQLAlchemyError("startup busy")
+            if lookup_calls == 2:
+                raise OSError("transient read error")
+            return real_owed_ids(sessions)
+
+        minutes = Minutes()
+        live_retry_attempts = 0
+        delivered_events = []
+
+        async def send(_destination, _alert):
+            nonlocal live_retry_attempts
+            # First live-retry attempt fails so its owed row stays on disk when discovery succeeds.
+            if len(delivered_events) == 2 and live_retry_attempts == 0:
+                live_retry_attempts += 1
+                raise OSError("offline")
+            delivered_events.append("sent")
+            return push_providers.ProviderResponse(200)
+
+        provider = self._provider(send)
+        with mock.patch.object(push, "_owed_ids", side_effect=flaky_owed_ids), \
+                self.assertLogs(push.log, "WARNING") as logs:
+            async with self._push_web(fcm=provider, minutes=minutes) as (engine, audit):
+                # overdue-at-start was fired during startup recovery.
+                await self._join_push(engine)
+                self._pending("live-ok", "live-retry")
+                engine._complete("live-ok", alarm.EVENT_FIRED)
+                await self._join_push(engine)
+                engine._complete("live-retry", alarm.EVENT_FIRED)
+                await self._join_push(engine)
+                self.assertEqual(set(self._owed()), {"owed-before-start", "live-retry"})
+                # Minute 1: discovery fails again; live-retry succeeds.
+                await minutes.advance()
+                await self._join_push(engine)
+                self.assertEqual(set(self._owed()), {"owed-before-start"})
+                # Also fire another live event whose row is still on disk when minute 2 discovery succeeds.
+                self._pending("live-still-owed")
+                provider.send.side_effect = OSError("offline")
+                engine._complete("live-still-owed", alarm.EVENT_FIRED)
+                await self._join_push(engine)
+                provider.send.side_effect = lambda _d, _a: push_providers.ProviderResponse(200)
+                # Minute 2: discovery succeeds and replays ONLY owed-before-start (not live-still-owed!).
+                await minutes.advance()
+                await self._join_push(engine)
+                # Minute 3: discovery is complete and does not run again.
+                await minutes.advance()
+                await self._join_push(engine)
+        self.assertEqual(lookup_calls, 3)
+        self.assertEqual(sum("Owed alarm pushes could not be loaded" in line for line in logs.output), 2)
+        sent_by_event = {}
+        for event_id, counts in self._counts(audit):
+            sent_by_event[event_id] = sent_by_event.get(event_id, 0) + counts.get("sent", 0)
+        self.assertEqual(sent_by_event, {
+            "overdue-at-start": 1,
+            "live-ok": 1,
+            "live-retry": 1,
+            "live-still-owed": 1,
+            "owed-before-start": 1,
+        })
+        self.assertEqual(self._owed(), {})
+
+    async def test_restart_with_one_provider_disabled_preserves_other_providers_owed_registrations(self):
+        push.register_token("manager", registration("a" * 64, provider="apns", env="sandbox", install=INSTALL))
+        push.register_token("other-manager", registration("b" * 64, provider="apns", env="sandbox", install=OTHER))
+        push.register_token("manager", registration("fcm-token", install=INSTALL))
+        [manager_apns] = [d for d in push._destinations(("apns",)) if d.username == "manager"]
+        self._pending("partial-providers")
+        self._fire_without_announcement(("partial-providers",), providers=("apns", "fcm"))
+        self.assertEqual(len(self._owed()["partial-providers"][1]), 3)
+        # Revoke other-manager's APNs registration before restarting with APNs disabled.
+        push.unregister_install("other-manager", OTHER)
+
+        minutes = Minutes()
+        fcm = self._provider([OSError("offline"), push_providers.ProviderResponse(200)])
+        async with self._push_web(fcm=fcm, minutes=minutes) as (engine, _audit):
             await self._join_push(engine)
             await minutes.advance()
             await self._join_push(engine)
-        provider.send.assert_awaited_once()
-        self.assertEqual(len(self._counts(audit)), 1)
+        self.assertEqual(fcm.send.await_count, 2)
+        # FCM delivered and revoked APNs removed, while manager's still-entitled APNs registration stays owed.
+        self.assertEqual(set(self._owed()), {"partial-providers"})
+        self.assertEqual(list(self._owed()["partial-providers"][1]), [push._destination_key(manager_apns)])
+
+        apns_after, fcm_after = self._provider(), self._provider()
+        async with self._push_web(apns=apns_after, fcm=fcm_after) as (engine, _audit):
+            await self._join_push(engine)
+        apns_after.send.assert_awaited_once()
+        self.assertEqual(apns_after.send.await_args.args[0].token, "a" * 64)
+        fcm_after.send.assert_not_awaited()
         self.assertEqual(self._owed(), {})
+
+    async def test_concurrency_drain_persists_progress_when_contention_ends_before_deadline(self):
+        push.register_token("manager", registration("synthetic-token"))
+        loop = asyncio.get_running_loop()
+        real_write = push._write_progress
+        locker = sqlite3.connect(db.db_path(), isolation_level=None)
+        self.addCleanup(locker.close)
+        locked = False
+        draining = False
+        drain_busy_hits = 0
+        first_busy = asyncio.Event()
+        release_lock = asyncio.Event()
+
+        def observed_write(sessions, event_id, registration_key):
+            nonlocal drain_busy_hits
+            try:
+                real_write(sessions, event_id, registration_key)
+            except Exception:
+                loop.call_soon_threadsafe(first_busy.set)
+                if draining:
+                    drain_busy_hits += 1
+                    if drain_busy_hits >= 2:
+                        loop.call_soon_threadsafe(release_lock.set)
+                raise
+
+        async def send(_destination, _alert):
+            nonlocal locked
+            locker.execute("BEGIN IMMEDIATE")
+            locked = True
+            return push_providers.ProviderResponse(200)
+
+        async def unlocker():
+            nonlocal locked
+            await release_lock.wait()
+            if locked:
+                locker.execute("ROLLBACK")
+                locked = False
+
+        real_drain = push.PushAlarmNotifier.drain
+
+        async def marked_drain(notifier):
+            nonlocal draining
+            draining = True
+            await real_drain(notifier)
+
+        provider = self._provider(send)
+        # Keep default alarm.WRITE_RETRY_S (2 s) > _DRAIN_S (1.5 s) so a naive sleep would miss the deadline.
+        with (mock.patch.object(push, "_write_progress", side_effect=observed_write),
+              mock.patch.object(push.PushAlarmNotifier, "drain", marked_drain),
+              mock.patch.object(push, "_DRAIN_S", 1.5),
+              self.assertLogs(alarm.log, "WARNING")):
+            web_context = self._push_web(fcm=provider)
+            engine, _audit = await web_context.__aenter__()
+            unlock_task = asyncio.create_task(unlocker())
+            try:
+                self._pending("drain-contended")
+                engine._complete("drain-contended", alarm.EVENT_FIRED)
+                await asyncio.wait_for(first_busy.wait(), 5)
+                # Progress worker is now sleeping in WRITE_RETRY_S (2 s); shutdown starts draining (1.5 s budget).
+                await web_context.__aexit__(None, None, None)
+            finally:
+                release_lock.set()
+                await unlock_task
+                if locked:
+                    locker.execute("ROLLBACK")
+        self.assertGreaterEqual(drain_busy_hits, 2)
+        self.assertEqual(self._owed(), {})
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        restarted.send.assert_not_awaited()
+
+    async def test_acknowledgement_or_expiry_during_backoff_stops_retry_attempts(self):
+        push.register_token("manager", registration("synthetic-token"))
+        for scenario in ("live-ack", "live-expire", "replay-ack"):
+            with self.subTest(scenario=scenario):
+                now = NOW
+                provider = self._provider(lambda _d, _a: push_providers.ProviderResponse(503))
+                event_id = f"backoff-{scenario}"
+                if scenario == "replay-ack":
+                    self._pending(event_id)
+                    self._fire_without_announcement((event_id,))
+                async def on_backoff(_delay):
+                    nonlocal now
+                    if scenario == "live-expire":
+                        now += push._REPLAY_MAX_AGE_S
+                    else:
+                        self._engine(lambda: now).ack_event(event_id, "manager")
+
+                real_init = push.PushAlarmNotifier.__init__
+
+                def init_with_backoff(notifier, *args, **kwargs):
+                    kwargs["sleep"] = on_backoff
+                    real_init(notifier, *args, **kwargs)
+
+                with mock.patch.object(push.PushAlarmNotifier, "__init__", init_with_backoff):
+                    async with self._push_web(fcm=provider, clock=lambda: now) as (engine, audit):
+                        if scenario != "replay-ack":
+                            self._pending(event_id)
+                            engine._complete(event_id, alarm.EVENT_FIRED)
+                        await self._join_push(engine)
+                provider.send.assert_awaited_once()
+                self.assertEqual(self._counts(audit), [(event_id, {"sent": 0, "failed": 0, "revoked": 0})])
+                self.assertEqual(self._owed(), {})
+
+    async def test_non_contention_operational_error_without_code_falls_back_immediately(self):
+        push.register_token("manager", registration("synthetic-token"))
+        for original in (
+            sqlite3.OperationalError("no such table: app_meta"),
+            OSError("database is locked"),
+        ):
+            with self.subTest(original=original):
+                engine = self._engine()
+                notifier = push.PushAlarmNotifier({"fcm": self._provider()}, mock.Mock(), sessions=self.sessions)
+                engine._record_fired_push = notifier.record_fired
+                event_id = f"no-code-{type(original).__name__}"
+                self._pending(event_id)
+                real_commit = engine._commit_completion
+                failure = OperationalError("INSERT", {}, original)
+                calls = []
+
+                def commit_once(eid, state, record_push):
+                    calls.append(record_push is not None)
+                    if record_push is not None:
+                        raise failure
+                    return real_commit(eid, state, record_push)
+
+                with (mock.patch.object(engine, "_commit_completion", side_effect=commit_once),
+                      mock.patch.object(alarm, "WRITE_ATTEMPTS", 5),
+                      mock.patch.object(alarm, "WRITE_RETRY_S", 10),
+                      self.assertLogs(alarm.log, "ERROR")):
+                    payload = await asyncio.wait_for(engine._persist_completion(event_id), 1)
+                self.assertEqual(calls, [True, False])
+                self.assertEqual(payload["state"], alarm.EVENT_FIRED)
+                self.assertEqual(self._owed(), {})
+
+    async def test_concurrency_blocked_replay_audit_does_not_delay_live_alarm(self):
+        push.register_token("manager", registration("synthetic-token"))
+        self._pending("slow-audit-replay")
+        self._fire_without_announcement(("slow-audit-replay",))
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        audit_entered = asyncio.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        audit_threads = {}
+        real_append = store_sql.append_audit
+
+        def blocked_audit(engine_db, **kwargs):
+            target = kwargs.get("target")
+            audit_threads[target] = threading.current_thread().name
+            if target == "slow-audit-replay":
+                loop.call_soon_threadsafe(audit_entered.set)
+                release.wait()
+            return real_append(engine_db, **kwargs)
+
+        provider = self._provider()
+        engine = self._engine()
+        db_engine, _ = db.init_db()
+        rt = SimpleNamespace(alarm_engine=engine, audit_engine=db_engine)
+        with (quiet_startup(),
+              mock.patch.object(push_providers, "load_config", return_value=(None, provider)),
+              mock.patch.object(push_providers, "FCM", return_value=provider),
+              mock.patch.object(store_sql, "append_audit", side_effect=blocked_audit)):
+            handle = await web.start_web(rt, "127.0.0.1", 0)
+            try:
+                await asyncio.wait_for(audit_entered.wait(), 3)
+                self._pending("urgent-live")
+                engine._complete("urgent-live", alarm.EVENT_FIRED)
+                await asyncio.wait_for(engine.notifier._events.join(), 3)
+                self.assertEqual(provider.send.await_count, 2)
+            finally:
+                release.set()
+                await web.stop_web(handle)
+        self.assertTrue(audit_threads["slow-audit-replay"].startswith("hestia-push-replay"), audit_threads)
+        self.assertEqual(self._owed(), {})
+
+    async def test_dispatch_error_after_partial_sends_retries_only_unsent_registrations(self):
+        push.register_token("manager", registration("already-sent", install=INSTALL))
+        push.register_token("manager", registration("rejected-token", install=OTHER))
+        push.register_token("other-manager", registration("failed-token", install=INSTALL))
+        minutes = Minutes()
+        progress_entered = asyncio.Event()
+        release_progress = threading.Event()
+        self.addCleanup(release_progress.set)
+        loop = asyncio.get_running_loop()
+        real_write = push._write_progress
+
+        def blocked_progress(sessions, event_id, key):
+            loop.call_soon_threadsafe(progress_entered.set)
+            release_progress.wait()
+            real_write(sessions, event_id, key)
+
+        failed_once = False
+
+        async def send(destination, _alert):
+            nonlocal failed_once
+            if destination.token == "rejected-token":
+                return push_providers.ProviderResponse(404, revoke=True)
+            if destination.token == "failed-token" and not failed_once:
+                failed_once = True
+                raise OSError("offline")
+            return push_providers.ProviderResponse(200)
+
+        provider = self._provider(send)
+        with (mock.patch.object(push, "_write_progress", side_effect=blocked_progress),
+              mock.patch.object(push, "_revoke_rejected", side_effect=SQLAlchemyError("synthetic revoke error")),
+              self.assertLogs(push.log, "ERROR")):
+            async with self._push_web(fcm=provider, minutes=minutes) as (engine, _audit):
+                self._pending("partial-dispatch-err")
+                engine._complete("partial-dispatch-err", alarm.EVENT_FIRED)
+                await asyncio.wait_for(engine.notifier._events.join(), 3)
+                await asyncio.wait_for(progress_entered.wait(), 3)
+                try:
+                    # Progress writes have NOT reached disk yet; retry must only resend failed-token.
+                    await minutes.advance()
+                    await asyncio.wait_for(engine.notifier._replays.join(), 3)
+                finally:
+                    release_progress.set()
+                await self._join_push(engine)
+        tokens = [call.args[0].token for call in provider.send.await_args_list]
+        self.assertEqual(tokens.count("already-sent"), 1)
+        self.assertEqual(tokens.count("rejected-token"), 1)
+        self.assertEqual(tokens.count("failed-token"), 2)
+        self.assertEqual(self._owed(), {})
+
+        # Also verify a dispatch error AFTER every registration succeeded does not re-queue any retry.
+        self._forget()
+        push.register_token("manager", registration("all-sent-token", install=INSTALL))
+        progress_entered.clear()
+        release_progress.clear()
+        minutes2 = Minutes()
+        provider2 = self._provider()
+        real_audit_calls = []
+
+        def flaky_audit(*args, **kwargs):
+            counts = json.loads(kwargs["detail"])
+            real_audit_calls.append(counts)
+            if "sent" in counts:
+                raise RuntimeError("synthetic audit error")
+
+        with (mock.patch.object(push, "_write_progress", side_effect=blocked_progress),
+              self.assertLogs(push.log, "ERROR")):
+            async with self._push_web(fcm=provider2, minutes=minutes2) as (engine, audit):
+                audit.side_effect = flaky_audit
+                self._pending("all-sent-err")
+                engine._complete("all-sent-err", alarm.EVENT_FIRED)
+                await asyncio.wait_for(engine.notifier._events.join(), 3)
+                await asyncio.wait_for(progress_entered.wait(), 3)
+                try:
+                    await minutes2.advance()
+                    await asyncio.wait_for(engine.notifier._replays.join(), 3)
+                finally:
+                    release_progress.set()
+                await self._join_push(engine)
+        provider2.send.assert_awaited_once()
+        self.assertEqual(self._owed(), {})
+
+    async def test_startup_replay_skips_vanished_row_and_progress_retries_respect_budget_and_deadline(self):
+        push.register_token("manager", registration("synthetic-token"))
+        provider = self._provider()
+        async with self._push_web(fcm=provider) as (engine, audit):
+            engine.notifier._replays.put_nowait(("already-cleared", None))
+            await self._join_push(engine)
+        provider.send.assert_not_awaited()
+        audit.assert_not_called()
+
+        busy_orig = sqlite3.OperationalError("database is locked")
+        busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy_err = OperationalError("UPDATE", {}, busy_orig)
+
+        # Exhaust normal WRITE_ATTEMPTS outside drain.
+        with (mock.patch.object(push, "_write_progress", side_effect=busy_err) as write_mock,
+              mock.patch.object(alarm, "WRITE_ATTEMPTS", 1),
+              self.assertLogs(push.log, "WARNING") as logs):
+            async with self._push_web(fcm=provider) as (engine, _audit):
+                engine.notifier._progress.put_nowait(("budget-exhausted", "a" * 64))
+                await engine.notifier._progress.join()
+        self.assertEqual(write_mock.call_count, 1)
+        self.assertIn("Alarm push progress not stored for budget-exhausted", logs.output[0])
+
+        # Stop retrying immediately when the drain deadline has already elapsed.
+        notifier = push.PushAlarmNotifier({"fcm": provider}, mock.Mock(), sessions=self.sessions)
+        notifier._drain_deadline = push._monotonic() - 1
+        self.assertFalse(await notifier._wait_progress_retry(1))

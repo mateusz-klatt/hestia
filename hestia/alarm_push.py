@@ -33,10 +33,14 @@ _CONCURRENCY = 8
 _TIMEOUT_S = 10
 _BACKOFFS = (1, 2)
 _DRAIN_S = 3
+_DRAIN_RETRY_S = 0.05
 _REPLAY_MAX_AGE_S = 3600
 _RETRY_S = 60
 _OWED_PREFIX = "alarm_push_owed:"
 _FAILED = "failed"
+_DISCOVER_OWED = object()
+_ALL = object()
+_monotonic = time.monotonic
 _executor: ContextVar[ThreadPoolExecutor | None] = ContextVar("hestia_push_executor", default=None)
 
 
@@ -131,10 +135,11 @@ class Destination:
 
 def _destinations(providers, *where, managers_only=False) -> list[Destination]:
     permits = alarm.manager_permitted if managers_only else alarm.permitted
+    criteria = (PushToken.revoked_at.is_(None), *where)
+    if providers is not None:
+        criteria = (PushToken.provider.in_(providers), *criteria)
     with store_sql.authorization_snapshot() as session:
-        rows = session.scalars(select(PushToken).where(
-            PushToken.revoked_at.is_(None), PushToken.provider.in_(providers), *where,
-        ).order_by(PushToken.id))
+        rows = session.scalars(select(PushToken).where(*criteria).order_by(PushToken.id))
         allowed = {}
         destinations = []
         for row in rows:
@@ -202,23 +207,42 @@ def _parse_owed(value):
     return fired_at, set(registrations)
 
 
-def _replay_registrations(sessions, event_id, clock):
+def _drop_reason(event, clock, fired_at=None) -> str | None:
+    if event is None or event.state != alarm.EVENT_FIRED:
+        return "event missing"
+    if event.acked_at is not None:
+        return "event acknowledged"
+    if fired_at is None:
+        fired_at = event.occurred_at if event.fire_at is None else event.fire_at
+    if clock() - fired_at >= _REPLAY_MAX_AGE_S:
+        return "event expired"
+    return None
+
+
+def _event_wanted(sessions, event_id, clock, fired_at=None) -> bool:
+    with sessions() as session:
+        return _drop_reason(session.get(AlarmEventRow, event_id), clock, fired_at) is None
+
+
+def _replay_registrations(sessions, event_id, clock, remaining=None):
+    """Return ``(owed, fired_at, has_row, reason)`` for a startup replay or retry."""
     with sessions() as session:
         value = session.scalar(select(AppMeta.value).where(AppMeta.key == _OWED_PREFIX + event_id))
         if value is None:
-            return None, None
+            if remaining is None:
+                return None, None, False, None
+            reason = _drop_reason(session.get(AlarmEventRow, event_id), clock)
+            if reason is not None:
+                return None, None, False, reason
+            return (_ALL if remaining is _ALL else set(remaining)), None, False, None
         try:
             fired_at, registrations = _parse_owed(value)
         except (ValueError, TypeError, OverflowError, RecursionError):
-            return None, "malformed row"
-        event = session.get(AlarmEventRow, event_id)
-        if event is None or event.state != alarm.EVENT_FIRED:
-            return None, "event missing"
-        if event.acked_at is not None:
-            return None, "event acknowledged"
-        if clock() - fired_at >= _REPLAY_MAX_AGE_S:
-            return None, "event expired"
-        return registrations, None
+            return None, None, True, "malformed row"
+        reason = _drop_reason(session.get(AlarmEventRow, event_id), clock, fired_at)
+        if reason is not None:
+            return None, None, True, reason
+        return registrations, fired_at, True, None
 
 
 def _write_progress(sessions, event_id, registration) -> None:
@@ -251,8 +275,22 @@ class PushAlarmNotifier:
         self._retry = {}
         self._progress = asyncio.Queue()
         self._idle = asyncio.Event()
+        self._draining = asyncio.Event()
+        self._drain_deadline: float | None = None
+        self._discover_owed = False
+        self._seen: set[str] | None = None
+
+    def defer_owed_discovery(self) -> None:
+        self._seen = set()
+        self._discover_owed = True
+
+    def _note_live(self, event_id) -> None:
+        seen = self._seen
+        if seen is not None:
+            seen.add(event_id)
 
     def record_fired(self, session, event_id, fired_at) -> None:
+        self._note_live(event_id)
         rows = session.execute(select(PushToken.provider, PushToken.username,
                                       PushToken.device_install_id, PushToken.registration_id).where(
             PushToken.revoked_at.is_(None), PushToken.provider.in_(self.providers),
@@ -269,6 +307,7 @@ class PushAlarmNotifier:
 
     def notify_fired(self, event) -> None:
         event_id = event["id"]
+        self._note_live(event_id)
         try:
             on_owner_loop = asyncio.get_running_loop() is self._loop
         except RuntimeError:
@@ -279,7 +318,7 @@ class PushAlarmNotifier:
             self._loop.call_soon_threadsafe(self._enqueue, event_id)
 
     def _enqueue(self, event_id) -> None:
-        self._events.put_nowait((event_id, None))
+        self._events.put_nowait((event_id, _ALL))
 
     def notify_auto_idle(self) -> None:
         self._loop.call_soon_threadsafe(self._idle.set)
@@ -306,41 +345,116 @@ class PushAlarmNotifier:
     async def retry_every_minute(self, sleep=asyncio.sleep) -> None:
         while True:
             await sleep(_RETRY_S)
+            if self._discover_owed:
+                self._discover_owed = False
+                self._replays.put_nowait((_DISCOVER_OWED, None))
             for item in self._retry.items():
                 self._replays.put_nowait(item)
             self._retry.clear()
 
+    async def _discover(self) -> None:
+        try:
+            owed = await self._run(_owed_ids, self._sessions)
+        except (OSError, SQLAlchemyError, CommandError) as exc:
+            self._discover_owed = True
+            log.warning("Owed alarm pushes could not be loaded (%s)", type(exc).__name__)
+            return
+        seen = self._seen
+        self._seen = None
+        for event_id in owed:
+            if event_id not in seen:
+                self._replays.put_nowait((event_id, None))
+
     async def _dispatch(self, queue, providers) -> None:
         while True:
             event_id, remaining = await queue.get()
+            if event_id is _DISCOVER_OWED:
+                try:
+                    await self._discover()
+                finally:
+                    queue.task_done()
+                continue
+            fallback = [remaining]
             try:
-                await self._deliver_fired(event_id, providers, queue is self._replays, remaining)
+                await self._deliver_fired(event_id, providers, queue is self._replays, remaining, fallback)
             except Exception as exc:
-                self._retry[event_id] = remaining
+                pending = fallback[0]
+                if pending != set():
+                    self._retry[event_id] = pending
                 log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
                 self.audit(event_id, dispatch_errors=1)
             finally:
                 queue.task_done()
 
-    async def _deliver_fired(self, event_id, providers, replay, remaining) -> None:
-        pending = None
+    async def _deliver_fired(self, event_id, providers, replay, remaining, retry_state) -> None:
+        owed = _ALL
+        fired_at = None
+        has_row = True
         if replay:
-            pending, reason = await self._run(_replay_registrations, self._sessions, event_id, self._clock)
-            if pending is None:
+            owed, fired_at, has_row, reason = await self._run(
+                _replay_registrations, self._sessions, event_id, self._clock, remaining,
+            )
+            if owed is None:
                 if reason is not None:
                     log.warning("Dropping owed alarm push (%s)", reason)
                     self.audit(event_id, dropped=1)
-                    self._progress.put_nowait((event_id, None))
+                    if has_row:
+                        self._progress.put_nowait((event_id, None))
                 return
-            if remaining is not None:
-                pending.intersection_update(remaining)
-        # A retry can run before the last progress write has reached disk.
-        failed = set()
-        await self._deliver(event_id, push_providers.ACTIVITY, providers, pending=pending, retry=failed)
-        if failed:
-            self._retry[event_id] = failed
+        deferred = False
+        pending = None
+        if owed is _ALL:
+            destinations = await self._run(_destinations, tuple(providers))
         else:
-            self._progress.put_nowait((event_id, None))
+            entitled = await self._run(_destinations, None)
+            entitled_keys = {_destination_key(destination) for destination in entitled}
+            if has_row:
+                for key in owed - entitled_keys:
+                    self._progress.put_nowait((event_id, key))
+            deferred = any(
+                destination.provider not in providers and _destination_key(destination) in owed
+                for destination in entitled
+            )
+            pending = owed & remaining if isinstance(remaining, set) else owed
+            destinations = [
+                destination for destination in entitled
+                if destination.provider in providers and _destination_key(destination) in pending
+            ]
+        # Track every registration not yet reported settled so a dispatch error never re-queues delivered ones.
+        unsent = {_destination_key(destination) for destination in destinations}
+        retry_state[0] = unsent
+        wanted = None
+        if self._sessions is not None:
+            wanted = partial(_event_wanted, self._sessions, event_id, self._clock, fired_at)
+        try:
+            await self._deliver(
+                event_id, push_providers.ACTIVITY, providers, wanted,
+                destinations=destinations, pending=pending, unsent=unsent, record_progress=has_row,
+            )
+        finally:
+            if not unsent and has_row and not deferred:
+                self._progress.put_nowait((event_id, None))
+        if unsent:
+            self._retry[event_id] = unsent
+
+    async def _wait_progress_retry(self, attempt: int) -> bool:
+        deadline = self._drain_deadline
+        if deadline is None:
+            if attempt >= alarm.WRITE_ATTEMPTS:
+                return False
+            alarm.log.warning("alarm database busy, trying again")
+            try:
+                async with asyncio.timeout(alarm.WRITE_RETRY_S):
+                    await self._draining.wait()
+            except TimeoutError:
+                return True
+            return self._drain_deadline > _monotonic()
+        remaining = deadline - _monotonic()
+        if remaining <= 0:
+            return False
+        alarm.log.warning("alarm database busy, trying again")
+        await asyncio.sleep(min(alarm.WRITE_RETRY_S, _DRAIN_RETRY_S, remaining / 2))
+        return True
 
     async def run_progress(self) -> None:
         # A writer waiting on SQLite cannot take a thread needed to look up live recipients.
@@ -353,6 +467,7 @@ class PushAlarmNotifier:
                         lambda _attempt: self._loop.run_in_executor(
                             executor, _write_progress, self._sessions, event_id, registration,
                         ),
+                        wait=self._wait_progress_retry,
                     )
                 except Exception as exc:
                     log.warning("Alarm push progress not stored for %s (%s)", event_id, type(exc).__name__)
@@ -362,6 +477,8 @@ class PushAlarmNotifier:
             executor.shutdown(wait=False, cancel_futures=True)
 
     async def drain(self) -> None:
+        self._drain_deadline = _monotonic() + _DRAIN_S
+        self._draining.set()
         try:
             async with asyncio.timeout(_DRAIN_S):
                 await self._events.join()
@@ -412,25 +529,24 @@ class PushAlarmNotifier:
             await self._sleep(max(_BACKOFFS[attempt], response.retry_after))
             attempt += 1
 
-    async def _deliver(self, event_id, alert, providers, wanted=None, *, pending=None, retry=None) -> bool:
+    async def _deliver(
+        self, event_id, alert, providers, wanted=None, *,
+        destinations=None, pending=None, unsent=None, record_progress=False,
+    ) -> bool:
         """Send to eligible registrations while the alert is wanted. False if every attempted send failed."""
-        destinations = await self._run(_destinations, tuple(providers),
-                                       managers_only=alert == push_providers.AUTO_IDLE)
+        if destinations is None:
+            destinations = await self._run(_destinations, tuple(providers),
+                                           managers_only=alert == push_providers.AUTO_IDLE)
         sent = failed = 0
         rejected = []
-        if pending is not None:
-            destinations = [destination for destination in destinations if _destination_key(destination) in pending]
-            for key in pending.difference(map(_destination_key, destinations)):
-                self._progress.put_nowait((event_id, key))
 
         async def send(destination):
             outcome, current = await self._send(providers[destination.provider], destination, alert, wanted,
                                                 pending=pending)
-            if retry is not None:
+            if unsent is not None and outcome != _FAILED:
                 key = _destination_key(destination)
-                if outcome == _FAILED:
-                    retry.add(key)
-                else:
+                unsent.discard(key)
+                if record_progress:
                     self._progress.put_nowait((event_id, key))
             return outcome, current
 
@@ -454,7 +570,7 @@ async def push_context(rt, engine):
         return
 
     def audit(event_id, **counts):
-        _audit(rt, "system", "alarm_push", target=event_id, detail=json.dumps(counts))
+        _audit(rt, "system", "alarm_push", target=event_id, detail=json.dumps(counts), executor=_executor.get())
 
     def sessions():
         factory = engine._factory()
@@ -482,6 +598,7 @@ async def push_context(rt, engine):
         except (OSError, SQLAlchemyError, CommandError) as exc:
             log.warning("Owed alarm pushes could not be loaded (%s)", type(exc).__name__)
             owed = []
+            notifier.defer_owed_discovery()
         previous = engine.notifier, engine._record_fired_push
         engine.notifier, engine._record_fired_push = notifier, notifier.record_fired
         idle = asyncio.create_task(notifier.run_idle(engine, idle_providers))

@@ -1247,7 +1247,7 @@ async def _persist_state(rt) -> None:
         rt.state.dirty = True
 
 
-def _audit(rt, actor, action, *, target=None, detail=None, result=None):
+def _audit(rt, actor, action, *, target=None, detail=None, result=None, executor=None):
     """Schedule a best-effort audit-log append (#56) OFF the event loop, FIRE-AND-FORGET: never
     awaited, so a slow or locked audit DB can't add latency to the action being recorded (a failed
     write is logged in the done-callback). ``actor`` is a username, ``automation:<rule_id>``, or
@@ -1261,8 +1261,8 @@ def _audit(rt, actor, action, *, target=None, detail=None, result=None):
         return None                         # no running loop (best-effort) — also lets the engine call this safely
     from . import store_sql
     fut = loop.run_in_executor(
-        None, lambda: store_sql.append_audit(rt.audit_engine, actor=actor, action=action,
-                                             target=target, detail=detail, result=result, ts=time.time()))
+        executor, lambda: store_sql.append_audit(rt.audit_engine, actor=actor, action=action,
+                                                 target=target, detail=detail, result=result, ts=time.time()))
     fut.add_done_callback(_audit_done)
     return fut
 
