@@ -283,6 +283,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             ("PUT", alarm.PATH_MODE, {"mode": "disarmed"}, control, 200),
             ("PUT", alarm.PATH_MODE, {"mode": "auto"}, control, 200),
             ("POST", alarm.PATH_ACK, {"id": "synthetic-fired"}, control, 200),
+            ("POST", alarm.PATH_ACK_ALL, {"through": "synthetic-fired"}, control, 200),
             ("POST", api_contract.ALARM_PUSH_PATH, registration, view, 200),
             ("DELETE", api_contract.ALARM_PUSH_PATH, {"device_install_id": registration["device_install_id"]}, view, 200),
             ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 1}, manager, 200),
@@ -294,7 +295,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                                          state=alarm.EVENT_FIRED))
 
         async def verify(user, allowed, presence_status):
-            headers = {**NEW, **self.headers(user)}
+            headers = {"X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION, **self.headers(user)}
             for method, path, body, permission, success in routes:
                 with self.subTest(user=user, allowed=allowed, method=method, path=path, body=body):
                     response = await self.client.request(method, path, headers=headers, json=body)
@@ -333,6 +334,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         for method, path, body, before, after in (
             ("PUT", alarm.PATH_MODE, {"mode": "armed"}, (control,), (view,)),
             ("POST", alarm.PATH_ACK, {"id": "synthetic-unacked"}, (control,), (view,)),
+            ("POST", alarm.PATH_ACK_ALL, {"through": "synthetic-unacked"}, (control,), (view,)),
             ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 99}, (control, manager), (control,)),
         ):
             with self.subTest(path=path):
@@ -341,7 +343,8 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                 async def revoke():
                     grant(*after)
 
-                refused = await self._revoked_during_body(method, path, body, self.headers("viewer"), revoke)
+                headers = {**self.headers("viewer"), "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
+                refused = await self._revoked_during_body(method, path, body, headers, revoke)
                 self.assertEqual((refused.status, (await refused.json())["error"]), (403, "auth_forbidden"))
         with self.sessions() as session:
             self.assertEqual(session.get(db.AlarmSettings, 1).entry_delay_s, alarm.DEFAULT_ENTRY_DELAY_S)
@@ -440,6 +443,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                                           json={"id": "synthetic-hidden"})
         self.assertEqual(repeated.status, 200, await repeated.text())
         self.assertIsNone((await repeated.json())["event"]["acked_by"])
+
     def _h(self, user, extra=NEW):
         return {**self.headers(user), **extra}
 
@@ -537,7 +541,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(alarm_api, "_require_permission", side_effect=require):
             request = asyncio.create_task(self.client.request(
                 method, path, data=body(),
-                headers={**headers, **NEW, "Content-Type": "application/json", "Content-Length": str(len(payload))},
+                headers={**NEW, **headers, "Content-Type": "application/json", "Content-Length": str(len(payload))},
             ))
             await asyncio.wait_for(checked.wait(), 10)
         await revoke()
@@ -615,13 +619,17 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
                 row = session.get(alarm.AlarmEventRow, event_id)
                 return engine.status()["mode"], row.state, row.acked_by
 
-        writes = (("PUT", alarm.PATH_MODE, {"mode": "disarmed"}), ("POST", alarm.PATH_ACK, {"id": event_id}))
+        writes = (
+            ("PUT", alarm.PATH_MODE, {"mode": "disarmed"}),
+            ("POST", alarm.PATH_ACK, {"id": event_id}),
+            ("POST", alarm.PATH_ACK_ALL, {"through": event_id}),
+        )
         before = stored()
         self.assertEqual(before, ("armed", alarm.EVENT_FIRED, None))
         for method, path, body in writes:
             for case in ("logout", "demoted", "disabled"):
                 with self.subTest(path=path, case=case):
-                    headers = await login("manager")
+                    headers = {**await login("manager"), "X-Hestia-Contract-Version": "0.103.0"}
 
                     async def revoke():
                         if case == "logout":
@@ -650,16 +658,25 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         patch = mock.patch.object(engine, "ack_event", side_effect=ack_event)
         patch.start()
         self.addCleanup(patch.stop)
-        headers = await login("manager")
+        real_bulk = engine.ack_events_through
+
+        def ack_events_through(*args):
+            threads.append(threading.get_ident())
+            return real_bulk(*args)
+
+        patch = mock.patch.object(engine, "ack_events_through", side_effect=ack_events_through)
+        patch.start()
+        self.addCleanup(patch.stop)
+        headers = {**await login("manager"), "X-Hestia-Contract-Version": "0.103.0"}
         for method, path, body in reversed(writes):
             response = await self.client.request(method, path, json=body, headers=headers)
             self.assertEqual(response.status, 200, await response.text())
         self.assertEqual(stored(), ("disarmed", alarm.EVENT_FIRED, "manager"))
-        self.assertEqual(len(threads), 1)
+        self.assertEqual(len(threads), 2)
         self.assertEqual(
-            [(row["actor"], row["target"]) for row in store_sql.recent_audit(self.engine_db)
+            [(row["actor"], row["target"], row["detail"]) for row in store_sql.recent_audit(self.engine_db)
              if row["action"] == "alarm_acked"],
-            [("manager", event_id)],   # one row: the refused attempts left none
+            [("manager", event_id, None), ("manager", event_id, "1")],
         )
         self.assertNotIn(threading.get_ident(), threads)
 

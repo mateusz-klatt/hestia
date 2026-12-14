@@ -62,6 +62,19 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.103.0 (#489): acknowledge fired events through a seen event.
+        ack_all = paths.pop("/api/alarm/events/ack-all")["post"]
+        self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, ack_all["description"])
+        header, = ack_all["parameters"]
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", True))
+        self.assertEqual(set(ack_all["responses"]), {"200", "400", "401", "403", "404", "409", "429", "503"})
+        record = schemas["AlarmEventRecord"]
+        self.assertNotIn("fire_at", record["required"])
+        fire_at = record["properties"].pop("fire_at")
+        self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, fire_at["description"])
+        self.assertNotIn("default", fire_at)
+        del schemas["AlarmAckAllRequest"], schemas["AlarmAckAllResult"]
+        document["info"]["version"] = "0.102.0"
         # Restore the historical descriptions before comparing the pinned snapshots.
         description, ingress_errors = document["info"]["description"].rsplit("\n\n", 1)
         self.assertIn("returns 503 and keeps the login", ingress_errors)
@@ -103,6 +116,9 @@ class OpenApiArtifactTests(unittest.TestCase):
         for path, method in (("/api/alarm/devices", "get"), ("/api/alarm/devices/unenroll", "post"),
                              ("/api/alarm/settings", "put")):
             paths[path][method]["x-required-permission"] = "alarm.control"
+        canonical_0_102 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_102).hexdigest(),
+                         "190e082b2fa9b0f5a18393000a6a4cd7121e3841b5aff0971d3170bc6a5518fb")
         # 0.102.0 (#485): an id for each alarm push registration.
         for name in ("AlarmPushUnregisterRequest", "AlarmApnsRegistration", "AlarmFcmRegistration"):
             self.assertNotIn("registration_id", schemas[name]["required"])
@@ -1755,7 +1771,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "NameRequest", "ResetPasswordRequest", "RoomIconRequest", "RuleInput", "SceneRequest",
         "SetDisabledRequest", "SetRoleRequest", "SettingsUpdate", "WholeHomeRequest",
         "CalendarCreateRequest", "CalendarUpdateRequest", "CalendarDeleteRequest",
-        "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest",
+        "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest", "AlarmAckAllRequest",
         "McpConsentDecisionRequest", "McpClientCreateRequest", "McpClientRevokeRequest", "McpGrantRevokeRequest",
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
         "AlarmDeviceUnenrollRequest",

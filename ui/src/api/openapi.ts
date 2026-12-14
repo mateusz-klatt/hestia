@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alarm/events/ack-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge fired alarm events through a seen fire
+         * @description Requires alarm.control. Before confirmation, capture the newest event shown as fired. The request acknowledges retained, unacknowledged fired events up to and including that boundary in occurred_at and id order. Other events qualify only when their fire_at is known and no later than the boundary's fire_at. A boundary without fire_at can acknowledge only itself. Only five requests per minute per person. Available from 0.103.0.
+         */
+        post: operations["ackAllAlarmEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/mode": {
         parameters: {
             query?: never;
@@ -3137,6 +3157,24 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** AlarmAckAllRequest */
+        AlarmAckAllRequest: {
+            /**
+             * Through
+             * @description ID of the newest event shown as fired, ordered by occurred_at and then id. Choose it from the loaded fired events and the displayed fired alert, including acknowledged fires, before asking for confirmation. Pending and cancelled events are not eligible.
+             */
+            through: string;
+        };
+        /** AlarmAckAllResult */
+        AlarmAckAllResult: {
+            /** Acknowledged */
+            acknowledged: number;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+        };
         /** AlarmAckRequest */
         AlarmAckRequest: {
             /** Id */
@@ -3205,6 +3243,11 @@ export interface components {
             acked_at: number | null;
             /** Acked By */
             acked_by: string | null;
+            /**
+             * Fire At
+             * @description Fire timestamp in Unix seconds, included on event list responses from 0.103.0. For newly fired events this is when the fire was recorded. Null for pending, cancelled, or undated fired events.
+             */
+            fire_at?: number | null;
             /** Id */
             id: string;
             /**
@@ -10924,6 +10967,98 @@ export interface operations {
             /** @description event is not fired */
             409: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    ackAllAlarmEvents: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.103.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmAckAllRequest"];
+            };
+        };
+        responses: {
+            /** @description number of newly acknowledged events, possibly zero */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmAckAllResult"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description unknown or expired boundary event */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm_event_not_fired: the boundary is pending or cancelled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another bulk acknowledgement is allowed. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {

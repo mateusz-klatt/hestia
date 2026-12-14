@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, event as orm_event, select, text
+from sqlalchemy import delete, event as orm_event, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from . import authz, store_sql
@@ -96,6 +96,7 @@ PATH_MODE = "/api/alarm/mode"
 PATH_SETTINGS = "/api/alarm/settings"
 PATH_EVENTS = "/api/alarm/events"
 PATH_ACK = "/api/alarm/events/ack"
+PATH_ACK_ALL = "/api/alarm/events/ack-all"
 PATH_DEVICES = "/api/alarm/devices"
 PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 DEVICE_TOKEN_ROUTES = frozenset({
@@ -519,8 +520,13 @@ def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None"
     return occupancy["unknown_reason"]
 
 
-def event_payload(row: AlarmEventRow, visible_users: "set[str | None] | None" = None) -> dict:
-    return {
+def event_payload(
+    row: AlarmEventRow,
+    visible_users: "set[str | None] | None" = None,
+    *,
+    include_fire_at: bool = False,
+) -> dict:
+    payload = {
         "id": row.id,
         "node": row.node,
         "kind": row.kind,
@@ -529,6 +535,9 @@ def event_payload(row: AlarmEventRow, visible_users: "set[str | None] | None" = 
         "acked_by": row.acked_by if visible_users is None or row.acked_by in visible_users else None,
         "acked_at": row.acked_at,
     }
+    if include_fire_at:
+        payload["fire_at"] = row.fire_at if row.state == EVENT_FIRED else None
+    return payload
 
 
 def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
@@ -1063,7 +1072,14 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return payload
 
-    def list_events(self, *, limit: int = 50, cursor: "str | None" = None, actor: "str | None" = None) -> dict:
+    def list_events(
+        self,
+        *,
+        limit: int = 50,
+        cursor: "str | None" = None,
+        actor: "str | None" = None,
+        include_fire_at: bool = False,
+    ) -> dict:
         if not 1 <= limit <= 100:
             raise ValueError("alarm_page_invalid")
         with self._factory().begin() as session:
@@ -1092,7 +1108,7 @@ class AlarmEngine:
                 last = page[-1]
                 next_cursor = f"{last.occurred_at}:{last.id}"
             visible_users = self._journal_users(session, actor, now)
-            events = [event_payload(row, visible_users) for row in page]
+            events = [event_payload(row, visible_users, include_fire_at=include_fire_at) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
     def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
@@ -1118,6 +1134,38 @@ class AlarmEngine:
             append_audit_in_session(session, actor=actor, action="alarm_acked", target=event_id, ts=now)
             visible_users = self._journal_users(session, actor, now) if check is not None else None
             return event_payload(row, visible_users)
+
+    def ack_events_through(self, through: str, actor: str, check: Callable[[object], None]) -> int:
+        """Acknowledge retained fires through the given event in history order, with one audit row."""
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            check(session)
+            now = self._clock()
+            cutoff = now - EVENT_RETENTION_S
+            boundary = session.get(AlarmEventRow, through)
+            if boundary is None or boundary.occurred_at < cutoff:
+                raise KeyError("alarm_event_missing")
+            if boundary.state != EVENT_FIRED:
+                raise ValueError("alarm_event_not_fired")
+            # An undated fire is eligible only when it is the one the caller chose.
+            through_fire = AlarmEventRow.id == through
+            if boundary.fire_at is not None:
+                through_fire = through_fire | (AlarmEventRow.fire_at <= boundary.fire_at)
+            count = session.execute(
+                update(AlarmEventRow).where(
+                    AlarmEventRow.state == EVENT_FIRED,
+                    AlarmEventRow.acked_at.is_(None),
+                    AlarmEventRow.occurred_at >= cutoff,
+                    (AlarmEventRow.occurred_at < boundary.occurred_at)
+                    | ((AlarmEventRow.occurred_at == boundary.occurred_at) & (AlarmEventRow.id <= through)),
+                    through_fire,
+                ).values(acked_at=now, acked_by=actor)
+            ).rowcount
+            if count:
+                store_sql.append_audit_in_session(
+                    session, actor=actor, action="alarm_acked", target=through, detail=str(count), ts=now,
+                )
+            return count
 
     @staticmethod
     def _trigger_kind(fields: Mapping[str, object]) -> "str | None":
@@ -1325,6 +1373,9 @@ class AlarmEngine:
             if state == EVENT_FIRED and (not armed or (armed_at is not None and row.occurred_at < armed_at)):
                 state = EVENT_CANCELLED
             row.state = state
+            # While pending, fire_at is the timer deadline. A completed fire records when it happened.
+            if state == EVENT_FIRED:
+                row.fire_at = now
             return event_payload(row)
 
     def _announce(self, payload: "dict | None") -> None:
