@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from hestia import alarm, alarm_push, api_contract, auth, authz, db, store_sql, web
+from hestia import alarm, alarm_push, alarm_push_api, api_contract, auth, authz, db, store_sql, web
 from hestia.budget import device_token
 from tests.app_startup import quiet_startup
 
@@ -173,19 +173,97 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(OTHER, "\n".join(logs.output))
         self.assertNotIn(OTHER, json.dumps(store_sql.recent_audit(db.init_db()[0])))
 
-    async def test_catalog_alarm_view_required_even_for_legacy_admin(self):
+    async def test_catalog_alarm_view_is_sufficient_and_required_even_for_a_manager(self):
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
-        denied = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
-        self.assertEqual(denied.status, 403)
-        with self.sessions.begin() as session:
-            session.add(db.PermissionGrant(username="manager", permission_id="alarm.view"))
-        denied = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
-        self.assertEqual(denied.status, 403)
-        with self.sessions.begin() as session:
             session.add(db.PermissionGrant(username="manager", permission_id="system.manage_users"))
+        denied = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+        self.assertEqual(denied.status, 403)
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="manager", permission_id="system.manage_users").delete()
+            session.add(db.PermissionGrant(username="manager", permission_id="alarm.view"))
         accepted = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
         self.assertEqual(accepted.status, 200)
+
+    async def test_push_writes_recheck_alarm_view_after_reading_the_body(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        headers = self._bearer("member")
+        real_body = alarm_push_api._body
+
+        async def revoke_view(*args):
+            payload = await real_body(*args)
+            with self.sessions.begin() as session:
+                session.execute(db.PermissionGrant.__table__.delete().where(
+                    db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == alarm.PERMISSION_VIEW,
+                ))
+            return payload
+
+        for method, payload in (("POST", REGISTRATION), ("DELETE", REMOVE)):
+            with self.sessions.begin() as session:
+                session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW))
+            if method == "DELETE":
+                accepted = await self.client.post(PATH, json=REGISTRATION, headers=headers)
+                self.assertEqual(accepted.status, 200, await accepted.text())
+            with mock.patch.object(alarm_push_api, "_body", side_effect=revoke_view):
+                refused = await self.client.request(method, PATH, json=payload, headers=headers)
+                self.assertEqual((refused.status, (await refused.json())["error"]), (403, "auth_forbidden"))
+            self.assertEqual(len(self._active()), int(method == "DELETE"))
+
+    async def test_push_refuses_a_device_that_loses_access_after_ingress(self):
+        self._enable_device_exchange()
+        real_body = alarm_push_api._body
+
+        for field, value, status, code in (
+            ("issued_permissions", '["budget.receipts.view"]', 403, "auth_forbidden"),
+            ("revoked_at", time.time(), 401, "device_token_revoked"),
+        ):
+            with self.subTest(field=field):
+                device = await self._exchange_device("manager", presence_opt_in=True)
+                headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
+
+                async def revoke_access(*args):
+                    payload = await real_body(*args)
+                    with self.sessions.begin() as session:
+                        setattr(session.get(db.BudgetReceiptDeviceToken, device["token_id"]), field, value)
+                    return payload
+
+                with mock.patch.object(alarm_push_api, "_body", side_effect=revoke_access):
+                    refused = await self.client.post(PATH, json=REGISTRATION | {"device_install_id": device["token_id"]},
+                                                     headers=headers)
+                self.assertEqual((refused.status, (await refused.json())["error"]), (status, code))
+        self.assertEqual(self._active(), [])
+
+    async def test_push_refuses_an_unsupported_policy_phase_after_ingress(self):
+        real_body = alarm_push_api._body
+
+        async def change_policy(*args):
+            payload = await real_body(*args)
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value="unsupported"))
+            return payload
+
+        with mock.patch.object(alarm_push_api, "_body", side_effect=change_policy):
+            refused = await self.client.post(PATH, json=REGISTRATION, headers=self._bearer())
+        self.assertEqual((refused.status, (await refused.json())["error"]), (503, "authorization_bridge_incompatible"))
+        self.assertEqual(self._active(), [])
+
+    async def test_a_device_registers_without_alarm_view_but_gets_no_alert(self):
+        self._enable_device_exchange()
+        device = await self._exchange_device("manager", presence_opt_in=True)
+        headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
+        own_install = {"device_install_id": device["token_id"]}
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "manager",
+                db.PermissionGrant.permission_id.in_((alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL)),
+            ))
+        self.assertEqual((await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)).status, 200)
+        self.assertEqual(len(self._active()), 1)
+        self.assertEqual(alarm_push._destinations((self._active()[0].provider,)), [])
+        self.assertEqual((await self.client.delete(PATH, json=own_install, headers=headers)).status, 200)
+        reported = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers=headers)
+        self.assertEqual(reported.status, 200, await reported.text())
+        self.assertEqual(self._active(), [])
 
     async def test_rate_limit_is_shared_across_methods_and_scoped_to_user(self):
         with mock.patch("hestia.alarm_push_api.time.time", return_value=1000):

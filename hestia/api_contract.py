@@ -5565,7 +5565,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "audit",
                     "summary": "Recent audit-log rows (newest first, capped 200)",
-                    "description": "Requires the viewer role." + _AUDIT_IDLE_NOTE,
+                    "description": "Alarm audit rows require alarm.view and system.manage_users." + _AUDIT_IDLE_NOTE,
                     "responses": {
                         "200": {"description": "the audit feed",
                                 "content": {_APP_JSON: {"schema": _ref("AuditFeed")}}},
@@ -5576,8 +5576,9 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "events",
                     "summary": "Live updates (Server-Sent Events)",
-                    "description": "Requires the viewer role. An unbounded text/event-stream; each `data:` "
-                    "frame is one LiveEvent. `:`-comment keepalives carry no data. Browser/native clients "
+                    "description": "In catalog mode, ioc.view permits device updates and alarm.view permits alarm "
+                    "events from 0.90.0. In the roles-only phase, viewers can stream device updates and administrators "
+                    "can stream alarm events. Each `data:` frame is one LiveEvent. `:`-comment keepalives carry no data. Browser/native clients "
                     "auto-reconnect (the stream closes on a max-lifetime deadline).",
                     "parameters": [globals_contract_header, globals_contract_query],
                     "responses": {
@@ -5661,7 +5662,8 @@ def build_openapi() -> dict:
                 "put": {
                     "operationId": "setAlarmMode",
                     "summary": "Set auto, armed, or disarmed",
-                    "description": "Requires alarm.control. Available from 0.90.0.",
+                    "description": "Requires alarm.control, which includes alarm.view. A cookie session also needs "
+                    "a same-origin Origin header. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmModeRequest")}}},
                     "responses": {
@@ -5677,7 +5679,7 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "getAlarmSettings",
                     "summary": "Entry delay, quiet hours, stale window, and watched sensors",
-                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0." + _ALARM_SILENT_NOTE,
+                    "description": "Requires alarm.view. Available from 0.90.0." + _ALARM_SILENT_NOTE,
                     "responses": {
                         "200": {"description": "alarm settings",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettings")}}},
@@ -5687,7 +5689,8 @@ def build_openapi() -> dict:
                 "put": {
                     "operationId": "setAlarmSettings",
                     "summary": "Update alarm settings (partial)",
-                    "description": f"{_ADMIN_ROLE_DESC} Manager-only. Available from 0.90.0." + _ALARM_SILENT_NOTE,
+                    "description": "Requires alarm.control and system.manage_users. A cookie session needs a "
+                    "same-origin Origin header. Available from 0.90.0." + _ALARM_SILENT_NOTE,
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmSettingsRequest")}}},
                     "responses": {
@@ -5702,7 +5705,8 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "listAlarmEvents",
                     "summary": "Paged alarm events, newest first",
-                    "description": "Requires alarm.view. Available from 0.90.0.",
+                    "description": "Requires alarm.view. History can omit acknowledgers whose names are outside the "
+                    "caller's alarm status. Available from 0.90.0.",
                     "parameters": [
                         {"name": "limit", "in": "query", "required": False,
                          "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}},
@@ -5721,7 +5725,8 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "ackAlarmEvent",
                     "summary": "Acknowledge a fired alarm event",
-                    "description": "Requires alarm.control. Available from 0.90.0.",
+                    "description": "Requires alarm.control, which includes alarm.view. A cookie session also needs "
+                    "a same-origin Origin header. Available from 0.90.0.",
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AlarmAckRequest")}}},
                     "responses": {
@@ -5738,8 +5743,9 @@ def build_openapi() -> dict:
                 method: {
                     "operationId": operation,
                     "summary": summary,
-                    "description": "Requires a manager session with alarm.view or a presence-scoped hdt1 token "
-                    "whose binding ID matches device_install_id. Available from 0.91.0.",
+                    "description": "Requires a session with alarm.view or a self-bound presence-scoped hdt1 token "
+                    "whose binding ID matches device_install_id. A cookie session needs a same-origin Origin header. "
+                    "Available from 0.91.0.",
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
                         "schema": {"type": "string"}, "description": "At least 0.91.0.",
@@ -5766,8 +5772,8 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "listAlarmPresenceDevices",
                     "summary": "Enrolled presence devices with last report and silent flag",
-                    "description": "Manager session with alarm.control (and account administration) required; "
-                    "device tokens and delegates are refused. Includes silent enrollments. "
+                    "description": "Requires a session with alarm.control and system.manage_users. "
+                    "Includes silent enrollments. "
                     f"Available from {ALARM_DEVICES_VERSION_LABEL}.",
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
@@ -5788,7 +5794,7 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "unenrollAlarmPresenceDevice",
                     "summary": "Remove a device from the presence quorum",
-                    "description": "Manager session with alarm.control required; a cookie session also needs a "
+                    "description": "Requires a session with alarm.control and system.manage_users. A cookie session also needs a "
                     "same-origin Origin header. Withdraws presence.report from the device credential (a "
                     "presence-only credential is revoked), so the device rejoins only through a fresh opt-in. "
                     "Audited as alarm_device_unenrolled. The household and effective arming are re-evaluated. "

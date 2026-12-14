@@ -1,4 +1,4 @@
-"""Alarm push registration for managers and self-bound presence credentials."""
+"""Alarm push registration for sessions and self-bound presence credentials."""
 from __future__ import annotations
 
 import asyncio
@@ -7,9 +7,11 @@ from http import HTTPStatus
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import alarm, alarm_push, api_contract, web as webmod
-from .alarm_api import _body, _fail, _json
-from .budget import device_token
+from . import alarm, alarm_push, api_contract, authz, store_sql, web as webmod
+from .alarm_api import _access_withdrawn, _body, _fail, _json, _session_write_check
+from .budget import device_token, ingress_credential
+from .budget.views import BudgetAccessDenied
+from .db import BudgetReceiptDeviceToken
 
 _RATE = 10
 _WINDOW = 60.0
@@ -29,15 +31,35 @@ def _authorize(request, device_id):
     return webmod._check_core_origin(request) if context.carrier == "cookie" else None
 
 
-async def _write(actor, payload, *, registering):
+def _device_write_check(session):
+    """Re-check the phone's credential. Whether its person may see an alert is checked at each send."""
+    credential = ingress_credential.bound_credential()
+    ingress_credential.verify_ingress_credential(session, credential)
+    store_sql.auth_session_phase(session)
+    row = session.get(BudgetReceiptDeviceToken, credential.device_id)
+    _, permissions = device_token.live_scope(session, row)
+    replaced = row.presence_replaced_at is not None and authz.authorize(
+        session, credential.username, alarm.PERMISSION_REPORT,
+    )
+    if not permissions or (alarm.PERMISSION_REPORT not in permissions and not replaced):
+        raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
+
+
+async def _write(actor, payload, *, registering, check):
     try:
         if registering:
-            registered = await asyncio.to_thread(alarm_push.register_token, actor, payload)
+            registered = await asyncio.to_thread(alarm_push.register_token, actor, payload, check=check)
             if not registered:
                 return _fail(HTTPStatus.CONFLICT, "alarm_push_token_conflict")
         else:
             await asyncio.to_thread(alarm_push.unregister_install, actor, payload.device_install_id,
-                                    payload.registration_id)
+                                    payload.registration_id, check=check)
+    except BudgetAccessDenied as exc:
+        return _access_withdrawn(exc)
+    except device_token.DeviceTokenError as exc:
+        return _fail(exc.status, exc.code)
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
     except SQLAlchemyError:
         # The database exception can contain the provider token as a bound parameter.
         return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "alarm_push_unavailable")
@@ -72,7 +94,8 @@ def register(app) -> None:
         retry = alarm.take_quota(("push-token", actor), _RATE, _WINDOW, time.time())
         if retry is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=retry)
-        return await _write(actor, payload, registering=registering)
+        check = _session_write_check(request) if device_id is None else _device_write_check
+        return await _write(actor, payload, registering=registering, check=check)
 
     app.router.add_post(api_contract.ALARM_PUSH_PATH, push_token)
     app.router.add_delete(api_contract.ALARM_PUSH_PATH, push_token)

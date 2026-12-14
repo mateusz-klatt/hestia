@@ -35,6 +35,14 @@ class _Req:
 
 class HelperTests(unittest.TestCase):
     def test_actor_device_id_and_sse_filters(self):
+        def require(req, permission):
+            req.method, req.path = {
+                alarm.PERMISSION_VIEW: ("GET", alarm.PATH_STATUS),
+                alarm.PERMISSION_REPORT: ("POST", alarm.PATH_PRESENCE),
+                alarm.PERMISSION_CONTROL: ("PUT", alarm.PATH_MODE),
+            }[permission]
+            return alarm_api._require_permission(req)
+
         self.assertEqual(alarm_api._actor(_Req()), "anonymous")
         self.assertEqual(alarm_api._actor(_Req({web._USER_KEY: "admin"})), "admin")
         self.assertEqual(alarm_api._actor(_Req({
@@ -44,10 +52,10 @@ class HelperTests(unittest.TestCase):
             alarm_api._device_id(_Req(), "admin")
         self.assertEqual(alarm_api._device_id(_Req({device_token.REQUEST_KEY: "tid-1"}), "admin"), "tid-1")
         with mock.patch.object(web, "_AUTH_ENABLED", True):
-            self.assertEqual(alarm_api._require_permission(_Req(), "presence.report").status, 401)
-            self.assertEqual(alarm_api._require_permission(_Req(), "alarm.view").status, 401)
+            self.assertEqual(require(_Req(), "presence.report").status, 401)
+            self.assertEqual(require(_Req(), "alarm.view").status, 401)
         with mock.patch.object(web, "_AUTH_ENABLED", False):
-            self.assertEqual(alarm_api._require_permission(
+            self.assertEqual(require(
                 _Req({web._USER_KEY: "admin"}), "alarm.view",
             ).status, 401)
         event = {"type": "alarm", "id": "a", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
@@ -66,15 +74,7 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(web._sse_payload(
             event, include_crib_extras=False, include_crib_battery=False, include_alarm=True, allow_alarm=False,
         ))
-        self.assertFalse(web._sse_allow_alarm(_Req()))
-        catalog_state = SimpleNamespace(role="admin", policy_phase=authz.POLICY_PHASE_CUSTOM)
-        with mock.patch.object(store_sql, "load_auth_state", return_value=catalog_state):
-            with mock.patch.object(web, "_catalog_request_allowed", return_value=False):
-                self.assertFalse(web._sse_allow_alarm(_Req({web._USER_KEY: "viewer"})))
-            with mock.patch.object(web, "_catalog_request_allowed", return_value=True):
-                self.assertTrue(web._sse_allow_alarm(_Req({web._USER_KEY: "admin"})))
-            with mock.patch.object(web, "_catalog_request_allowed", side_effect=authz.PolicyPhaseUnsupported("x")):
-                self.assertFalse(web._sse_allow_alarm(_Req({web._USER_KEY: "admin"})))
+        self.assertEqual(web._sse_permissions(_Req()), (True, False))
         token_req = _Req({
             device_token.REQUEST_KEY: "tid",
             device_token.ACTOR_REQUEST_KEY: "admin",
@@ -94,65 +94,33 @@ class HelperTests(unittest.TestCase):
              mock.patch.object(store_sql, "authorization_snapshot", snapshot):
             with mock.patch.object(authz, "require_supported_policy_phase", return_value=authz.POLICY_PHASE_COMPAT):
                 with mock.patch.object(authz, "authorize", return_value=True):
-                    self.assertIsNone(alarm_api._require_permission(token_req, "presence.report"))
-                    self.assertIsNone(alarm_api._require_permission(session_req, "alarm.view"))
-                    self.assertEqual(alarm_api._require_permission(unscoped, "presence.report").status, 403)
+                    self.assertIsNone(require(token_req, "presence.report"))
+                    self.assertIsNone(require(session_req, "alarm.view"))
+                    self.assertEqual(require(unscoped, "presence.report").status, 403)
                 with mock.patch.object(authz, "authorize", return_value=False):
-                    denied = alarm_api._require_permission(token_req, "presence.report")
+                    denied = require(token_req, "presence.report")
                     self.assertEqual(denied.status, 403)
-                    self.assertEqual(alarm_api._require_permission(session_req, "alarm.control").status, 403)
-                self.assertEqual(alarm_api._require_permission(token_req, "alarm.view").status, 403)
+                    self.assertEqual(require(session_req, "alarm.control").status, 403)
+                self.assertEqual(require(token_req, "alarm.view").status, 403)
                 with mock.patch.object(authz, "authorize", side_effect=lambda _s, _a, pid, **_k: pid != "system.manage_users"):
-                    self.assertEqual(alarm_api._require_permission(session_req, "alarm.view").status, 403)
+                    self.assertIsNone(require(session_req, "alarm.view"))
             with mock.patch.object(authz, "require_supported_policy_phase",
                                    side_effect=authz.PolicyPhaseUnsupported("x")):
-                self.assertEqual(alarm_api._require_permission(token_req, "presence.report").status, 503)
+                self.assertEqual(require(token_req, "presence.report").status, 503)
             with mock.patch.object(authz, "require_supported_policy_phase",
                                    side_effect=store_sql.SessionPhaseUnsupported("x")):
-                self.assertEqual(alarm_api._require_permission(session_req, "alarm.view").status, 503)
+                self.assertEqual(require(session_req, "alarm.view").status, 503)
             with mock.patch.object(authz, "require_supported_policy_phase", return_value=authz.POLICY_PHASE_LEGACY):
                 with mock.patch.object(authz, "project_legacy_role", return_value="admin"):
-                    self.assertIsNone(alarm_api._require_permission(session_req, "alarm.view"))
+                    self.assertIsNone(require(session_req, "alarm.view"))
                 with mock.patch.object(authz, "project_legacy_role", return_value="viewer"):
-                    self.assertEqual(alarm_api._require_permission(session_req, "alarm.view").status, 403)
-        legacy_viewer = web.ValidatedSessionContext(
-            username="viewer", role="viewer", carrier="bearer", version=1, purpose=None,
-            generation=0, expiry=0, session_phase="legacy", policy_phase=authz.POLICY_PHASE_LEGACY,
-            raw_token="x",
-        )
-        legacy_admin = web.ValidatedSessionContext(
-            username="admin", role="admin", carrier="bearer", version=1, purpose=None,
-            generation=0, expiry=0, session_phase="legacy", policy_phase=authz.POLICY_PHASE_LEGACY,
-            raw_token="x",
-        )
-        denied = web.ValidatedSessionContext(
-            username="gone", role=None, carrier="bearer", version=1, purpose=None,
-            generation=0, expiry=0, session_phase="legacy", policy_phase=authz.POLICY_PHASE_LEGACY,
-            raw_token="x",
-        )
-
-        def _state(role):
-            return SimpleNamespace(role=role, policy_phase=authz.POLICY_PHASE_LEGACY)
-
-        with mock.patch.object(store_sql, "load_auth_state", return_value=_state("viewer")):
-            self.assertFalse(web._sse_allow_alarm(_Req({
-                web._USER_KEY: "viewer", web._SESSION_CONTEXT_KEY: legacy_viewer,
-            })))
-            self.assertFalse(web._sse_allow_alarm(_Req({
-                web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
-            })))
-        with mock.patch.object(store_sql, "load_auth_state", return_value=_state("admin")):
-            self.assertTrue(web._sse_allow_alarm(_Req({
-                web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
-            })))
-        with mock.patch.object(store_sql, "load_auth_state", return_value=_state(None)):
-            self.assertFalse(web._sse_allow_alarm(_Req({
-                web._USER_KEY: "gone", web._SESSION_CONTEXT_KEY: denied,
-            })))
+                    self.assertEqual(require(session_req, "alarm.view").status, 403)
+        for role, expected in (("admin", (True, True)), ("viewer", (True, False)), (None, (False, False))):
+            state = SimpleNamespace(role=role, policy_phase=authz.POLICY_PHASE_LEGACY)
+            with mock.patch.object(store_sql, "load_auth_state", return_value=state):
+                self.assertEqual(web._sse_permissions(session_req), expected)
         with mock.patch.object(store_sql, "load_auth_state", side_effect=authz.PolicyPhaseUnsupported("x")):
-            self.assertFalse(web._sse_allow_alarm(_Req({
-                web._USER_KEY: "admin", web._SESSION_CONTEXT_KEY: legacy_admin,
-            })))
+            self.assertEqual(web._sse_permissions(session_req), (False, False))
         self.assertNotIn(("PUT", alarm.PATH_MODE), web._CORE_BROWSER_ROUTES)
         self.assertIn(("PUT", alarm.PATH_MODE), web._NATIVE_OR_BROWSER_MUTATION_ROUTES)
         self.assertIn(("PUT", alarm.PATH_SETTINGS), web._CORE_BROWSER_MUTATION_ROUTES)
@@ -599,6 +567,8 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_audit_feed_catalog_compat_gates_alarm_rows(self):
         store_sql.activate_catalog_compat(path=self.path)
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="viewer", permission_id=alarm.PERMISSION_VIEW))
         self.rt.audit_engine = object()
         rows = [{"id": 2, "action": "alarm_triggered"}, {"id": 1, "action": "login"}]
         with mock.patch.object(store_sql, "recent_audit", return_value=rows), \
@@ -769,7 +739,7 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmPresence, device["token_id"]))
 
-    async def test_catalog_alarm_requires_manager(self):
+    async def test_catalog_member_can_read_and_control_the_alarm_without_managing_accounts(self):
         store_sql.activate_catalog_compat(path=self.path)
         with self.sessions.begin() as session:
             session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
@@ -780,11 +750,13 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
                 username="operator", permission_id=alarm.PERMISSION_CONTROL, target_owner=None,
             ))
         status = await self.client.get("/api/alarm/status", headers=self.headers("operator"))
-        self.assertEqual(status.status, 403)
+        self.assertEqual(status.status, 200)
         mode = await self.client.put(
             "/api/alarm/mode", json={"mode": "auto"}, headers=self.headers("operator"),
         )
-        self.assertEqual(mode.status, 403)
+        self.assertEqual(mode.status, 200)
+        users = await self.client.get("/api/users", headers=self.headers("operator"))
+        self.assertEqual(users.status, 403)
 
     async def test_stop_web_shuts_down_engine(self):
         engine = self.rt.alarm_engine
