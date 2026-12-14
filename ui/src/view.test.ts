@@ -92,6 +92,20 @@ describe("renderViewSwitch", () => {
     expect(e.adminEl.hidden).toBe(true);
   });
 
+  it("restores the Alarm tab when available and falls back to rooms after access is removed", () => {
+    localStorage.setItem("hestia.view", "alarm");
+    const alarmEl = document.createElement("section");
+    const member = { ...els(), alarmEl };
+    renderViewSwitch(member, () => undefined);
+    expect(alarmEl.hidden).toBe(false);
+    expect(member.roomsEl.hidden).toBe(true);
+
+    const restricted = els();
+    renderViewSwitch(restricted, () => undefined);
+    expect(restricted.roomsEl.hidden).toBe(false);
+    expect(storedView()).toBe("rooms");
+  });
+
   it("clicking the Advanced tab switches the view, persists it, and notifies onChange", () => {
     const e = els();
     const changes: ViewName[] = [];

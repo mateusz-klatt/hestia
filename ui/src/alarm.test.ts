@@ -6,6 +6,7 @@ import {
   ALARM_POLL_SLOW_MS,
   canControlAlarmUi,
   canShowAlarmUi,
+  DAY_S,
   mountAlarm,
   occupancyChipKey,
   sensorLabel,
@@ -30,8 +31,9 @@ function mounted(
   els: { banner: HTMLElement; home: HTMLElement; panel: HTMLElement },
   alarmApi: AlarmApi,
   canControl = true,
+  canManage = canControl,
 ): AlarmHandle {
-  const handle = mountAlarm(els, alarmApi, canControl);
+  const handle = mountAlarm(els, alarmApi, { canControl, canManage });
   handles.push(handle);
   return handle;
 }
@@ -112,12 +114,14 @@ function fire(handle: AlarmHandle, event: AlarmEventRecord = record()): void {
   handle.handleMessage(JSON.stringify({ type: "alarm", id, kind, node, ts, state: "fired" }));
 }
 
-describe("alarm manager gate", () => {
-  it("shows the UI only when manage_users and alarm.view are both granted", () => {
-    expect(canShowAlarmUi(["alarm.view"])).toBe(false);
+describe("alarm permissions", () => {
+  it("shows the UI with alarm.view and enables control with alarm.control", () => {
+    expect(canShowAlarmUi(["alarm.view"])).toBe(true);
     expect(canShowAlarmUi(["system.manage_users"])).toBe(false);
     expect(canShowAlarmUi(["system.manage_users", "alarm.view"])).toBe(true);
     expect(canControlAlarmUi(["system.manage_users", "alarm.view"])).toBe(false);
+    expect(canControlAlarmUi(["alarm.view", "alarm.control"])).toBe(true);
+    expect(canControlAlarmUi(["alarm.control"])).toBe(false);
     expect(canControlAlarmUi(["system.manage_users", "alarm.view", "alarm.control"])).toBe(true);
   });
 });
@@ -752,17 +756,31 @@ describe("mountAlarm", () => {
     }));
   });
 
-  it("hides Ack and mode when the viewer cannot control", async () => {
+  it.each([false, true])("shows the alarm to a member with control=%s", async (control) => {
     const els = harness();
+    const fetchSettings = vi.fn(api().fetchSettings);
+    const fetchDevices = vi.fn(() => Promise.resolve({ silent_device_threshold_s: DAY_S, devices: [] }));
     mounted(els, api({
       fetchStatus: () => Promise.resolve(status({ last_event: record() })),
-      fetchEvents: () => Promise.resolve({ events: [record()], next_cursor: null }),
-    }), false);
+      fetchEvents: () => Promise.resolve({
+        events: [record(), record({ id: "redacted", acked_at: 1_800_000_100 })], next_cursor: null,
+      }),
+      fetchSettings,
+      fetchDevices,
+      unenrollDevice: vi.fn(),
+    }), control, false);
     await flush();
-    expect(els.banner.querySelector("button")).toBeNull();
-    expect([...els.home.querySelectorAll("button")].every((btn) => btn.disabled)).toBe(true);
-    expect(els.panel.querySelector(".alarm-event-ack")).toBeNull();
-    expect(els.panel.querySelector<HTMLButtonElement>("form button")?.disabled).toBe(true);
+    expect(els.banner.hidden).toBe(false);
+    expect(els.panel.querySelector(".alarm-event")).not.toBeNull();
+    expect(els.panel.querySelector('[data-id="redacted"] .alarm-event-acked')?.textContent)
+      .toBe("Alarm acknowledged");
+    expect(els.banner.querySelector("button") !== null).toBe(control);
+    expect(els.home.querySelectorAll(".alarm-mode-btn")).toHaveLength(control ? 3 : 0);
+    expect(els.panel.querySelector(".alarm-event-ack") !== null).toBe(control);
+    expect(els.panel.querySelector("form")).toBeNull();
+    expect(els.panel.querySelector(".alarm-devices")).toBeNull();
+    expect(fetchSettings).not.toHaveBeenCalled();
+    expect(fetchDevices).not.toHaveBeenCalled();
   });
 
   it("does not save sensors until settings have loaded and offers retry", async () => {
@@ -1546,12 +1564,19 @@ describe("mountAlarm", () => {
     const fetchStatus = vi.fn().mockResolvedValue(status({ last_event: record() }));
     const fetchSettings = vi.fn().mockResolvedValue(null);
     const fetchEvents = vi.fn().mockResolvedValue({ events: [record()], next_cursor: "older" });
+    const pendingMode = deferred<AlarmModeResult | null>();
+    const setMode = vi.fn(() => pendingMode.promise);
     const els = harness();
-    const handle = mounted(els, api({ fetchStatus, fetchSettings, fetchEvents }));
+    const handle = mounted(els, api({ fetchStatus, fetchSettings, fetchEvents, setMode }));
     await flush();
     const retry = [...els.panel.querySelectorAll("button")].find((button) => button.textContent === "Retry");
     const more = [...els.panel.querySelectorAll("button")].find((button) => button.textContent === "Load more");
     const eventReads = fetchEvents.mock.calls.length;
+    const mode = els.home.querySelector<HTMLButtonElement>('[data-mode="armed"]');
+    mode?.click();
+    mode?.click();
+    await flush();
+    expect(setMode).toHaveBeenCalledTimes(1);
     fetchStatus.mockRejectedValue(new AlarmAccessError(code));
     await handle.refresh();
     expect(els.banner.hidden && els.home.hidden && els.panel.hidden).toBe(true);
@@ -1560,7 +1585,9 @@ describe("mountAlarm", () => {
     fire(handle);
     retry?.click();
     more?.click();
+    pendingMode.resolve(null);
     await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS * 2);
+    expect(setMode).toHaveBeenCalledTimes(1);
     expect(fetchStatus).toHaveBeenCalledTimes(2);
     expect.soft(fetchSettings).toHaveBeenCalledTimes(1);
     expect.soft(fetchEvents).toHaveBeenCalledTimes(eventReads);

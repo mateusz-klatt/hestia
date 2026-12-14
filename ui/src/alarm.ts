@@ -83,9 +83,8 @@ const MODE_KEYS: Record<AlarmMode, MessageKey> = {
   disarmed: "alarm.mode.disarmed",
 };
 
-/** Manager-only surface: an alarm grant plus account administration. */
 export function canShowAlarmUi(permissions: readonly string[]): boolean {
-  return permissions.includes("system.manage_users") && permissions.includes("alarm.view");
+  return permissions.includes("alarm.view");
 }
 
 export function canControlAlarmUi(permissions: readonly string[]): boolean {
@@ -309,7 +308,9 @@ class AlarmActivity {
   }
 }
 
-export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): AlarmHandle {
+export function mountAlarm(
+  els: AlarmEls, api: AlarmApi, { canControl, canManage }: { canControl: boolean; canManage: boolean },
+): AlarmHandle {
   const activity = new AlarmActivity();
   let devices: Record<string, DeviceInfo> = {};
   let nextCursor: string | null = null;
@@ -355,16 +356,14 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     btn.type = "button";
     btn.dataset.mode = mode;
     btn.textContent = t(MODE_KEYS[mode]);
-    btn.disabled = !canControl;
     btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", () => {
-      if (!canControl || stopped) return;
       queueMode(mode);
     });
     modeBtns.set(mode, btn);
     modeGroup.appendChild(btn);
   }
-  els.home.replaceChildren(chip, idleReason, members, modeGroup, modeStatus);
+  els.home.replaceChildren(chip, idleReason, members, ...(canControl ? [modeGroup, modeStatus] : []));
 
   const panelTitle = el("h2");
   panelTitle.textContent = t("alarm.settings.title");
@@ -449,7 +448,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   loadMore.type = "button";
   loadMore.textContent = t("alarm.events.loadMore");
   loadMore.hidden = true;
-  const devicesApi = canControl && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
+  const devicesApi = canManage && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
     ? { fetch: api.fetchDevices, unenroll: api.unenrollDevice }
     : null;
   const confirm = api.confirm ?? ((message: string): boolean => window.confirm(message));
@@ -473,7 +472,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
   els.panel.replaceChildren(
-    panelTitle, form, ...(devicesApi === null ? [] : [devicesSection]),
+    ...(canManage ? [panelTitle, form] : []), ...(devicesApi === null ? [] : [devicesSection]),
     eventsTitle, ackAll, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
   );
 
@@ -592,7 +591,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   function canEditSettings(): boolean {
-    return canControl && lastSettings !== null && !settingsSaving && !stopped;
+    return canManage && lastSettings !== null && !settingsSaving && !stopped;
   }
 
   function updateSettingsLock(): void {
@@ -653,9 +652,11 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
     const state = el("span", "alarm-event-state");
     state.textContent = t(eventStateKey(event.state));
     row.append(when, kind, sensor, state);
-    if (event.acked_by !== null) {
+    if (event.acked_by !== null || event.acked_at !== null) {
       const acked = el("span", "alarm-event-acked");
-      acked.textContent = t("alarm.events.ackedBy", { user: event.acked_by });
+      acked.textContent = event.acked_by === null
+        ? t("audit.action.alarm_acked")
+        : t("alarm.events.ackedBy", { user: event.acked_by });
       row.appendChild(acked);
     } else if (canAckEvent(event)) {
       const ack = el("button", "alarm-event-ack");
@@ -807,7 +808,7 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function refreshSettings(): Promise<void> {
-    if (stopped || settingsSaving) return;
+    if (!canManage || stopped || settingsSaving) return;
     const gen = ++settingsGen;
     const settings = await callApi("read", api.fetchSettings);
     if (isStopped() || gen !== settingsGen) return;
@@ -1052,8 +1053,9 @@ export function mountAlarm(els: AlarmEls, api: AlarmApi, canControl: boolean): A
   }
 
   async function writeMode(mode: AlarmMode): Promise<void> {
-    const result = await callApi("write", () => api.setMode(mode));
     if (stopped) return;
+    const result = await callApi("write", () => api.setMode(mode));
+    if (isStopped()) return;
     if (result === null) {
       modeStatus.textContent = t("alarm.mode.error");
       modeStatus.className = "status err";

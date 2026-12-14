@@ -95,10 +95,10 @@ Omit a provider's variables to disable it. Startup requires all three APNs signi
 APNs variable is set. For FCM, grant the service account permission to send FCM HTTP v1 messages in its project.
 
 The API registers installations at `/api/alarm/push-token` with `X-Hestia-Contract-Version: 0.91.0`.
-Manager sessions with alarm read permission can register using the installation UUID. A presence-scoped
-device credential uses its bound device ID as the installation UUID. The presence-device list takes a
-device's platform from the active registration with the same username whose installation UUID equals the
-device ID, and shows `null` when there is none. A `DELETE` with `device_install_id`
+Sessions with `alarm.view` can register using the installation UUID. A presence-scoped device credential uses its
+bound device ID as the installation UUID. Alerts go only to accounts that hold `alarm.view` at the time of sending.
+The presence-device list takes a device's platform from the active registration with the same username
+whose installation UUID equals the device ID. It shows `null` when there is none. A `DELETE` with `device_install_id`
 removes the caller's registrations for that installation. From contract 0.102.0 an app may add a random
 `registration_id` for each sign-in: every alert carries it, and a `DELETE` with it removes only that registration.
 A token that is registered to another user gets `409 alarm_push_token_conflict`. The exception is an iPhone whose
@@ -109,7 +109,8 @@ currently have alarm read permission. APNs and FCM use the same generic text, �
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
 tells an alarm from a notice by `kind` (`fired` or `auto_idle`). Vesta for Android 2.1.0 and older show both as alarm
 activity. For an offline phone, FCM keeps the latest of each kind for up to a day.
-The same installations are told once, with “Alarm: Auto mode cannot arm. There is no active presence device.”,
+Registered installations whose users also hold `system.manage_users` are told once, with
+“Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
 service is noticed at once; one that expired, fell silent or was revoked by a command-line tool is noticed at the
 next alarm evaluation, within about a minute. The journal records the notice and the delivery counts.
@@ -119,6 +120,12 @@ while it is being sent can repeat it.
 Only an alarm manager withdraws another member's presence. When a budget owner without those rights revokes a
 member's device, the device loses all budget access for good but keeps reporting presence; an alarm manager can
 remove it under the presence devices.
+
+In catalog mode, `alarm.view` opens the alarm status, history and live updates. `alarm.control` includes
+`alarm.view` and lets a member change the mode and acknowledge events. Changing settings and managing
+presence devices also requires `system.manage_users`. The user grant editor can grant the alarm permissions
+on their own. Before upgrading, review the accounts with an effective `alarm.view` grant and without
+`system.manage_users`, since their existing grant will now open the alarm.
 
 ## Persistent Budget rule and receipt-device HMAC key
 

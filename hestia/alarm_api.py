@@ -61,10 +61,11 @@ def _device_id(request, actor: str) -> str:
     return str(token_id)
 
 
-def _require_permission(request, permission_id: str) -> "web.Response | None":
+def _require_permission(request) -> "web.Response | None":
     from . import web as webmod
     if not webmod._AUTH_ENABLED:
         return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
+    permission_id = webmod._required_permission(request.method, request.path)
     token_id = request.get(device_token.REQUEST_KEY)
     if permission_id == alarm_mod.PERMISSION_REPORT:
         if not token_id:
@@ -81,7 +82,7 @@ def _require_permission(request, permission_id: str) -> "web.Response | None":
             return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
     try:
         with store_sql.authorization_snapshot() as session:
-            allowed = alarm_mod.permitted(session, actor, permission_id)
+            allowed = webmod._catalog_allows(session, actor, permission_id)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
     if allowed:
@@ -164,21 +165,18 @@ def _require_devices_contract(request) -> "web.Response | None":
     return None
 
 
-def _manager_check(request):
-    """Re-check the session and the manager permissions in the caller's transaction (#410 pattern).
-
-    Unlike the budget re-check, this also re-applies the route's own expiry clock: the request may have
-    waited for its body or the write lock. A session phase that changed meanwhile refuses the request,
-    because ingress applied the old phase's rules to it."""
+def _session_write_check(request):
+    """Re-check the session and its route permission after acquiring the write lock."""
     from . import web as webmod
     context = request[webmod._SESSION_CONTEXT_KEY]
+    requirement = webmod._required_permission(request.method, request.path)
 
     def check(session) -> None:
         envelope = auth.decode_session(context.raw_token, now=webmod._now(), secret=webmod._SESSION_SECRET)
         if envelope is None:
             raise BudgetAccessDenied(HTTPStatus.UNAUTHORIZED)
         ingress_credential.verify_ingress_credential(session, ingress_credential.from_session_context(context))
-        if not alarm_mod.permitted(session, context.username, alarm_mod.PERMISSION_CONTROL):
+        if not webmod._catalog_allows(session, context.username, requirement):
             raise BudgetAccessDenied(HTTPStatus.FORBIDDEN)
 
     return check
@@ -220,7 +218,7 @@ async def _body(request, read_json_body, model):
 def register(app, read_json_body) -> None:
     @_device_route
     async def presence(request):
-        denied = _require_permission(request, "presence.report")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         parsed, err = await _body(request, read_json_body, api_contract.AlarmPresenceRequest)
@@ -268,7 +266,7 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def status(request):
-        denied = _require_permission(request, "alarm.view")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         # A read only: the engine's own timers settle what time has changed.
@@ -277,7 +275,7 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def mode(request):
-        denied = _require_permission(request, "alarm.control")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         parsed, err = await _body(request, read_json_body, api_contract.AlarmModeRequest)
@@ -288,7 +286,7 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).set_mode(parsed.mode, actor, _manager_check(request))
+            result = _engine(request).set_mode(parsed.mode, actor, _session_write_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
         except ValueError as exc:
@@ -297,14 +295,14 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def settings_get(request):
-        denied = _require_permission(request, "alarm.view")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         return _json(HTTPStatus.OK, _settings_response(_engine(request).get_settings(), _version(request)))
 
     @_device_route
     async def settings_put(request):
-        denied = _require_permission(request, "alarm.control")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         parsed, err = await _body(request, read_json_body, api_contract.AlarmSettingsRequest)
@@ -320,14 +318,16 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).put_settings(body, actor)
+            result = _engine(request).put_settings(body, actor, _session_write_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
         except ValueError as exc:
             return _fail(HTTPStatus.BAD_REQUEST, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **_settings_response(result, version)})
 
     @_device_route
     async def events(request):
-        denied = _require_permission(request, "alarm.view")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         try:
@@ -336,7 +336,7 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.BAD_REQUEST, "alarm_page_invalid")
         try:
             result = _engine(request).list_events(
-                limit=limit, cursor=request.query.get("cursor"),
+                limit=limit, cursor=request.query.get("cursor"), actor=_actor(request),
                 include_fire_at=_version(request) >= api_contract.ALARM_ACK_ALL_VERSION,
             )
         except ValueError as exc:
@@ -345,7 +345,7 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def ack(request):
-        denied = _require_permission(request, "alarm.control")
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         parsed, err = await _body(request, read_json_body, api_contract.AlarmAckRequest)
@@ -358,7 +358,7 @@ def register(app, read_json_body) -> None:
         engine = _engine(request)
         try:
             # The write may wait for the lock, which must not hold up the loop's alarm timers.
-            result = await asyncio.to_thread(engine.ack_event, parsed.id, actor, _manager_check(request))
+            result = await asyncio.to_thread(engine.ack_event, parsed.id, actor, _session_write_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
         except KeyError:
@@ -369,7 +369,7 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def ack_all(request):
-        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL)
+        denied = _require_permission(request)
         if denied is not None:
             return denied
         if _version(request) < api_contract.ALARM_ACK_ALL_VERSION:
@@ -383,7 +383,7 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         engine = _engine(request)
         try:
-            count = await asyncio.to_thread(engine.ack_events_through, parsed.through, actor, _manager_check(request))
+            count = await asyncio.to_thread(engine.ack_events_through, parsed.through, actor, _session_write_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
         except KeyError:
@@ -394,7 +394,7 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def devices(request):
-        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
+        denied = _require_permission(request) or _require_devices_contract(request)
         if denied is not None:
             return denied
         response = _json(HTTPStatus.OK, _engine(request).list_devices())
@@ -403,7 +403,7 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def unenroll(request):
-        denied = _require_permission(request, alarm_mod.PERMISSION_CONTROL) or _require_devices_contract(request)
+        denied = _require_permission(request) or _require_devices_contract(request)
         if denied is not None:
             return denied
         parsed, err = await _body(request, read_json_body, api_contract.AlarmDeviceUnenrollRequest)
@@ -414,7 +414,7 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).remove_device(parsed.device_id, actor, _manager_check(request))
+            result = _engine(request).remove_device(parsed.device_id, actor, _session_write_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
         except KeyError:

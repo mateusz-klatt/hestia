@@ -463,6 +463,10 @@ _OWNER_ONLY_ROUTES = frozenset({
 })
 
 
+_ALARM_MANAGER_CONTROL = "alarm.control + system.manage_users"
+_EVENT_STREAM = "ioc.view or alarm.view"
+
+
 def _operation_requirement(method: str, path: str, floor: str) -> str:
     route = method, path
     if method == "POST" and path in (
@@ -490,6 +494,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "budget.view" if method == "GET" or path.endswith("/transactions-by-keys") else "budget.edit"
     if route == ("GET", "/api/audit"):
         return "system.audit.view"
+    if route == ("GET", "/api/events"):
+        return _EVENT_STREAM
     if route in _USER_ADMIN_ROUTES:
         return "system.manage_users"
     if path == "/api/calendars":
@@ -499,16 +505,17 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
     if path in ("/api/calendars/events", "/api/calendars/events/delete"):
         return "calendar.edit"
     if path == _PATH_ALARM_PRESENCE:
-        return "presence.report"
+        return alarm.PERMISSION_REPORT
     if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS, api_contract.ALARM_PUSH_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "GET"
     ):
-        return "alarm.view"
-    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, _PATH_ALARM_ACK_ALL, api_contract.ALARM_DEVICES_PATH,
-                api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
+        return alarm.PERMISSION_VIEW
+    if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, _PATH_ALARM_ACK_ALL):
+        return alarm.PERMISSION_CONTROL
+    if path in (api_contract.ALARM_DEVICES_PATH, api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "PUT"
     ):
-        return "alarm.control"
+        return _ALARM_MANAGER_CONTROL
     return {_VIEWER: "ioc.view", _OPERATOR: "ioc.control", _ADMIN: "ioc.configure"}[floor]
 
 
@@ -716,11 +723,12 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         # A delegate reads its sole target ledger; self-only permissions still need target == actor (#413).
         target = authz.resolve_budget_target(session, actor)
         return target is not None and authz.authorize(session, actor, requirement, owner=target)
-    if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL):
-        return (
-            authz.authorize(session, actor, requirement)
-            and authz.authorize(session, actor, "system.manage_users")
-        )
+    if requirement == _ALARM_MANAGER_CONTROL:
+        return alarm.manager_permitted(session, actor, alarm.PERMISSION_CONTROL)
+    if requirement == _EVENT_STREAM:
+        return authz.authorize(session, actor, "ioc.view") or alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
+    if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL, alarm.PERMISSION_REPORT):
+        return alarm.permitted(session, actor, requirement)
     return authz.authorize(session, actor, requirement)
 
 
@@ -1482,14 +1490,11 @@ async def _audit_feed(request):
     if actor is not None:
         try:
             state = await asyncio.to_thread(store_sql.load_auth_state, actor)
-            manager = (
-                state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
-                else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
-            )
-            can_alarm = (
-                state.role == _ADMIN if state.policy_phase == authz.POLICY_PHASE_LEGACY
-                else await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_ALARM_STATUS)
-            )
+            if state.policy_phase == authz.POLICY_PHASE_LEGACY:
+                manager = can_alarm = state.role == _ADMIN
+            else:
+                manager = await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
+                can_alarm = manager and await asyncio.to_thread(_alarm_audit_allowed, actor)
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
         if not manager:
@@ -1500,6 +1505,11 @@ async def _audit_feed(request):
     if not can_alarm:
         events = [event for event in events if not str(event.get("action", "")).startswith("alarm_")]
     return _json(HTTPStatus.OK, {"events": events})
+
+
+def _alarm_audit_allowed(actor: str) -> bool:
+    with store_sql.authorization_snapshot() as session:
+        return alarm.manager_permitted(session, actor, alarm.PERMISSION_VIEW)
 
 
 async def _rf433_feed(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
@@ -2126,17 +2136,19 @@ def _filter_sse_event(
     return {**event, "fields": fields}
 
 
-def _sse_allow_alarm(request) -> bool:
+def _sse_permissions(request) -> tuple[bool, bool]:
+    """Whether the stream can carry IoC updates and alarm events, respectively."""
     actor = request.get(_USER_KEY)
     if actor is None:
-        return False
+        return True, False
     try:
         state = store_sql.load_auth_state(actor)
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
-            return _role_allows(state.role, _ADMIN)
-        return _catalog_request_allowed(actor, "GET", _PATH_ALARM_STATUS)
+            return _role_allows(state.role, _VIEWER), _role_allows(state.role, _ADMIN)
+        with store_sql.authorization_snapshot() as session:
+            return authz.authorize(session, actor, "ioc.view"), alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
-        return False
+        return False, False
 
 
 def _sse_payload(
@@ -2184,7 +2196,7 @@ async def _events(request):
     include_crib_extras = version >= _CRIB_HUMIDITY_VERSION
     include_crib_battery = include_crib_extras and _battery_warn_enabled()
     include_alarm = version >= _ALARM_SSE_VERSION
-    allow_alarm = _sse_allow_alarm(request)
+    allow_ioc, allow_alarm = await asyncio.to_thread(_sse_permissions, request)
     sub = await _rt(request).event_bus.try_subscribe()
     if sub is None:                            # cap reached or bus closing
         return _empty(HTTPStatus.TOO_MANY_REQUESTS)
@@ -2205,14 +2217,17 @@ async def _events(request):
         session_context = request.get(_SESSION_CONTEXT_KEY)
         while _clock() < deadline:
             event = await _wait_event(sub.queue)
-            if session_context is not None and _clock() >= next_authz_check:
+            if event is _CLOSED_SENTINEL:
+                break                          # graceful shutdown
+            alarm_event = event is not None and event.get("type") == "alarm"
+            if session_context is not None and (_clock() >= next_authz_check or (include_alarm and alarm_event)):
                 current = await asyncio.to_thread(_session_context_current, session_context)
                 if not current:
                     break
                 next_authz_check = _clock() + SSE_IDLE_TIMEOUT
-                allow_alarm = _sse_allow_alarm(request)
-            if event is _CLOSED_SENTINEL:
-                break                          # graceful shutdown
+                allow_ioc, allow_alarm = await asyncio.to_thread(_sse_permissions, request)
+            if not allow_ioc and event is not None and not alarm_event:
+                continue
             payload = _sse_payload(
                 event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
                 include_alarm=include_alarm, allow_alarm=allow_alarm,

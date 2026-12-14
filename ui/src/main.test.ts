@@ -96,9 +96,12 @@ it.each([
 });
 
 it.each([
-  { name: "a manager with alarm.view", permissions: ["system.manage_users", "alarm.view", "alarm.control"], visible: true },
-  { name: "an operator without alarm grants", permissions: ["calendar.view", "ioc.control"], visible: false },
-])("shows the alarm UI only to $name", async ({ permissions, visible }) => {
+  { permissions: ["alarm.view"], visible: true, control: false, manage: false },
+  { permissions: ["alarm.view", "alarm.control"], visible: true, control: true, manage: false },
+  { permissions: ["system.manage_users", "alarm.view", "alarm.control"], visible: true, control: true, manage: true },
+  { permissions: ["system.manage_users"], visible: false, control: false, manage: false },
+  { permissions: ["calendar.view", "ioc.control"], visible: false, control: false, manage: false },
+])("applies the alarm permissions $permissions", async ({ permissions, visible, control, manage }) => {
   vi.resetModules();
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
   const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
@@ -110,7 +113,9 @@ it.each([
   vi.stubGlobal("EventSource", EventTarget);
   let markStarted = (): void => undefined;
   const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const alarmRequests: string[] = [];
   vi.stubGlobal("fetch", (url: URL) => {
+    if (url.pathname.includes("/alarm/")) alarmRequests.push(url.pathname);
     if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role: "operator" }));
     if (url.pathname.endsWith("/me/capabilities")) {
       return Promise.resolve(Response.json({
@@ -133,6 +138,9 @@ it.each([
     if (url.pathname.includes("/alarm/events")) {
       return Promise.resolve(Response.json({ events: [], next_cursor: null }));
     }
+    if (url.pathname.endsWith("/alarm/devices")) {
+      return Promise.resolve(Response.json({ silent_device_threshold_s: 86400, devices: [] }));
+    }
     if (url.pathname.endsWith("/discovery")) markStarted();
     return Promise.resolve(new Response(null, { status: 404 }));
   });
@@ -144,6 +152,19 @@ it.each([
   const chip = document.querySelector("#alarm-home .alarm-chip");
   expect(chip !== null).toBe(visible);
   expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(!visible);
+  const tab = [...document.querySelectorAll<HTMLButtonElement>("#view-switch button")]
+    .find((button) => button.textContent === "Alarm");
+  expect(tab !== undefined).toBe(visible);
+  await act(async () => {
+    tab?.click();
+    await Promise.resolve();
+  });
+  expect(document.querySelector<HTMLElement>("#alarm-view")?.hidden).toBe(!visible);
+  expect(document.querySelector("#alarm-view .alarm-mode-btn") !== null).toBe(control);
+  expect(document.querySelector("#alarm-view .alarm-settings") !== null).toBe(manage);
+  expect(document.querySelector("#alarm-view .alarm-devices") !== null).toBe(manage);
+  expect(alarmRequests.some((path) => path.endsWith("/alarm/settings"))).toBe(manage);
+  expect(alarmRequests.some((path) => path.endsWith("/alarm/devices"))).toBe(manage);
 });
 
 it("does not show the alarm UI when auth is off", async () => {

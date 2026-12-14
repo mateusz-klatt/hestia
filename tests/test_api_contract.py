@@ -75,6 +75,39 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertNotIn("default", fire_at)
         del schemas["AlarmAckAllRequest"], schemas["AlarmAckAllResult"]
         document["info"]["version"] = "0.102.0"
+        # Household alarm access changes operation metadata without changing the wire schemas.
+        old_settings = "Requires the admin role. Manager-only. Available from 0.90.0." + api_contract._ALARM_SILENT_NOTE
+        old_push = (
+            "Requires a manager session with alarm.view or a presence-scoped hdt1 token "
+            "whose binding ID matches device_install_id. Available from 0.91.0."
+        )
+        for path, method, description in (
+            ("/api/alarm/devices", "get",
+             "Manager session with alarm.control (and account administration) required; device tokens and delegates "
+             "are refused. Includes silent enrollments. Available from 0.94.0."),
+            ("/api/alarm/devices/unenroll", "post",
+             "Manager session with alarm.control required; a cookie session also needs a same-origin Origin header. "
+             "Withdraws presence.report from the device credential (a presence-only credential is revoked), so the "
+             "device rejoins only through a fresh opt-in. Audited as alarm_device_unenrolled. The household and "
+             "effective arming are re-evaluated. Available from 0.94.0."),
+            ("/api/alarm/events", "get", "Requires alarm.view. Available from 0.90.0."),
+            ("/api/alarm/events/ack", "post", "Requires alarm.control. Available from 0.90.0."),
+            ("/api/alarm/mode", "put", "Requires alarm.control. Available from 0.90.0."),
+            ("/api/alarm/push-token", "post", old_push),
+            ("/api/alarm/push-token", "delete", old_push),
+            ("/api/alarm/settings", "get", old_settings),
+            ("/api/alarm/settings", "put", old_settings),
+            ("/api/audit", "get", "Requires the viewer role." + api_contract._AUDIT_IDLE_NOTE),
+            ("/api/events", "get",
+             "Requires the viewer role. An unbounded text/event-stream; each `data:` frame is one LiveEvent. "
+             "`:`-comment keepalives carry no data. Browser/native clients auto-reconnect "
+             "(the stream closes on a max-lifetime deadline)."),
+        ):
+            paths[path][method]["description"] = description
+        paths["/api/events"]["get"]["x-required-permission"] = "ioc.view"
+        for path, method in (("/api/alarm/devices", "get"), ("/api/alarm/devices/unenroll", "post"),
+                             ("/api/alarm/settings", "put")):
+            paths[path][method]["x-required-permission"] = "alarm.control"
         canonical_0_102 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertEqual(hashlib.sha256(canonical_0_102).hexdigest(),
                          "190e082b2fa9b0f5a18393000a6a4cd7121e3841b5aff0971d3170bc6a5518fb")
