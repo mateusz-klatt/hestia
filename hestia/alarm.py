@@ -218,7 +218,7 @@ def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: 
             session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
 
 
-def _armed_at(session, now: float) -> float | None:
+def _armed_at(session, now: float, *, clear_future: bool = False) -> float | None:
     row = session.get(AppMeta, _ARMED_AT_KEY)
     if row is None:
         return None
@@ -226,6 +226,8 @@ def _armed_at(session, now: float) -> float | None:
         stamp = float(row.value)
     except ValueError:
         return None
+    if clear_future and stamp > now:
+        session.delete(row)
     return stamp if 0 <= stamp <= now else None
 
 
@@ -1162,6 +1164,7 @@ class AlarmEngine:
 
     async def _dispatch_triggers(self, key: tuple[int, str], observations: deque[tuple[float, float]]) -> None:
         node, kind = key
+        batch = deque()
         try:
             while not self._stopping:
                 self._expire_observations(node, kind, observations, _monotonic())
@@ -1176,12 +1179,14 @@ class AlarmEngine:
                                                              node, kind, batch)
                     except OperationalError:
                         observations.extendleft(reversed(batch))
+                        batch = deque()
                         if not self._stopping:
                             log.warning("alarm database busy, trying again")
                             await asyncio.sleep(WRITE_RETRY_S)
                         continue
                     if result is None:
                         return
+                    batch = deque()
                     recorded, armed, cancelled = result
                     self._dispatch_cancellations(cancelled, "system")
                     for event_id, fire_at in recorded:
@@ -1191,6 +1196,9 @@ class AlarmEngine:
                     log.exception("alarm trigger failed")
         finally:
             del self._triggers[key]
+            if self._stopping:
+                for _ in range(len(batch) + len(observations)):
+                    log.error("alarm observation lost at shutdown for node %s (%s)", node, kind)
 
     async def _write_in_worker(self, executor, write, *args):
         def write_if_running():
@@ -1242,8 +1250,14 @@ class AlarmEngine:
             self._expire_observations(node, kind, observations, _monotonic())
             if not armed or not any(item["node"] == node and item["kind"] == kind for item in sensors):
                 return recorded, armed, cancelled
-            armed_at = _armed_at(session, now)
+            armed_at = _armed_at(session, now, clear_future=True)
             self._prune_events(session, now)
+            recent_event = select(AlarmEventRow.id).where(
+                AlarmEventRow.node == node, AlarmEventRow.kind == kind,
+                AlarmEventRow.state.in_((EVENT_PENDING, EVENT_FIRED)),
+            ).limit(1)
+            if armed_at is not None:
+                recent_event = recent_event.where(AlarmEventRow.occurred_at >= armed_at)
             for observed_at, _deadline in sorted(observations):
                 if armed_at is not None and observed_at < armed_at:
                     continue
@@ -1251,11 +1265,10 @@ class AlarmEngine:
                     observed_at, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),
                 ):
                     continue
-                recent = session.scalar(select(AlarmEventRow.id).where(
-                    AlarmEventRow.node == node, AlarmEventRow.kind == kind,
+                recent = session.scalar(recent_event.where(
                     AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S,
                     AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S,
-                ).limit(1))
+                ))
                 if recent is not None:
                     continue
                 event_id = uuid.uuid4().hex
