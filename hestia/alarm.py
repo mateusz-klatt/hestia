@@ -1209,18 +1209,18 @@ class AlarmEngine:
 
         return await asyncio.get_running_loop().run_in_executor(executor, write_if_running)
 
-    async def _persist_completion(self, event_id: str):
+    async def _write_with_retry(self, executor, write, *args, warn_retries: bool = True):
         attempt = 1
         while not self._stopping:
             try:
-                return await self._write_in_worker(self._completion_worker, self._record_completion,
-                                                   event_id, EVENT_FIRED)
+                return await self._write_in_worker(executor, write, *args)
             except OperationalError:
                 if self._stopping:
                     return None
                 if attempt == WRITE_ATTEMPTS:
                     raise
-                log.warning("alarm database busy, trying again")
+                if warn_retries:
+                    log.warning("alarm database busy, trying again")
                 attempt += 1
                 await asyncio.sleep(WRITE_RETRY_S)
         return None
@@ -1305,7 +1305,9 @@ class AlarmEngine:
 
     async def _complete_in_worker(self, event_id: str) -> None:
         try:
-            self._announce(await self._persist_completion(event_id))
+            self._announce(await self._write_with_retry(
+                self._completion_worker, self._record_completion, event_id, EVENT_FIRED,
+            ))
         except Exception:  # the event stays pending, and the next start completes it
             log.exception("alarm completion failed")
 
@@ -1402,7 +1404,13 @@ class AlarmEngine:
     async def _evaluate(self, retell: bool) -> None:
         try:
             revision = self._arming_revision
-            result = await self._write_in_worker(self._trigger_workers, self._record_evaluation)
+            try:
+                result = await self._write_with_retry(
+                    self._trigger_workers, self._record_evaluation, warn_retries=False,
+                )
+            except OperationalError:
+                log.warning("alarm evaluation skipped, database busy")
+                return
             if result is None:
                 return
             armed, cancelled = result

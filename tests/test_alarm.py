@@ -5,6 +5,7 @@ import asyncio
 from collections import deque
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -1689,6 +1690,113 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmEventRow, "idle-old"))
         await self.engine.shutdown()
+
+    async def test_evaluation_retries_while_database_is_busy_and_succeeds(self):
+        db_event.listen(self.engine_db, "checkout",
+                        lambda connection, *_: connection.execute("PRAGMA busy_timeout=30"))
+        self.engine._audit = mock.Mock()
+        event_id = self.engine.consider_trigger(18, "door")
+        timer = self.engine._pending[event_id]
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="busy-old", node=1, kind="door", occurred_at=1.0, state="fired",
+            ))
+            session.get(db.AlarmMode, 1).mode = "disarmed"
+        loop = asyncio.get_running_loop()
+        first_failed = asyncio.Event()
+        attempts = 0
+        record = self.engine._record_evaluation
+
+        def evaluate():
+            nonlocal attempts
+            attempts += 1
+            try:
+                return record()
+            except db_error.OperationalError:
+                loop.call_soon_threadsafe(first_failed.set)
+                raise
+
+        with (self.sessions() as writer,
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0.01),
+              mock.patch.object(self.engine, "_record_evaluation", side_effect=evaluate),
+              self.assertNoLogs("hestia.alarm", level="WARNING")):
+            writer.execute(text("BEGIN IMMEDIATE"))
+            task = asyncio.create_task(self.engine._evaluate(False))
+            await asyncio.wait_for(first_failed.wait(), 10)
+            self.assertFalse(task.done())
+            writer.rollback()
+            await asyncio.wait_for(task, 10)
+        await asyncio.sleep(0)
+
+        self.assertGreaterEqual(attempts, 2)
+        self.assertTrue(timer.cancelled())
+        self.assertFalse(self.engine._last_effective)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmEventRow, "busy-old"))
+            self.assertEqual(session.get(db.AlarmEventRow, event_id).state, "cancelled")
+        audit_actions = [call.args[1] for call in self.engine._audit.call_args_list]
+        self.assertEqual(audit_actions.count("alarm_cancelled"), 1)
+        self.assertEqual(audit_actions.count("alarm_effective"), 1)
+
+    async def test_evaluation_logs_one_warning_when_database_stays_busy_and_recovers_next_tick(self):
+        self.engine._audit = mock.Mock()
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="still-busy-old", node=1, kind="door", occurred_at=1.0, state="fired",
+            ))
+            session.get(db.AlarmMode, 1).mode = "disarmed"
+        failure = db_error.OperationalError(
+            "BEGIN IMMEDIATE", {}, OSError("/synthetic/hestia.db: database is locked"),
+        )
+        record = self.engine._record_evaluation
+        recovered = asyncio.Event()
+        calls = 0
+
+        def evaluate():
+            nonlocal calls
+            calls += 1
+            if calls <= 3:
+                raise failure
+            result = record()
+            loop.call_soon_threadsafe(recovered.set)
+            return result
+
+        loop = asyncio.get_running_loop()
+        with (mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0.01),
+              mock.patch.object(alarm, "WRITE_ATTEMPTS", 3),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              mock.patch.object(self.engine, "_record_evaluation", side_effect=evaluate),
+              self.assertLogs("hestia.alarm", level="WARNING") as logs):
+            self.engine._ensure_evaluations()
+            await asyncio.wait_for(recovered.wait(), 10)
+            await self.engine.shutdown()
+
+        self.assertGreaterEqual(calls, 4)
+        self.assertEqual(len(logs.records), 1)
+        warning = logs.records[0]
+        self.assertEqual(warning.levelno, logging.WARNING)
+        self.assertIsNone(warning.exc_info)
+        self.assertEqual(warning.getMessage(), "alarm evaluation skipped, database busy")
+        self.assertNotIn("/synthetic/hestia.db", warning.getMessage())
+        self.assertNotIn("database is locked", warning.getMessage())
+        self.assertFalse(self.engine._last_effective)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AlarmEventRow, "still-busy-old"))
+
+    async def test_evaluation_logs_error_with_traceback_on_non_busy_failure(self):
+        with (mock.patch.object(alarm, "WRITE_ATTEMPTS", 3),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              mock.patch.object(self.engine, "_record_evaluation",
+                                side_effect=RuntimeError("synthetic evaluation failure")) as write,
+              self.assertLogs("hestia.alarm", level="WARNING") as logs):
+            await self.engine._evaluate(False)
+
+        write.assert_called_once()
+        self.assertEqual(len(logs.records), 1)
+        entry = logs.records[0]
+        self.assertEqual(entry.levelno, logging.ERROR)
+        self.assertIsNotNone(entry.exc_info)
+        self.assertEqual(entry.getMessage(), "alarm evaluation failed")
 
 
 if __name__ == "__main__":
