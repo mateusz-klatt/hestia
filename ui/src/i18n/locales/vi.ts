@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI chuyển hướng",
   "mcp.revoke": "Thu hồi",
   "mcp.revoked": "Đã thu hồi",
+  "mcp.showRevoked": "Hiện ứng dụng khách đã bị thu hồi ({count})",
+  "mcp.hideRevoked": "Ẩn ứng dụng khách đã bị thu hồi",
   "mcp.scope.budget": "Đọc ngân sách của bạn, bao gồm giao dịch, khoản thanh toán định kỳ và dự báo.",
   "mcp.scope.home": "Đọc trạng thái báo động khi vắng nhà, bao gồm ai đang ở nhà và sự kiện gần nhất.",
   "mcp.scope.offline": "Duy trì kết nối mà không cần xin phép lại. Bạn có thể thu hồi quyền truy cập bất cứ lúc nào.",

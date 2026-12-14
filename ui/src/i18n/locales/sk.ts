@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI na presmerovanie",
   "mcp.revoke": "Odobrať prístup",
   "mcp.revoked": "Zneplatnené",
+  "mcp.showRevoked": "Zobraziť zneplatnených klientov ({count})",
+  "mcp.hideRevoked": "Skryť zneplatnených klientov",
   "mcp.scope.budget": "Čítať váš rozpočet vrátane transakcií, pravidelných platieb a prognóz.",
   "mcp.scope.home": "Čítať stav alarmu počas neprítomnosti vrátane prítomnosti členov domácnosti a poslednej udalosti.",
   "mcp.scope.offline": "Zostať pripojený bez ďalšej žiadosti o súhlas. Prístup môžete kedykoľvek odobrať.",

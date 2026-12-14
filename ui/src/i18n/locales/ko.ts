@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "리디렉션 URI",
   "mcp.revoke": "해제",
   "mcp.revoked": "취소됨",
+  "mcp.showRevoked": "취소된 클라이언트 표시 ({count})",
+  "mcp.hideRevoked": "취소된 클라이언트 숨기기",
   "mcp.scope.budget": "거래, 정기 결제, 예측을 포함한 예산 정보를 읽습니다.",
   "mcp.scope.home": "재실 여부와 최근 이벤트를 포함한 외출 경보 상태를 읽습니다.",
   "mcp.scope.offline": "다시 허락을 받지 않고 연결을 유지합니다. 언제든지 접근 권한을 취소할 수 있습니다.",

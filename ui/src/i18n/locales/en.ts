@@ -98,6 +98,8 @@ const en = {
   "mcp.redirectUri": "Redirect URI",
   "mcp.revoke": "Revoke",
   "mcp.revoked": "Revoked",
+  "mcp.showRevoked": "Show revoked ({count})",
+  "mcp.hideRevoked": "Hide revoked",
   "mcp.scope.budget": "Read your budget, including transactions, recurring payments and forecasts.",
   "mcp.scope.home": "Read the away alarm status, including household presence and the latest event.",
   "mcp.scope.offline": "Stay connected without asking again. You can revoke access at any time.",

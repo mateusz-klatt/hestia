@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Framsendingarvistfang",
   "mcp.revoke": "Afturkalla",
   "mcp.revoked": "Afturkallað",
+  "mcp.showRevoked": "Sýna afturkallaða biðlara ({count})",
+  "mcp.hideRevoked": "Fela afturkallaða biðlara",
   "mcp.scope.budget": "Lesa fjárhagsáætlun þína, þ.m.t. færslur, reglulegar greiðslur og spár.",
   "mcp.scope.home": "Lesa stöðu fjarveruviðvörunar, þ.m.t. viðveru á heimilinu og nýjasta atvik.",
   "mcp.scope.offline": "Halda tengingu án þess að biðja aftur um leyfi. Þú getur afturkallað aðgang hvenær sem er.",
