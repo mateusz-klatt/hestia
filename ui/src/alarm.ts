@@ -756,11 +756,10 @@ export function mountAlarm(
     historyRecovery = null;
     ackScan = null;
     replaceHistory = true;
-    nextCursor = null;
     eventsEmpty.hidden = true;
     paintBanner();
     paintEventsList();
-    refreshActivity();
+    void refreshStatus().then(restartRecovery);
   }
 
   async function refreshStatus(): Promise<void> {
@@ -865,9 +864,14 @@ export function mountAlarm(
 
   function reconcileScannedEvents(events: AlarmEventRecord[]): void {
     const resolved = activity.reconcileScan(events);
-    for (const event of resolved) eventsById.set(event.id, event);
+    let updated = false;
+    for (const event of resolved) {
+      if (!eventsById.has(event.id)) continue;
+      eventsById.set(event.id, event);
+      updated = true;
+    }
     paintBanner();
-    if (resolved.length > 0) paintEventsList();
+    if (updated) paintEventsList();
   }
 
   async function recoverFires(): Promise<void> {
