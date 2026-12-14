@@ -206,34 +206,50 @@ def _optional_step(session, failure: str) -> Iterator[None]:
         log.exception(failure)
 
 
-def _database_busy(error) -> bool:
-    original = getattr(error, "orig", error)
+def _is_sqlite_contention(error: BaseException) -> bool:
+    original = error.orig if isinstance(error, OperationalError) else error
+    if not isinstance(original, sqlite3.OperationalError):
+        return False
     code = getattr(original, "sqlite_errorcode", None)
     if code is not None:
-        return code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-    return isinstance(error, OperationalError)
+        # The low byte contains the primary code even for extended result codes.
+        return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return str(original) in ("database is locked", "database is busy")
 
 
 def _never() -> bool:
     return False
 
 
-async def retry_busy_write(write, *, stopping: Callable[[], bool] = _never):
+async def retry_busy_write(
+    write,
+    *,
+    stopping: Callable[[], bool] = _never,
+    warn: bool = True,
+    wait=None,
+):
     """Retry ``write(attempt)`` while SQLite is busy, matching the alarm's persistence budget (#491)."""
+    if wait is None:
+        async def wait(attempt: int) -> bool:
+            if attempt >= WRITE_ATTEMPTS:
+                return False
+            if warn:
+                log.warning("alarm database busy, trying again")
+            await asyncio.sleep(WRITE_RETRY_S)
+            return True
+
     attempt = 1
     while not stopping():
         try:
             return await write(attempt)
         except Exception as exc:
-            if not _database_busy(exc):
+            if not _is_sqlite_contention(exc):
                 raise
             if stopping():
                 return None
-            if attempt >= WRITE_ATTEMPTS:
+            if not await wait(attempt):
                 raise
-            log.warning("alarm database busy, trying again")
             attempt += 1
-            await asyncio.sleep(WRITE_RETRY_S)
     return None
 
 
@@ -1394,7 +1410,7 @@ class AlarmEngine:
             try:
                 return self._commit_completion(event_id, state, record_push)
             except Exception as exc:
-                if _database_busy(exc):
+                if _is_sqlite_contention(exc):
                     raise
         payload = self._commit_completion(event_id, state, None)
         if payload and payload["state"] == EVENT_FIRED:
@@ -1476,7 +1492,7 @@ class AlarmEngine:
             try:
                 self._complete(event_id, EVENT_FIRED)
             except Exception as exc:
-                if not _database_busy(exc):
+                if not _is_sqlite_contention(exc):
                     raise
                 # Retry a contended completion off the startup path.
                 later.append((event_id, now))
@@ -1502,7 +1518,17 @@ class AlarmEngine:
     async def _evaluate(self, retell: bool) -> None:
         try:
             revision = self._arming_revision
-            result = await self._write_in_worker(self._trigger_workers, self._record_evaluation)
+            try:
+                result = await retry_busy_write(
+                    lambda _attempt: self._write_in_worker(self._trigger_workers, self._record_evaluation),
+                    stopping=lambda: self._stopping,
+                    warn=False,
+                )
+            except OperationalError as error:
+                if not _is_sqlite_contention(error):
+                    raise
+                log.warning("alarm evaluation skipped, database busy")
+                return
             if result is None:
                 return
             armed, cancelled = result
