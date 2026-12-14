@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -442,6 +443,17 @@ def replaced_code_wanted(headers) -> bool:
     match = re.fullmatch(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", values[0]) if len(values) == 1 else None
     current = tuple(int(part) for part in CONTRACT_VERSION.split("."))
     return match is not None and PRESENCE_REPLACED_VERSION <= (0, int(match[1]), int(match[2])) <= current
+
+
+def _is_sqlite_contention(error: OperationalError) -> bool:
+    original = error.orig
+    if not isinstance(original, sqlite3.OperationalError):
+        return False
+    code = getattr(original, "sqlite_errorcode", None)
+    if code is not None:
+        # The low byte contains the primary code even for extended result codes.
+        return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return str(original) in ("database is locked", "database is busy")
 
 
 def _begin_immediate_or_fail(session) -> None:
@@ -1257,18 +1269,20 @@ class AlarmEngine:
 
         return await asyncio.get_running_loop().run_in_executor(executor, write_if_running)
 
-    async def _persist_completion(self, event_id: str):
+    async def _write_with_retry(self, executor, write, *args, busy_only: bool = False):
         attempt = 1
         while not self._stopping:
             try:
-                return await self._write_in_worker(self._completion_worker, self._record_completion,
-                                                   event_id, EVENT_FIRED)
-            except OperationalError:
+                return await self._write_in_worker(executor, write, *args)
+            except OperationalError as error:
+                if busy_only and not _is_sqlite_contention(error):
+                    raise
                 if self._stopping:
                     return None
                 if attempt == WRITE_ATTEMPTS:
                     raise
-                log.warning("alarm database busy, trying again")
+                if not busy_only:
+                    log.warning("alarm database busy, trying again")
                 attempt += 1
                 await asyncio.sleep(WRITE_RETRY_S)
         return None
@@ -1353,7 +1367,9 @@ class AlarmEngine:
 
     async def _complete_in_worker(self, event_id: str) -> None:
         try:
-            self._announce(await self._persist_completion(event_id))
+            self._announce(await self._write_with_retry(
+                self._completion_worker, self._record_completion, event_id, EVENT_FIRED,
+            ))
         except Exception:  # the event stays pending, and the next start completes it
             log.exception("alarm completion failed")
 
@@ -1453,7 +1469,15 @@ class AlarmEngine:
     async def _evaluate(self, retell: bool) -> None:
         try:
             revision = self._arming_revision
-            result = await self._write_in_worker(self._trigger_workers, self._record_evaluation)
+            try:
+                result = await self._write_with_retry(
+                    self._trigger_workers, self._record_evaluation, busy_only=True,
+                )
+            except OperationalError as error:
+                if not _is_sqlite_contention(error):
+                    raise
+                log.warning("alarm evaluation skipped, database busy")
+                return
             if result is None:
                 return
             armed, cancelled = result
