@@ -111,7 +111,7 @@ _bucket_lock = threading.Lock()
 
 
 class AlarmNotifier(Protocol):
-    """Fan-out to the alarm managers. H2 implements APNs/FCM; H1 uses a no-op."""
+    """Fan-out to registered phones with current alarm access."""
 
     def notify_fired(self, event: Mapping[str, object]) -> None:  # pragma: no cover
         ...
@@ -139,13 +139,15 @@ _LEGACY_GRANTS = {
 
 
 def permitted(session, actor: str, permission_id: str) -> bool:
-    """Whether ``actor`` holds ``permission_id``; a catalog alarm manager also needs system.manage_users."""
+    """Check a permission using the current alarm policy phase."""
     if authz.require_supported_policy_phase(session) == authz.POLICY_PHASE_LEGACY:
         return permission_id in _LEGACY_GRANTS.get(authz.project_legacy_role(session, actor), ())
-    allowed = authz.authorize(session, actor, permission_id)
-    if allowed and permission_id in (PERMISSION_VIEW, PERMISSION_CONTROL):
-        allowed = authz.authorize(session, actor, "system.manage_users")
-    return allowed
+    return authz.authorize(session, actor, permission_id)
+
+
+def manager_permitted(session, actor: str, permission_id: str) -> bool:
+    """Check both the alarm permission and account administration."""
+    return permitted(session, actor, permission_id) and permitted(session, actor, "system.manage_users")
 
 
 # The running engines, told of every device that joins or leaves the quorum.
@@ -517,14 +519,14 @@ def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None"
     return occupancy["unknown_reason"]
 
 
-def event_payload(row: AlarmEventRow) -> dict:
+def event_payload(row: AlarmEventRow, visible_users: "set[str | None] | None" = None) -> dict:
     return {
         "id": row.id,
         "node": row.node,
         "kind": row.kind,
         "occurred_at": row.occurred_at,
         "state": row.state,
-        "acked_by": row.acked_by,
+        "acked_by": row.acked_by if visible_users is None or row.acked_by in visible_users else None,
         "acked_at": row.acked_at,
     }
 
@@ -913,10 +915,7 @@ class AlarmEngine:
                     check(session)
                 armed, occ, mode_row = self._arming_projection(session, now)
                 mode = MODE_AUTO if mode_row is None else mode_row.mode
-                last = session.execute(
-                    select(AlarmEventRow).where(AlarmEventRow.occurred_at >= now - EVENT_RETENTION_S)
-                    .order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
-                ).scalar_one_or_none()
+                last = self._last_event(session, now)
                 event = None if last is None else event_payload(last)
                 if event is not None and not armed and event["state"] == EVENT_PENDING:
                     event["state"] = EVENT_CANCELLED
@@ -932,6 +931,22 @@ class AlarmEngine:
                 }
             finally:
                 session.rollback()
+
+    @staticmethod
+    def _last_event(session, now: float) -> "AlarmEventRow | None":
+        return session.scalar(
+            select(AlarmEventRow).where(AlarmEventRow.occurred_at >= now - EVENT_RETENTION_S)
+            .order_by(AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc()).limit(1)
+        )
+
+    def _journal_users(self, session, actor: "str | None", now: float) -> "set[str | None] | None":
+        """A member can see their own name and the names already shared in the status."""
+        if actor is None or manager_permitted(session, actor, PERMISSION_VIEW):
+            return None
+        _armed, occ, mode = self._arming_projection(session, now)
+        last = self._last_event(session, now)
+        return {actor, None if mode is None else mode.set_by, None if last is None else last.acked_by,
+                *(member["username"] for member in occ["members"])}
 
     def set_mode(self, mode: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
         """Set the mode. ``check`` runs first in the write transaction, as in ``remove_device``."""
@@ -1000,9 +1015,11 @@ class AlarmEngine:
             row, sensors = self.load_settings(session)
             return settings_payload(row, sensors)
 
-    def put_settings(self, body: dict, actor: str) -> dict:
+    def put_settings(self, body: dict, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
+            if check is not None:
+                check(session)
             now = self._clock()
             armed_before, _occ, _settings, _mode = self._arming(session, now)
             row, sensors = self.load_settings(session)
@@ -1046,7 +1063,7 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return payload
 
-    def list_events(self, *, limit: int = 50, cursor: "str | None" = None) -> dict:
+    def list_events(self, *, limit: int = 50, cursor: "str | None" = None, actor: "str | None" = None) -> dict:
         if not 1 <= limit <= 100:
             raise ValueError("alarm_page_invalid")
         with self._factory().begin() as session:
@@ -1074,7 +1091,8 @@ class AlarmEngine:
             if extra and page:
                 last = page[-1]
                 next_cursor = f"{last.occurred_at}:{last.id}"
-            events = [event_payload(row) for row in page]
+            visible_users = self._journal_users(session, actor, now)
+            events = [event_payload(row, visible_users) for row in page]
         return {"events": events, "next_cursor": next_cursor}
 
     def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
@@ -1098,7 +1116,8 @@ class AlarmEngine:
                 row.acked_by = actor
                 row.acked_at = now
             append_audit_in_session(session, actor=actor, action="alarm_acked", target=event_id, ts=now)
-            return event_payload(row)
+            visible_users = self._journal_users(session, actor, now) if check is not None else None
+            return event_payload(row, visible_users)
 
     @staticmethod
     def _trigger_kind(fields: Mapping[str, object]) -> "str | None":

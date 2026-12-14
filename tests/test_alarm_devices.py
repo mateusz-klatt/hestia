@@ -15,6 +15,7 @@ from sqlalchemy import event, text
 
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, store_sql, web
 from hestia.alarm import AlarmEngine
+from hestia.budget import device_token
 from tests.test_alarm import _Clock, _live_token, _Registry
 from tests import test_alarm_api
 
@@ -270,6 +271,175 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
     _hdt1 = test_alarm_api.AlarmApiTests._hdt1
     _auth_device = test_alarm_api.AlarmApiTests._auth_device
 
+    async def test_alarm_route_permission_matrix(self):
+        registration = {"provider": "fcm", "token": "synthetic-alarm-token",
+                        "device_install_id": "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"}
+        view, control, manager = alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL, "system.manage_users"
+        routes = (
+            ("GET", alarm.PATH_STATUS, None, view, 200),
+            ("GET", alarm.PATH_SETTINGS, None, view, 200),
+            ("GET", alarm.PATH_EVENTS, None, view, 200),
+            ("PUT", alarm.PATH_MODE, {"mode": "armed"}, control, 200),
+            ("PUT", alarm.PATH_MODE, {"mode": "disarmed"}, control, 200),
+            ("PUT", alarm.PATH_MODE, {"mode": "auto"}, control, 200),
+            ("POST", alarm.PATH_ACK, {"id": "synthetic-fired"}, control, 200),
+            ("POST", api_contract.ALARM_PUSH_PATH, registration, view, 200),
+            ("DELETE", api_contract.ALARM_PUSH_PATH, {"device_install_id": registration["device_install_id"]}, view, 200),
+            ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 1}, manager, 200),
+            ("GET", alarm.PATH_DEVICES, None, manager, 200),
+            ("POST", alarm.PATH_DEVICES_UNENROLL, {"device_id": "missing"}, manager, 404),
+        )
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(id="synthetic-fired", node=18, kind="door", occurred_at=web._now(),
+                                         state=alarm.EVENT_FIRED))
+
+        async def verify(user, allowed, presence_status):
+            headers = {**NEW, **self.headers(user)}
+            for method, path, body, permission, success in routes:
+                with self.subTest(user=user, allowed=allowed, method=method, path=path, body=body):
+                    response = await self.client.request(method, path, headers=headers, json=body)
+                    self.assertEqual(response.status, success if permission in allowed else 403,
+                                     await response.text())
+            for method, body, expected in (("POST", {"state": "home"}, presence_status), ("DELETE", None, 401)):
+                response = await self.client.request(method, alarm.PATH_PRESENCE, headers=headers, json=body)
+                self.assertEqual(response.status, expected, await response.text())
+
+        await verify("viewer", set(), 401)
+        await verify("operator", set(), 401)
+        await verify("admin", {view, control, manager}, 401)
+
+        store_sql.activate_catalog_compat(path=self.path)
+        for direct, allowed in (
+            ([], set()), ([view], {view}), ([control], {view, control}),
+            ([manager], set()), ([manager, view], {view}), ([manager, control], {view, control, manager}),
+        ):
+            store_sql.replace_user_grants("viewer", [
+                {"permission_id": pid, "target_owner": None} for pid in direct
+            ], actor="admin", path=self.path)
+            await verify("viewer", allowed, 403)
+
+    async def test_write_recheck_uses_the_routes_permission(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        view, control, manager = alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL, "system.manage_users"
+
+        def grant(*ids):
+            store_sql.replace_user_grants("viewer", [
+                {"permission_id": pid, "target_owner": None} for pid in ids
+            ], actor="admin", path=self.path)
+
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(id="synthetic-unacked", node=18, kind="door", occurred_at=web._now(),
+                                         state=alarm.EVENT_FIRED))
+        for method, path, body, before, after in (
+            ("PUT", alarm.PATH_MODE, {"mode": "armed"}, (control,), (view,)),
+            ("POST", alarm.PATH_ACK, {"id": "synthetic-unacked"}, (control,), (view,)),
+            ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 99}, (control, manager), (control,)),
+        ):
+            with self.subTest(path=path):
+                grant(*before)
+
+                async def revoke():
+                    grant(*after)
+
+                refused = await self._revoked_during_body(method, path, body, self.headers("viewer"), revoke)
+                self.assertEqual((refused.status, (await refused.json())["error"]), (403, "auth_forbidden"))
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AlarmSettings, 1).entry_delay_s, alarm.DEFAULT_ENTRY_DELAY_S)
+            self.assertEqual(session.get(db.AlarmMode, 1).mode, alarm.MODE_AUTO)
+            self.assertIsNone(session.get(db.AlarmEventRow, "synthetic-unacked").acked_at)
+
+    async def test_alarm_only_stream_filters_home_updates_and_closes_on_revocation(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.replace_user_grants("viewer", [
+            {"permission_id": alarm.PERMISSION_VIEW, "target_owner": None},
+        ], actor="admin", path=self.path)
+        ioc = {"type": "activity", "node": 16, "ts": 1.0}
+        fired = {"type": "alarm", "id": "synthetic-fired", "kind": "door", "node": 18, "ts": 2.0, "state": "fired"}
+        headers = {**NEW, **self.headers("viewer")}
+        with mock.patch.multiple(web, SSE_IDLE_TIMEOUT=0.1, SSE_MAX_LIFETIME=5):
+            response = await self.client.get("/api/events", headers=headers)
+            self.assertEqual(response.status, 200)
+            try:
+                keepalive = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 2)
+                self.assertEqual(keepalive, b":keepalive\n\n")
+                self.rt.event_bus.publish(ioc)
+                self.rt.event_bus.publish(fired)
+                payload = await test_alarm_api.AlarmApiTests._read_sse_json(self, response)
+                self.assertEqual(payload, fired)
+                store_sql.replace_user_grants("viewer", [], actor="admin", path=self.path)
+                self.rt.event_bus.publish({**fired, "id": "synthetic-after-revocation"})
+                tail = await asyncio.wait_for(response.read(), 2)
+                self.assertNotIn(b"data:", tail)
+            finally:
+                response.release()
+
+    async def test_member_control_accepts_native_and_same_origin_browser_sessions(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+        store_sql.replace_user_grants("viewer", [
+            {"permission_id": alarm.PERMISSION_CONTROL, "target_owner": None},
+        ], actor="admin", path=self.path)
+        native = await self.client.put(alarm.PATH_MODE, headers=self.headers("viewer"), json={"mode": "armed"})
+        self.assertEqual(native.status, 200, await native.text())
+        browser = auth.make_session("viewer", now=web._now(), secret=test_alarm_api.SECRET, generation=0,
+                                    purpose=auth.SESSION_PURPOSE_BROWSER)
+        cookie = {"Cookie": f"{web._SESSION_COOKIE}={browser}"}
+        refused = await self.client.put(alarm.PATH_MODE, headers=cookie, json={"mode": "disarmed"})
+        self.assertEqual((refused.status, (await refused.json())["error"]), (403, "origin_required"))
+        signed = {**cookie, "Origin": str(self.client.make_url("/")).rstrip("/")}
+        accepted = await self.client.put(alarm.PATH_MODE, headers=signed, json={"mode": "disarmed"})
+        self.assertEqual(accepted.status, 200, await accepted.text())
+        settings = await self.client.put(alarm.PATH_SETTINGS, headers=signed, json={"entry_delay_s": 1})
+        self.assertEqual(settings.status, 403)
+
+    async def test_budget_device_revoke_still_needs_alarm_manager_to_remove_another_members_presence(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        phone = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        _live_token(self.sessions, phone, "admin", web._now(), actor="operator",
+                    issued_permissions=json.dumps([alarm.PERMISSION_REPORT, "budget.receipts.view"]))
+        self.rt.alarm_engine.enroll(phone, "operator")
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=test_alarm_api.SECRET)
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="admin", permission_id="system.manage_users").delete()
+
+        self.assertEqual(store.revoke("admin", phone), {"ok": True, "presence_kept": True})
+        with self.sessions.begin() as session:
+            self.assertTrue(alarm.is_enrolled(session, phone))
+            session.add(db.PermissionGrant(username="admin", permission_id="system.manage_users"))
+        self.assertEqual(store.revoke("admin", phone), {"ok": True, "presence_kept": False})
+        with self.sessions() as session:
+            self.assertFalse(alarm.is_enrolled(session, phone))
+
+    async def test_members_see_acknowledgement_times_without_hidden_account_names(self):
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.replace_user_grants("viewer", [
+            {"permission_id": alarm.PERMISSION_CONTROL, "target_owner": None},
+        ], actor="admin", path=self.path)
+        now = web._now()
+        with self.sessions.begin() as session:
+            for name, actor, seconds_ago in (
+                ("synthetic-latest", "admin", 5),
+                ("synthetic-visible", "admin", 10),
+                ("synthetic-hidden", "former-member", 15),
+            ):
+                session.add(db.AlarmEventRow(id=name, node=18, kind="door", occurred_at=now - seconds_ago,
+                                             state=alarm.EVENT_FIRED, acked_by=actor, acked_at=now - seconds_ago))
+
+        async def events(user):
+            response = await self.client.get(alarm.PATH_EVENTS, headers=self.headers(user))
+            self.assertEqual(response.status, 200, await response.text())
+            return {row["id"]: row for row in (await response.json())["events"]}
+
+        member = await events("viewer")
+        self.assertEqual(member["synthetic-visible"]["acked_by"], "admin")
+        self.assertIsNone(member["synthetic-hidden"]["acked_by"])
+        self.assertEqual(member["synthetic-hidden"]["acked_at"], now - 15)
+        self.assertEqual((await events("admin"))["synthetic-hidden"]["acked_by"], "former-member")
+
+        repeated = await self.client.post(alarm.PATH_ACK, headers=self.headers("viewer"),
+                                          json={"id": "synthetic-hidden"})
+        self.assertEqual(repeated.status, 200, await repeated.text())
+        self.assertIsNone((await repeated.json())["event"]["acked_by"])
     def _h(self, user, extra=NEW):
         return {**self.headers(user), **extra}
 

@@ -235,7 +235,9 @@ A tool is listed and callable only when the token carries its scope **and** the 
 permission **now**, by the same rules as the matching HTTP route:
 
 - **Catalog policy:** budget tools need `budget.view` on the user's sole budget target (their own
-  ledger or a delegated one), and `receipt_add` needs `budget.receipts.add` there. `alarm_status` needs `alarm.view` **and** `system.manage_users`.
+  ledger or a delegated one), and `receipt_add` needs `budget.receipts.add` there.
+  `alarm_status` needs `alarm.view` and the `hestia.home.read` scope. In the legacy
+  roles-only phase, `alarm_status` remains administrator-only.
 - **Legacy policy:** every tool needs the `admin` role.
 
 Permissions are re-read on each `tools/list` and `tools/call`, so removing a permission takes effect

@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 
-export type ViewName = "rooms" | "events" | "calendar" | "budget" | "admin";
+export type ViewName = "rooms" | "events" | "calendar" | "budget" | "alarm" | "admin";
 
 const STORAGE_KEY = "hestia.view";
 
@@ -11,7 +11,8 @@ const STORAGE_KEY = "hestia.view";
 export function storedView(): ViewName {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    return stored === "admin" || stored === "events" || stored === "calendar" || stored === "budget" ? stored : "rooms";
+    return stored === "admin" || stored === "events" || stored === "calendar" || stored === "budget"
+      || stored === "alarm" ? stored : "rooms";
   } catch {
     return "rooms";
   }
@@ -25,13 +26,14 @@ function persistView(view: ViewName): void {
   }
 }
 
-/** The DOM the switcher drives: its own button container + the three view sections it toggles. */
+/** The button container and view sections the switcher drives. */
 export interface ViewSwitchEls {
   switchBox: HTMLElement;
   roomsEl: HTMLElement;
   eventsEl: HTMLElement;
   adminEl: HTMLElement;
   calendarEl?: HTMLElement;
+  alarmEl?: HTMLElement;
   /** Admin-only budget section; its tab stays hidden until `setBudgetAvailable(true)`. */
   budgetEl?: HTMLElement;
 }
@@ -82,6 +84,11 @@ export function renderViewSwitch(
     budgetBtn.textContent = document.documentElement.lang === "pl" ? "💰 Budżet" : "💰 Budget";
     budgetBtn.hidden = true;
     tabs.push({ name: "budget", btn: budgetBtn, section: els.budgetEl });
+  }
+  if (els.alarmEl !== undefined) {
+    const alarmBtn = document.createElement("button");
+    alarmBtn.textContent = t("grants.domain.alarm");
+    tabs.push({ name: "alarm", btn: alarmBtn, section: els.alarmEl });
   }
   if (showAdmin) tabs.push({ name: "admin", btn: adminBtn, section: els.adminEl });
   // A non-admin never sees the engineer view — force it hidden so a stale stored "admin" can't reveal it.
