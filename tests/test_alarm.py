@@ -614,6 +614,69 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.engine.ack_event("expired-ack", "owner")
 
+    def test_ack_events_through_respects_history_order_and_audits_only_new_acks(self):
+        now = self.clock()
+        with self.sessions.begin() as session:
+            for event_id, ts, state in (
+                ("tie-z", now, "fired"), ("tie-b", now, "fired"), ("tie-a", now, "fired"),
+                ("pending", now - 1, "pending"), ("cancelled", now - 1, "cancelled"),
+                ("already", now - 2, "fired"), ("oldest", now - alarm.EVENT_RETENTION_S, "fired"),
+            ):
+                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door", occurred_at=ts, state=state,
+                                             fire_at=ts))
+            already = session.get(db.AlarmEventRow, "already")
+            already.acked_by, already.acked_at = "spouse", now - 1
+        page = self.engine.list_events(limit=2)
+        self.assertEqual([event["id"] for event in page["events"]], ["tie-z", "tie-b"])
+        with self.sessions.begin() as session:
+            session.add_all([
+                db.AlarmEventRow(id="later", node=18, kind="door", occurred_at=now + 1, state="fired"),
+                db.AlarmEventRow(id="expired", node=18, kind="door",
+                                 occurred_at=now - alarm.EVENT_RETENTION_S - 1, state="fired"),
+            ])
+
+        check = mock.Mock()
+        self.assertEqual(self.engine.ack_events_through("tie-b", "owner", check), 3)
+        check.assert_called_once()
+        self.assertEqual(self.engine.ack_events_through("tie-b", "spouse", check), 0)
+        with self.assertRaisesRegex(ValueError, "alarm_event_not_fired"):
+            self.engine.ack_events_through("pending", "owner", check)
+        for missing in ("unknown", "expired"):
+            with self.assertRaisesRegex(KeyError, "alarm_event_missing"):
+                self.engine.ack_events_through(missing, "owner", check)
+        with self.sessions() as session:
+            for event_id in ("tie-a", "tie-b", "oldest"):
+                row = session.get(db.AlarmEventRow, event_id)
+                self.assertEqual((row.acked_by, row.acked_at), ("owner", now))
+            for event_id in ("tie-z", "later", "pending", "cancelled", "expired"):
+                row = session.get(db.AlarmEventRow, event_id)
+                self.assertEqual((row.acked_by, row.acked_at), (None, None))
+            already = session.get(db.AlarmEventRow, "already")
+            self.assertEqual((already.acked_by, already.acked_at), ("spouse", now - 1))
+        self.assertEqual(
+            [(row["actor"], row["action"], row["target"], row["detail"])
+             for row in store_sql.recent_audit(self.engine_db)],
+            [("owner", "alarm_acked", "tie-b", "3")],
+        )
+
+    def test_ack_events_through_rolls_back_events_and_audit_together(self):
+        with self.sessions.begin() as session:
+            for event_id in ("first", "second"):
+                session.add(db.AlarmEventRow(id=event_id, node=18, kind="door",
+                                            occurred_at=self.clock(), state="fired", fire_at=self.clock()))
+        write_audit = store_sql.append_audit_in_session
+
+        def fail_after_audit(session, **fields):
+            write_audit(session, **fields)
+            self.assertEqual(session.get(db.AlarmEventRow, "first").acked_by, "owner")
+            raise RuntimeError("synthetic audit failure")
+
+        with mock.patch.object(store_sql, "append_audit_in_session", side_effect=fail_after_audit):
+            with self.assertRaisesRegex(RuntimeError, "synthetic audit failure"):
+                self.engine.ack_events_through("second", "owner", mock.Mock())
+        self.assertEqual(store_sql.recent_audit(self.engine_db), [])
+        self.assertEqual([event["acked_at"] for event in self.engine.list_events()["events"]], [None, None])
+
     def test_triggers_quiet_hours_unwatched_and_handle_state(self):
         self._arm_sensors()
         from datetime import datetime
@@ -929,8 +992,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(alarm, "WRITE_RETRY_S", 0.01):
             await while_locked("_record_triggers", observe_frame)
             [(event_id, timer)] = self.engine._pending.items()
+            observed_at = self.engine._clock()
+            self.assertEqual(self._event_rows(), [(observed_at, observed_at + 30, "pending")])
+            self.engine._clock.advance(45)
             await while_locked("_record_completion", finish_entry_delay)
-        self.assertEqual(self._event_rows(), [(self.engine._clock(), self.engine._clock() + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(observed_at, observed_at + 45, "fired")])
         self.engine.notifier.notify_fired.assert_called_once()
         self.assertEqual(self.engine.notifier.notify_fired.call_args.args[0]["id"], event_id)
 
@@ -967,7 +1033,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(task, 10)
                     await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
                 observed = [first, clock() - 31][:count]
-                self.assertEqual(self._event_rows(), [(at, at + 30, "fired") for at in observed])
+                self.assertEqual(self._event_rows(), [(at, clock(), "fired") for at in observed])
                 self.assertEqual(self.engine.notifier.notify_fired.call_count, count)
 
     async def test_concurrency_out_of_order_observations_debounce_in_both_directions(self):
@@ -984,7 +1050,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
                 await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
                 observed = [clock(), newer][-count:]
-                self.assertEqual(self._event_rows(), [(at, at + 30, "fired") for at in observed])
+                self.assertEqual(self._event_rows(), [(at, clock(), "fired") for at in observed])
 
     async def test_concurrency_waiting_duplicate_cannot_hide_a_later_observation(self):
         clock = self.engine._clock
@@ -1012,7 +1078,8 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batches, [[first + 50], [first + 50, first + 70]])
         self.hold.set()
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(first, first + 30, "fired"), (first + 70, first + 100, "fired")])
+        self.assertEqual([(occurred_at, state) for occurred_at, _, state in self._event_rows()],
+                         [(first, "fired"), (first + 70, "fired")])
 
     async def test_concurrency_arming_between_observation_and_first_write_rejects_it(self):
         self.engine.set_mode("disarmed", "owner")
@@ -1062,7 +1129,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
         self.hold.set()
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(observed, observed + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(observed, clock(), "fired")])
 
     async def test_concurrency_retry_checks_quiet_hours_at_observation(self):
         clock = self.engine._clock
@@ -1088,7 +1155,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
               mock.patch.object(alarm.log, "warning", side_effect=on_retry)):
             await asyncio.wait_for(self.engine.queue_state(16, {"motion": True}), 10)
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(first, first + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(first, clock(), "fired")])
 
     async def test_concurrency_observations_expire_in_a_batch_and_in_the_waiting_queue(self):
         monotonic = _Clock(0)
@@ -1118,7 +1185,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.hold.set()
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
         now = self.engine._clock()
-        self.assertEqual(self._event_rows(), [(now, now + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(now, now, "fired")])
 
     async def test_concurrency_busy_write_is_retried_only_until_expiration(self):
         monotonic = _Clock(0)
@@ -1181,7 +1248,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), first_arm)
         self.hold.set()
         await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(observed, observed + 30, "fired")])
+        self.assertEqual(self._event_rows(), [(observed, clock(), "fired")])
 
     async def test_an_opening_after_clock_rollback_fires_after_the_clock_catches_up(self):
         clock = self.engine._clock
