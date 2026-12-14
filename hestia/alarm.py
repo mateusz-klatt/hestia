@@ -24,7 +24,7 @@ from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, event as orm_event, select, text, update
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from sqlalchemy.exc import OperationalError
 
 from . import authz, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
@@ -85,7 +85,6 @@ NOTICE_RETRY_INTERVAL_S = 86400.0
 # An alarm event must outlast a busy database. Each attempt already waits for the lock (busy_timeout).
 WRITE_ATTEMPTS = 60
 WRITE_RETRY_S = 1.0
-_DATABASE_ERRORS = (SQLAlchemyError, sqlite3.Error)
 _monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
@@ -209,8 +208,33 @@ def _optional_step(session, failure: str) -> Iterator[None]:
 
 def _database_busy(error) -> bool:
     original = getattr(error, "orig", error)
-    code = getattr(original, "sqlite_errorcode", 0)
-    return code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    code = getattr(original, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return isinstance(error, OperationalError)
+
+
+def _never() -> bool:
+    return False
+
+
+async def retry_busy_write(write, *, stopping: Callable[[], bool] = _never):
+    """Retry ``write(attempt)`` while SQLite is busy, matching the alarm's persistence budget (#491)."""
+    attempt = 1
+    while not stopping():
+        try:
+            return await write(attempt)
+        except Exception as exc:
+            if not _database_busy(exc):
+                raise
+            if stopping():
+                return None
+            if attempt >= WRITE_ATTEMPTS:
+                raise
+            log.warning("alarm database busy, trying again")
+            attempt += 1
+            await asyncio.sleep(WRITE_RETRY_S)
+    return None
 
 
 def _projected_arming(session, now: float) -> bool | None:
@@ -1267,22 +1291,12 @@ class AlarmEngine:
         return await asyncio.get_running_loop().run_in_executor(executor, write_if_running)
 
     async def _persist_completion(self, event_id: str):
-        attempt = 1
-        while not self._stopping:
-            try:
-                return await self._write_in_worker(self._completion_worker, self._record_completion,
-                                                   event_id, EVENT_FIRED, attempt)
-            except _DATABASE_ERRORS as exc:
-                if not isinstance(exc, OperationalError) and not _database_busy(exc):
-                    raise
-                if self._stopping:
-                    return None
-                if attempt == WRITE_ATTEMPTS:
-                    raise
-                log.warning("alarm database busy, trying again")
-                attempt += 1
-                await asyncio.sleep(WRITE_RETRY_S)
-        return None
+        return await retry_busy_write(
+            lambda attempt: self._write_in_worker(
+                self._completion_worker, self._record_completion, event_id, EVENT_FIRED, attempt,
+            ),
+            stopping=lambda: self._stopping,
+        )
 
     def _current_armed(self) -> bool:
         return self.status_projection()["effective_armed"]
@@ -1379,7 +1393,7 @@ class AlarmEngine:
         if attempt <= max(1, WRITE_ATTEMPTS - 2):
             try:
                 return self._commit_completion(event_id, state, record_push)
-            except _DATABASE_ERRORS as exc:
+            except Exception as exc:
                 if _database_busy(exc):
                     raise
         payload = self._commit_completion(event_id, state, None)
@@ -1461,7 +1475,7 @@ class AlarmEngine:
         for event_id in due:
             try:
                 self._complete(event_id, EVENT_FIRED)
-            except _DATABASE_ERRORS as exc:
+            except Exception as exc:
                 if not _database_busy(exc):
                     raise
                 # Retry a contended completion off the startup path.
