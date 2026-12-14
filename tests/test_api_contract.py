@@ -62,6 +62,14 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # Restore the historical descriptions before comparing the pinned snapshots.
+        description, ingress_errors = document["info"]["description"].rsplit("\n\n", 1)
+        self.assertIn("returns 503 and keeps the login", ingress_errors)
+        document["info"]["description"] = description
+        for operation in paths[api_contract.ALARM_PUSH_PATH].values():
+            unavailable = operation["responses"]["503"]
+            self.assertEqual(unavailable["description"], "push registration or credential check unavailable")
+            unavailable["description"] = "push registration unavailable"
         # Household alarm access changes operation metadata without changing the wire schemas.
         old_settings = "Requires the admin role. Manager-only. Available from 0.90.0." + api_contract._ALARM_SILENT_NOTE
         old_push = (

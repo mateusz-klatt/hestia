@@ -34,12 +34,15 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 
 from aiohttp import ClientConnectionError, web
+from alembic.util import CommandError
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, mcp_rpc, store_sql
 from .budget import api as budget_api
@@ -767,6 +770,8 @@ def _session_context_current(ctx: ValidatedSessionContext) -> bool:
 
 
 _BEARER_PREFIX = "Bearer "
+# Opening the database can also fail on its file or its migrations.
+_AUTH_DB_ERRORS = (SQLAlchemyError, sqlite3.Error, OSError, CommandError)
 
 
 def _request_carrier(request) -> "tuple[str, str]":
@@ -803,6 +808,18 @@ def _unauthenticated_session(request):
     return _session_policy_error(request, HTTPStatus.UNAUTHORIZED, _BROWSER_SESSION_REQUIRED, legacy_empty=True)
 
 
+def _auth_database_unavailable(request, exc):
+    log.warning("authentication database unavailable: %s", type(exc).__name__)
+    status = HTTPStatus.SERVICE_UNAVAILABLE
+    if request.path.startswith("/api/alarm/"):
+        return _json(status, {"ok": False, "error": "alarm_unavailable"})
+    if request.path.startswith(ingress_credential.BUDGET_PREFIX):
+        return budget_api._error(status, "budget_unavailable")
+    if request.path == "/api/calendars" or request.path.startswith("/api/calendars/"):
+        return _json(status, {"error": "auth_unavailable"})
+    return _session_policy_error(request, status, "auth_unavailable")
+
+
 @web.middleware
 async def _auth_middleware(request, handler):
     """Authenticate + authorize requests across legacy and active session/policy bridge phases."""
@@ -833,11 +850,14 @@ async def _auth_middleware(request, handler):
         )
     ):
         target = request.raw_path.partition("?")[0]
-        decision = await asyncio.to_thread(
-            device_token.decide,
-            request.method, target, request.headers, request.cookies, _SESSION_SECRET,
-            _now(), clock=_now,
-        )
+        try:
+            decision = await asyncio.to_thread(
+                device_token.decide,
+                request.method, target, request.headers, request.cookies, _SESSION_SECRET,
+                _now(), clock=_now,
+            )
+        except _AUTH_DB_ERRORS as exc:
+            return _auth_database_unavailable(request, exc)
         if decision["action"] == "response":
             if request.path.startswith(_AUTH_API_PREFIX):
                 return _auth_error(decision["status"], decision["code"])
@@ -855,16 +875,20 @@ async def _auth_middleware(request, handler):
             # Every budget store re-checks this token row, HMAC included, in its own transaction (#413).
             with ingress_credential.bound(ingress_credential.from_device_decision(decision)):
                 return await handler(request)
-        if (request.path.startswith("/api/budget/")
+        if (request.path.startswith(ingress_credential.BUDGET_PREFIX)
                 and (request.method, target) not in (
                     ("POST", device_token.REDEEM_PATH), ("POST", device_token.LOGIN_PATH),
                     ("GET", consent_api.CALLBACK),
                 )
-                and authorization.startswith(_BEARER_PREFIX)
-                and await asyncio.to_thread(
+                and authorization.startswith(_BEARER_PREFIX)):
+            try:
+                live = await asyncio.to_thread(
                     device_token.live_session, authorization[len(_BEARER_PREFIX):], _now(), _SESSION_SECRET,
-                )):
-            return device_token.json_error({"status": 403, "code": "budget_browser_session_required"})
+                )
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
+            if live:
+                return device_token.json_error({"status": 403, "code": "budget_browser_session_required"})
     public = _is_public_route(request.method, request.path)
     # A redeem request carrying a browser session must also clear the owner
     # role floor. The handler returns the generic rejection for any cookie.
@@ -875,6 +899,8 @@ async def _auth_middleware(request, handler):
                 await asyncio.to_thread(store_sql.check_supported_policy_phase)
             except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
                 return _incompatible_bridge_response(request)
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
         return await handler(request)
     carrier, raw_token = _request_carrier(request)
     envelope = auth.decode_session(raw_token, now=_now(), secret=_SESSION_SECRET) if raw_token else None
@@ -884,6 +910,8 @@ async def _auth_middleware(request, handler):
                 await asyncio.to_thread(store_sql.check_supported_policy_phase)
             except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
                 return _incompatible_bridge_response(request)
+            except _AUTH_DB_ERRORS as exc:
+                return _auth_database_unavailable(request, exc)
         if redeem_cookie:
             return await handler(request)
         return _unauthenticated_session(request)
@@ -891,6 +919,8 @@ async def _auth_middleware(request, handler):
         auth_state = await asyncio.to_thread(store_sql.load_auth_state, envelope.username, jti=envelope.jti)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _incompatible_bridge_response(request)
+    except _AUTH_DB_ERRORS as exc:
+        return _auth_database_unavailable(request, exc)
     if (
         not auth_state.enabled
         or auth_state.role is None
@@ -937,6 +967,8 @@ async def _auth_middleware(request, handler):
             return _incompatible_bridge_response(request)
         except BudgetAccessDenied:
             return budget_api._error(HTTPStatus.UNAUTHORIZED, "budget_not_signed_in")
+        except _AUTH_DB_ERRORS as exc:
+            return _auth_database_unavailable(request, exc)
     if not allowed:
         if auth_state.policy_phase != authz.POLICY_PHASE_LEGACY and request.path.startswith("/api/budget/"):
             return _json(HTTPStatus.FORBIDDEN, {"error": {"code": "budget_forbidden"}})
