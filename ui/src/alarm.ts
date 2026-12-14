@@ -325,7 +325,7 @@ export function mountAlarm(
   let stopped = false;
   let statusConfirmed = false;
   let statusGen = 0;
-  // A live fire or confirmed mode write invalidates every status read started so far.
+  // Live fires, confirmed mode writes and new recovery scans invalidate prior status reads.
   let appliedStatusGen = 0;
   let settingsGen = 0;
   let eventsGen = 0;
@@ -677,8 +677,15 @@ export function mountAlarm(
     loadMore.hidden = nextCursor === null;
   }
 
+  function invalidateEventReads(): void {
+    resetEventsGen = ++eventsGen;
+    olderEventsGen = null;
+  }
+
   function reconcileEvents(page: AlarmEventsPage, append: boolean): void {
     if (!append && replaceHistory) {
+      // Load more could have used the old cursor while this replacement was in flight.
+      invalidateEventReads();
       eventsById.clear();
       replaceHistory = false;
     }
@@ -750,23 +757,20 @@ export function mountAlarm(
     }
     // Replace cached history on a successful reload. Pre-write reads may still be in flight.
     activity.clearFires(firedIds);
-    appliedStatusGen = statusGen;
-    resetEventsGen = ++eventsGen;
-    olderEventsGen = null;
-    historyRecovery = null;
-    ackScan = null;
+    invalidateEventReads();
+    beginRecovery();
     replaceHistory = true;
     eventsEmpty.hidden = true;
     paintBanner();
     paintEventsList();
-    void refreshStatus().then(restartRecovery);
+    void refreshStatus();
   }
 
-  async function refreshStatus(): Promise<void> {
-    if (stopped) return;
+  async function readStatus(): Promise<number | null> {
+    if (stopped) return null;
     const gen = ++statusGen;
     const status = await callApi("read", api.fetchStatus);
-    if (isStopped() || gen <= appliedStatusGen) return;
+    if (isStopped() || gen <= appliedStatusGen) return null;
     appliedStatusGen = gen;
     statusConfirmed = status !== null;
     if (status === null) {
@@ -774,7 +778,7 @@ export function mountAlarm(
       chip.dataset.state = "error";
       paintIdleReason(null);
       paintMode(null);
-      return;
+      return gen;
     }
     const wasDisarmed = activity.mode === "disarmed";
     activity.reconcile(status);
@@ -790,6 +794,12 @@ export function mountAlarm(
       }
     }
     paintBanner();
+    return gen;
+  }
+
+  async function refreshStatus(): Promise<void> {
+    const gen = await readStatus();
+    if (gen === appliedStatusGen && statusConfirmed) void recoverFires();
   }
 
   function populateSettings(settings: AlarmSettings): void {
@@ -852,7 +862,6 @@ export function mountAlarm(
 
   async function pollActivity(): Promise<void> {
     await refreshStatus();
-    if (statusConfirmed) void recoverFires();
     if (stopped || checkingRemoteAcks || activity.alert?.state !== "fired") return;
     checkingRemoteAcks = true;
     try {
@@ -900,11 +909,11 @@ export function mountAlarm(
     }
   }
 
-  async function restartRecovery(): Promise<void> {
-    if (stopped) return;
+  // Register the scan before requesting status so a later successful read can resume it.
+  function beginRecovery(): void {
+    appliedStatusGen = ++statusGen;
     historyRecovery = { cursor: null, running: false };
     ackScan = null;
-    await recoverFires();
   }
 
   async function refreshRemoteAcks(): Promise<void> {
@@ -932,11 +941,17 @@ export function mountAlarm(
 
   async function refresh(recover = false): Promise<void> {
     if (stopped) return;
-    await refreshStatus();
+    if (recover) beginRecovery();
+    const gen = await readStatus();
     if (isStopped()) return;
-    await Promise.all([
-      refreshSettings(), refreshDevices(), recover ? restartRecovery() : refreshEvents(false),
-    ]);
+    const updates: Promise<unknown>[] = [refreshSettings(), refreshDevices()];
+    if (gen === appliedStatusGen) {
+      // Opening the panel still needs page one if the scan is busy or already on a later page.
+      const scanReloadsFirstPage = statusConfirmed && historyRecovery?.cursor === null && !historyRecovery.running;
+      if (!scanReloadsFirstPage) updates.push(refreshEvents(false));
+      if (statusConfirmed) updates.push(recoverFires());
+    }
+    await Promise.all(updates);
   }
 
   function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
@@ -1168,7 +1183,9 @@ export function mountAlarm(
       paintBanner();
     },
     onReconnect: (): void => {
-      if (!stopped) void refreshStatus().then(restartRecovery);
+      if (stopped) return;
+      beginRecovery();
+      void refreshStatus();
     },
     dispose: revoke,
   };
