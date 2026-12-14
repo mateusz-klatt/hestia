@@ -5439,7 +5439,12 @@ def build_openapi() -> dict:
             "title": "hestia API",
             "version": CONTRACT_VERSION,
             "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py "
-            "— do not edit by hand; run `python -m hestia.api_contract`.",
+            "— do not edit by hand; run `python -m hestia.api_contract`.\n\n"
+            "The authentication middleware returns 503 and keeps the login if a database failure prevents it "
+            "from checking credentials or route permissions. "
+            "The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, "
+            "and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use "
+            "CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
         },
         "paths": {
             "/api/control": {
@@ -5812,7 +5817,7 @@ def build_openapi() -> dict:
                         "403": {"description": "permission, device binding, or origin denied", **err},
                         **({"409": {"description": "token bound to another installation", **err}} if method == "post" else {}),
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
-                        "503": {"description": "push registration unavailable", **err},
+                        "503": {"description": "push registration or credential check unavailable", **err},
                     },
                 }
                 for method, operation, summary, model in (
