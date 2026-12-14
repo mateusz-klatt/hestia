@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -1745,8 +1746,12 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 id="still-busy-old", node=1, kind="door", occurred_at=1.0, state="fired",
             ))
             session.get(db.AlarmMode, 1).mode = "disarmed"
-        failure = db_error.OperationalError(
-            "BEGIN IMMEDIATE", {}, OSError("/synthetic/hestia.db: database is locked"),
+        locked = sqlite3.OperationalError("/synthetic/hestia.db: database table is locked")
+        locked.sqlite_errorcode = sqlite3.SQLITE_LOCKED_SHAREDCACHE
+        failures = (
+            sqlite3.OperationalError("database is locked"),
+            sqlite3.OperationalError("database is busy"),
+            locked,
         )
         record = self.engine._record_evaluation
         recovered = asyncio.Event()
@@ -1755,15 +1760,15 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         def evaluate():
             nonlocal calls
             calls += 1
-            if calls <= 3:
-                raise failure
+            if calls <= len(failures):
+                raise db_error.OperationalError("BEGIN IMMEDIATE", {}, failures[calls - 1])
             result = record()
             loop.call_soon_threadsafe(recovered.set)
             return result
 
         loop = asyncio.get_running_loop()
         with (mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0.01),
-              mock.patch.object(alarm, "WRITE_ATTEMPTS", 3),
+              mock.patch.object(alarm, "WRITE_ATTEMPTS", len(failures)),
               mock.patch.object(alarm, "WRITE_RETRY_S", 0),
               mock.patch.object(self.engine, "_record_evaluation", side_effect=evaluate),
               self.assertLogs("hestia.alarm", level="WARNING") as logs):
@@ -1797,6 +1802,27 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry.levelno, logging.ERROR)
         self.assertIsNotNone(entry.exc_info)
         self.assertEqual(entry.getMessage(), "alarm evaluation failed")
+
+    async def test_evaluation_does_not_retry_non_busy_operational_errors(self):
+        disk_error = sqlite3.OperationalError("disk I/O error")
+        disk_error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+        for original in (sqlite3.OperationalError("no such table: alarm_events"), disk_error,
+                         OSError("database is locked")):
+            with self.subTest(original=original):
+                failure = db_error.OperationalError("SELECT id FROM alarm_events", {}, original)
+                with (mock.patch.object(alarm, "WRITE_ATTEMPTS", 3),
+                      mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+                      mock.patch.object(self.engine, "_record_evaluation", side_effect=failure) as write,
+                      self.assertLogs(alarm.log, level="WARNING") as logs):
+                    await self.engine._evaluate(False)
+
+                write.assert_called_once()
+                [entry] = logs.records
+                self.assertEqual(entry.levelno, logging.ERROR)
+                self.assertEqual(entry.getMessage(), "alarm evaluation failed")
+                self.assertIsNotNone(entry.exc_info)
+                self.assertIs(entry.exc_info[1], failure)
+                self.assertIsNotNone(entry.exc_info[2])
 
 
 if __name__ == "__main__":
