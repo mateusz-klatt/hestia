@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Uudelleenohjauksen URI",
   "mcp.revoke": "Peru käyttöoikeus",
   "mcp.revoked": "Peruttu",
+  "mcp.showRevoked": "Näytä perutut asiakkaat ({count})",
+  "mcp.hideRevoked": "Piilota perutut asiakkaat",
   "mcp.scope.budget": "Lukea budjettiasi, mukaan lukien tapahtumat, toistuvat maksut ja ennusteet.",
   "mcp.scope.home": "Lukea poissaolohälyttimen tilaa, mukaan lukien läsnäolo kotona ja uusin tapahtuma.",
   "mcp.scope.offline": "Säilyttää yhteyden kysymättä lupaa uudelleen. Voit perua käyttöoikeuden milloin tahansa.",

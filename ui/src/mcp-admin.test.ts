@@ -15,6 +15,12 @@ const fixtureClient: McpClient = {
   created_at: 1,
   revoked_at: null,
 };
+const revokedClient: McpClient = {
+  ...fixtureClient,
+  client_id: "fixture-revoked-client",
+  name: "Former synthetic app",
+  revoked_at: 2,
+};
 const fixtureGrant: McpGrant = {
   id: "fixture-grant",
   client_id: fixtureClient.client_id,
@@ -44,6 +50,12 @@ function actions(label: string, scope = root): HTMLButtonElement[] {
 function expectMutation(init: RequestInit | undefined): void {
   expect(init?.method).toBe("POST");
   expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
+}
+
+function stubClients(clients: McpClient[]): void {
+  vi.stubGlobal("fetch", vi.fn((url: URL) => Promise.resolve(Response.json(
+    url.pathname === endpoint + "grants" ? { grants: [] } : { clients },
+  ))));
 }
 
 describe("MCP administration", () => {
@@ -175,12 +187,70 @@ describe("MCP administration", () => {
     expect(q<HTMLFieldSetElement>(form, "fieldset").disabled).toBe(false);
   });
 
-  it("confirms client revocation and refreshes both the clients and connected apps", async () => {
+  it("hides revoked clients by default and shows their count", async () => {
+    stubClients([fixtureClient, revokedClient]);
+    const { refresh } = mountMcpPanel(root, { admin: true });
+    await refresh();
+
+    expect(root.textContent).toContain(fixtureClient.name);
+    expect(root.textContent).not.toContain(revokedClient.name);
+    expect(actions("Show revoked (1)")).toHaveLength(1);
+  });
+
+  it("shows and hides revoked clients and updates aria-expanded", async () => {
+    stubClients([fixtureClient, revokedClient]);
+    const { refresh } = mountMcpPanel(root, { admin: true });
+    await refresh();
+
+    const toggle = q<HTMLButtonElement>(root, "button[aria-expanded]");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    toggle.click();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Hide revoked");
+    const revokedRow = nth<HTMLElement>(root, ".mcp-list > li", 1);
+    expect(revokedRow.textContent).toContain(revokedClient.name);
+    expect(revokedRow.textContent).toContain("Revoked");
+    expect(revokedRow.querySelector("button")).toBeNull();
+    expect(revokedRow.closest("[aria-live]")?.getAttribute("aria-live")).toBe("polite");
+
+    toggle.click();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe("Show revoked (1)");
+    expect(root.textContent).not.toContain(revokedClient.name);
+  });
+
+  it("keeps revoked clients visible across refreshes and hides them on a new mount", async () => {
+    stubClients([revokedClient]);
+    const { refresh } = mountMcpPanel(root, { admin: true });
+    await refresh();
+
+    q<HTMLButtonElement>(root, "button[aria-expanded]").click();
+    await refresh();
+    expect(root.textContent).toContain(revokedClient.name);
+    expect(q<HTMLButtonElement>(root, "button[aria-expanded]").getAttribute("aria-expanded")).toBe("true");
+
+    await mountMcpPanel(root, { admin: true }).refresh();
+    expect(root.textContent).not.toContain(revokedClient.name);
+    expect(actions("Show revoked (1)")).toHaveLength(1);
+  });
+
+  it("omits the toggle when all clients are active", async () => {
+    stubClients([fixtureClient]);
+    const { refresh } = mountMcpPanel(root, { admin: true });
+    await refresh();
+
+    expect(root.textContent).toContain(fixtureClient.name);
+    expect(root.querySelector("button[aria-expanded]")).toBeNull();
+  });
+
+  it("confirms client revocation, hides the row, and refreshes the count and connected apps", async () => {
     let revoked = false;
     const fetch = vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
       switch (url.pathname) {
         case endpoint + "clients":
-          return Promise.resolve(Response.json({ clients: [{ ...fixtureClient, revoked_at: revoked ? 2 : null }] }));
+          return Promise.resolve(Response.json({
+            clients: [{ ...fixtureClient, revoked_at: revoked ? 3 : null }, revokedClient],
+          }));
         case endpoint + "grants":
           return Promise.resolve(Response.json({ grants: revoked ? [] : [fixtureGrant] }));
         default:
@@ -198,11 +268,14 @@ describe("MCP administration", () => {
     await refresh();
     expect(root.textContent).toContain(fixtureGrant.username);
     expect(actions("Revoke")).toHaveLength(2);
+    expect(actions("Show revoked (1)")).toHaveLength(1);
     actions("Revoke")[0]?.click();
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining(fixtureClient.name));
     expect(fetch).toHaveBeenCalledTimes(2);
     actions("Revoke")[0]?.click();
-    await vi.waitFor(() => { expect(root.textContent).toContain("Revoked"); });
+    await vi.waitFor(() => { expect(actions("Show revoked (2)")).toHaveLength(1); });
+    expect(root.textContent).not.toContain(fixtureClient.name);
+    expect(root.textContent).toContain("No clients registered");
     expect(root.textContent).toContain("No active connections");
     expect(actions("Revoke")).toHaveLength(0);
   });

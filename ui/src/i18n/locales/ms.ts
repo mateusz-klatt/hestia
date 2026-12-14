@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI ubah hala",
   "mcp.revoke": "Tarik balik akses",
   "mcp.revoked": "Dibatalkan",
+  "mcp.showRevoked": "Tunjukkan klien yang dibatalkan ({count})",
+  "mcp.hideRevoked": "Sembunyikan klien yang dibatalkan",
   "mcp.scope.budget": "Membaca belanjawan anda, termasuk transaksi, bayaran berulang dan ramalan.",
   "mcp.scope.home": "Membaca status penggera ketika tiada di rumah, termasuk kehadiran penghuni dan peristiwa terakhir.",
   "mcp.scope.offline": "Kekal bersambung tanpa meminta kebenaran sekali lagi. Anda boleh membatalkan akses pada bila-bila masa.",

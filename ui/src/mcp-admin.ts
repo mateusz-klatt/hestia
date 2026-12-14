@@ -241,6 +241,28 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
   clients.setAttribute("aria-live", "polite");
   grants.setAttribute("aria-live", "polite");
 
+  let clientItems: McpClient[] | undefined;
+  let showRevoked = false;
+  const toggleRevoked = button("", () => {
+    showRevoked = !showRevoked;
+    renderClients();
+  });
+  toggleRevoked.className = "mcp-revoked-toggle";
+
+  const renderClients = (): void => {
+    const activeClients = clientItems?.filter((client) => client.revoked_at === null);
+    const revokedCount = (clientItems?.length ?? 0) - (activeClients?.length ?? 0);
+    renderList(clients, showRevoked ? clientItems : activeClients, t("mcp.noClients"),
+      (client) => clientRow(client, refresh));
+    if (revokedCount === 0) {
+      toggleRevoked.remove();
+      return;
+    }
+    toggleRevoked.setAttribute("aria-expanded", String(showRevoked));
+    toggleRevoked.textContent = showRevoked ? t("mcp.hideRevoked") : t("mcp.showRevoked", { count: revokedCount });
+    if (toggleRevoked.parentElement === null) clients.after(toggleRevoked);
+  };
+
   let revision = 0;
   const refresh = async (): Promise<boolean> => {
     const current = ++revision;
@@ -254,8 +276,8 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
     const visibleGrants = access.admin ? items : items?.filter((grant) => grant.username === access.username);
     renderList(grants, visibleGrants, t("mcp.noGrants"), (grant) => grantRow(grant, access.admin, refresh));
     if (clientResult !== null) {
-      renderList(clients, clientResult.ok ? clientResult.data.clients : undefined, t("mcp.noClients"),
-        (client) => clientRow(client, refresh));
+      clientItems = clientResult.ok ? clientResult.data.clients : undefined;
+      renderClients();
     }
     return available;
   };

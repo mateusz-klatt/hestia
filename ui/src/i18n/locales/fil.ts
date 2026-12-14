@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI ng redirect",
   "mcp.revoke": "Bawiin ang access",
   "mcp.revoked": "Binawi",
+  "mcp.showRevoked": "Ipakita ang mga binawing kliyente ({count})",
+  "mcp.hideRevoked": "Itago ang mga binawing kliyente",
   "mcp.scope.budget": "Basahin ang badyet mo, kasama ang mga transaksyon, paulit-ulit na bayad at pagtataya.",
   "mcp.scope.home": "Basahin ang katayuan ng alarma kapag wala sa bahay, kasama kung sino ang nasa bahay at ang pinakahuling pangyayari.",
   "mcp.scope.offline": "Manatiling nakakonekta nang hindi humihingi ulit ng pahintulot. Maaari mong bawiin ang access anumang oras.",

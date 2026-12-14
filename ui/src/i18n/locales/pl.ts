@@ -98,6 +98,8 @@ const pl: Partial<Messages> = {
   "mcp.redirectUri": "Adres URI przekierowania",
   "mcp.revoke": "Cofnij dostęp",
   "mcp.revoked": "Unieważniony",
+  "mcp.showRevoked": "Pokaż unieważnione ({count})",
+  "mcp.hideRevoked": "Ukryj unieważnione",
   "mcp.scope.budget": "Odczyt budżetu, w tym transakcji, płatności cyklicznych i prognoz.",
   "mcp.scope.home": "Odczyt stanu alarmu na czas nieobecności, w tym obecności domowników i ostatniego zdarzenia.",
   "mcp.scope.offline": "Utrzymanie połączenia bez ponownego pytania o zgodę. Dostęp możesz cofnąć w każdej chwili.",

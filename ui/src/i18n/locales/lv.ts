@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Novirzīšanas URI",
   "mcp.revoke": "Atsaukt",
   "mcp.revoked": "Atsaukts",
+  "mcp.showRevoked": "Rādīt atsauktos klientus ({count})",
+  "mcp.hideRevoked": "Paslēpt atsauktos klientus",
   "mcp.scope.budget": "Lasīt jūsu budžetu, tostarp darījumus, regulāros maksājumus un prognozes.",
   "mcp.scope.home": "Lasīt prombūtnes signalizācijas stāvokli, tostarp mājinieku klātbūtni un pēdējo notikumu.",
   "mcp.scope.offline": "Saglabāt savienojumu bez atkārtota atļaujas pieprasījuma. Piekļuvi var atsaukt jebkurā brīdī.",

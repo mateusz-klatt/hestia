@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI pengalihan",
   "mcp.revoke": "Cabut akses",
   "mcp.revoked": "Dicabut",
+  "mcp.showRevoked": "Tampilkan klien yang dicabut ({count})",
+  "mcp.hideRevoked": "Sembunyikan klien yang dicabut",
   "mcp.scope.budget": "Membaca anggaran Anda, termasuk transaksi, pembayaran rutin, dan prakiraan.",
   "mcp.scope.home": "Membaca status alarm saat rumah ditinggal, termasuk keberadaan penghuni dan kejadian terbaru.",
   "mcp.scope.offline": "Tetap terhubung tanpa meminta izin lagi. Anda dapat mencabut akses kapan saja.",

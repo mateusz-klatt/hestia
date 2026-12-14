@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Omdirigerings-URI",
   "mcp.revoke": "Återkalla",
   "mcp.revoked": "Återkallad",
+  "mcp.showRevoked": "Visa återkallade klienter ({count})",
+  "mcp.hideRevoked": "Dölj återkallade klienter",
   "mcp.scope.budget": "Läsa din budget, inklusive transaktioner, återkommande betalningar och prognoser.",
   "mcp.scope.home": "Läsa status för bortalarmet, inklusive närvaro i hemmet och den senaste händelsen.",
   "mcp.scope.offline": "Förbli ansluten utan att fråga igen. Du kan när som helst återkalla åtkomsten.",

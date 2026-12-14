@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "リダイレクト URI",
   "mcp.revoke": "解除",
   "mcp.revoked": "取り消し済み",
+  "mcp.showRevoked": "取り消し済みのクライアントを表示（{count}）",
+  "mcp.hideRevoked": "取り消し済みのクライアントを非表示",
   "mcp.scope.budget": "取引、定期支払い、予測など、予算の情報を読み取る。",
   "mcp.scope.home": "在宅状況や最新のイベントなど、外出時アラームの状態を読み取る。",
   "mcp.scope.offline": "再承認を求めずに接続を維持する。アクセスはいつでも取り消せます。",

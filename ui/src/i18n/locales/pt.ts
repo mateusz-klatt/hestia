@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI de redirecionamento",
   "mcp.revoke": "Revogar",
   "mcp.revoked": "Revogado",
+  "mcp.showRevoked": "Mostrar clientes revogados ({count})",
+  "mcp.hideRevoked": "Ocultar clientes revogados",
   "mcp.scope.budget": "Ler o seu orçamento, incluindo transações, pagamentos recorrentes e previsões.",
   "mcp.scope.home": "Ler o estado do alarme de ausência, incluindo a presença em casa e o evento mais recente.",
   "mcp.scope.offline": "Manter a ligação sem voltar a pedir autorização. Pode revogar o acesso a qualquer momento.",
