@@ -31,4 +31,4 @@ icalendar>=7.3.2,<8
 # Bounded RFC 5545 expansion, including DST errata and RECURRENCE-ID overrides.
 recurring-ical-events>=3.8.2,<4
 # APNs requires HTTP/2. HTTPX supports cancellable requests and explicit retry policy.
-httpx[http2]>=0.28.1,<0.30
+httpx[http2]>=0.29.0,<0.30
