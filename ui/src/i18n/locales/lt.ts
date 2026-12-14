@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Peradresavimo URI",
   "mcp.revoke": "Atšaukti prieigą",
   "mcp.revoked": "Atšaukta",
+  "mcp.showRevoked": "Rodyti atšauktus klientus ({count})",
+  "mcp.hideRevoked": "Slėpti atšauktus klientus",
   "mcp.scope.budget": "Skaityti jūsų biudžeto duomenis, įskaitant operacijas, periodinius mokėjimus ir prognozes.",
   "mcp.scope.home": "Skaityti išvykimo signalizacijos būseną, įskaitant gyventojų buvimą namuose ir naujausią įvykį.",
   "mcp.scope.offline": "Palaikyti ryšį iš naujo neprašant leidimo. Prieigą galite bet kada atšaukti.",

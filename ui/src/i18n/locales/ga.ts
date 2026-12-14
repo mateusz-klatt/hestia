@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI atreoraithe",
   "mcp.revoke": "Cúlghair",
   "mcp.revoked": "Cúlghairthe",
+  "mcp.showRevoked": "Taispeáin cliaint chúlghairthe ({count})",
+  "mcp.hideRevoked": "Folaigh cliaint chúlghairthe",
   "mcp.scope.budget": "Do bhuiséad a léamh, lena n-áirítear idirbhearta, íocaíochtaí athfhillteacha agus réamhaisnéisí.",
   "mcp.scope.home": "Stádas an aláraim as baile a léamh, lena n-áirítear cé atá sa bhaile agus an teagmhas is déanaí.",
   "mcp.scope.offline": "Fanacht nasctha gan cead a iarraidh arís. Is féidir leat rochtain a chúlghairm am ar bith.",

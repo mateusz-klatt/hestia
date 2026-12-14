@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Átirányítási URI",
   "mcp.revoke": "Hozzáférés visszavonása",
   "mcp.revoked": "Visszavonva",
+  "mcp.showRevoked": "Visszavont kliensek megjelenítése ({count})",
+  "mcp.hideRevoked": "Visszavont kliensek elrejtése",
   "mcp.scope.budget": "A költségvetésed olvasása, beleértve a tranzakciókat, az ismétlődő fizetéseket és az előrejelzéseket.",
   "mcp.scope.home": "A távolléti riasztó állapotának olvasása, beleértve az otthoni jelenlétet és a legutóbbi eseményt.",
   "mcp.scope.offline": "A kapcsolat fenntartása újabb jóváhagyás kérése nélkül. A hozzáférést bármikor visszavonhatod.",

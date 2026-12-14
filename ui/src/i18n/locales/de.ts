@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Weiterleitungs-URI",
   "mcp.revoke": "Widerrufen",
   "mcp.revoked": "Widerrufen",
+  "mcp.showRevoked": "Widerrufene Clients anzeigen ({count})",
+  "mcp.hideRevoked": "Widerrufene Clients ausblenden",
   "mcp.scope.budget": "Dein Budget lesen, einschließlich Transaktionen, wiederkehrender Zahlungen und Prognosen.",
   "mcp.scope.home": "Den Status des Abwesenheitsalarms lesen, einschließlich Anwesenheit im Haushalt und letztem Ereignis.",
   "mcp.scope.offline": "Ohne erneute Nachfrage verbunden bleiben. Du kannst den Zugriff jederzeit widerrufen.",

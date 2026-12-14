@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI za preusmjeravanje",
   "mcp.revoke": "Opozovi",
   "mcp.revoked": "Opozvano",
+  "mcp.showRevoked": "Prikaži opozvane klijente ({count})",
+  "mcp.hideRevoked": "Sakrij opozvane klijente",
   "mcp.scope.budget": "Čitanje tvog budžeta, uključujući transakcije, redovna plaćanja i prognoze.",
   "mcp.scope.home": "Čitanje stanja alarma za odsustvo, uključujući prisustvo u domaćinstvu i posljednji događaj.",
   "mcp.scope.offline": "Održavanje veze bez ponovnog traženja dozvole. Pristup možeš opozvati bilo kada.",

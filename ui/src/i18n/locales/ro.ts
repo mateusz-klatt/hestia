@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI de redirecționare",
   "mcp.revoke": "Revocă",
   "mcp.revoked": "Revocat",
+  "mcp.showRevoked": "Afișează clienții revocați ({count})",
+  "mcp.hideRevoked": "Ascunde clienții revocați",
   "mcp.scope.budget": "Citește bugetul tău, inclusiv tranzacțiile, plățile recurente și estimările.",
   "mcp.scope.home": "Citește starea alarmei pentru absență, inclusiv prezența în locuință și ultimul eveniment.",
   "mcp.scope.offline": "Rămâne conectată fără să ceară din nou permisiunea. Poți revoca accesul oricând.",

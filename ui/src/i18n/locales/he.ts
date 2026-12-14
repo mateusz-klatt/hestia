@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "כתובת הפניה",
   "mcp.revoke": "ביטול הרשאה",
   "mcp.revoked": "בוטל",
+  "mcp.showRevoked": "הצגת לקוחות שבוטלו ({count})",
+  "mcp.hideRevoked": "הסתרת לקוחות שבוטלו",
   "mcp.scope.budget": "קריאת התקציב שלך, כולל עסקאות, תשלומים קבועים ותחזיות.",
   "mcp.scope.home": "קריאת מצב האזעקה בהיעדרות, כולל נוכחות בבית והאירוע האחרון.",
   "mcp.scope.offline": "שמירה על החיבור בלי לבקש שוב הרשאה. אפשר לבטל את הגישה בכל עת.",

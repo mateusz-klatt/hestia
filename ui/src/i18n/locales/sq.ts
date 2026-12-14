@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI-ja e ridrejtimit",
   "mcp.revoke": "Revoko",
   "mcp.revoked": "Revokuar",
+  "mcp.showRevoked": "Shfaq klientët e revokuar ({count})",
+  "mcp.hideRevoked": "Fshih klientët e revokuar",
   "mcp.scope.budget": "Të lexojë buxhetin tënd, përfshirë transaksionet, pagesat periodike dhe parashikimet.",
   "mcp.scope.home": "Të lexojë gjendjen e alarmit të mungesës, përfshirë praninë e banorëve në shtëpi dhe ngjarjen e fundit.",
   "mcp.scope.offline": "Të mbetet i lidhur pa kërkuar përsëri leje. Mund ta revokosh qasjen në çdo kohë.",

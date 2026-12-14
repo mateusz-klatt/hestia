@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Viderekoblings-URI",
   "mcp.revoke": "Tilbakekall",
   "mcp.revoked": "Tilbakekalt",
+  "mcp.showRevoked": "Vis tilbakekalte klienter ({count})",
+  "mcp.hideRevoked": "Skjul tilbakekalte klienter",
   "mcp.scope.budget": "Les budsjettet ditt, inkludert transaksjoner, faste betalinger og prognoser.",
   "mcp.scope.home": "Les statusen til bortealarmen, inkludert hvem som er hjemme og den nyeste hendelsen.",
   "mcp.scope.offline": "Behold tilkoblingen uten å spørre på nytt. Du kan når som helst tilbakekalle tilgangen.",

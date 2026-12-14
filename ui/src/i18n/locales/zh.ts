@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "重定向 URI",
   "mcp.revoke": "撤销",
   "mcp.revoked": "已撤销",
+  "mcp.showRevoked": "显示已撤销的客户端（{count}）",
+  "mcp.hideRevoked": "隐藏已撤销的客户端",
   "mcp.scope.budget": "读取你的预算，包括交易、定期付款和预测。",
   "mcp.scope.home": "读取外出警报状态，包括家中人员的在家情况和最新事件。",
   "mcp.scope.offline": "无需再次询问即可保持连接。你可以随时撤销访问权限。",

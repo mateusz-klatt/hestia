@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "Omleidings-URI",
   "mcp.revoke": "Intrekken",
   "mcp.revoked": "Ingetrokken",
+  "mcp.showRevoked": "Ingetrokken clients tonen ({count})",
+  "mcp.hideRevoked": "Ingetrokken clients verbergen",
   "mcp.scope.budget": "Je budget lezen, inclusief transacties, terugkerende betalingen en prognoses.",
   "mcp.scope.home": "De status van het afwezigheidsalarm lezen, inclusief aanwezigheid thuis en de laatste gebeurtenis.",
   "mcp.scope.offline": "Verbonden blijven zonder opnieuw toestemming te vragen. Je kunt toegang op elk moment intrekken.",

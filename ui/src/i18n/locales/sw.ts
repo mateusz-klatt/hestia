@@ -96,6 +96,8 @@ const messages: Partial<Messages> = {
   "mcp.redirectUri": "URI ya uelekezaji upya",
   "mcp.revoke": "Batilisha",
   "mcp.revoked": "Imebatilishwa",
+  "mcp.showRevoked": "Onyesha viteja vilivyobatilishwa ({count})",
+  "mcp.hideRevoked": "Ficha viteja vilivyobatilishwa",
   "mcp.scope.budget": "Kusoma bajeti yako, ikiwemo miamala, malipo ya mara kwa mara na makadirio.",
   "mcp.scope.home": "Kusoma hali ya kengele ya wakati hakuna mtu nyumbani, ikiwemo nani yuko nyumbani na tukio la hivi karibuni.",
   "mcp.scope.offline": "Kuendelea kuunganishwa bila kuomba ruhusa tena. Unaweza kubatilisha ufikiaji wakati wowote.",
