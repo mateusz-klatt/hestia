@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
@@ -133,12 +134,14 @@ class Destination:
     device_install_id: str = field(repr=False)
 
 
-def _destinations(providers, *where, managers_only=False) -> list[Destination]:
+def _destinations(providers, *where, managers_only=False, wanted=None) -> list[Destination]:
     permits = alarm.manager_permitted if managers_only else alarm.permitted
     criteria = (PushToken.revoked_at.is_(None), *where)
     if providers is not None:
         criteria = (PushToken.provider.in_(providers), *criteria)
     with store_sql.authorization_snapshot() as session:
+        if wanted is not None and not wanted(session):
+            return []
         rows = session.scalars(select(PushToken).where(*criteria).order_by(PushToken.id))
         allowed = {}
         destinations = []
@@ -151,14 +154,14 @@ def _destinations(providers, *where, managers_only=False) -> list[Destination]:
         return destinations
 
 
-def _refreshed(destination, *, managers_only) -> Destination | None:
+def _refreshed(destination, *, managers_only, wanted=None) -> Destination | None:
     """What the same person has registered on the same phone by now, or None if they get no alerts there any more.
 
     An app that has a newer registration id would drop an alert with the old one.
     """
     return next(iter(_destinations((destination.provider,), PushToken.username == destination.username,
                                    PushToken.device_install_id == destination.device_install_id,
-                                   managers_only=managers_only)), None)
+                                   managers_only=managers_only, wanted=wanted)), None)
 
 
 def _revoke_rejected(destinations) -> int:
@@ -219,9 +222,20 @@ def _drop_reason(event, clock, fired_at=None) -> str | None:
     return None
 
 
-def _event_wanted(sessions, event_id, clock, fired_at=None) -> bool:
-    with sessions() as session:
-        return _drop_reason(session.get(AlarmEventRow, event_id), clock, fired_at) is None
+def _event_wanted(event_id, clock, fired_at, session) -> bool:
+    return _drop_reason(session.get(AlarmEventRow, event_id), clock, fired_at) is None
+
+
+def _idle_notice_wanted(engine, notice, session) -> bool:
+    if isinstance(engine, alarm.AlarmEngine):
+        return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEY)) == notice
+    return engine.idle_notice() == notice
+
+
+def _prune_seen(seen: dict[str, float], now: float) -> None:
+    cutoff = now - _REPLAY_MAX_AGE_S
+    for event_id in [key for key, seen_at in seen.items() if seen_at <= cutoff]:
+        del seen[event_id]
 
 
 def _replay_registrations(sessions, event_id, clock, remaining=None):
@@ -229,7 +243,7 @@ def _replay_registrations(sessions, event_id, clock, remaining=None):
     with sessions() as session:
         value = session.scalar(select(AppMeta.value).where(AppMeta.key == _OWED_PREFIX + event_id))
         if value is None:
-            if remaining is None:
+            if not remaining:
                 return None, None, False, None
             reason = _drop_reason(session.get(AlarmEventRow, event_id), clock)
             if reason is not None:
@@ -274,23 +288,29 @@ class PushAlarmNotifier:
         self._replays = asyncio.Queue()
         self._retry = {}
         self._progress = asyncio.Queue()
+        self._progress_retry: dict[str, set[str | None]] = {}
         self._idle = asyncio.Event()
         self._draining = asyncio.Event()
         self._drain_deadline: float | None = None
         self._discover_owed = False
-        self._seen: set[str] | None = None
+        self._seen: dict[str, float] | None = None
+        self._seen_lock = threading.Lock()
 
     def defer_owed_discovery(self) -> None:
-        self._seen = set()
+        with self._seen_lock:
+            self._seen = {}
         self._discover_owed = True
 
-    def _note_live(self, event_id) -> None:
-        seen = self._seen
-        if seen is not None:
-            seen.add(event_id)
+    def _note_live(self, event_id, seen_at=None) -> None:
+        with self._seen_lock:
+            seen = self._seen
+            if seen is not None:
+                now = self._clock()
+                seen.setdefault(event_id, now if seen_at is None else seen_at)
+                _prune_seen(seen, now)
 
     def record_fired(self, session, event_id, fired_at) -> None:
-        self._note_live(event_id)
+        self._note_live(event_id, fired_at)
         rows = session.execute(select(PushToken.provider, PushToken.username,
                                       PushToken.device_install_id, PushToken.registration_id).where(
             PushToken.revoked_at.is_(None), PushToken.provider.in_(self.providers),
@@ -345,6 +365,7 @@ class PushAlarmNotifier:
     async def retry_every_minute(self, sleep=asyncio.sleep) -> None:
         while True:
             await sleep(_RETRY_S)
+            self._requeue_progress()
             if self._discover_owed:
                 self._discover_owed = False
                 self._replays.put_nowait((_DISCOVER_OWED, None))
@@ -356,11 +377,14 @@ class PushAlarmNotifier:
         try:
             owed = await self._run(_owed_ids, self._sessions)
         except (OSError, SQLAlchemyError, CommandError) as exc:
+            with self._seen_lock:
+                _prune_seen(self._seen, self._clock())
             self._discover_owed = True
             log.warning("Owed alarm pushes could not be loaded (%s)", type(exc).__name__)
             return
-        seen = self._seen
-        self._seen = None
+        with self._seen_lock:
+            seen = self._seen
+            self._seen = None
         for event_id in owed:
             if event_id not in seen:
                 self._replays.put_nowait((event_id, None))
@@ -374,12 +398,12 @@ class PushAlarmNotifier:
                 finally:
                     queue.task_done()
                 continue
-            fallback = [remaining]
+            fallback = [remaining, remaining == set()]
             try:
                 await self._deliver_fired(event_id, providers, queue is self._replays, remaining, fallback)
             except Exception as exc:
-                pending = fallback[0]
-                if pending != set():
+                pending, keep_empty = fallback
+                if pending != set() or keep_empty:
                     self._retry[event_id] = pending
                 log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
                 self.audit(event_id, dispatch_errors=1)
@@ -415,27 +439,36 @@ class PushAlarmNotifier:
                 destination.provider not in providers and _destination_key(destination) in owed
                 for destination in entitled
             )
-            pending = owed & remaining if isinstance(remaining, set) else owed
+            pending = remaining if isinstance(remaining, set) else owed
             destinations = [
                 destination for destination in entitled
                 if destination.provider in providers and _destination_key(destination) in pending
             ]
         # Track every registration not yet reported settled so a dispatch error never re-queues delivered ones.
         unsent = {_destination_key(destination) for destination in destinations}
-        retry_state[0] = unsent
+        retry_state[:] = [unsent, deferred]
         wanted = None
         if self._sessions is not None:
-            wanted = partial(_event_wanted, self._sessions, event_id, self._clock, fired_at)
+            wanted = partial(_event_wanted, event_id, self._clock, fired_at)
         try:
-            await self._deliver(
-                event_id, push_providers.ACTIVITY, providers, wanted,
-                destinations=destinations, pending=pending, unsent=unsent, record_progress=has_row,
-            )
+            if destinations or not replay:
+                await self._deliver(
+                    event_id, push_providers.ACTIVITY, providers, wanted,
+                    destinations=destinations, pending=pending, unsent=unsent, record_progress=has_row,
+                )
         finally:
             if not unsent and has_row and not deferred:
                 self._progress.put_nowait((event_id, None))
         if unsent:
             self._retry[event_id] = unsent
+        elif deferred:
+            self._retry[event_id] = set()
+
+    def _requeue_progress(self) -> None:
+        for event_id, registrations in self._progress_retry.items():
+            for registration in registrations:
+                self._progress.put_nowait((event_id, registration))
+        self._progress_retry.clear()
 
     async def _wait_progress_retry(self, attempt: int) -> bool:
         deadline = self._drain_deadline
@@ -470,7 +503,11 @@ class PushAlarmNotifier:
                         wait=self._wait_progress_retry,
                     )
                 except Exception as exc:
+                    self._progress_retry.setdefault(event_id, set()).add(registration)
                     log.warning("Alarm push progress not stored for %s (%s)", event_id, type(exc).__name__)
+                else:
+                    if registration is None:
+                        self._progress_retry.pop(event_id, None)
                 finally:
                     self._progress.task_done()
         finally:
@@ -483,6 +520,7 @@ class PushAlarmNotifier:
             async with asyncio.timeout(_DRAIN_S):
                 await self._events.join()
                 await self._replays.join()
+                self._requeue_progress()
                 await self._progress.join()
         except TimeoutError:
             log.info("Alarm push drain timed out")
@@ -496,7 +534,8 @@ class PushAlarmNotifier:
             try:
                 notice = await asyncio.to_thread(engine.idle_notice)
                 if notice is not None and await self._deliver(
-                    alarm.PUSH_AUTO_IDLE, push_providers.AUTO_IDLE, providers, lambda: engine.idle_notice() == notice,
+                    alarm.PUSH_AUTO_IDLE, push_providers.AUTO_IDLE, providers,
+                    partial(_idle_notice_wanted, engine, notice),
                 ):
                     await asyncio.to_thread(engine.idle_notice_sent, notice)
             except Exception as exc:
@@ -508,9 +547,10 @@ class PushAlarmNotifier:
         attempt = 0
         while True:
             try:
-                current = await self._run(_refreshed, destination, managers_only=alert == push_providers.AUTO_IDLE)
-                if (current is None or (pending is not None and _destination_key(current) not in pending)
-                        or (wanted is not None and not await self._run(wanted))):
+                current = await self._run(
+                    _refreshed, destination, managers_only=alert == push_providers.AUTO_IDLE, wanted=wanted,
+                )
+                if current is None or (pending is not None and _destination_key(current) not in pending):
                     return "unwanted", destination
                 destination = current
                 async with asyncio.timeout(_TIMEOUT_S):
@@ -543,11 +583,15 @@ class PushAlarmNotifier:
         async def send(destination):
             outcome, current = await self._send(providers[destination.provider], destination, alert, wanted,
                                                 pending=pending)
-            if unsent is not None and outcome != _FAILED:
+            if unsent is not None:
                 key = _destination_key(destination)
-                unsent.discard(key)
-                if record_progress:
-                    self._progress.put_nowait((event_id, key))
+                current_key = _destination_key(current)
+                if outcome != _FAILED or current_key != key:
+                    unsent.discard(key)
+                    if outcome == _FAILED:
+                        unsent.add(current_key)
+                    if record_progress:
+                        self._progress.put_nowait((event_id, key))
             return outcome, current
 
         for batch in batched(destinations, _CONCURRENCY):
