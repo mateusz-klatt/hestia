@@ -1051,12 +1051,13 @@ asyncio.run(crash_after_fire())
 
     async def test_restart_drops_old_acknowledged_and_missing_events(self):
         push.register_token("manager", registration("synthetic-token"))
-        self._pending("limit", "expired", "acknowledged", "missing", occurred_at=NOW - 7200)
+        self._pending("limit", "expired", "acknowledged", "missing", "cancelled", occurred_at=NOW - 7200)
         self._fire_without_announcement(("expired",), lambda: NOW - 2)
-        self._fire_without_announcement(("limit", "acknowledged", "missing"))
+        self._fire_without_announcement(("limit", "acknowledged", "missing", "cancelled"))
         self._engine().ack_event("acknowledged", "manager")
         with self.sessions.begin() as session:
             session.execute(delete(db.AlarmEventRow).where(db.AlarmEventRow.id == "missing"))
+            session.get(db.AlarmEventRow, "cancelled").state = alarm.EVENT_CANCELLED
         provider = self._provider()
         with self.assertLogs(push.log, "INFO") as logs:
             async with self._push_web(fcm=provider, clock=lambda: NOW + 3599) as (engine, audit):
@@ -1067,6 +1068,7 @@ asyncio.run(crash_after_fire())
             ("expired", {"dropped": 1}),
             ("acknowledged", {"dropped": 1}),
             ("missing", {"dropped": 1}),
+            ("cancelled", {"dropped": 1}),
         ])
         for reason in ("event expired", "event acknowledged", "event missing"):
             self.assertTrue(any(reason in line for line in logs.output), logs.output)
@@ -1168,8 +1170,7 @@ asyncio.run(crash_after_fire())
             return push_providers.ProviderResponse(200)
 
         provider = self._provider(send)
-        with (mock.patch.object(push, "_write_progress", side_effect=write),
-              mock.patch.object(push, "_PROGRESS_RETRY_S", 0), self.assertLogs(push.log, "WARNING") as logs):
+        with mock.patch.object(push, "_write_progress", side_effect=write), self.assertLogs(push.log, "WARNING") as logs:
             async with self._push_web(fcm=provider) as (engine, _audit):
                 self._pending("blocked", "next")
                 engine._complete("blocked", alarm.EVENT_FIRED)
@@ -1190,21 +1191,26 @@ asyncio.run(crash_after_fire())
         push.register_token("manager", registration("synthetic-token"))
         provider = self._provider()
         async with self._push_web(fcm=provider) as (engine, _audit):
-            self._pending("write-failure")
+            self._pending("sql-failure", "runtime-failure")
             record = engine._record_fired_push
 
-            def fail(session, event_id, now):
-                record(session, event_id, now)
-                session.flush()
-                raise SQLAlchemyError("synthetic outbox failure")
+            for event_id, error in (
+                ("sql-failure", SQLAlchemyError("synthetic outbox failure")),
+                ("runtime-failure", RuntimeError("synthetic non-db failure")),
+            ):
+                def fail(session, eid, now, err=error):
+                    record(session, eid, now)
+                    session.flush()
+                    raise err
 
-            with mock.patch.object(engine, "_record_fired_push", side_effect=fail), self.assertLogs(alarm.log, "ERROR"):
-                engine._complete("write-failure", alarm.EVENT_FIRED)
-            self.assertEqual(self._owed(), {})
-            with self.sessions() as session:
-                self.assertEqual(session.get(db.AlarmEventRow, "write-failure").state, alarm.EVENT_FIRED)
+                with mock.patch.object(engine, "_record_fired_push", side_effect=fail), \
+                        self.assertLogs(alarm.log, "ERROR"):
+                    engine._complete(event_id, alarm.EVENT_FIRED)
+                self.assertEqual(self._owed(), {})
+                with self.sessions() as session:
+                    self.assertEqual(session.get(db.AlarmEventRow, event_id).state, alarm.EVENT_FIRED)
             await self._join_push(engine)
-        provider.send.assert_awaited_once()
+        self.assertEqual(provider.send.await_count, 2)
 
     async def test_sqlite_full_allows_the_fire_alone_in_recovery_and_in_the_worker(self):
         push.register_token("manager", registration("synthetic-token"))
@@ -1214,10 +1220,11 @@ asyncio.run(crash_after_fire())
             page_size = connection.exec_driver_sql("PRAGMA page_size").scalar_one()
         # A registration snapshot larger than a page needs an overflow page even in an empty app_meta table.
         with self.sessions.begin() as session:
-            session.add_all(db.PushToken(username="member", platform="android", provider="fcm",
+            session.add_all(db.PushToken(username="manager", platform="android", provider="fcm",
                                          token=f"synthetic-{index}", device_install_id=f"install-{index}",
                                          last_seen_at=NOW) for index in range(page_size // 64 + 1))
             session.get(db.AlarmEventRow, "live").fire_at = NOW + 60
+        expected_destinations = len(push._destinations(("fcm",)))
         with db_engine.connect() as connection:
             connection.exec_driver_sql("VACUUM")
             pages = connection.exec_driver_sql("PRAGMA page_count").scalar_one()
@@ -1242,7 +1249,7 @@ asyncio.run(crash_after_fire())
         self.assertEqual(errors, [sqlite3.SQLITE_FULL] * 2)
         self.assertEqual(sum("without storing" in line for line in logs.output), 2)
         self.assertCountEqual([event_id for event_id, _ in self._counts(audit)], ["overdue", "live"])
-        self.assertEqual(provider.send.await_count, 2)
+        self.assertEqual(provider.send.await_count, 2 * expected_destinations)
         self.assertEqual(self._owed(), {})
 
     async def test_busy_recovery_retries_with_the_row_then_reserves_attempts_for_the_fire(self):
@@ -1284,11 +1291,18 @@ asyncio.run(crash_after_fire())
         self._pending("unwritable")
         with mock.patch.object(engine, "_commit_completion", side_effect=[SQLAlchemyError(), None]):
             self.assertIsNone(engine._record_completion("unwritable", alarm.EVENT_FIRED))
-        with mock.patch.object(engine, "_commit_completion", side_effect=SQLAlchemyError):
-            with self.assertRaises(SQLAlchemyError):
+        full = sqlite3.OperationalError("database or disk is full")
+        full.sqlite_errorcode = sqlite3.SQLITE_FULL
+        full_op = OperationalError("UPDATE", {}, full)
+        with mock.patch.object(engine, "_commit_completion", side_effect=full_op) as commit:
+            with self.assertRaises(OperationalError):
                 engine.recover()
-            with self.assertRaises(SQLAlchemyError):
+            self.assertEqual(commit.call_count, 2)
+            commit.reset_mock()
+            with self.assertRaises(OperationalError):
                 await engine._persist_completion("unwritable")
+            # Non-busy OperationalError (SQLITE_FULL) falls back once without spinning through busy retries.
+            self.assertEqual(commit.call_count, 2)
 
     async def test_owed_lookup_failure_does_not_prevent_live_push(self):
         provider = self._provider()
@@ -1384,11 +1398,15 @@ asyncio.run(crash_after_fire())
         write_progress = push._write_progress
         writes = []
 
+        busy_orig = sqlite3.OperationalError("database is locked")
+        busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy_error = OperationalError("UPDATE", {}, busy_orig)
+
         def write(sessions, event_id, key):
             writes.append(key)
             if len(writes) == 1:
                 loop.call_soon_threadsafe(failed.set)
-                raise SQLAlchemyError("busy")
+                raise busy_error
             loop.call_soon_threadsafe(retrying.set)
             release.wait()
             write_progress(sessions, event_id, key)
@@ -1400,7 +1418,7 @@ asyncio.run(crash_after_fire())
 
         provider = self._provider(send)
         with (mock.patch.object(push, "_write_progress", side_effect=write),
-              mock.patch.object(push, "_PROGRESS_RETRY_S", 0), self.assertLogs(push.log, "WARNING")):
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0), self.assertLogs(alarm.log, "WARNING")):
             async with self._push_web(fcm=provider, minutes=minutes) as (engine, _audit):
                 self._pending("progress")
                 engine._complete("progress", alarm.EVENT_FIRED)
@@ -1425,11 +1443,196 @@ asyncio.run(crash_after_fire())
         self.assertEqual(recovered.send.await_args.args[0].token, "retry")
         self.assertEqual(self._owed(), {})
 
+    async def test_concurrency_busy_sqlite_progress_retries_and_prevents_duplicate_on_restart(self):
+        push.register_token("manager", registration("synthetic-token"))
+        busy_hit = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        real_write = push._write_progress
+        attempts = 0
+
+        def observed_write(sessions, event_id, registration_key):
+            nonlocal attempts
+            attempts += 1
+            try:
+                real_write(sessions, event_id, registration_key)
+            except Exception:
+                loop.call_soon_threadsafe(busy_hit.set)
+                raise
+
+        locker = sqlite3.connect(db.db_path(), isolation_level=None)
+        self.addCleanup(locker.close)
+        locked = False
+
+        async def send(_destination, _alert):
+            nonlocal locked
+            locker.execute("BEGIN IMMEDIATE")
+            locked = True
+            return push_providers.ProviderResponse(200)
+
+        provider = self._provider(send)
+        with (mock.patch.object(push, "_write_progress", side_effect=observed_write),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0.05), self.assertLogs(alarm.log, "WARNING")):
+            async with self._push_web(fcm=provider) as (engine, _audit):
+                self._pending("busy-progress")
+                try:
+                    engine._complete("busy-progress", alarm.EVENT_FIRED)
+                    await asyncio.wait_for(busy_hit.wait(), 5)
+                finally:
+                    if locked:
+                        locker.execute("ROLLBACK")
+                await self._join_push(engine)
+        self.assertGreaterEqual(attempts, 2)
+        provider.send.assert_awaited_once()
+        self.assertEqual(self._owed(), {})
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        restarted.send.assert_not_awaited()
+
+    async def test_owed_registrations_leave_only_on_success_permanent_rejection_or_lost_entitlement(self):
+        # Zero entitled registrations writes no owed row.
+        push.register_token("operator", registration("unentitled-token"))
+        self._pending("nobody-entitled")
+        self._fire_without_announcement(("nobody-entitled",))
+        self.assertEqual(self._owed(), {})
+
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+            session.add_all([
+                db.PermissionGrant(username="manager", permission_id=alarm.PERMISSION_VIEW),
+                db.PermissionGrant(username="other-manager", permission_id=alarm.PERMISSION_VIEW),
+                db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW),
+            ])
+        push.register_token("manager", registration("transient-token", install=INSTALL))
+        push.register_token("other-manager", registration("rejected-token", install=INSTALL))
+        push.register_token("member", registration("member-token", install=INSTALL))
+        self._pending("mixed", "bulk-ack")
+        self._fire_without_announcement(("mixed", "bulk-ack"))
+        # Unentitled operator is omitted from the owed row at fire time.
+        self.assertEqual(len(self._owed()["mixed"][1]), 3)
+
+        attempts = {"transient-token": 0}
+
+        async def send(destination, _alert):
+            if destination.token == "rejected-token":
+                return push_providers.ProviderResponse(404, revoke=True)
+            if destination.token == "transient-token":
+                attempts["transient-token"] += 1
+                if attempts["transient-token"] < 4:
+                    raise OSError("temporary outage")
+                return push_providers.ProviderResponse(200)
+            raise OSError("temporary outage")
+
+        minutes = Minutes()
+        provider = self._provider(send)
+        async with self._push_web(fcm=provider, minutes=minutes) as (engine, _audit):
+            await self._join_push(engine)
+            # Permanent rejection revoked the token and left both owed rows; transient failures remain.
+            self.assertEqual(len(self._owed()["mixed"][1]), 2)
+            self.assertEqual(len(self._owed()["bulk-ack"][1]), 2)
+            self.assertNotIn("other-manager", [row.username for row in self._active()])
+            # Revoke member's alarm.view and bulk-ack the second event before the next minute retry.
+            with self.sessions.begin() as session:
+                session.execute(delete(db.PermissionGrant).where(
+                    db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == alarm.PERMISSION_VIEW,
+                ))
+            engine.ack_events_through("bulk-ack", "manager", lambda _session: None)
+            await minutes.advance()
+            await self._join_push(engine)
+            # Member left the owed row because they lost entitlement; bulk-ack dropped; only manager remains.
+            self.assertEqual(set(self._owed()), {"mixed"})
+            self.assertEqual(list(self._owed()["mixed"][1]),
+                             [push._destination_key(push._destinations(("fcm",))[0])])
+            # Even if member regains alarm.view later, they do not receive the previously dropped alert.
+            with self.sessions.begin() as session:
+                session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW))
+            await minutes.advance()
+            await self._join_push(engine)
+        self.assertEqual(self._owed(), {})
+        sent_tokens = [call.args[0].token for call in provider.send.await_args_list]
+        self.assertEqual(sent_tokens.count("rejected-token"), 1)  # permanently rejected and revoked; never retried
+        self.assertEqual(sent_tokens.count("member-token"), 2)  # never sent again after losing entitlement
+        self.assertEqual(sent_tokens.count("transient-token"), 4)  # 1 for bulk-ack + 3 for mixed
+
+    async def test_registration_key_survives_token_rotation_without_matching_another_person(self):
+        for reg_id in (INSTALL, None):
+            with self.subTest(registration_id=reg_id):
+                kwargs = {"registration_id": reg_id} if reg_id is not None else {}
+                first = registration("a" * 64, provider="apns", env="sandbox", **kwargs)
+                push.register_token("manager", first, now=1.0)
+                [before] = push._destinations(("apns",))
+                event_id = f"rotate-{reg_id or 'legacy'}"
+                self._pending(event_id)
+                self._fire_without_announcement((event_id,), providers=("apns",))
+                # Token rotation allocates a new PushToken row id but preserves the registration key.
+                rotated = registration("b" * 64, provider="apns", env="sandbox", **kwargs)
+                push.register_token("manager", rotated, now=2.0)
+                [after] = push._destinations(("apns",))
+                self.assertNotEqual(before.id, after.id)
+                self.assertEqual(push._destination_key(before), push._destination_key(after))
+                # Another person on the exact same phone/token/registration_id must never match.
+                self.assertNotEqual(
+                    push._registration_key("apns", "manager", INSTALL, reg_id),
+                    push._registration_key("apns", "other-manager", INSTALL, reg_id),
+                )
+                apns = self._provider()
+                async with self._push_web(apns=apns) as (engine, _audit):
+                    await self._join_push(engine)
+                apns.send.assert_awaited_once()
+                self.assertEqual(apns.send.await_args.args[0].token, "b" * 64)
+                self.assertEqual(self._owed(), {})
+                # Now verify takeover by another person with identical registration_id=None/INSTALL never delivers.
+                takeover_event = f"takeover-{reg_id or 'legacy'}"
+                self._pending(takeover_event)
+                self._fire_without_announcement((takeover_event,), providers=("apns",))
+                self.assertTrue(push.register_token("other-manager", rotated, now=3.0))
+                apns_after = self._provider()
+                async with self._push_web(apns=apns_after) as (engine, _audit):
+                    await self._join_push(engine)
+                apns_after.send.assert_not_awaited()
+                self.assertEqual(self._owed(), {})
+                self._forget()
+
+    async def test_concurrency_blocked_replay_executor_does_not_delay_live_alarm(self):
+        push.register_token("manager", registration("synthetic-token"))
+        self._pending("slow-replay")
+        self._fire_without_announcement(("slow-replay",))
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered = asyncio.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        replay_threads = []
+        real_replay = push._replay_registrations
+
+        def blocked_replay(sessions, event_id, clock):
+            replay_threads.append(threading.current_thread().name)
+            loop.call_soon_threadsafe(entered.set)
+            release.wait()
+            return real_replay(sessions, event_id, clock)
+
+        provider = self._provider()
+        with mock.patch.object(push, "_replay_registrations", side_effect=blocked_replay):
+            async with self._push_web(fcm=provider) as (engine, audit):
+                await asyncio.wait_for(entered.wait(), 3)
+                try:
+                    self._pending("urgent-live")
+                    engine._complete("urgent-live", alarm.EVENT_FIRED)
+                    await asyncio.wait_for(engine.notifier._events.join(), 3)
+                    self.assertEqual(self._counts(audit), [("urgent-live", {"sent": 1, "failed": 0, "revoked": 0})])
+                finally:
+                    release.set()
+                await self._join_push(engine)
+        self.assertTrue(any(name.startswith("hestia-push-replay") for name in replay_threads), replay_threads)
+        self.assertEqual(provider.send.await_count, 2)
+        self.assertEqual(self._owed(), {})
+
     async def test_malformed_rows_are_removed_with_one_content_free_log_each(self):
         invalid = ["synthetic-content", "null", "[]", "[false, {}]", "[NaN, {}]", "[-1, {}]",
-                   "[123, []]", '[123, {"synthetic-content": 1}]', json.dumps([NOW, {"a" * 64: False}])]
+                   f"[{10 ** 400}, {{}}]", "[123, []]", '[123, {"synthetic-content": 1}]',
+                   json.dumps([NOW, {"a" * 64: False}])]
         with self.sessions.begin() as session:
-            session.add_all(db.AppMeta(key=f"{push._OWED_PREFIX}bad-{i}", value=value)
+            session.add_all(db.AppMeta(key=f"{push._OWED_PREFIX}synthetic-key-{i}", value=value)
                             for i, value in enumerate(invalid))
         provider = self._provider()
         with self.assertLogs(push.log, "WARNING") as logs:
@@ -1437,7 +1640,10 @@ asyncio.run(crash_after_fire())
                 await self._join_push(engine)
         provider.send.assert_not_awaited()
         self.assertEqual(len(logs.output), len(invalid))
-        self.assertTrue(all("malformed row" in line and "synthetic-content" not in line for line in logs.output))
+        self.assertTrue(all(
+            "malformed row" in line and "synthetic-content" not in line and "synthetic-key-" not in line
+            for line in logs.output
+        ))
         self.assertEqual([counts for _, counts in self._counts(audit)], [{"dropped": 1}] * len(invalid))
         self.assertEqual(self._owed(), {})
 
