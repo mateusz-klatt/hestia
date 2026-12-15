@@ -179,11 +179,59 @@ it.each([
 });
 
 it.each([
-  { name: "alarm.view without ioc.view", permissions: ["alarm.view"], expectsIoc: false, expectsStream: true },
-  { name: "alarm.view with ioc.view", permissions: ["ioc.view", "alarm.view"], expectsIoc: true, expectsStream: true },
-  { name: "calendar.view without ioc.view or alarm.view", permissions: ["calendar.view"], expectsIoc: false, expectsStream: false },
-  { name: "legacy server without capabilities", permissions: null, expectsIoc: true, expectsStream: true },
-])("requests rooms and devices only with ioc.view ($name)", async ({ permissions, expectsIoc, expectsStream }) => {
+  { role: "operator", permissions: ["system.manage_users"], showRefresh: false },
+  { role: "operator", permissions: ["system.manage_users", "ioc.view"], showRefresh: true },
+  { role: "admin", permissions: null, showRefresh: true },
+])("renders Advanced Refresh for $role with $permissions (visible: $showRefresh)", async ({ role, permissions, showRefresh }) => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "admin"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  vi.spyOn(window, "setInterval").mockReturnValue(0);
+  vi.stubGlobal("EventSource", EventTarget);
+  let discoveryRequests = 0;
+  vi.stubGlobal("fetch", (url: URL) => {
+    if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "manager-synthetic", role }));
+    if (url.pathname.endsWith("/me/capabilities") && permissions !== null) {
+      return Promise.resolve(Response.json({
+        user: "manager-synthetic", actor_tag: "m".repeat(43), installation_permissions: permissions,
+        own_budget: null, delegated_receipts: null, delegated_budget: null, household_available: false,
+      }));
+    }
+    if (url.pathname.endsWith("/discovery")) discoveryRequests += 1;
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+
+  await act(async () => {
+    await import("./main");
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLElement>("#admin-view")?.hidden).toBe(false);
+    });
+  });
+  const refresh = document.querySelector<HTMLButtonElement>("#admin-view #refresh");
+  if (showRefresh) {
+    expect(refresh?.textContent).toBe("Refresh");
+    expect(refresh?.hidden).toBe(false);
+    expect(discoveryRequests).toBe(1);
+    refresh?.click();
+    await vi.waitFor(() => { expect(discoveryRequests).toBe(2); });
+  } else {
+    expect(refresh).toBeNull();
+    expect(discoveryRequests).toBe(0);
+  }
+});
+
+it.each([
+  { name: "alarm.view without ioc.view", capabilities: ["alarm.view"], expectsIoc: false, expectsStream: true, accessError: false },
+  { name: "alarm.view with ioc.view", capabilities: ["ioc.view", "alarm.view"], expectsIoc: true, expectsStream: true, accessError: false },
+  { name: "calendar.view without ioc.view or alarm.view", capabilities: ["calendar.view"], expectsIoc: false, expectsStream: false, accessError: false },
+  { name: "legacy server without capabilities", capabilities: 404, expectsIoc: true, expectsStream: true, accessError: false },
+  { name: "capabilities server error", capabilities: 500, expectsIoc: false, expectsStream: false, accessError: true },
+  { name: "capabilities network error", capabilities: "network error", expectsIoc: false, expectsStream: false, accessError: true },
+])("applies Rooms access and reports capability failures ($name)", async ({ capabilities, expectsIoc, expectsStream, accessError }) => {
   vi.resetModules();
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
   const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
@@ -205,9 +253,10 @@ it.each([
     requested.push(url.pathname);
     if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role: "viewer" }));
     if (url.pathname.endsWith("/me/capabilities")) {
-      if (permissions === null) return Promise.resolve(new Response(null, { status: 404 }));
+      if (capabilities === "network error") return Promise.reject(new TypeError("Network error"));
+      if (typeof capabilities === "number") return Promise.resolve(new Response(null, { status: capabilities }));
       return Promise.resolve(Response.json({
-        user: "alex", actor_tag: "a".repeat(43), installation_permissions: permissions,
+        user: "alex", actor_tag: "a".repeat(43), installation_permissions: capabilities,
         own_budget: null, delegated_receipts: null, household_available: false,
       }));
     }
@@ -243,6 +292,10 @@ it.each([
   }
   expect(requested.some((path) => path.endsWith("/rooms/icons"))).toBe(expectsIoc);
   expect(requested.some((path) => path.endsWith("/discovery"))).toBe(expectsIoc);
+  expect(document.querySelector<HTMLElement>("#rooms-view")?.hidden).toBe(false);
+  const roomsError = document.querySelector('#rooms-view [role="alert"]');
+  if (accessError) expect(roomsError?.textContent).toBe("Could not load your permissions. Try again later.");
+  else expect(roomsError).toBeNull();
   const statusEl = document.querySelector<HTMLElement>("#status");
   expect(statusEl?.hidden).toBe(!expectsIoc);
   if (!expectsIoc) {

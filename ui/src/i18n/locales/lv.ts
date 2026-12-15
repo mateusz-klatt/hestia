@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Pacelt visas žalūzijas",
   "scene.blindsDown": "Nolaist visas žalūzijas",
   "scene.badge": "⏏ aina {id}",
+  "rooms.accessLoadError": "Neizdevās ielādēt jūsu atļaujas. Vēlāk mēģiniet vēlreiz.",
   "rooms.empty": "Nav ierīču",
   "rooms.other": "Citi",
   "rooms.editIcons": "Rediģēt ikonas",

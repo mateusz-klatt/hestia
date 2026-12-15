@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Subir todas las persianas",
   "scene.blindsDown": "Bajar todas las persianas",
   "scene.badge": "⏏ escena {id}",
+  "rooms.accessLoadError": "No se pudieron cargar tus permisos. Inténtalo de nuevo más tarde.",
   "rooms.empty": "Sin dispositivos",
   "rooms.other": "Otros",
   "rooms.editIcons": "Editar iconos",

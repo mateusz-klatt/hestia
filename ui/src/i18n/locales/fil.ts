@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Itaas ang lahat ng blinds",
   "scene.blindsDown": "Ibaba ang lahat ng blinds",
   "scene.badge": "⏏ eksena {id}",
+  "rooms.accessLoadError": "Hindi ma-load ang mga pahintulot mo. Subukan ulit mamaya.",
   "rooms.empty": "Walang device",
   "rooms.other": "Iba pa",
   "rooms.editIcons": "I-edit ang mga icon",

@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Naikkan semua bidai",
   "scene.blindsDown": "Turunkan semua bidai",
   "scene.badge": "⏏ adegan {id}",
+  "rooms.accessLoadError": "Kebenaran anda tidak dapat dimuatkan. Cuba lagi nanti.",
   "rooms.empty": "Tiada peranti",
   "rooms.other": "Lain-lain",
   "rooms.editIcons": "Edit ikon",

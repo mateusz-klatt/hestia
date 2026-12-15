@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "সব ব্লাইন্ড তুলুন",
   "scene.blindsDown": "সব ব্লাইন্ড নামান",
   "scene.badge": "⏏ দৃশ্য {id}",
+  "rooms.accessLoadError": "আপনার অনুমতিগুলো লোড করা যায়নি। পরে আবার চেষ্টা করুন।",
   "rooms.empty": "কোনো ডিভাইস নেই",
   "rooms.other": "অন্যান্য",
   "rooms.editIcons": "আইকন সম্পাদনা",

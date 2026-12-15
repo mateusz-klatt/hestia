@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Alle Jalousien hochfahren",
   "scene.blindsDown": "Alle Jalousien herunterfahren",
   "scene.badge": "⏏ Szene {id}",
+  "rooms.accessLoadError": "Deine Berechtigungen konnten nicht geladen werden. Versuche es später erneut.",
   "rooms.empty": "Keine Geräte",
   "rooms.other": "Sonstige",
   "rooms.editIcons": "Symbole bearbeiten",

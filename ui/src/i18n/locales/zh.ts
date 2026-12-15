@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "升起所有百叶窗",
   "scene.blindsDown": "降下所有百叶窗",
   "scene.badge": "⏏ 场景 {id}",
+  "rooms.accessLoadError": "无法加载你的权限。请稍后重试。",
   "rooms.empty": "没有设备",
   "rooms.other": "其他",
   "rooms.editIcons": "编辑图标",

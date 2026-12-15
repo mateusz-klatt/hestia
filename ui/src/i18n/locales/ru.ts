@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Поднять все жалюзи",
   "scene.blindsDown": "Опустить все жалюзи",
   "scene.badge": "⏏ сцена {id}",
+  "rooms.accessLoadError": "Не удалось загрузить ваши разрешения. Повторите попытку позже.",
   "rooms.empty": "Нет устройств",
   "rooms.other": "Другое",
   "rooms.editIcons": "Редактировать значки",

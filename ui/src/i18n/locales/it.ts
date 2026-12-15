@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Alza tutte le tapparelle",
   "scene.blindsDown": "Abbassa tutte le tapparelle",
   "scene.badge": "⏏ scena {id}",
+  "rooms.accessLoadError": "Non è stato possibile caricare i tuoi permessi. Riprova più tardi.",
   "rooms.empty": "Nessun dispositivo",
   "rooms.other": "Altro",
   "rooms.editIcons": "Modifica icone",

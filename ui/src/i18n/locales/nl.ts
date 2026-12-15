@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Alle jaloezieën omhoog",
   "scene.blindsDown": "Alle jaloezieën omlaag",
   "scene.badge": "⏏ scène {id}",
+  "rooms.accessLoadError": "Je machtigingen konden niet worden geladen. Probeer het later opnieuw.",
   "rooms.empty": "Geen apparaten",
   "rooms.other": "Overig",
   "rooms.editIcons": "Pictogrammen bewerken",

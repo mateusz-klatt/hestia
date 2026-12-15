@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Подигни све ролетне",
   "scene.blindsDown": "Спусти све ролетне",
   "scene.badge": "⏏ сцена {id}",
+  "rooms.accessLoadError": "Није могуће учитати ваше дозволе. Покушајте поново касније.",
   "rooms.empty": "Нема уређаја",
   "rooms.other": "Остало",
   "rooms.editIcons": "Уреди иконе",

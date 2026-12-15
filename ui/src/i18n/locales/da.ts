@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Hæv alle persienner",
   "scene.blindsDown": "Sænk alle persienner",
   "scene.badge": "⏏ scene {id}",
+  "rooms.accessLoadError": "Dine tilladelser kunne ikke indlæses. Prøv igen senere.",
   "rooms.empty": "Ingen enheder",
   "rooms.other": "Andet",
   "rooms.editIcons": "Rediger ikoner",

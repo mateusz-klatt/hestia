@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Pakelti visas žaliuzes",
   "scene.blindsDown": "Nuleisti visas žaliuzes",
   "scene.badge": "⏏ scena {id}",
+  "rooms.accessLoadError": "Nepavyko įkelti jūsų leidimų. Bandykite dar kartą vėliau.",
   "rooms.empty": "Nėra įrenginių",
   "rooms.other": "Kita",
   "rooms.editIcons": "Redaguoti piktogramas",
