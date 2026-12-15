@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from aiohttp.web_middlewares import middleware
 from alembic.util import CommandError
 from sqlalchemy.exc import OperationalError
@@ -1889,6 +1889,73 @@ class BindGuardTests(unittest.TestCase):
 
 # --- SSE endpoint -----------------------------------------------------------
 
+class SSEWriteTimingTests(unittest.IsolatedAsyncioTestCase):
+    activity = {"type": "activity", "node": 2, "ts": 1.0}
+
+    async def _stream(self, events, *, permissions, disconnected=False):
+        bus = proxy.EventBus(max_subs=1)
+        request = make_mocked_request("GET", f"/api/events?contract_version={api_contract.CONTRACT_VERSION}")
+        request.app[web._RT_KEY] = SimpleNamespace(event_bus=bus)
+        request[web._SESSION_CONTEXT_KEY] = object()
+        now = 0
+        writes = []
+        checks = []
+
+        async def wait(queue, timeout):
+            nonlocal now
+            if not events:
+                return proxy._CLOSED_SENTINEL
+            if events[0][0] > now + timeout:
+                now += timeout
+                return None
+            now, event = events.pop(0)
+            return event
+
+        async def write(payload):
+            writes.append((now, payload))
+            if disconnected:
+                raise ConnectionResetError
+
+        def current(context):
+            checks.append(now)
+            return True
+
+        with (
+            mock.patch.multiple(web, _clock=lambda: now, _wait_event=wait, SSE_IDLE_TIMEOUT=5,
+                                SSE_MAX_LIFETIME=30, _session_context_current=current),
+            mock.patch.object(web, "_sse_permissions", return_value=permissions),
+            mock.patch.object(web.web.StreamResponse, "write", side_effect=write),
+        ):
+            await web._events(request)
+        self.assertFalse(bus._subs)
+        return writes, checks
+
+    async def test_alarm_only_reader_gets_keepalives_during_continuous_activity(self):
+        events = [(t, self.activity) for t in range(1, 12)]
+        writes, checks = await self._stream(events, permissions=(False, True))
+        self.assertEqual(writes, [(5, b":keepalive\n\n"), (10, b":keepalive\n\n")])
+        self.assertEqual(checks, [5, 10])
+
+    async def test_failed_keepalive_releases_slot_during_filtered_activity(self):
+        events = [(t, self.activity) for t in range(1, 12)]
+        writes, _ = await self._stream(events, permissions=(False, True), disconnected=True)
+        self.assertEqual(writes, [(5, b":keepalive\n\n")])
+        self.assertEqual(events[0][0], 6)
+
+    async def test_visible_writes_reset_idle_time_but_not_periodic_checks(self):
+        events = [(t, self.activity) for t in (2, 4, 6, 8)]
+        writes, checks = await self._stream(events, permissions=(True, True))
+        frame = f"data: {json.dumps(self.activity)}\n\n".encode()
+        self.assertEqual(writes, [(t, frame) for t in (2, 4, 6, 8)])
+        self.assertEqual(checks, [6])
+
+    async def test_filtered_alarm_does_not_restart_the_wait(self):
+        events = [(4, {"type": "alarm"}), (6, self.activity)]
+        writes, _ = await self._stream(events, permissions=(True, False))
+        self.assertEqual(writes[0], (5, b":keepalive\n\n"))
+        self.assertEqual(writes[1][0], 6)
+
+
 class SSEHandlerTests(_WebTestBase):
     def setUp(self):
         super().setUp()
@@ -3085,6 +3152,27 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
                 (key, value),
             )
 
+    async def test_live_stream_loses_alarm_view_but_keeps_ioc_view(self):
+        store_sql.activate_catalog_compat(path=self.db_path)
+        ioc = {"permission_id": "ioc.view", "target_owner": None}
+        alarm = {"permission_id": "alarm.view", "target_owner": None}
+        store_sql.replace_user_grants("viewer", [ioc, alarm], actor="admin", path=self.db_path)
+        token = auth.make_session("viewer", now=web._now(), secret=self.secret)
+        headers = {"Authorization": f"Bearer {token}", "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
+        fired = {"type": "alarm", "id": "a1", "kind": "door", "node": 18, "ts": 1.0, "state": "fired"}
+        activity = {"type": "activity", "node": 2, "ts": 3.0}
+        async with self.client.get("/api/events", headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            self.rt.event_bus.publish(fired)
+            first = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 2)
+            self.assertEqual(json.loads(first.removeprefix(b"data: ")), fired)
+
+            store_sql.replace_user_grants("viewer", [ioc], actor="admin", path=self.db_path)
+            self.rt.event_bus.publish({**fired, "id": "a2", "ts": 2.0})
+            self.rt.event_bus.publish(activity)
+            second = await asyncio.wait_for(response.content.readuntil(b"\n\n"), 2)
+            self.assertEqual(json.loads(second.removeprefix(b"data: ")), activity)
+
     async def test_public_shell_and_asset_skip_session_lookup(self):
         dist = Path(self._dir.name) / "dist"
         (dist / "assets").mkdir(parents=True)
@@ -3525,7 +3613,6 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await r_flip.json())["error"], "authorization_bridge_incompatible")
 
         # Direct _login invocation without middleware also maps snapshot-phase unsupported to 503.
-        from aiohttp.test_utils import make_mocked_request
         login_req = make_mocked_request("POST", "/api/login", headers={"Content-Type": "application/json"}, app=self.client.server.app)
         with mock.patch.object(web, "_read_json_body", return_value=({"user": "admin", "password": "adminpw12345"}, False)), \
              mock.patch("hestia.web.consent_context.login_ip", return_value="127.0.0.1"):
