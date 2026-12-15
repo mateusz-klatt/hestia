@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Oppgi et navn og, for en tilpasset klient, en gyldig HTTPS-viderekoblings-URI uten fragment.",
   "mcp.loadError": "Kunne ikke laste inn tilkoblingene.",
   "mcp.noClients": "Ingen registrerte klienter.",
+  "mcp.noActiveClients": "Ingen aktive klienter.",
   "mcp.noGrants": "Ingen aktive tilkoblinger.",
   "mcp.preset": "Forhåndsinnstilling",
   "mcp.redirectUri": "Viderekoblings-URI",

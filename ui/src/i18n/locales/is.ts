@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Sláðu inn heiti og, fyrir sérsniðinn biðlara, gilt HTTPS-framsendingarvistfang án brotahluta.",
   "mcp.loadError": "Ekki tókst að hlaða tengingum.",
   "mcp.noClients": "Engir skráðir biðlarar.",
+  "mcp.noActiveClients": "Engir virkir biðlarar.",
   "mcp.noGrants": "Engar virkar tengingar.",
   "mcp.preset": "Forstilling",
   "mcp.redirectUri": "Framsendingarvistfang",

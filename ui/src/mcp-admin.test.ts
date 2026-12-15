@@ -197,6 +197,29 @@ describe("MCP administration", () => {
     expect(actions("Show revoked (1)")).toHaveLength(1);
   });
 
+  it("shows that no clients are registered when the client list is empty", async () => {
+    stubClients([]);
+    await mountMcpPanel(root, { admin: true }).refresh();
+
+    expect(root.textContent).toContain("No clients registered.");
+    expect(root.textContent).not.toContain("No active clients.");
+    expect(root.querySelector(".mcp-revoked-toggle")).toBeNull();
+  });
+
+  it("shows that no clients are active while all revoked clients are hidden", async () => {
+    stubClients([revokedClient]);
+    await mountMcpPanel(root, { admin: true }).refresh();
+
+    const toggle = q<HTMLButtonElement>(root, ".mcp-revoked-toggle");
+    expect(toggle.textContent).toBe("Show revoked (1)");
+    expect(root.textContent).toContain("No active clients.");
+    expect(root.textContent).not.toContain("No clients registered.");
+
+    toggle.click();
+    expect(root.textContent).toContain(revokedClient.name);
+    expect(root.textContent).not.toContain("No active clients.");
+  });
+
   it("shows and hides revoked clients and updates aria-expanded", async () => {
     stubClients([fixtureClient, revokedClient]);
     const { refresh } = mountMcpPanel(root, { admin: true });
@@ -275,7 +298,7 @@ describe("MCP administration", () => {
     actions("Revoke")[0]?.click();
     await vi.waitFor(() => { expect(actions("Show revoked (2)")).toHaveLength(1); });
     expect(root.textContent).not.toContain(fixtureClient.name);
-    expect(root.textContent).toContain("No clients registered");
+    expect(root.textContent).toContain("No active clients.");
     expect(root.textContent).toContain("No active connections");
     expect(actions("Revoke")).toHaveLength(0);
   });

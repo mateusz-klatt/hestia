@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Anna nimi ja mukautetulle asiakkaalle kelvollinen HTTPS-uudelleenohjausosoite ilman fragmenttia.",
   "mcp.loadError": "Yhteyksien lataaminen epäonnistui.",
   "mcp.noClients": "Ei rekisteröityjä asiakkaita.",
+  "mcp.noActiveClients": "Ei aktiivisia asiakkaita.",
   "mcp.noGrants": "Ei aktiivisia yhteyksiä.",
   "mcp.preset": "Esiasetus",
   "mcp.redirectUri": "Uudelleenohjauksen URI",

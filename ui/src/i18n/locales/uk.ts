@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Введіть назву, а для власного клієнта також дійсну HTTPS-адресу перенаправлення без фрагмента.",
   "mcp.loadError": "Не вдалося завантажити підключення.",
   "mcp.noClients": "Немає зареєстрованих клієнтів.",
+  "mcp.noActiveClients": "Немає активних клієнтів.",
   "mcp.noGrants": "Немає активних підключень.",
   "mcp.preset": "Шаблон",
   "mcp.redirectUri": "URI перенаправлення",

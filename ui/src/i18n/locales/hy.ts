@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Մուտքագրեք անուն, իսկ հարմարեցված հաճախորդի դեպքում նաև վավեր HTTPS վերահղման URI՝ առանց հատվածի։",
   "mcp.loadError": "Չհաջողվեց բեռնել կապերը։",
   "mcp.noClients": "Գրանցված հաճախորդներ չկան։",
+  "mcp.noActiveClients": "Գործող հաճախորդներ չկան։",
   "mcp.noGrants": "Գործող կապեր չկան։",
   "mcp.preset": "Նախադրվածք",
   "mcp.redirectUri": "Վերահղման URI",

@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Zadajte názov a pri vlastnom klientovi aj platnú adresu HTTPS na presmerovanie bez fragmentu.",
   "mcp.loadError": "Pripojenia sa nepodarilo načítať.",
   "mcp.noClients": "Žiadni registrovaní klienti.",
+  "mcp.noActiveClients": "Žiadni aktívni klienti.",
   "mcp.noGrants": "Žiadne aktívne pripojenia.",
   "mcp.preset": "Predvoľba",
   "mcp.redirectUri": "URI na presmerovanie",
