@@ -92,6 +92,7 @@ let roomIcons: Record<string, string> = {};
 // restrictive until known; auth-off resolves both to true (loopback/dev = fully open). `canControl` =
 // operator/admin (room controls + scenes + IR/klima panels); `isAdmin` = admin (the 🔧 Advanced view).
 // The server is the real boundary (#73) — this gating is convenience, never the security check.
+let canViewIoc = false;
 let canControl = false;
 let isAdmin = false;
 let canManageUsers = false;
@@ -232,13 +233,21 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         ackEvent: ackAlarmEvent,
         ackAllEvents: ackAllAlarmEvents,
       },
-      { canControl: canControlAlarm, canManage: canControlAlarm && canManageUsers },
+      {
+        canControl: canControlAlarm,
+        canManage: canControlAlarm && canManageUsers,
+        canViewSettings: canManageUsers,
+      },
     )
     : null;
 
-  el("refresh").addEventListener("click", () => {
-    void live.refresh();
-  });
+  if (canViewIoc) {
+    el("refresh").addEventListener("click", () => { void live.refresh(); });
+  } else {
+    el("admin-tools").remove();
+    roomsIrBox.hidden = true;
+    roomsKlimaBox.hidden = true;
+  }
 
   // View switcher: 🏠 Rooms (default) · 📜 Activity (the event log) · 🔧 Advanced. Applies the persisted
   // choice immediately; switching into the rooms view returns to the room list.
@@ -259,7 +268,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
       budget?.setActive(view === "budget");
       if (alarmHandle !== null) el(view === "alarm" ? "alarm-view" : "rooms-view").prepend(el("alarm-home"));
       if (view === "rooms") {
-        roomsView.goToLanding(); // tapping the rooms tab always returns to the list
+        if (canViewIoc) roomsView.goToLanding(); // tapping the rooms tab always returns to the list
       } else if (view === "events") {
         void audit.refresh(); // 📜 the event log is its own top-level view now
       } else if (view === "alarm") {
@@ -362,35 +371,39 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
 
   // Server-Sent Events: live state / globals patches + discovery deltas. The
   // browser auto-reconnects on drop; `open` re-syncs the full snapshot.
-  const events = new EventSource(eventsUrl());
-  events.addEventListener("open", () => {
-    live.setConnected(true);
+  if (canViewIoc || canViewAlarm) {
+    const events = new EventSource(eventsUrl());
+    events.addEventListener("open", () => {
+      live.setConnected(true);
+      if (canViewIoc) void live.refresh();
+      void loadAutomations(); // re-sync the rule list on (re)connect
+      alarmHandle?.onReconnect();
+    });
+    events.addEventListener("error", () => {
+      live.setConnected(false);
+    });
+    events.addEventListener("message", (event) => {
+      const raw = String(event.data);
+      if (canViewIoc) live.handleMessage(raw);
+      alarmHandle?.handleMessage(raw);
+    });
+  }
+
+  if (canViewIoc) {
+    // Once a second, refresh the relative "last seen" times + the lingering glow.
+    setInterval(() => {
+      live.tick();
+    }, 1000);
+
+    // Re-fetch the snapshot every 45 s so time-based UI (the thermostat "not responding ⚠" badge, which
+    // keys off last_seen vs the last command) re-evaluates with fresh data even when no SSE delta arrives.
+    // refresh() is coalesced + skips while the operator is interacting, so it's cheap and non-disruptive.
+    setInterval(() => {
+      void live.refresh();
+    }, 45_000);
+
     void live.refresh();
-    void loadAutomations(); // re-sync the rule list on (re)connect
-    alarmHandle?.onReconnect();
-  });
-  events.addEventListener("error", () => {
-    live.setConnected(false);
-  });
-  events.addEventListener("message", (event) => {
-    const raw = String(event.data);
-    live.handleMessage(raw);
-    alarmHandle?.handleMessage(raw);
-  });
-
-  // Once a second, refresh the relative "last seen" times + the lingering glow.
-  setInterval(() => {
-    live.tick();
-  }, 1000);
-
-  // Re-fetch the snapshot every 45 s so time-based UI (the thermostat "not responding ⚠" badge, which
-  // keys off last_seen vs the last command) re-evaluates with fresh data even when no SSE delta arrives.
-  // refresh() is coalesced + skips while the operator is interacting, so it's cheap and non-disruptive.
-  setInterval(() => {
-    void live.refresh();
-  }, 45_000);
-
-  void live.refresh();
+  }
   void loadAutomations();
   // Prime the whole-home exclusion set so the "Cały dom" blind average is accurate when first opened.
   // Admin-only to read; a non-admin keeps the empty set (the average widens to all blinds, the sweep
@@ -435,7 +448,6 @@ void (async () => {
     location.reload();
     return;
   }
-  roomIcons = (await fetchRoomIcons()) ?? {};
   // Resolve capabilities before the first render. Auth-off (me.user === null) = loopback/dev
   // → full access. The server enforces these for real (#73); this only shapes what the UI offers.
   const authOff = me.user === null;
@@ -443,6 +455,17 @@ void (async () => {
   isAdmin = authOff || me.role === "admin";
   canControl = authOff || me.role === "operator" || me.role === "admin";
   const discovered = await budgetApi.capabilities();
+  canViewIoc = authOff || (discovered.ok
+    ? discovered.data.installation_permissions.includes("ioc.view")
+    : discovered.status === 404);
+  if (!canViewIoc && !discovered.ok) {
+    const message = document.createElement("p");
+    message.className = "status err";
+    message.setAttribute("role", "alert");
+    message.textContent = t("rooms.accessLoadError");
+    el("room-list").before(message);
+  }
+  roomIcons = canViewIoc ? ((await fetchRoomIcons()) ?? {}) : {};
   const canEditCalendar = authOff || (discovered.ok
     ? discovered.data.installation_permissions.includes("calendar.edit")
     : discovered.status === 404 && canControl);

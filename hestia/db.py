@@ -18,6 +18,7 @@ SQLAlchemy declarative mapper resolves ``Mapped[...]`` annotations at class-crea
 time, and real (non-stringised) PEP 604 unions are the most robust on Python 3.14.
 """
 import os
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -27,6 +28,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.util import CommandError
 from sqlalchemy import CheckConstraint, URL, Engine, ForeignKey, ForeignKeyConstraint, Index, JSON, String, Text, UniqueConstraint, create_engine, event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 DEFAULT_DB_PATH = "/data/hestia.db"
@@ -35,6 +37,17 @@ DEFAULT_DB_PATH = "/data/hestia.db"
 def db_path() -> Path:
     """The SQLite file path (``HESTIA_DB`` env, else ``/data/hestia.db``)."""
     return Path(os.environ.get("HESTIA_DB", DEFAULT_DB_PATH))
+
+
+def _is_sqlite_contention(error: Exception) -> bool:
+    original = error.orig if isinstance(error, OperationalError) else error
+    if not isinstance(original, sqlite3.OperationalError):
+        return False
+    code = getattr(original, "sqlite_errorcode", None)
+    if code is not None:
+        # The low byte contains the primary code even for extended result codes.
+        return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+    return str(original) in ("database is locked", "database is busy")
 
 
 class Base(DeclarativeBase):

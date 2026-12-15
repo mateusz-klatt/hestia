@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import logging
 import shutil
 import signal
+import sqlite3
 import tempfile
 import threading
 import time
@@ -14,7 +16,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hestia import commands, proxy, sensor433
+from sqlalchemy.exc import OperationalError
+
+from hestia import commands, proxy, sensor433, server, store_sql
 from hestia.automations import AutomationEngine, AutomationStore, Rule
 from hestia.protocol import Frame, build_frame, tlv
 
@@ -3028,14 +3032,67 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
         rt.state.dirty = True
         loop = asyncio.get_running_loop()
 
-        async def fake_run(_executor, _func):
-            raise OSError("executor")
+        error = OSError("executor")
+        with (mock.patch("hestia.store_sql._settings_enabled", return_value=True),
+              mock.patch.object(loop, "run_in_executor", side_effect=error),
+              self.assertLogs(proxy.log, level="WARNING") as logs):
+            await proxy._persist_state(rt)
 
-        with mock.patch("hestia.store_sql._settings_enabled", return_value=True):
-            with mock.patch.object(loop, "run_in_executor", side_effect=fake_run):
-                with self.assertLogs("hestia.proxy", level="ERROR"):
-                    await proxy._persist_state(rt)
+        [record] = logs.records
+        self.assertEqual(record.levelno, logging.ERROR)
+        self.assertEqual(record.getMessage(), "device-state cache save failed")
+        self.assertIs(record.exc_info[1], error)
+        self.assertIsNotNone(record.exc_info[2])
         self.assertTrue(rt.state.dirty)
+
+    async def test_persist_state_warns_once_and_retries_after_contention(self):
+        rt = proxy.ProxyRuntime()
+        rt.state.dirty = True
+        locked = sqlite3.OperationalError("synthetic database contention")
+        locked.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        error = OperationalError(None, None, locked)
+
+        with (mock.patch.object(store_sql, "_settings_enabled", return_value=True),
+              mock.patch.object(store_sql, "save_device_state", side_effect=[error, True]) as save,
+              self.assertLogs("hestia", level="WARNING") as logs):
+            await proxy._persist_state(rt)
+            self.assertTrue(rt.state.dirty)
+            await proxy._persist_state(rt)
+
+        [record] = logs.records
+        self.assertEqual(record.levelno, logging.WARNING)
+        self.assertEqual(record.getMessage(), "device-state cache save skipped, database busy")
+        self.assertIsNone(record.exc_info)
+        self.assertEqual(save.call_count, 2)
+        self.assertFalse(rt.state.dirty)
+
+    async def test_final_state_save_warns_once_when_database_is_locked(self):
+        def mark_dirty(rt, *_args):
+            rt.state.dirty = True
+
+        locked = sqlite3.OperationalError("synthetic database contention")
+        locked.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+        for module in (proxy, server):
+            with (self.subTest(mode=module.__name__),
+                  mock.patch.dict("os.environ", {"HESTIA_PERSIST": "sqlite"}),
+                  mock.patch.object(logging, "basicConfig"),
+                  mock.patch.object(proxy, "_resolve_cloud", return_value=("cloud.example.test", True)),
+                  mock.patch.object(proxy, "_install_term_handler"),
+                  mock.patch.object(store_sql, "open_stores",
+                                    return_value=(proxy.Registry(self.path),
+                                                  AutomationStore(self.tmp / "automations.json"))),
+                  mock.patch.object(store_sql, "open_audit_engine", return_value=None),
+                  mock.patch.object(store_sql, "load_device_state", return_value=None),
+                  mock.patch.object(store_sql, "init_db", side_effect=OperationalError(None, None, locked)) as init,
+                  mock.patch.object(module, "_serve", side_effect=mark_dirty) as serve,
+                  self.assertLogs("hestia", level="WARNING") as logs):
+                await module.main()
+                init.assert_called_once()
+                self.assertTrue(serve.call_args.args[0].state.dirty)
+                [record] = logs.records
+                self.assertEqual(record.levelno, logging.WARNING)
+                self.assertEqual(record.getMessage(), "device-state cache save skipped, database busy")
+                self.assertIsNone(record.exc_info)
 
     async def test_autosave_flushes_state_independently(self):
         rt = proxy.ProxyRuntime(registry=proxy.Registry(self.path))

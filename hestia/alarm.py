@@ -11,14 +11,13 @@ import logging
 import math
 import os
 import re
-import sqlite3
 import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,7 +29,7 @@ from . import authz, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit, BudgetReceiptDeviceToken,
-    PermissionGrant, PushToken, User, db_path, init_db,
+    PermissionGrant, PushToken, User, _is_sqlite_contention, db_path, init_db,
 )
 
 log = logging.getLogger("hestia.alarm")
@@ -85,6 +84,9 @@ NOTICE_RETRY_INTERVAL_S = 86400.0
 # An alarm event must outlast a busy database. Each attempt already waits for the lock (busy_timeout).
 WRITE_ATTEMPTS = 60
 WRITE_RETRY_S = 1.0
+# Presence reports retry for at most three seconds of backoff on the event loop.
+_PRESENCE_WRITE_RETRIES = 12
+_PRESENCE_WRITE_RETRY_S = 0.25
 _monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
@@ -204,17 +206,6 @@ def _optional_step(session, failure: str) -> Iterator[None]:
         if not connection.in_transaction:  # SQLite undid everything (a full disk), so the caller must fail too
             raise
         log.exception(failure)
-
-
-def _is_sqlite_contention(error: BaseException) -> bool:
-    original = error.orig if isinstance(error, OperationalError) else error
-    if not isinstance(original, sqlite3.OperationalError):
-        return False
-    code = getattr(original, "sqlite_errorcode", None)
-    if code is not None:
-        # The low byte contains the primary code even for extended result codes.
-        return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-    return str(original) in ("database is locked", "database is busy")
 
 
 def _never() -> bool:
@@ -642,6 +633,7 @@ class AlarmEngine:
         self._arming_revision = 0
         self._recovered = False
         self._evaluations: list[asyncio.Task] = []
+        self._presence_locks: dict[str, tuple[asyncio.Lock, int]] = {}
         self._stopping = False
         self._start_workers()
 
@@ -1030,13 +1022,46 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"mode": mode, "effective_armed": armed, "household": occ["household"]}
 
+    @asynccontextmanager
+    async def _presence_slot(self, device_id: str) -> AsyncIterator[None]:
+        lock, users = self._presence_locks.get(device_id, (None, 0))
+        if lock is None:
+            lock = asyncio.Lock()
+        self._presence_locks[device_id] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            _, users = self._presence_locks[device_id]
+            if users == 1:
+                del self._presence_locks[device_id]
+            else:
+                self._presence_locks[device_id] = (lock, users - 1)
+
+    async def report_presence_async(self, device_id: str, username: str, state: str) -> dict:
+        """Keep reports from a device in order while retrying brief SQLite contention."""
+        async with self._presence_slot(device_id):
+            if self._stopping:
+                raise OSError("alarm engine is stopping")
+            retries = 0
+            while True:
+                try:
+                    return self.report_presence(device_id, username, state)
+                except OperationalError as error:
+                    if not _is_sqlite_contention(error) or retries == _PRESENCE_WRITE_RETRIES:
+                        raise
+                    retries += 1
+                    await asyncio.sleep(_PRESENCE_WRITE_RETRY_S)
+                    if self._stopping:
+                        raise
+
     def report_presence(self, device_id: str, username: str, state: str) -> dict:
         if state not in {STATE_HOME, STATE_AWAY}:
             raise ValueError("alarm_presence_invalid")
         if not isinstance(device_id, str) or not 1 <= len(device_id) <= 128 or "\x00" in device_id:
             raise ValueError("alarm_device_invalid")
         with self._factory().begin() as session:
-            session.execute(text("BEGIN IMMEDIATE"))
+            _begin_immediate_or_fail(session)
             now = self._clock()
             if session.get(User, username) is None:
                 raise ValueError("alarm_user_invalid")

@@ -93,6 +93,7 @@ const en = {
   "mcp.invalidClient": "Enter a name and, for a custom client, a valid HTTPS redirect URI without a fragment.",
   "mcp.loadError": "Could not load connections.",
   "mcp.noClients": "No clients registered.",
+  "mcp.noActiveClients": "No active clients.",
   "mcp.noGrants": "No active connections.",
   "mcp.preset": "Preset",
   "mcp.redirectUri": "Redirect URI",
@@ -243,6 +244,7 @@ const en = {
   "scene.blindsUp": "Raise all blinds",
   "scene.blindsDown": "Lower all blinds",
   "scene.badge": "⏏ scene {id}", // transient badge on a row when a Central-Scene button is pressed
+  "rooms.accessLoadError": "Could not load your permissions. Try again later.",
   "rooms.empty": "No devices",
   "rooms.other": "Other",
   "rooms.editIcons": "Edit icons",

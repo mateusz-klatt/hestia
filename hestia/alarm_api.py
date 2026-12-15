@@ -234,7 +234,7 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).report_presence(device_id, actor, parsed.state)
+            result = await _engine(request).report_presence_async(device_id, actor, parsed.state)
         except (device_token.DeviceTokenError, BudgetAccessDenied):
             return _fail(HTTPStatus.FORBIDDEN, "alarm_device_forbidden")
         except ValueError as exc:
