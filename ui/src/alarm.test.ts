@@ -32,8 +32,9 @@ function mounted(
   alarmApi: AlarmApi,
   canControl = true,
   canManage = canControl,
+  canViewSettings = canManage,
 ): AlarmHandle {
-  const handle = mountAlarm(els, alarmApi, { canControl, canManage });
+  const handle = mountAlarm(els, alarmApi, { canControl, canManage, canViewSettings });
   handles.push(handle);
   return handle;
 }
@@ -781,6 +782,59 @@ describe("mountAlarm", () => {
     expect(els.panel.querySelector(".alarm-devices")).toBeNull();
     expect(fetchSettings).not.toHaveBeenCalled();
     expect(fetchDevices).not.toHaveBeenCalled();
+  });
+
+  it("shows read-only settings without a save button to a view-only manager", async () => {
+    const els = harness();
+    const fetchSettings = vi.fn<AlarmApi["fetchSettings"]>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(settings({ silent_device_threshold_s: 3 * DAY_S }));
+    const saveSettings = vi.fn(api().saveSettings);
+    const fetchDevices = vi.fn(() => Promise.resolve({ silent_device_threshold_s: DAY_S, devices: [] }));
+    const handle = mounted(els, api({
+      fetchStatus: () => Promise.resolve(status({ last_event: record() })),
+      fetchEvents: () => Promise.resolve({ events: [record()], next_cursor: null }),
+      fetchSettings,
+      saveSettings,
+      fetchDevices,
+      unenrollDevice: vi.fn(),
+    }), false, false, true);
+    await flush();
+    expect(fetchSettings).toHaveBeenCalledTimes(1);
+    expect(fetchDevices).not.toHaveBeenCalled();
+    expect(els.panel.querySelector(".alarm-devices")).toBeNull();
+    expect(els.home.querySelectorAll(".alarm-mode-btn")).toHaveLength(0);
+    expect(els.banner.querySelector("button")).toBeNull();
+    expect(els.panel.querySelector(".alarm-event-ack")).toBeNull();
+
+    const form = els.panel.querySelector<HTMLFormElement>("form.alarm-settings");
+    expect(form).not.toBeNull();
+    expect(form?.querySelector('button[type="submit"]')).toBeNull();
+    expect(els.panel.textContent).toContain("Couldn’t load alarm settings — try again");
+    const retry = [...(form?.querySelectorAll("button") ?? [])].find((btn) => btn.textContent === "Retry");
+    expect(retry?.hidden).toBe(false);
+    retry?.click();
+    await flush();
+
+    expect(fetchSettings).toHaveBeenCalledTimes(2);
+    expect(retry?.hidden).toBe(true);
+    const inputs = [...(form?.querySelectorAll<HTMLInputElement>("input") ?? [])];
+    expect(inputs.length).toBeGreaterThan(0);
+    expect(inputs.every((input) => input.disabled)).toBe(true);
+    expect(form?.querySelector<HTMLFieldSetElement>("fieldset.alarm-sensors")?.disabled).toBe(true);
+    expect(inputs[0]?.value).toBe("30");
+
+    handle.setDevices({
+      "11": device({ type: "door", name: "Front door", room: "Hall" }),
+      "16": device({ type: "motion", name: "Hall PIR" }),
+    });
+    const checkboxes = [...(form?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]') ?? [])];
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes.every((box) => box.disabled)).toBe(true);
+
+    form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    expect(saveSettings).not.toHaveBeenCalled();
   });
 
   it("does not save sensors until settings have loaded and offers retry", async () => {

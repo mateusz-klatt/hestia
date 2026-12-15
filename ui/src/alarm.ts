@@ -309,8 +309,15 @@ class AlarmActivity {
 }
 
 export function mountAlarm(
-  els: AlarmEls, api: AlarmApi, { canControl, canManage }: { canControl: boolean; canManage: boolean },
+  els: AlarmEls,
+  api: AlarmApi,
+  { canControl, canManage, canViewSettings = canManage }: {
+    canControl: boolean;
+    canManage: boolean;
+    canViewSettings?: boolean;
+  },
 ): AlarmHandle {
+  const showSettings = canManage || canViewSettings;
   const activity = new AlarmActivity();
   let devices: Record<string, DeviceInfo> = {};
   let nextCursor: string | null = null;
@@ -430,7 +437,7 @@ export function mountAlarm(
       label.hidden = true;
     }
   }
-  form.append(sensorBox, saveBtn, retryBtn, formStatus);
+  form.append(sensorBox, ...(canManage ? [saveBtn] : []), retryBtn, formStatus);
 
   const eventsTitle = el("h3");
   eventsTitle.textContent = t("alarm.events.title");
@@ -472,7 +479,7 @@ export function mountAlarm(
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
   els.panel.replaceChildren(
-    ...(canManage ? [panelTitle, form] : []), ...(devicesApi === null ? [] : [devicesSection]),
+    ...(showSettings ? [panelTitle, form] : []), ...(devicesApi === null ? [] : [devicesSection]),
     eventsTitle, ackAll, eventsList, eventsEmpty, eventAckStatus, eventsStatus, loadMore,
   );
 
@@ -598,6 +605,9 @@ export function mountAlarm(
     const locked = !canEditSettings();
     for (const { input } of fields) input.disabled = locked;
     sensorBox.disabled = locked;
+    for (const box of sensorBox.querySelectorAll<HTMLInputElement>("input[type=checkbox]")) {
+      box.disabled = locked;
+    }
     saveBtn.disabled = locked;
   }
 
@@ -616,6 +626,7 @@ export function mountAlarm(
       const box = el("input");
       box.type = "checkbox";
       box.checked = enabledSensors.has(sensorKey(sensor));
+      box.disabled = !canEditSettings();
       box.dataset.node = String(sensor.node);
       box.dataset.kind = sensor.kind;
       box.addEventListener("change", markDirty);
@@ -817,7 +828,7 @@ export function mountAlarm(
   }
 
   async function refreshSettings(): Promise<void> {
-    if (!canManage || stopped || settingsSaving) return;
+    if (!showSettings || stopped || settingsSaving) return;
     const gen = ++settingsGen;
     const settings = await callApi("read", api.fetchSettings);
     if (isStopped() || gen !== settingsGen) return;
