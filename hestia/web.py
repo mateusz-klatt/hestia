@@ -74,6 +74,7 @@ MAX_STRING = 256                                     # cap name / room length (c
 SSE_IDLE_TIMEOUT = _num_env("HESTIA_SSE_KEEPALIVE", 5.0, 1.0, 3600.0)  # idle→keepalive; also how fast a
 #       reloaded-away client's slot is reclaimed (write fails). Clamped ≥1s so a typo can't tight-loop.
 SSE_MAX_LIFETIME = float(os.environ.get("HESTIA_SSE_LIFETIME", "3600"))
+_SSE_KEEPALIVE = b":keepalive\n\n"
 _TYPES = {t.value for t in DeviceType}
 _clock = time.monotonic                              # module-level rebindable for tests
 _LOGIN_LIMITER_KEY = web.AppKey("login_limiter", auth.LoginLimiter)
@@ -173,12 +174,10 @@ def _empty(status, extra_headers=()):
     return web.Response(status=status, body=b"", headers=headers)
 
 
-async def _wait_event(queue: asyncio.Queue):
-    """Wait on a subscriber queue inside the event loop, capped at ``SSE_IDLE_TIMEOUT``
-    via an ``asyncio.timeout`` scope. Returns the event on success or
-    ``None`` on idle (so the handler writes a keepalive comment instead of dying)."""
+async def _wait_event(queue: asyncio.Queue, timeout: float):
+    """Return the next event or None when the remaining write interval expires."""
     try:
-        async with asyncio.timeout(SSE_IDLE_TIMEOUT):
+        async with asyncio.timeout(timeout):
             return await queue.get()
     except asyncio.TimeoutError:
         return None
@@ -2188,7 +2187,7 @@ def _sse_payload(
     include_alarm: bool = False, allow_alarm: bool = False,
 ) -> "bytes | None":
     if event is None:
-        return b":keepalive\n\n"
+        return _SSE_KEEPALIVE
     filtered = _filter_sse_event(
         event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
         include_alarm=include_alarm, allow_alarm=allow_alarm,
@@ -2244,11 +2243,14 @@ async def _events(request):
     )
     try:
         await resp.prepare(request)
-        deadline = _clock() + SSE_MAX_LIFETIME
-        next_authz_check = _clock() + SSE_IDLE_TIMEOUT
+        last_write = _clock()
+        deadline = last_write + SSE_MAX_LIFETIME
+        next_authz_check = last_write + SSE_IDLE_TIMEOUT
         session_context = request.get(_SESSION_CONTEXT_KEY)
         while _clock() < deadline:
-            event = await _wait_event(sub.queue)
+            # Filtered events can keep the queue busy while the client sees no bytes.
+            keepalive_at = last_write + SSE_IDLE_TIMEOUT
+            event = await _wait_event(sub.queue, keepalive_at - _clock())
             if event is _CLOSED_SENTINEL:
                 break                          # graceful shutdown
             alarm_event = event is not None and event.get("type") == "alarm"
@@ -2258,16 +2260,17 @@ async def _events(request):
                     break
                 next_authz_check = _clock() + SSE_IDLE_TIMEOUT
                 allow_ioc, allow_alarm = await asyncio.to_thread(_sse_permissions, request)
-            if not allow_ioc and event is not None and not alarm_event:
-                continue
-            payload = _sse_payload(
-                event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
-                include_alarm=include_alarm, allow_alarm=allow_alarm,
-            )
-            if payload is None:
+            payload = None
+            if allow_ioc or alarm_event or event is None:
+                payload = _sse_payload(
+                    event, include_crib_extras=include_crib_extras, include_crib_battery=include_crib_battery,
+                    include_alarm=include_alarm, allow_alarm=allow_alarm,
+                )
+            if payload is None and _clock() < keepalive_at:
                 continue
             try:
-                await resp.write(payload)
+                await resp.write(payload or _SSE_KEEPALIVE)
+                last_write = _clock()
             except (ConnectionResetError, ClientConnectionError, asyncio.CancelledError):
                 break                          # browser EventSource auto-reconnects
     finally:
