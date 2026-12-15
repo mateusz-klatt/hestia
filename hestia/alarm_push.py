@@ -9,6 +9,7 @@ import os
 import re
 import threading
 import time
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
@@ -299,8 +300,9 @@ class PushAlarmNotifier:
         self._replays = asyncio.Queue()
         self._retry = {}
         self._progress = asyncio.Queue()
-        self._progress_retry: dict[str, dict[str | tuple[str, str] | None, None]] = {}
-        self._pending_moves: dict[str, set[str]] = {}
+        self._progress_pending: dict[str, deque[str | tuple[str, str] | None]] = {}
+        self._progress_retry: dict[str, None] = {}
+        self._pending_moves: dict[str, Counter[str]] = {}
         self._idle = asyncio.Event()
         self._draining = asyncio.Event()
         self._drain_deadline: float | None = None
@@ -435,7 +437,7 @@ class PushAlarmNotifier:
                     log.warning("Dropping owed alarm push (%s)", reason)
                     self.audit(event_id, dropped=1)
                     if has_row:
-                        self._progress.put_nowait((event_id, None))
+                        self._queue_delivery_progress(event_id, None)
                 return
         deferred = False
         pending = None
@@ -446,8 +448,8 @@ class PushAlarmNotifier:
             entitled_keys = {_destination_key(destination) for destination in entitled}
             if has_row:
                 # The outstanding key is still needed by a queued or retained move.
-                for key in owed - entitled_keys - self._pending_moves.get(event_id, set()):
-                    self._progress.put_nowait((event_id, key))
+                for key in owed.difference(entitled_keys, self._pending_moves.get(event_id, ())):
+                    self._queue_delivery_progress(event_id, key)
             deferred = any(
                 destination.provider not in providers and _destination_key(destination) in owed
                 for destination in entitled
@@ -471,7 +473,7 @@ class PushAlarmNotifier:
                 )
         finally:
             if not unsent and has_row and not deferred:
-                self._progress.put_nowait((event_id, None))
+                self._queue_delivery_progress(event_id, None)
         if unsent:
             self._retry[event_id] = unsent
         elif deferred:
@@ -479,13 +481,16 @@ class PushAlarmNotifier:
 
     def _queue_delivery_progress(self, event_id, registration) -> None:
         if isinstance(registration, tuple):
-            self._pending_moves.setdefault(event_id, set()).add(registration[0])
-        self._progress.put_nowait((event_id, registration))
+            self._pending_moves.setdefault(event_id, Counter())[registration[0]] += 1
+        pending = self._progress_pending.setdefault(event_id, deque())
+        pending.append(registration)
+        if len(pending) == 1 or (registration is None and event_id in self._progress_retry):
+            self._progress_retry.pop(event_id, None)
+            self._progress.put_nowait(event_id)
 
     def _requeue_progress(self) -> None:
-        for event_id, registrations in self._progress_retry.items():
-            for registration in registrations:
-                self._progress.put_nowait((event_id, registration))
+        for event_id in self._progress_retry:
+            self._progress.put_nowait(event_id)
         self._progress_retry.clear()
 
     async def _wait_progress_retry(self, attempt: int) -> bool:
@@ -507,31 +512,53 @@ class PushAlarmNotifier:
         await asyncio.sleep(min(alarm.WRITE_RETRY_S, _DRAIN_RETRY_S, remaining / 2))
         return True
 
+    async def _store_progress(self, executor, event_id, registration) -> bool:
+        try:
+            await alarm.retry_busy_write(
+                lambda _attempt: self._loop.run_in_executor(
+                    executor, _write_progress, self._sessions, event_id, registration,
+                ),
+                wait=self._wait_progress_retry,
+            )
+        except Exception as exc:
+            log.warning("Alarm push progress not stored for %s (%s)", event_id, type(exc).__name__)
+            return False
+        return True
+
     async def run_progress(self) -> None:
         # A writer waiting on SQLite cannot take a thread needed to look up live recipients.
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-push-progress")
         try:
             while True:
-                event_id, registration = await self._progress.get()
+                event_id = await self._progress.get()
                 try:
-                    await alarm.retry_busy_write(
-                        lambda _attempt: self._loop.run_in_executor(
-                            executor, _write_progress, self._sessions, event_id, registration,
-                        ),
-                        wait=self._wait_progress_retry,
-                    )
-                except Exception as exc:
-                    self._progress_retry.setdefault(event_id, {})[registration] = None
-                    log.warning("Alarm push progress not stored for %s (%s)", event_id, type(exc).__name__)
-                else:
-                    if registration is None:
-                        self._progress_retry.pop(event_id, None)
+                    pending = self._progress_pending[event_id]
+                    # Keep the head in place while SQLite retries so new writes can only follow it.
+                    registration = pending[0]
+                    stored = await self._store_progress(executor, event_id, registration)
+                    if not stored and registration is not None and None in pending:
+                        # A delete can supersede earlier writes once it succeeds.
+                        registration = None
+                        stored = await self._store_progress(executor, event_id, registration)
+                    if not stored:
+                        self._progress_retry[event_id] = None
+                    elif registration is None:
+                        del self._progress_pending[event_id]
                         self._pending_moves.pop(event_id, None)
-                    elif isinstance(registration, tuple):
-                        sources = self._pending_moves.get(event_id, set())
-                        sources.discard(registration[0])
-                        if not sources:
-                            self._pending_moves.pop(event_id, None)
+                    else:
+                        pending.popleft()
+                        if isinstance(registration, tuple):
+                            sources = self._pending_moves[event_id]
+                            source = registration[0]
+                            sources[source] -= 1
+                            if sources[source] == 0:
+                                del sources[source]
+                            if not sources:
+                                del self._pending_moves[event_id]
+                        if pending:
+                            self._progress.put_nowait(event_id)
+                        else:
+                            del self._progress_pending[event_id]
                 finally:
                     self._progress.task_done()
         finally:

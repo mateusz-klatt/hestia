@@ -2126,7 +2126,7 @@ asyncio.run(crash_after_fire())
               mock.patch.object(alarm, "WRITE_ATTEMPTS", 1),
               self.assertLogs(push.log, "WARNING") as logs):
             async with self._push_web(fcm=provider) as (engine, _audit):
-                engine.notifier._progress.put_nowait(("budget-exhausted", "a" * 64))
+                engine.notifier._queue_delivery_progress("budget-exhausted", "a" * 64)
                 await engine.notifier._progress.join()
                 self.assertEqual(write_mock.call_count, 1)
                 write_mock.side_effect = None
@@ -2418,6 +2418,8 @@ asyncio.run(crash_after_fire())
         busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
         busy_err = OperationalError("UPDATE", {}, busy_orig)
         real_write = push._write_progress
+        move_entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
         release_move = threading.Event()
         hold_move = False
         busy = True
@@ -2426,8 +2428,10 @@ asyncio.run(crash_after_fire())
 
         def write_progress(sessions, event_id, key):
             if isinstance(key, tuple) and busy:
-                if hold_move and not release_move.wait(3):
-                    raise AssertionError("replay did not finish")
+                if hold_move:
+                    loop.call_soon_threadsafe(move_entered.set)
+                    if not release_move.wait(3):
+                        raise AssertionError("replay did not finish")
                 raise busy_err
             return real_write(sessions, event_id, key)
 
@@ -2461,6 +2465,7 @@ asyncio.run(crash_after_fire())
                 hold_move = True
                 try:
                     await minutes.advance()
+                    await asyncio.wait_for(move_entered.wait(), 3)
                     await asyncio.wait_for(notifier._replays.join(), 3)
                 finally:
                     release_move.set()
@@ -2511,7 +2516,6 @@ asyncio.run(crash_after_fire())
                 notifier._queue_delivery_progress(event_id, Settle(new_a_key))
                 notifier._queue_delivery_progress(event_id, (push._destination_key(old_b), push._destination_key(new_b)))
                 await notifier._progress.join()
-                self.assertEqual(write.call_count, 6)
                 write.side_effect = None
 
         restarted = self._provider()
@@ -2520,6 +2524,150 @@ asyncio.run(crash_after_fire())
         restarted.send.assert_awaited_once()
         self.assertEqual(restarted.send.await_args.args[0], new_b)
         self.assertEqual(self._owed(), {})
+
+    async def test_fresh_settle_follows_retained_move_on_restart(self):
+        await self._check_fresh_progress_order(chained=False, in_flight=False)
+
+    async def test_fresh_chained_move_follows_retained_move_on_restart(self):
+        for in_flight in (False, True):
+            with self.subTest(in_flight=in_flight):
+                self._forget()
+                await self._check_fresh_progress_order(chained=True, in_flight=in_flight)
+
+    async def _check_fresh_progress_order(self, *, chained, in_flight):
+        event_id = f"fresh-progress-{chained}-{in_flight}"
+        push.register_token("manager", registration("device-a", registration_id=INSTALL))
+        push.register_token("manager", registration("device-b", install=OTHER))
+        original, other = push._destinations(("fcm",))
+        move_entered = asyncio.Event()
+        release_move = threading.Event()
+        loop = asyncio.get_running_loop()
+        real_write = push._write_progress
+        fail_first_move = True
+
+        def write_progress(sessions, event_id, progress):
+            if fail_first_move and progress == first_move:
+                loop.call_soon_threadsafe(move_entered.set)
+                if not release_move.wait(3):
+                    raise AssertionError("move was not released")
+                raise SQLAlchemyError("synthetic progress failure")
+            return real_write(sessions, event_id, progress)
+
+        with (mock.patch.object(push, "_write_progress", side_effect=write_progress),
+              self.assertLogs(push.log, "WARNING")):
+            async with self._push_web(fcm=self._provider(), minutes=Minutes()) as (engine, _audit):
+                self._pending(event_id)
+                self._fire_without_announcement((event_id,))
+                push.register_token("manager", registration("device-a", registration_id=OTHER))
+                _, middle = push._destinations(("fcm",))
+                middle_key = push._destination_key(middle)
+                first_move = (push._destination_key(original), middle_key)
+                notifier = engine.notifier
+                notifier._queue_delivery_progress(event_id, first_move)
+                try:
+                    await asyncio.wait_for(move_entered.wait(), 3)
+                    if not in_flight:
+                        release_move.set()
+                        await notifier._progress.join()
+                    if chained:
+                        push.register_token("manager", registration(
+                            "device-a", registration_id="cccccccc-cccc-4ccc-accc-cccccccccccc",
+                        ))
+                        _, latest = push._destinations(("fcm",))
+                        fresh = (middle_key, push._destination_key(latest))
+                    else:
+                        fresh = middle_key
+                    notifier._queue_delivery_progress(event_id, fresh)
+                finally:
+                    release_move.set()
+                await notifier._progress.join()
+                fail_first_move = False
+
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        expected = [other, latest] if chained else [other]
+        self.assertCountEqual([call.args[0] for call in restarted.send.await_args_list], expected)
+        self.assertEqual(self._owed(), {})
+
+    async def test_replay_guards_source_until_both_moves_have_been_written(self):
+        event_id = "cycled-move-source"
+        push.register_token("manager", registration("device-a", registration_id=INSTALL))
+        push.register_token("manager", registration("device-b", install=OTHER))
+        original, other = push._destinations(("fcm",))
+        source = push._destination_key(original)
+        last_entered = asyncio.Event()
+        release_last = threading.Event()
+        loop = asyncio.get_running_loop()
+        real_write = push._write_progress
+
+        def write_progress(sessions, event_id, progress):
+            if progress == last_move:
+                loop.call_soon_threadsafe(last_entered.set)
+                if not release_last.wait(3):
+                    raise AssertionError("replay did not finish")
+            return real_write(sessions, event_id, progress)
+
+        async def send(_destination, _alert):
+            raise OSError("offline")
+
+        with mock.patch.object(push, "_write_progress", side_effect=write_progress) as write:
+            async with self._push_web(fcm=self._provider(send), minutes=Minutes()) as (engine, _audit):
+                self._pending(event_id)
+                self._fire_without_announcement((event_id,))
+                notifier = engine.notifier
+                push.register_token("manager", registration("device-a", registration_id=OTHER))
+                _, middle = push._destinations(("fcm",))
+                middle_key = push._destination_key(middle)
+                notifier._queue_delivery_progress(event_id, (source, middle_key))
+                self.assertTrue(push.register_token("manager", registration("device-a-rotated", registration_id=INSTALL)))
+                _, returned = push._destinations(("fcm",))
+                self.assertEqual(push._destination_key(returned), source)
+                notifier._queue_delivery_progress(event_id, (middle_key, source))
+                push.register_token("manager", registration(
+                    "device-a-rotated", registration_id="cccccccc-cccc-4ccc-accc-cccccccccccc",
+                ))
+                _, latest = push._destinations(("fcm",))
+                last_move = (source, push._destination_key(latest))
+                notifier._queue_delivery_progress(event_id, last_move)
+                try:
+                    await asyncio.wait_for(last_entered.wait(), 3)
+                    other_key = push._destination_key(other)
+                    self.assertEqual(self._owed()[event_id][1], {source: 1, other_key: 1})
+                    notifier._replays.put_nowait((event_id, {other_key}))
+                    await asyncio.wait_for(notifier._replays.join(), 3)
+                finally:
+                    release_last.set()
+                await notifier._progress.join()
+                self.assertEqual([call.args[2] for call in write.call_args_list], [
+                    (source, middle_key), (middle_key, source), last_move,
+                ])
+                self.assertEqual(self._owed()[event_id][1], {last_move[1]: 1, other_key: 1})
+
+    async def test_delete_supersedes_retained_move_only_when_written(self):
+        event_id = "delete-after-move"
+        source, replacement = "a" * 64, "b" * 64
+        move = (source, replacement)
+        notifier = push.PushAlarmNotifier({}, mock.Mock(), sessions=self.sessions)
+        progress = asyncio.create_task(notifier.run_progress())
+        try:
+            with (mock.patch.object(push, "_write_progress", side_effect=SQLAlchemyError("synthetic failure")) as write,
+                  self.assertLogs(push.log, "WARNING")):
+                notifier._queue_delivery_progress(event_id, move)
+                await notifier._progress.join()
+                notifier._queue_delivery_progress(event_id, None)
+                await notifier._progress.join()
+                self.assertEqual([call.args[2] for call in write.call_args_list], [move, move, None])
+                write.side_effect = [SQLAlchemyError("synthetic move failure"), None]
+                notifier._requeue_progress()
+                await notifier._progress.join()
+                self.assertEqual([call.args[2] for call in write.call_args_list], [move, move, None, move, None])
+                self.assertNotIn(event_id, notifier._pending_moves)
+                self.assertNotIn(event_id, notifier._progress_retry)
+        finally:
+            progress.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await progress
 
     async def test_exhausted_progress_retries_are_kept_and_persisted_on_retry_tick_and_drain(self):
         busy_orig = sqlite3.OperationalError("database is locked")
