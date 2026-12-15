@@ -49,6 +49,17 @@ class _Clock:
         self.value += seconds
 
 
+class _AlarmClock(_Clock):
+    def __init__(self, test):
+        super().__init__()
+        self.monotonic = _Clock(0.0)
+        test.enterContext(mock.patch.object(alarm, "_monotonic", self.monotonic))
+
+    def advance(self, seconds):
+        super().advance(seconds)
+        self.monotonic.advance(max(0, seconds))
+
+
 class _WorkerBarrier:
     def __init__(self):
         self.loop = asyncio.get_running_loop()
@@ -180,7 +191,7 @@ class EngineTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
         self.engine_db, self.sessions = db.init_db(self.path)
         store_sql.cutover_users(self.engine_db, {"owner": "h", "spouse": "h"})
-        self.clock = _Clock()
+        self.clock = _AlarmClock(self)
         self.audit = []
         self.bus = proxy.EventBus()
         self.fired = []
@@ -784,15 +795,26 @@ class EngineTests(unittest.TestCase):
 
     def test_recover_fires_due_pending_and_cancels_when_idle(self):
         self._arm_sensors()
+        self.clock.advance(-5)
+        observed = self.engine._observe_trigger()
+        self.clock.advance(6)
+        with (mock.patch.object(self.engine, "_schedule_fire"),
+              mock.patch.object(self.engine, "_observe_trigger", return_value=observed)):
+            recorded = self.engine.consider_trigger(18, "door")
+        self.assertIsNotNone(recorded)
         due_at = self.clock.value - 1
         with self.sessions.begin() as session:
             session.add(db.AlarmEventRow(
-                id="due", node=18, kind="door", occurred_at=due_at, state="pending", fire_at=due_at,
+                id="due", node=16, kind="motion", occurred_at=due_at, state="pending", fire_at=due_at,
             ))
             session.add(db.AlarmEventRow(
-                id="undated", node=18, kind="door", occurred_at=self.clock.value, state="pending",
+                id="undated", node=16, kind="motion", occurred_at=self.clock.value, state="pending",
             ))
-        self.engine.recover()
+        with mock.patch.object(alarm, "_timeline", "restarted"):
+            self.engine.recover()
+            with self.sessions() as session:
+                self.assertEqual(session.get(db.AlarmEventRow, recorded).state, "fired")
+            self.assertIsNone(self.engine.consider_trigger(18, "door"))
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
         self.engine.set_mode("disarmed", "owner")
         with self.sessions.begin() as session:
@@ -874,7 +896,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.hold = asyncio.Event()
         self.engine = AlarmEngine(
             sessions=self.sessions, event_bus=proxy.EventBus(),
-            sleeper=self._sleep, clock=_Clock(),
+            sleeper=self._sleep, clock=_AlarmClock(self),
         )
         self.addAsyncCleanup(self.engine.shutdown)
         self.engine.put_settings({
@@ -1043,13 +1065,23 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(spacing=spacing):
                 with self.sessions.begin() as session:
                     session.execute(delete(db.AlarmEventRow))
-                clock.advance(120)
-                newer = clock()
-                await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
-                clock.advance(-spacing)
-                await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
+                earlier = clock()
+                barrier, record = self._barrier(), self.engine._record_triggers
+
+                def write(*args):
+                    if threading.current_thread() is not threading.main_thread():
+                        barrier.pause()
+                    return record(*args)
+
+                with mock.patch.object(self.engine, "_record_triggers", side_effect=write):
+                    task = self.engine.queue_state(18, {"door": "open"})
+                    await barrier.wait()
+                    clock.advance(spacing)
+                    self.engine.consider_trigger(18, "door")
+                    barrier.release.set()
+                    await asyncio.wait_for(task, 10)
                 await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-                observed = [clock(), newer][-count:]
+                observed = [earlier, clock()][-count:]
                 self.assertEqual(self._event_rows(), [(at, clock(), "fired") for at in observed])
 
     async def test_concurrency_waiting_duplicate_cannot_hide_a_later_observation(self):
@@ -1060,7 +1092,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         batches = []
 
         def write(node, kind, observations):
-            batches.append([at for at, _ in observations])
+            batches.append([item.wall_time for item in observations])
             if len(batches) == 1:
                 barrier.pause()
                 raise db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
@@ -1110,14 +1142,14 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.engine.set_mode("auto", "owner")
         self.engine.recover()
         self.assertFalse(self.engine._last_effective)
-        before = clock()
+        before = self.engine._observe_trigger()
         clock.advance(1)
         with alarm.watching_quorum(self.engine):
             DeviceTokenStore(self.sessions, clock=clock).revoke("owner", blocked)
         with self.sessions() as session:
             self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), clock())
         self.assertFalse(self.engine._last_effective)
-        self.assertEqual(self.engine._record_triggers(18, "door", deque([(before, float("inf"))]))[0], [])
+        self.assertEqual(self.engine._record_triggers(18, "door", deque([before]))[0], [])
 
         clock.advance(1)
         observed = clock()
@@ -1158,7 +1190,6 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._event_rows(), [(first, clock(), "fired")])
 
     async def test_concurrency_observations_expire_in_a_batch_and_in_the_waiting_queue(self):
-        monotonic = _Clock(0)
         barrier, record = self._barrier(), self.engine._record_triggers
         batches = []
 
@@ -1168,13 +1199,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 barrier.pause()
             return record(node, kind, observations)
 
-        with (mock.patch.object(alarm, "_monotonic", monotonic),
-              mock.patch.object(self.engine, "_record_triggers", side_effect=write),
+        with (mock.patch.object(self.engine, "_record_triggers", side_effect=write),
               self.assertLogs("hestia.alarm", level="ERROR") as logs):
             task = self.engine.queue_state(18, {"door": "open"})
             await barrier.wait()
             self.engine.queue_state(18, {"door": "open"})
-            monotonic.advance(alarm.TRIGGER_MAX_AGE_S)
             self.engine._clock.advance(alarm.TRIGGER_MAX_AGE_S)
             self.assertIs(self.engine.queue_state(18, {"door": "open"}), task)
             barrier.release.set()
@@ -1213,17 +1242,21 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.engine.enroll("phone", "owner")
         self.engine.report_presence("phone", "owner", "away")
         self.engine.set_mode("auto", "owner")
-        clock.advance(1)
-        event_id = self.engine.consider_trigger(18, "door")
-        self.engine.enroll("new-phone", "neighbor")  # Auto is idle until this phone reports
-        self.assertFalse(self.engine.status_projection()["effective_armed"])
-        clock.advance(31)
-        self.engine.unenroll("new-phone")
-        self.assertTrue(self.engine.status_projection()["effective_armed"])
-        timer = self.engine._pending[event_id]
-        self.hold.set()
-        await asyncio.wait_for(timer, 10)
-        self.assertEqual([state for _, _, state in self._event_rows()], ["cancelled"])
+        for timeline in (alarm._timeline, "restarted"):
+            with self.subTest(timeline=timeline):
+                self.hold.clear()
+                clock.advance(1)
+                event_id = self.engine.consider_trigger(18, "door")
+                timer = self.engine._pending[event_id]
+                with mock.patch.object(alarm, "_timeline", timeline):
+                    self.engine.enroll("new-phone", "neighbor")  # Auto is idle until this phone reports
+                    self.assertFalse(self.engine.status_projection()["effective_armed"])
+                    clock.advance(31)
+                    self.engine.unenroll("new-phone")
+                    self.assertTrue(self.engine.status_projection()["effective_armed"])
+                    self.hold.set()
+                    await asyncio.wait_for(timer, 10)
+        self.assertEqual([state for _, _, state in self._event_rows()], ["cancelled", "cancelled"])
         self.engine.notifier.notify_fired.assert_not_called()
 
     async def test_time_only_arming_does_not_replace_an_explicit_timestamp(self):
@@ -1265,17 +1298,91 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._event_rows(), [(armed_at - 5, armed_at + 25, "fired")])
         self.assertIsNone(stored)
 
+    async def test_clock_rollback_before_observation_does_not_cancel_the_alert(self):
+        clock = self.engine._clock
+        armed_at = clock()
+        clock.advance(-5)
+        observed_at = clock()
+        barrier, record = self._barrier(), self.engine._record_triggers
+
+        def write(*args):
+            barrier.pause()
+            result = record(*args)
+            clock.value += 10  # A wall-clock correction consumes none of the entry delay.
+            return result
+
+        with (mock.patch.object(self.engine, "_record_triggers", side_effect=write),
+              mock.patch.object(self.engine, "_sleep", wraps=self._sleep) as sleep):
+            task = self.engine.queue_state(18, {"door": "open"})
+            await barrier.wait()
+            clock.advance(6)
+            barrier.release.set()
+            await asyncio.wait_for(task, 10)
+            self.assertEqual(len(self.engine._pending), 1)
+            [timer] = self.engine._pending.values()
+            await asyncio.sleep(0)
+            sleep.assert_awaited_once_with(24)
+            self.hold.set()
+            await asyncio.wait_for(timer, 10)
+        self.assertEqual(self._event_rows(), [(observed_at, armed_at + 11, "fired")])
+
+    async def test_clock_rollback_at_rearming_does_not_charge_the_old_window(self):
+        clock = self.engine._clock
+        self.hold.set()
+        old_opening = clock()
+        first = self.engine.consider_trigger(18, "door")
+        await asyncio.wait_for(self.engine._pending[first], 10)
+        self.engine.set_mode("disarmed", "owner")
+        clock.advance(-5)
+        self.engine.set_mode("armed", "owner")
+        clock.advance(1)
+        new_opening = clock()
+        second = self.engine.consider_trigger(18, "door")
+        self.assertIsNotNone(second)
+        await asyncio.wait_for(self.engine._pending[second], 10)
+        self.assertIsNone(self.engine.consider_trigger(18, "door"))
+        clock.monotonic.advance(61)  # Real time advances even though wall time remains in the old window.
+        third = self.engine.consider_trigger(18, "door")
+        self.assertIsNotNone(third)
+        await asyncio.wait_for(self.engine._pending[third], 10)
+        self.assertEqual(self._event_rows(), [
+            (new_opening, new_opening, "fired"),
+            (new_opening, new_opening, "fired"),
+            (old_opening, old_opening, "fired"),
+        ])
+
+    async def test_clock_rollback_at_arming_keeps_a_queued_earlier_opening_out(self):
+        self.engine.set_mode("disarmed", "owner")
+        clock = self.engine._clock
+        barrier, record = self._barrier(), self.engine._record_triggers
+
+        def write(*args):
+            barrier.pause()
+            return record(*args)
+
+        with mock.patch.object(self.engine, "_record_triggers", side_effect=write):
+            task = self.engine.queue_state(18, {"door": "open"})
+            await barrier.wait()
+            clock.advance(-5)
+            self.engine.set_mode("armed", "owner")
+            barrier.release.set()
+            await asyncio.wait_for(task, 10)
+        self.assertEqual(self._event_rows(), [])
+
     async def test_armed_timestamp_missing_or_invalid_keeps_observations(self):
         clock = self.engine._clock
         self.hold.set()
-        for value in (None, "unknown", "NaN", str(clock() + 1000)):
-            with self.subTest(value=value), self.sessions.begin() as session:
-                session.execute(delete(db.AppMeta).where(db.AppMeta.key == alarm._ARMED_AT_KEY))
-                if value is not None:
-                    session.add(db.AppMeta(key=alarm._ARMED_AT_KEY, value=value))
-            clock.advance(61)
-            await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
-            await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
+        with mock.patch.object(alarm, "_timeline", "restarted"):
+            for value in (None, "unknown", "NaN", str(clock() + 1000)):
+                with self.subTest(value=value), self.sessions.begin() as session:
+                    session.execute(delete(db.AppMeta).where(db.AppMeta.key == alarm._ARMED_AT_KEY))
+                    if value is not None:
+                        session.add(db.AppMeta(key=alarm._ARMED_AT_KEY, value=value))
+                    else:
+                        session.execute(delete(db.AppMeta).where(db.AppMeta.key == alarm._ARMING_ORDER_KEY))
+                clock.advance(61)
+                await asyncio.wait_for(self.engine.queue_state(18, {"door": "open"}), 10)
+                await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
         self.assertEqual([state for _, _, state in self._event_rows()], ["fired"] * 4)
 
     async def test_a_tick_leaves_sensor_discovery_open_until_settings_or_a_trigger(self):

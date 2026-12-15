@@ -19,10 +19,11 @@ from collections.abc import AsyncIterator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
-from typing import Callable, Mapping, Protocol
+from itertools import count
+from typing import Callable, Mapping, NamedTuple, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, event as orm_event, select, text, update
+from sqlalchemy import delete, event as orm_event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from . import authz, store_sql
@@ -63,6 +64,11 @@ _QUORUM_PRESENT = "present"
 _QUORUM_EMPTY = "empty"
 _NOTICE_KEY = "alarm_idle_notice"
 _ARMED_AT_KEY = "alarm_armed_at"
+_ARMING_ORDER_KEY = "alarm_arming_order"
+_EVENT_TIMING_PREFIX = "alarm_event_timing:"
+# Arming writes and observations share a sequence, including when their clock readings tie.
+_timeline = uuid.uuid4().hex
+_order = count()
 _CHANGING_QUORUM = "alarm_changing_quorum"
 DEFAULT_TZ = "Europe/Warsaw"
 DEFAULT_ENTRY_DELAY_S = 30
@@ -255,7 +261,17 @@ def _projected_arming(session, now: float) -> bool | None:
 def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: bool) -> None:
     if armed and not before:
         with _optional_step(session, "alarm arming time not stored"):
+            order = next(_order)
             session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
+            session.merge(AppMeta(key=_ARMING_ORDER_KEY, value=json.dumps([_timeline, order])))
+
+
+def _arming_order(epoch: str | None) -> int | None:
+    if epoch is not None:
+        timeline, order = json.loads(epoch)
+        if timeline == _timeline:
+            return order
+    return None
 
 
 def _armed_at(session, now: float, *, clear_future: bool = False) -> float | None:
@@ -602,6 +618,12 @@ def settings_payload(row: AlarmSettings, sensors: list[dict[str, object]]) -> di
     }
 
 
+class _Observation(NamedTuple):
+    wall_time: float
+    monotonic_time: float
+    order: int
+
+
 class AlarmEngine:
     """Occupancy, arming, sensor triggers, debounce, entry delay, SSE, audit, notifier."""
 
@@ -628,7 +650,7 @@ class AlarmEngine:
         self._zone = zone
         self._pending: dict[str, asyncio.Task] = {}
         self._dispatch_tasks: set[asyncio.Task] = set()
-        self._triggers: dict[tuple[int, str], tuple[deque[tuple[float, float]], asyncio.Task]] = {}
+        self._triggers: dict[tuple[int, str], tuple[deque[_Observation], asyncio.Task]] = {}
         self._last_effective: "bool | None" = None
         self._arming_revision = 0
         self._recovered = False
@@ -1253,18 +1275,20 @@ class AlarmEngine:
         kind = self._trigger_kind(fields)
         return None if kind is None else self.consider_trigger(node, kind)
 
+    def _observe_trigger(self) -> _Observation:
+        order = next(_order)
+        return _Observation(self._clock(), _monotonic(), order)
+
     def queue_state(self, node: int, fields: Mapping[str, object]) -> "asyncio.Task | None":
         kind = self._trigger_kind(fields)
         if kind is None or self._stopping:
             return None
-        observed_at = self._clock()
-        received_at = _monotonic()
-        observation = (observed_at, received_at + TRIGGER_MAX_AGE_S)
+        observation = self._observe_trigger()
         key = (node, kind)
         waiting = self._triggers.get(key)
         if waiting is not None:
             observations, task = waiting
-            self._expire_observations(node, kind, observations, received_at)
+            self._expire_observations(node, kind, observations, observation.monotonic_time)
             observations.append(observation)
             return task
         observations = deque([observation])
@@ -1280,11 +1304,11 @@ class AlarmEngine:
 
     @staticmethod
     def _expire_observations(node, kind, observations, now):
-        while observations and observations[0][1] <= now:
+        while observations and observations[0].monotonic_time + TRIGGER_MAX_AGE_S <= now:
             observations.popleft()
             log.error("alarm observation expired for node %s (%s)", node, kind)
 
-    async def _dispatch_triggers(self, key: tuple[int, str], observations: deque[tuple[float, float]]) -> None:
+    async def _dispatch_triggers(self, key: tuple[int, str], observations: deque[_Observation]) -> None:
         node, kind = key
         batch = deque()
         try:
@@ -1311,8 +1335,8 @@ class AlarmEngine:
                     batch = deque()
                     recorded, armed, cancelled = result
                     self._dispatch_cancellations(cancelled, "system")
-                    for event_id, fire_at in recorded:
-                        self._dispatch_recorded_trigger(node, kind, event_id, fire_at)
+                    for event_id, deadline in recorded:
+                        self._dispatch_recorded_trigger(node, kind, event_id, deadline)
                     await self._note_worker_effective(revision, armed)
                 except Exception:
                     log.exception("alarm trigger failed")
@@ -1343,17 +1367,17 @@ class AlarmEngine:
         return self.status_projection()["effective_armed"]
 
     def consider_trigger(self, node: int, kind: str) -> "str | None":
-        observations = deque([(self._clock(), _monotonic() + TRIGGER_MAX_AGE_S)])
+        observations = deque([self._observe_trigger()])
         recorded, armed, cancelled = self._record_triggers(node, kind, observations)
         self._note_effective(armed, "system")
         self._dispatch_cancellations(cancelled, "system")
         if not recorded:
             return None
-        [(event_id, fire_at)] = recorded
-        self._dispatch_recorded_trigger(node, kind, event_id, fire_at)
+        [(event_id, deadline)] = recorded
+        self._dispatch_recorded_trigger(node, kind, event_id, deadline)
         return event_id
 
-    def _record_triggers(self, node: int, kind: str, observations: deque[tuple[float, float]]):
+    def _record_triggers(self, node: int, kind: str, observations: deque[_Observation]):
         recorded = []
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -1365,39 +1389,54 @@ class AlarmEngine:
             if not armed or not any(item["node"] == node and item["kind"] == kind for item in sensors):
                 return recorded, armed, cancelled
             armed_at = _armed_at(session, now, clear_future=True)
+            epoch = session.scalar(select(AppMeta.value).where(AppMeta.key == _ARMING_ORDER_KEY))
+            arming_order = _arming_order(epoch)
             self._prune_events(session, now)
-            recent_event = select(AlarmEventRow.id).where(
+            live_timeline = func.json_extract(AppMeta.value, "$[0]") == _timeline
+            live_time = func.json_extract(AppMeta.value, "$[1]")
+            same_epoch = AppMeta.key.is_not(None) & func.json_extract(AppMeta.value, "$[2]").is_(epoch)
+            recent_event = select(AlarmEventRow.id).outerjoin(
+                AppMeta, AppMeta.key == _EVENT_TIMING_PREFIX + AlarmEventRow.id,
+            ).where(
                 AlarmEventRow.node == node, AlarmEventRow.kind == kind,
                 AlarmEventRow.state.in_((EVENT_PENDING, EVENT_FIRED)),
             ).limit(1)
-            if armed_at is not None:
-                recent_event = recent_event.where(AlarmEventRow.occurred_at >= armed_at)
-            for observed_at, _deadline in sorted(observations):
-                if armed_at is not None and observed_at < armed_at:
+            for observed_at, observed_mono, observed_order in sorted(observations, key=lambda item: item.order):
+                if arming_order is not None and observed_order < arming_order:
                     continue
                 if kind == KIND_MOTION and in_quiet_hours(
                     observed_at, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),
                 ):
                     continue
-                recent = session.scalar(recent_event.where(
-                    AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S,
-                    AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S,
-                ))
-                if recent is not None:
+                recent = (same_epoch & live_timeline
+                          & (live_time > observed_mono - DEBOUNCE_S)
+                          & (live_time < observed_mono + DEBOUNCE_S))
+                if arming_order is None:
+                    # The prior process's monotonic clock is unavailable. Use the persisted wall time
+                    # for its debounce window and the old arming time for rows without an epoch.
+                    legacy = AppMeta.key.is_(None)
+                    if armed_at is not None:
+                        legacy &= AlarmEventRow.occurred_at >= armed_at
+                    recent |= ((legacy | (same_epoch & ~live_timeline))
+                               & (AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S)
+                               & (AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S))
+                if session.scalar(recent_event.where(recent)) is not None:
                     continue
                 event_id = uuid.uuid4().hex
                 fire_at = observed_at + settings.entry_delay_s
                 session.add(AlarmEventRow(
                     id=event_id, node=node, kind=kind, occurred_at=observed_at, state=EVENT_PENDING, fire_at=fire_at,
                 ))
-                recorded.append((event_id, fire_at))
+                session.add(AppMeta(key=_EVENT_TIMING_PREFIX + event_id,
+                                    value=json.dumps([_timeline, observed_mono, epoch])))
+                recorded.append((event_id, observed_mono + settings.entry_delay_s))
         return recorded, armed, cancelled
 
-    def _dispatch_recorded_trigger(self, node, kind, event_id, fire_at) -> None:
+    def _dispatch_recorded_trigger(self, node, kind, event_id, deadline) -> None:
         self._write_audit("system", "alarm_pending", target=str(node), detail=kind)
-        self._schedule_fire(event_id, fire_at)
+        self._schedule_fire(event_id, deadline)
 
-    def _schedule_fire(self, event_id: str, fire_at: float) -> None:
+    def _schedule_fire(self, event_id: str, deadline: float) -> None:
         if self._stopping:
             return
         try:
@@ -1405,12 +1444,12 @@ class AlarmEngine:
         except RuntimeError:
             self._complete(event_id, EVENT_FIRED)
             return
-        task = loop.create_task(self._finish_after_delay(event_id, fire_at))
+        task = loop.create_task(self._finish_after_delay(event_id, deadline))
         self._pending[event_id] = task
         task.add_done_callback(lambda _done, eid=event_id: self._pending.pop(eid, None))
 
-    async def _finish_after_delay(self, event_id: str, fire_at: float) -> None:
-        delay = fire_at - self._clock()
+    async def _finish_after_delay(self, event_id: str, deadline: float) -> None:
+        delay = deadline - _monotonic()
         if delay > 0:
             await self._sleep(delay)
         # A committed completion must be announced even if its timer is cancelled.
@@ -1450,9 +1489,7 @@ class AlarmEngine:
                 return None
             now = self._clock()
             armed, _occ, _settings, _mode = self._settle(session, now)
-            armed_at = _armed_at(session, now)
-            # An event from before the last arming belongs to a time that has ended.
-            if state == EVENT_FIRED and (not armed or (armed_at is not None and row.occurred_at < armed_at)):
+            if state == EVENT_FIRED and (not armed or self._before_arming(session, row, now)):
                 state = EVENT_CANCELLED
             row.state = state
             # While pending, fire_at is the timer deadline. A completed fire records when it happened.
@@ -1461,6 +1498,16 @@ class AlarmEngine:
                 if record_push is not None:
                     record_push(session, event_id, now)
             return event_payload(row)
+
+    @staticmethod
+    def _before_arming(session, row, now: float) -> bool:
+        timing = session.get(AppMeta, _EVENT_TIMING_PREFIX + row.id)
+        if timing is not None:
+            _timeline_id, _observed_mono, observed_epoch = json.loads(timing.value)
+            epoch = session.scalar(select(AppMeta.value).where(AppMeta.key == _ARMING_ORDER_KEY))
+            return epoch is not None and observed_epoch != epoch
+        armed_at = _armed_at(session, now)
+        return armed_at is not None and row.occurred_at < armed_at
 
     def _announce(self, payload: "dict | None") -> None:
         if payload is None:
@@ -1490,6 +1537,7 @@ class AlarmEngine:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             now = self._clock()
+            monotonic_now = _monotonic()
             self._prune_events(session, now)
             armed, _occ, _settings, _mode = self._settle(session, now)
             pending = session.execute(
@@ -1503,7 +1551,8 @@ class AlarmEngine:
                 if fire_at is None or fire_at <= now:
                     due.append(row.id)
                 else:
-                    later.append((row.id, fire_at))
+                    # The persisted wall-clock deadline supplies the remaining delay after a restart.
+                    later.append((row.id, monotonic_now + (fire_at - now)))
         self._last_effective = armed
         self._arming_revision += 1
         self._recovered = True
@@ -1520,10 +1569,10 @@ class AlarmEngine:
                 if not _is_sqlite_contention(exc):
                     raise
                 # Retry a contended completion off the startup path.
-                later.append((event_id, now))
-        for event_id, fire_at in later:
+                later.append((event_id, monotonic_now))
+        for event_id, deadline in later:
             if event_id not in self._pending:
-                self._schedule_fire(event_id, fire_at)
+                self._schedule_fire(event_id, deadline)
 
     def _ensure_evaluations(self) -> None:
         try:
@@ -1604,7 +1653,10 @@ class AlarmEngine:
         self._note_effective(after, actor)
 
     def _prune_events(self, session, now: float) -> None:
-        session.execute(delete(AlarmEventRow).where(AlarmEventRow.occurred_at < now - EVENT_RETENTION_S))
+        expired = AlarmEventRow.occurred_at < now - EVENT_RETENTION_S
+        expired_timing = select(_EVENT_TIMING_PREFIX + AlarmEventRow.id).where(expired)
+        session.execute(delete(AppMeta).where(AppMeta.key.in_(expired_timing)))
+        session.execute(delete(AlarmEventRow).where(expired))
 
     def _note_effective(self, armed: bool, actor: str) -> None:
         previous = self._last_effective

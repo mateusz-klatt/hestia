@@ -940,7 +940,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await entered.wait()
                 self._pending("committed")
-                engine._schedule_fire("committed", NOW)
+                engine._schedule_fire("committed", alarm._monotonic())
                 await committed.wait()
                 self.assertEqual(set(self._owed()), {"committed"})
                 running.cancel()
