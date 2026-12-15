@@ -2375,6 +2375,36 @@ asyncio.run(crash_after_fire())
         self.assertEqual(fcm_sent, [("member", OTHER)])
         self.assertEqual(self._owed(), {})
 
+    async def test_restart_replays_failed_replacement_after_live_backoff(self):
+        event_id = "restart-after-sign-in"
+        push.register_token("manager", registration("old-sign-in", registration_id=INSTALL))
+        attempts = []
+
+        async def send(destination, _alert):
+            attempts.append(destination.registration_id)
+            return push_providers.ProviderResponse(503)
+
+        async def backoff(_delay):
+            if attempts == [INSTALL]:
+                push.register_token("manager", registration("new-sign-in", registration_id=OTHER))
+
+        async with self._push_web(fcm=self._provider(send), minutes=Minutes()) as (engine, _audit):
+            engine.notifier._sleep = backoff
+            self._pending(event_id)
+            engine._complete(event_id, alarm.EVENT_FIRED)
+            await asyncio.wait_for(self._join_push(engine), 3)
+            owed_before_restart = self._owed()
+        self.assertEqual(attempts, [INSTALL, OTHER, OTHER])
+        [replacement] = push._destinations(("fcm",))
+
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        restarted.send.assert_awaited_once()
+        self.assertEqual(restarted.send.await_args.args[0], replacement)
+        self.assertEqual(owed_before_restart, {event_id: [NOW, {push._destination_key(replacement): 1}]})
+        self.assertEqual(self._owed(), {})
+
     async def test_exhausted_progress_retries_are_kept_and_persisted_on_retry_tick_and_drain(self):
         busy_orig = sqlite3.OperationalError("database is locked")
         busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
@@ -2432,6 +2462,50 @@ asyncio.run(crash_after_fire())
                 restarted.send.assert_awaited_once()
                 self.assertEqual(restarted.send.await_args.args[0].token, "device-b")
                 self.assertEqual(self._owed(), {})
+
+    async def test_shutdown_requeues_exhausted_progress_while_a_device_is_in_backoff(self):
+        event_id = "shutdown-during-backoff"
+        push.register_token("manager", registration("device-a", install=INSTALL))
+        push.register_token("manager", registration("device-b", install=OTHER))
+        _, device_b = push._destinations(("fcm",))
+        backed_off = asyncio.Event()
+        busy_orig = sqlite3.OperationalError("database is locked")
+        busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy_err = OperationalError("UPDATE", {}, busy_orig)
+
+        async def send(destination, _alert):
+            return push_providers.ProviderResponse(503 if destination == device_b else 200)
+
+        async def backoff(_delay):
+            backed_off.set()
+            await asyncio.Event().wait()
+
+        with (mock.patch.object(push, "_write_progress", wraps=push._write_progress, side_effect=busy_err) as write,
+              mock.patch.object(alarm, "WRITE_ATTEMPTS", 2),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              self.assertLogs(push.log, "INFO") as logs):
+            async with self._push_web(fcm=self._provider(send), minutes=Minutes()) as (engine, audit):
+                notifier = engine.notifier
+                notifier._sleep = backoff
+                self._pending(event_id)
+                engine._complete(event_id, alarm.EVENT_FIRED)
+                await asyncio.wait_for(backed_off.wait(), 3)
+                await until(lambda: event_id in notifier._progress_retry)
+                self.assertEqual(write.call_count, 2)
+                self.assertEqual(len(self._owed()[event_id][1]), 2)
+                # The writer recovers before shutdown while device B remains in backoff.
+                write.side_effect = None
+            audit.assert_not_called()
+        self.assertIn("Alarm push drain timed out", "\n".join(logs.output))
+        owed_before_restart = self._owed()
+
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        restarted.send.assert_awaited_once()
+        self.assertEqual(restarted.send.await_args.args[0], device_b)
+        self.assertEqual(owed_before_restart, {event_id: [NOW, {push._destination_key(device_b): 1}]})
+        self.assertEqual(self._owed(), {})
 
     async def test_deferred_only_owed_rows_reconcile_on_ack_lost_access_and_expiry(self):
         with self.sessions.begin() as session:

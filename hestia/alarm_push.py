@@ -261,8 +261,19 @@ def _replay_registrations(sessions, event_id, clock, remaining=None):
 
 def _write_progress(sessions, event_id, registration) -> None:
     key = AppMeta.key == _OWED_PREFIX + event_id
-    statement = (delete(AppMeta).where(key) if registration is None else
-                 update(AppMeta).where(key).values(value=func.json_remove(AppMeta.value, f'$[1]."{registration}"')))
+    if registration is None:
+        statement = delete(AppMeta).where(key)
+    else:
+        value = AppMeta.value
+        if isinstance(registration, tuple):
+            previous, replacement = registration
+            path = f'$[1]."{previous}"'
+            # Move only an outstanding key so a retried write cannot restore settled progress.
+            key = and_(key, func.json_type(value, path).is_not(None))
+            value = func.json_set(value, f'$[1]."{replacement}"', 1)
+        else:
+            path = f'$[1]."{registration}"'
+        statement = update(AppMeta).where(key).values(value=func.json_remove(value, path))
     with sessions() as session, session.get_bind().connect() as connection:
         timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
         # A progress write still running when the drain ends releases its connection promptly.
@@ -288,7 +299,7 @@ class PushAlarmNotifier:
         self._replays = asyncio.Queue()
         self._retry = {}
         self._progress = asyncio.Queue()
-        self._progress_retry: dict[str, set[str | None]] = {}
+        self._progress_retry: dict[str, set[str | tuple[str, str] | None]] = {}
         self._idle = asyncio.Event()
         self._draining = asyncio.Event()
         self._drain_deadline: float | None = None
@@ -516,6 +527,7 @@ class PushAlarmNotifier:
     async def drain(self) -> None:
         self._drain_deadline = _monotonic() + _DRAIN_S
         self._draining.set()
+        self._requeue_progress()
         try:
             async with asyncio.timeout(_DRAIN_S):
                 await self._events.join()
@@ -588,10 +600,12 @@ class PushAlarmNotifier:
                 current_key = _destination_key(current)
                 if outcome != _FAILED or current_key != key:
                     unsent.discard(key)
+                    progress = key
                     if outcome == _FAILED:
                         unsent.add(current_key)
+                        progress = (key, current_key)
                     if record_progress:
-                        self._progress.put_nowait((event_id, key))
+                        self._progress.put_nowait((event_id, progress))
             return outcome, current
 
         for batch in batched(destinations, _CONCURRENCY):
