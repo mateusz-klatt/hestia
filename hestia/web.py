@@ -561,12 +561,14 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", _PATH_ROOM_ICONS),
     ("PUT", _PATH_ALARM_SETTINGS),
 }) | _MCP_MUTATION_ROUTES
-# The apps arm, disarm, acknowledge and unenroll too: a native v2 bearer session needs only its permission
-# here, while a browser cookie keeps every rule of a browser-only mutation.
+# These alarm mutations accept native v2 bearer sessions with the required permission.
+# Browser cookies follow the rules for browser-only mutations.
 _NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
     ("PUT", _PATH_ALARM_MODE),
     ("POST", _PATH_ALARM_ACK),
     ("POST", _PATH_ALARM_ACK_ALL),
+    ("POST", api_contract.ALARM_PUSH_PATH),
+    ("DELETE", api_contract.ALARM_PUSH_PATH),
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
