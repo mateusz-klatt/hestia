@@ -23,7 +23,7 @@ from itertools import count
 from typing import Callable, Mapping, NamedTuple, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, event as orm_event, func, select, text, update
+from sqlalchemy import case, delete, event as orm_event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from . import authz, store_sql
@@ -69,6 +69,7 @@ _EVENT_TIMING_PREFIX = "alarm_event_timing:"
 # Arming writes and observations share a sequence, including when their clock readings tie.
 _timeline = uuid.uuid4().hex
 _order = count()
+_order_lock = threading.Lock()
 _CHANGING_QUORUM = "alarm_changing_quorum"
 DEFAULT_TZ = "Europe/Warsaw"
 DEFAULT_ENTRY_DELAY_S = 30
@@ -258,19 +259,39 @@ def _projected_arming(session, now: float) -> bool | None:
     return None
 
 
+def _next_order() -> int:
+    with _order_lock:
+        return next(_order)
+
+
 def _note_armed_at(session, clock: Callable[[], float], *, before: bool, armed: bool) -> None:
     if armed and not before:
         with _optional_step(session, "alarm arming time not stored"):
-            order = next(_order)
+            order = _next_order()
             session.merge(AppMeta(key=_ARMED_AT_KEY, value=str(clock())))
             session.merge(AppMeta(key=_ARMING_ORDER_KEY, value=json.dumps([_timeline, order])))
+    elif before and not armed:
+        with _optional_step(session, "alarm arming order not cleared"):
+            session.execute(delete(AppMeta).where(AppMeta.key == _ARMING_ORDER_KEY))
 
 
-def _arming_order(epoch: str | None) -> int | None:
-    if epoch is not None:
-        timeline, order = json.loads(epoch)
-        if timeline == _timeline:
-            return order
+def _meta_array(value: object, size: int) -> list | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        items = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    return items if isinstance(items, list) and len(items) == size else None
+
+
+def _arming_order(epoch: object) -> tuple[str, int] | None:
+    items = _meta_array(epoch, 2)
+    if items is None:
+        return None
+    timeline, order = items
+    if isinstance(timeline, str) and type(order) is int:
+        return timeline, order
     return None
 
 
@@ -1276,7 +1297,7 @@ class AlarmEngine:
         return None if kind is None else self.consider_trigger(node, kind)
 
     def _observe_trigger(self) -> _Observation:
-        order = next(_order)
+        order = _next_order()
         return _Observation(self._clock(), _monotonic(), order)
 
     def queue_state(self, node: int, fields: Mapping[str, object]) -> "asyncio.Task | None":
@@ -1390,11 +1411,15 @@ class AlarmEngine:
                 return recorded, armed, cancelled
             armed_at = _armed_at(session, now, clear_future=True)
             epoch = session.scalar(select(AppMeta.value).where(AppMeta.key == _ARMING_ORDER_KEY))
-            arming_order = _arming_order(epoch)
+            order = _arming_order(epoch)
+            if order is None:
+                epoch = None
+            arming_order = order[1] if order is not None and order[0] == _timeline else None
             self._prune_events(session, now)
-            live_timeline = func.json_extract(AppMeta.value, "$[0]") == _timeline
-            live_time = func.json_extract(AppMeta.value, "$[1]")
-            same_epoch = AppMeta.key.is_not(None) & func.json_extract(AppMeta.value, "$[2]").is_(epoch)
+            timing = case((func.json_valid(AppMeta.value), AppMeta.value))
+            live_timeline = func.json_extract(timing, "$[0]") == _timeline
+            live_time = func.json_extract(timing, "$[1]")
+            same_epoch = AppMeta.key.is_not(None) & func.json_extract(timing, "$[2]").is_(epoch)
             recent_event = select(AlarmEventRow.id).outerjoin(
                 AppMeta, AppMeta.key == _EVENT_TIMING_PREFIX + AlarmEventRow.id,
             ).where(
@@ -1411,15 +1436,16 @@ class AlarmEngine:
                 recent = (same_epoch & live_timeline
                           & (live_time > observed_mono - DEBOUNCE_S)
                           & (live_time < observed_mono + DEBOUNCE_S))
-                if arming_order is None:
-                    # The prior process's monotonic clock is unavailable. Use the persisted wall time
-                    # for its debounce window and the old arming time for rows without an epoch.
+                # Use wall time for observations from another process.
+                historical = same_epoch & ~live_timeline
+                if epoch is None:
                     legacy = AppMeta.key.is_(None)
                     if armed_at is not None:
                         legacy &= AlarmEventRow.occurred_at >= armed_at
-                    recent |= ((legacy | (same_epoch & ~live_timeline))
-                               & (AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S)
-                               & (AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S))
+                    historical |= legacy
+                recent |= (historical
+                           & (AlarmEventRow.occurred_at > observed_at - DEBOUNCE_S)
+                           & (AlarmEventRow.occurred_at < observed_at + DEBOUNCE_S))
                 if session.scalar(recent_event.where(recent)) is not None:
                     continue
                 event_id = uuid.uuid4().hex
@@ -1502,10 +1528,16 @@ class AlarmEngine:
     @staticmethod
     def _before_arming(session, row, now: float) -> bool:
         timing = session.get(AppMeta, _EVENT_TIMING_PREFIX + row.id)
-        if timing is not None:
-            _timeline_id, _observed_mono, observed_epoch = json.loads(timing.value)
-            epoch = session.scalar(select(AppMeta.value).where(AppMeta.key == _ARMING_ORDER_KEY))
-            return epoch is not None and observed_epoch != epoch
+        items = _meta_array(timing.value if timing is not None else None, 3)
+        if items is not None:
+            timeline, observed_mono, observed_epoch = items
+            if (isinstance(timeline, str) and type(observed_mono) in (int, float)
+                    and -math.inf < observed_mono < math.inf):
+                observed_order = _arming_order(observed_epoch)
+                if observed_epoch is None or observed_order is not None:
+                    epoch = session.scalar(select(AppMeta.value).where(AppMeta.key == _ARMING_ORDER_KEY))
+                    order = _arming_order(epoch)
+                    return order is not None and observed_order != order
         armed_at = _armed_at(session, now)
         return armed_at is not None and row.occurred_at < armed_at
 
@@ -1539,7 +1571,7 @@ class AlarmEngine:
             now = self._clock()
             monotonic_now = _monotonic()
             self._prune_events(session, now)
-            armed, _occ, _settings, _mode = self._settle(session, now)
+            armed, _occ, settings, _mode = self._settle(session, now)
             pending = session.execute(
                 select(AlarmEventRow).where(AlarmEventRow.state == EVENT_PENDING)
             ).scalars().all()
@@ -1552,7 +1584,7 @@ class AlarmEngine:
                     due.append(row.id)
                 else:
                     # The persisted wall-clock deadline supplies the remaining delay after a restart.
-                    later.append((row.id, monotonic_now + (fire_at - now)))
+                    later.append((row.id, monotonic_now + min(fire_at - now, settings.entry_delay_s)))
         self._last_effective = armed
         self._arming_revision += 1
         self._recovered = True

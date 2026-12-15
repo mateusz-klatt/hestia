@@ -709,6 +709,48 @@ class EngineTests(unittest.TestCase):
         self.clock.advance(61)
         self.assertIsNone(self.engine.consider_trigger(18, "door"))
 
+    def test_corrupt_arming_order_does_not_prevent_recording_or_firing(self):
+        self._arm_sensors()
+        for value in ("not-json", "[]", json.dumps([alarm._timeline, "x"]),
+                      json.dumps([alarm._timeline, True]), '[42, 0]', '{"timeline": 0}'):
+            with self.subTest(value=value):
+                with self.sessions.begin() as session:
+                    session.merge(db.AppMeta(key=alarm._ARMING_ORDER_KEY, value=value))
+                event_id = self.engine.consider_trigger(18, "door")
+                self.assertIsNotNone(event_id)
+                self.assertEqual(self.fired[-1]["id"], event_id)
+                with self.sessions() as session:
+                    timing = session.get(db.AppMeta, alarm._EVENT_TIMING_PREFIX + event_id)
+                    self.assertIsNone(json.loads(timing.value)[2])
+                self.clock.advance(61)
+
+    def test_disarm_clears_the_arming_order_and_preserves_armed_at(self):
+        self._arm_sensors()
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.AppMeta, alarm._ARMING_ORDER_KEY))
+            armed_at = session.get(db.AppMeta, alarm._ARMED_AT_KEY).value
+        self.clock.advance(1)
+        self.engine.set_mode("disarmed", "owner")
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._ARMING_ORDER_KEY))
+            self.assertEqual(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value, armed_at)
+
+    def test_restart_only_debounces_legacy_rows_without_an_epoch(self):
+        self._arm_sensors()
+        self.clock.advance(1)
+        with self.sessions.begin() as session:
+            session.add(db.AlarmEventRow(
+                id="legacy", node=18, kind="door", occurred_at=self.clock(), state="fired",
+            ))
+        with mock.patch.object(alarm, "_timeline", "restarted"):
+            self.assertIsNotNone(self.engine.consider_trigger(18, "door"))
+            with self.sessions.begin() as session:
+                session.execute(delete(db.AppMeta).where(db.AppMeta.key == alarm._ARMING_ORDER_KEY))
+            self.assertIsNone(self.engine.consider_trigger(18, "door"))
+            with self.sessions.begin() as session:
+                session.execute(delete(db.AppMeta).where(db.AppMeta.key == alarm._ARMED_AT_KEY))
+            self.assertIsNone(self.engine.consider_trigger(18, "door"))
+
     def test_load_missing_singletons_and_prune(self):
         with self.sessions.begin() as session:
             session.get(db.AlarmMode, 1).mode = "auto"
@@ -732,14 +774,17 @@ class EngineTests(unittest.TestCase):
         self.engine.consider_trigger(18, "door")
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmEventRow, "old"))
+        timing_key = alarm._EVENT_TIMING_PREFIX + "stale-read"
         with self.sessions.begin() as session:
             session.add(db.AlarmEventRow(
                 id="stale-read", node=1, kind="door",
                 occurred_at=self.clock.value - 91 * 86400, state="fired",
             ))
+            session.add(db.AppMeta(key=timing_key, value=json.dumps([alarm._timeline, 0.0, None])))
         self.engine.list_events()
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AlarmEventRow, "stale-read"))
+            self.assertIsNone(session.get(db.AppMeta, timing_key))
         with self.sessions.begin() as session:
             session.add(db.AlarmEventRow(
                 id="stale-recover", node=1, kind="door",
@@ -827,6 +872,44 @@ class EngineTests(unittest.TestCase):
         with self.sessions() as session:
             self.assertEqual(session.get(db.AlarmEventRow, "idle").state, "cancelled")
         idle.recover()
+
+    def test_corrupt_event_timing_does_not_block_debounce_or_recovery(self):
+        self._arm_sensors()
+        with mock.patch.object(self.engine, "_schedule_fire"):
+            first = self.engine.consider_trigger(18, "door")
+            with self.sessions.begin() as session:
+                session.get(db.AppMeta, alarm._EVENT_TIMING_PREFIX + first).value = "not-json"
+            second = self.engine.consider_trigger(18, "door")
+        self.assertIsNotNone(second)
+        with self.sessions.begin() as session:
+            for event_id, value, occurred_at in (
+                ("bad-shape", "[]", self.clock()),
+                ("bad-timeline", '[0, 0.0, null]', self.clock()),
+                ("bad-monotonic", '["timeline", true, null]', self.clock()),
+                ("nonfinite-monotonic", '["timeline", 1e999, null]', self.clock()),
+                ("bad-epoch", '["timeline", 0.0, "x"]', self.clock() - 1),
+            ):
+                session.add(db.AlarmEventRow(
+                    id=event_id, node=16, kind="motion", occurred_at=occurred_at,
+                    state="pending", fire_at=self.clock(),
+                ))
+                session.add(db.AppMeta(key=alarm._EVENT_TIMING_PREFIX + event_id, value=value))
+        self.engine.recover()
+        self.assertEqual({event["id"] for event in self.fired},
+                         {first, second, "bad-shape", "bad-timeline", "bad-monotonic", "nonfinite-monotonic"})
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AlarmEventRow, "bad-epoch").state, "cancelled")
+
+    def test_recovery_caps_the_delay_after_a_wall_clock_step_back(self):
+        self._arm_sensors()
+        self.engine.put_settings({"entry_delay_s": 30}, "owner")
+        self.clock.advance(10)
+        with mock.patch.object(self.engine, "_schedule_fire") as schedule:
+            event_id = self.engine.consider_trigger(18, "door")
+            schedule.reset_mock()
+            self.clock.advance(-3600)
+            self.engine.recover()
+            schedule.assert_called_once_with(event_id, self.clock.monotonic() + 30)
 
     def test_presence_does_not_journal_per_device(self):
         self._enroll("iphone")
