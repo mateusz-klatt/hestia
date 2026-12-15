@@ -1333,7 +1333,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.engine.put_settings({"entry_delay_s": 0}, "owner")
         self.engine.notifier = mock.Mock()
         self.hold.set()
-        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"))
         record, outcomes = self.engine._record_completion, iter((failure, None))
 
         def completion(*args):
@@ -1349,7 +1349,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         self.engine.notifier.notify_fired.assert_called_once()
 
     async def test_a_write_that_keeps_failing_is_given_up(self):
-        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test database lock timeout"))
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"))
         event_id = self.engine.consider_trigger(18, "door")
         timer = self.engine._pending[event_id]
         with (mock.patch.object(alarm, "WRITE_ATTEMPTS", 3), mock.patch.object(alarm, "WRITE_RETRY_S", 0),
@@ -1375,7 +1375,9 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 def completion(*args):
                     barrier.pause()
                     if busy:
-                        raise db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
+                        raise db_error.OperationalError(
+                            "BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"),
+                        )
                     return record(*args)
 
                 with mock.patch.object(self.engine, "_record_completion", side_effect=completion) as write:
@@ -1391,7 +1393,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.engine.status()["last_event"]["state"], state)
 
     async def test_concurrency_shutdown_skips_a_retry_after_sleep(self):
-        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, OSError("test lock timeout"))
+        failure = db_error.OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"))
         lost = mock.Mock()
         for method in ("_record_triggers", "_record_completion"):
             with self.subTest(method=method):

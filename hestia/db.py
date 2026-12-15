@@ -40,9 +40,7 @@ def db_path() -> Path:
 
 
 def _is_sqlite_contention(error: Exception) -> bool:
-    if not isinstance(error, OperationalError):
-        return False
-    original = error.orig
+    original = error.orig if isinstance(error, OperationalError) else error
     if not isinstance(original, sqlite3.OperationalError):
         return False
     code = getattr(original, "sqlite_errorcode", None)

@@ -208,6 +208,42 @@ def _optional_step(session, failure: str) -> Iterator[None]:
         log.exception(failure)
 
 
+def _never() -> bool:
+    return False
+
+
+async def retry_busy_write(
+    write,
+    *,
+    stopping: Callable[[], bool] = _never,
+    warn: bool = True,
+    wait=None,
+):
+    """Retry ``write(attempt)`` while SQLite is busy, matching the alarm's persistence budget (#491)."""
+    if wait is None:
+        async def wait(attempt: int) -> bool:
+            if attempt >= WRITE_ATTEMPTS:
+                return False
+            if warn:
+                log.warning("alarm database busy, trying again")
+            await asyncio.sleep(WRITE_RETRY_S)
+            return True
+
+    attempt = 1
+    while not stopping():
+        try:
+            return await write(attempt)
+        except Exception as exc:
+            if not _is_sqlite_contention(exc):
+                raise
+            if stopping():
+                return None
+            if not await wait(attempt):
+                raise
+            attempt += 1
+    return None
+
+
 def _projected_arming(session, now: float) -> bool | None:
     """The arming, or None when it can't be read."""
     with _optional_step(session, "alarm arming check failed"):
@@ -584,6 +620,7 @@ class AlarmEngine:
         self._sessions = sessions
         self.event_bus = event_bus
         self.notifier: AlarmNotifier = notifier or NoOpAlarmNotifier()
+        self._record_fired_push = None
         self._audit = audit
         self.registry = registry
         self._clock = clock
@@ -1294,23 +1331,13 @@ class AlarmEngine:
 
         return await asyncio.get_running_loop().run_in_executor(executor, write_if_running)
 
-    async def _write_with_retry(self, executor, write, *args, busy_only: bool = False):
-        attempt = 1
-        while not self._stopping:
-            try:
-                return await self._write_in_worker(executor, write, *args)
-            except OperationalError as error:
-                if busy_only and not _is_sqlite_contention(error):
-                    raise
-                if self._stopping:
-                    return None
-                if attempt == WRITE_ATTEMPTS:
-                    raise
-                if not busy_only:
-                    log.warning("alarm database busy, trying again")
-                attempt += 1
-                await asyncio.sleep(WRITE_RETRY_S)
-        return None
+    async def _persist_completion(self, event_id: str):
+        return await retry_busy_write(
+            lambda attempt: self._write_in_worker(
+                self._completion_worker, self._record_completion, event_id, EVENT_FIRED, attempt,
+            ),
+            stopping=lambda: self._stopping,
+        )
 
     def _current_armed(self) -> bool:
         return self.status_projection()["effective_armed"]
@@ -1392,16 +1419,30 @@ class AlarmEngine:
 
     async def _complete_in_worker(self, event_id: str) -> None:
         try:
-            self._announce(await self._write_with_retry(
-                self._completion_worker, self._record_completion, event_id, EVENT_FIRED,
-            ))
+            self._announce(await self._persist_completion(event_id))
         except Exception:  # the event stays pending, and the next start completes it
             log.exception("alarm completion failed")
 
     def _complete(self, event_id: str, state: str) -> None:
         self._announce(self._record_completion(event_id, state))
 
-    def _record_completion(self, event_id: str, state: str) -> "dict | None":
+    def _record_completion(self, event_id: str, state: str, attempt: int = 1) -> "dict | None":
+        record_push = self._record_fired_push
+        if record_push is None:
+            return self._commit_completion(event_id, state, None)
+        # Reserve the last two attempts for the smaller transaction, always trying both writes first.
+        if attempt <= max(1, WRITE_ATTEMPTS - 2):
+            try:
+                return self._commit_completion(event_id, state, record_push)
+            except Exception as exc:
+                if _is_sqlite_contention(exc):
+                    raise
+        payload = self._commit_completion(event_id, state, None)
+        if payload and payload["state"] == EVENT_FIRED:
+            log.error("Alarm %s fired without storing its push obligation", event_id)
+        return payload
+
+    def _commit_completion(self, event_id, state, record_push):
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             row = session.get(AlarmEventRow, event_id)
@@ -1417,6 +1458,8 @@ class AlarmEngine:
             # While pending, fire_at is the timer deadline. A completed fire records when it happened.
             if state == EVENT_FIRED:
                 row.fire_at = now
+                if record_push is not None:
+                    record_push(session, event_id, now)
             return event_payload(row)
 
     def _announce(self, payload: "dict | None") -> None:
@@ -1471,7 +1514,13 @@ class AlarmEngine:
         self._tell_auto_idle()  # a notice left unsent
         # Settle overdue events before startup enables other database writers.
         for event_id in due:
-            self._complete(event_id, EVENT_FIRED)
+            try:
+                self._complete(event_id, EVENT_FIRED)
+            except Exception as exc:
+                if not _is_sqlite_contention(exc):
+                    raise
+                # Retry a contended completion off the startup path.
+                later.append((event_id, now))
         for event_id, fire_at in later:
             if event_id not in self._pending:
                 self._schedule_fire(event_id, fire_at)
@@ -1495,8 +1544,10 @@ class AlarmEngine:
         try:
             revision = self._arming_revision
             try:
-                result = await self._write_with_retry(
-                    self._trigger_workers, self._record_evaluation, busy_only=True,
+                result = await retry_busy_write(
+                    lambda _attempt: self._write_in_worker(self._trigger_workers, self._record_evaluation),
+                    stopping=lambda: self._stopping,
+                    warn=False,
                 )
             except OperationalError as error:
                 if not _is_sqlite_contention(error):
