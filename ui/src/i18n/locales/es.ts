@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Introduce un nombre y, si el cliente es personalizado, un URI de redirección HTTPS válido sin fragmento.",
   "mcp.loadError": "No se han podido cargar las conexiones.",
   "mcp.noClients": "No hay clientes registrados.",
+  "mcp.noActiveClients": "No hay clientes activos.",
   "mcp.noGrants": "No hay conexiones activas.",
   "mcp.preset": "Configuración predefinida",
   "mcp.redirectUri": "URI de redirección",

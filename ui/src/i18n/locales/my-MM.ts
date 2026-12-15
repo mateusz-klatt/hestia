@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "အမည်တစ်ခု ထည့်ပါ။ စိတ်ကြိုက်ကလိုင်းယင့်အတွက် fragment မပါသော မှန်ကန်သည့် HTTPS လွှဲပြောင်း URI ကိုလည်း ထည့်ပါ။",
   "mcp.loadError": "ချိတ်ဆက်မှုများကို ဖွင့်၍မရပါ။",
   "mcp.noClients": "မှတ်ပုံတင်ထားသော ကလိုင်းယင့် မရှိပါ။",
+  "mcp.noActiveClients": "သက်ဝင်နေသော ကလိုင်းယင့် မရှိပါ။",
   "mcp.noGrants": "သက်ဝင်နေသော ချိတ်ဆက်မှု မရှိပါ။",
   "mcp.preset": "ကြိုတင်သတ်မှတ်ချက်",
   "mcp.redirectUri": "လွှဲပြောင်း URI",

@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "أدخِل اسمًا، وللعميل المخصّص أدخِل أيضًا عنوان HTTPS صالحًا لإعادة التوجيه دون مقطع.",
   "mcp.loadError": "تعذّر تحميل الاتصالات.",
   "mcp.noClients": "لا يوجد عملاء مسجّلون.",
+  "mcp.noActiveClients": "لا يوجد عملاء نشطون.",
   "mcp.noGrants": "لا توجد اتصالات نشطة.",
   "mcp.preset": "إعداد مسبق",
   "mcp.redirectUri": "عنوان URI لإعادة التوجيه",

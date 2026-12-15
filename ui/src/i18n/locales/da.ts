@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Indtast et navn og for en brugerdefineret klient en gyldig HTTPS-omdirigerings-URI uden fragment.",
   "mcp.loadError": "Kunne ikke indlæse forbindelserne.",
   "mcp.noClients": "Ingen registrerede klienter.",
+  "mcp.noActiveClients": "Ingen aktive klienter.",
   "mcp.noGrants": "Ingen aktive forbindelser.",
   "mcp.preset": "Forudindstilling",
   "mcp.redirectUri": "Omdirigerings-URI",

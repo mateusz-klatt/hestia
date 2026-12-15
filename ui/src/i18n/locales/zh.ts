@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "请输入名称。对于自定义客户端，还需要输入不含片段的有效 HTTPS 重定向 URI。",
   "mcp.loadError": "无法加载连接。",
   "mcp.noClients": "没有已注册的客户端。",
+  "mcp.noActiveClients": "没有有效的客户端。",
   "mcp.noGrants": "没有有效连接。",
   "mcp.preset": "预设",
   "mcp.redirectUri": "重定向 URI",

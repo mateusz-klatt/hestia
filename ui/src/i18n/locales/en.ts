@@ -93,6 +93,7 @@ const en = {
   "mcp.invalidClient": "Enter a name and, for a custom client, a valid HTTPS redirect URI without a fragment.",
   "mcp.loadError": "Could not load connections.",
   "mcp.noClients": "No clients registered.",
+  "mcp.noActiveClients": "No active clients.",
   "mcp.noGrants": "No active connections.",
   "mcp.preset": "Preset",
   "mcp.redirectUri": "Redirect URI",

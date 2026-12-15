@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "ระบุชื่อ และหากเป็นไคลเอนต์แบบกำหนดเอง ให้ระบุ URI เปลี่ยนเส้นทาง HTTPS ที่ถูกต้องและไม่มีส่วนแฟรกเมนต์",
   "mcp.loadError": "ไม่สามารถโหลดการเชื่อมต่อได้",
   "mcp.noClients": "ไม่มีไคลเอนต์ที่ลงทะเบียน",
+  "mcp.noActiveClients": "ไม่มีไคลเอนต์ที่ใช้งานอยู่",
   "mcp.noGrants": "ไม่มีการเชื่อมต่อที่ใช้งานอยู่",
   "mcp.preset": "ค่าที่ตั้งไว้ล่วงหน้า",
   "mcp.redirectUri": "URI เปลี่ยนเส้นทาง",

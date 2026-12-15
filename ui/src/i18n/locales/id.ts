@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Masukkan nama dan, untuk klien kustom, URI pengalihan HTTPS yang valid tanpa fragmen.",
   "mcp.loadError": "Sambungan tidak dapat dimuat.",
   "mcp.noClients": "Tidak ada klien terdaftar.",
+  "mcp.noActiveClients": "Tidak ada klien aktif.",
   "mcp.noGrants": "Tidak ada sambungan aktif.",
   "mcp.preset": "Prasetel",
   "mcp.redirectUri": "URI pengalihan",

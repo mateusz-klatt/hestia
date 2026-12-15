@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Gib einen Namen und bei einem benutzerdefinierten Client eine gültige HTTPS-Weiterleitungs-URI ohne Fragment ein.",
   "mcp.loadError": "Verbindungen konnten nicht geladen werden.",
   "mcp.noClients": "Keine Clients registriert.",
+  "mcp.noActiveClients": "Keine aktiven Clients.",
   "mcp.noGrants": "Keine aktiven Verbindungen.",
   "mcp.preset": "Vorlage",
   "mcp.redirectUri": "Weiterleitungs-URI",

@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "نام را وارد کنید. برای کلاینت سفارشی، نشانی معتبر تغییر مسیر HTTPS بدون بخش fragment را هم وارد کنید.",
   "mcp.loadError": "اتصال‌ها بارگیری نشدند.",
   "mcp.noClients": "هیچ کلاینتی ثبت نشده است.",
+  "mcp.noActiveClients": "کلاینت فعالی وجود ندارد.",
   "mcp.noGrants": "اتصال فعالی وجود ندارد.",
   "mcp.preset": "پیش‌تنظیم",
   "mcp.redirectUri": "نشانی تغییر مسیر",

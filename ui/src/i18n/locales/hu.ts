@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Adj meg egy nevet, egyéni kliensnél pedig fragmentum nélküli, érvényes HTTPS átirányítási URI-t is.",
   "mcp.loadError": "A kapcsolatokat nem sikerült betölteni.",
   "mcp.noClients": "Nincs regisztrált kliens.",
+  "mcp.noActiveClients": "Nincs aktív kliens.",
   "mcp.noGrants": "Nincs aktív kapcsolat.",
   "mcp.preset": "Sablon",
   "mcp.redirectUri": "Átirányítási URI",

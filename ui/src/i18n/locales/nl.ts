@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Voer een naam in en geef bij een aangepaste client een geldige HTTPS-omleidings-URI zonder fragment op.",
   "mcp.loadError": "Verbindingen konden niet worden geladen.",
   "mcp.noClients": "Geen clients geregistreerd.",
+  "mcp.noActiveClients": "Geen actieve clients.",
   "mcp.noGrants": "Geen actieve verbindingen.",
   "mcp.preset": "Voorinstelling",
   "mcp.redirectUri": "Omleidings-URI",
