@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Įveskite pavadinimą, o pasirinktiniam klientui įveskite ir galiojantį HTTPS peradresavimo URI be fragmento.",
   "mcp.loadError": "Nepavyko įkelti ryšių.",
   "mcp.noClients": "Nėra registruotų klientų.",
+  "mcp.noActiveClients": "Nėra aktyvių klientų.",
   "mcp.noGrants": "Nėra aktyvių ryšių.",
   "mcp.preset": "Ruošinys",
   "mcp.redirectUri": "Peradresavimo URI",

@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Maglagay ng pangalan at, para sa iniangkop na kliyente, wastong HTTPS redirect URI na walang fragment.",
   "mcp.loadError": "Hindi ma-load ang mga koneksyon.",
   "mcp.noClients": "Walang rehistradong kliyente.",
+  "mcp.noActiveClients": "Walang aktibong kliyente.",
   "mcp.noGrants": "Walang aktibong koneksyon.",
   "mcp.preset": "Paunang setting",
   "mcp.redirectUri": "URI ng redirect",

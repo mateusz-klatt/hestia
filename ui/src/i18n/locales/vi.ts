@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Nhập tên. Với ứng dụng khách tùy chỉnh, hãy nhập thêm URI chuyển hướng HTTPS hợp lệ không chứa phần phân mảnh.",
   "mcp.loadError": "Không thể tải các kết nối.",
   "mcp.noClients": "Chưa có ứng dụng khách nào được đăng ký.",
+  "mcp.noActiveClients": "Không có ứng dụng khách nào đang hoạt động.",
   "mcp.noGrants": "Không có kết nối nào đang hoạt động.",
   "mcp.preset": "Cấu hình sẵn",
   "mcp.redirectUri": "URI chuyển hướng",

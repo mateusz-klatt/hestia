@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Ievadiet nosaukumu un pielāgotam klientam arī derīgu HTTPS novirzīšanas URI bez fragmenta.",
   "mcp.loadError": "Neizdevās ielādēt savienojumus.",
   "mcp.noClients": "Nav reģistrētu klientu.",
+  "mcp.noActiveClients": "Nav aktīvu klientu.",
   "mcp.noGrants": "Nav aktīvu savienojumu.",
   "mcp.preset": "Sagatave",
   "mcp.redirectUri": "Novirzīšanas URI",

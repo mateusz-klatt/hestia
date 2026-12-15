@@ -93,6 +93,7 @@ const pl: Partial<Messages> = {
   "mcp.invalidClient": "Podaj nazwę, a w przypadku klienta niestandardowego także prawidłowy adres HTTPS przekierowania bez fragmentu.",
   "mcp.loadError": "Nie udało się wczytać połączeń.",
   "mcp.noClients": "Brak zarejestrowanych klientów.",
+  "mcp.noActiveClients": "Brak aktywnych klientów.",
   "mcp.noGrants": "Brak aktywnych połączeń.",
   "mcp.preset": "Konfiguracja",
   "mcp.redirectUri": "Adres URI przekierowania",

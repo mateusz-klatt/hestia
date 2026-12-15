@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Weka jina na kwa kiteja maalum weka pia URI halali ya HTTPS ya uelekezaji upya isiyo na kipande cha anwani.",
   "mcp.loadError": "Imeshindwa kupakia miunganisho.",
   "mcp.noClients": "Hakuna viteja vilivyosajiliwa.",
+  "mcp.noActiveClients": "Hakuna viteja vinavyotumika.",
   "mcp.noGrants": "Hakuna miunganisho inayotumika.",
   "mcp.preset": "Mpangilio wa awali",
   "mcp.redirectUri": "URI ya uelekezaji upya",

@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Εισαγάγετε όνομα και, για προσαρμοσμένο πελάτη, έγκυρο URI ανακατεύθυνσης HTTPS χωρίς τμήμα fragment.",
   "mcp.loadError": "Δεν ήταν δυνατή η φόρτωση των συνδέσεων.",
   "mcp.noClients": "Δεν υπάρχουν καταχωρισμένοι πελάτες.",
+  "mcp.noActiveClients": "Δεν υπάρχουν ενεργοί πελάτες.",
   "mcp.noGrants": "Δεν υπάρχουν ενεργές συνδέσεις.",
   "mcp.preset": "Προκαθορισμένη ρύθμιση",
   "mcp.redirectUri": "URI ανακατεύθυνσης",

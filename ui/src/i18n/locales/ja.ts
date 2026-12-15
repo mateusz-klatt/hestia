@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "名前を入力してください。カスタムの場合は、フラグメントのない有効な HTTPS リダイレクト URI も入力してください。",
   "mcp.loadError": "接続を読み込めませんでした。",
   "mcp.noClients": "登録済みのクライアントはありません。",
+  "mcp.noActiveClients": "有効なクライアントはありません。",
   "mcp.noGrants": "有効な接続はありません。",
   "mcp.preset": "プリセット",
   "mcp.redirectUri": "リダイレクト URI",
