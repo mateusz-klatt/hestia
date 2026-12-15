@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "請輸入名稱。自訂用戶端還需要輸入不含片段的有效 HTTPS 重新導向 URI。",
   "mcp.loadError": "無法載入連線。",
   "mcp.noClients": "沒有已註冊的用戶端。",
+  "mcp.noActiveClients": "沒有有效的用戶端。",
   "mcp.noGrants": "沒有有效連線。",
   "mcp.preset": "預設",
   "mcp.redirectUri": "重新導向 URI",

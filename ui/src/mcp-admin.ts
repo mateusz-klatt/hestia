@@ -252,7 +252,8 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
   const renderClients = (): void => {
     const activeClients = clientItems?.filter((client) => client.revoked_at === null);
     const revokedCount = (clientItems?.length ?? 0) - (activeClients?.length ?? 0);
-    renderList(clients, showRevoked ? clientItems : activeClients, t("mcp.noClients"),
+    const emptyMessage = t(!showRevoked && revokedCount > 0 ? "mcp.noActiveClients" : "mcp.noClients");
+    renderList(clients, showRevoked ? clientItems : activeClients, emptyMessage,
       (client) => clientRow(client, refresh));
     if (revokedCount === 0) {
       toggleRevoked.remove();

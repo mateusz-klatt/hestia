@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Cuir isteach ainm agus, i gcás cliant saincheaptha, URI bailí atreoraithe HTTPS gan blúire.",
   "mcp.loadError": "Níorbh fhéidir na naisc a lódáil.",
   "mcp.noClients": "Níl aon chliant cláraithe.",
+  "mcp.noActiveClients": "Níl aon chliant gníomhach.",
   "mcp.noGrants": "Níl aon nasc gníomhach.",
   "mcp.preset": "Réamhshocrú",
   "mcp.redirectUri": "URI atreoraithe",

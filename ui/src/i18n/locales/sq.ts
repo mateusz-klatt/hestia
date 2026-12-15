@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Vendos një emër dhe, për klientin e personalizuar, një URI ridrejtimi HTTPS të vlefshëm pa fragment.",
   "mcp.loadError": "Lidhjet nuk u ngarkuan dot.",
   "mcp.noClients": "Nuk ka klientë të regjistruar.",
+  "mcp.noActiveClients": "Nuk ka klientë aktivë.",
   "mcp.noGrants": "Nuk ka lidhje aktive.",
   "mcp.preset": "Paracaktim",
   "mcp.redirectUri": "URI-ja e ridrejtimit",

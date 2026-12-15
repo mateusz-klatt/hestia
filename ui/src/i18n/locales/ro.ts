@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Introdu un nume și, pentru un client personalizat, un URI HTTPS de redirecționare valid, fără fragment.",
   "mcp.loadError": "Conexiunile nu au putut fi încărcate.",
   "mcp.noClients": "Nu există clienți înregistrați.",
+  "mcp.noActiveClients": "Nu există clienți activi.",
   "mcp.noGrants": "Nu există conexiuni active.",
   "mcp.preset": "Configurație prestabilită",
   "mcp.redirectUri": "URI de redirecționare",

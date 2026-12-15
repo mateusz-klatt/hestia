@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "नाम दर्ज करें। कस्टम क्लाइंट के लिए बिना फ़्रैगमेंट का मान्य HTTPS रीडायरेक्ट URI भी दर्ज करें।",
   "mcp.loadError": "कनेक्शन लोड नहीं हो सके।",
   "mcp.noClients": "कोई क्लाइंट पंजीकृत नहीं है।",
+  "mcp.noActiveClients": "कोई सक्रिय क्लाइंट नहीं है।",
   "mcp.noGrants": "कोई सक्रिय कनेक्शन नहीं है।",
   "mcp.preset": "पहले से तय सेटिंग",
   "mcp.redirectUri": "रीडायरेक्ट URI",

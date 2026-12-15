@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "একটি নাম লিখুন। নিজস্ব সেটিংয়ের ক্লায়েন্টের জন্য ফ্র্যাগমেন্ট ছাড়া বৈধ HTTPS রিডাইরেক্ট URI-ও লিখুন।",
   "mcp.loadError": "সংযোগগুলো লোড করা যায়নি।",
   "mcp.noClients": "কোনো নিবন্ধিত ক্লায়েন্ট নেই।",
+  "mcp.noActiveClients": "কোনো সক্রিয় ক্লায়েন্ট নেই।",
   "mcp.noGrants": "কোনো সক্রিয় সংযোগ নেই।",
   "mcp.preset": "পূর্বনির্ধারিত সেটিং",
   "mcp.redirectUri": "রিডাইরেক্ট URI",

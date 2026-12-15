@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "Unesi naziv i za prilagođeni klijent valjani HTTPS URI za preusmjeravanje bez fragmenta.",
   "mcp.loadError": "Veze se nisu mogle učitati.",
   "mcp.noClients": "Nema registriranih klijenata.",
+  "mcp.noActiveClients": "Nema aktivnih klijenata.",
   "mcp.noGrants": "Nema aktivnih veza.",
   "mcp.preset": "Predložak",
   "mcp.redirectUri": "URI za preusmjeravanje",

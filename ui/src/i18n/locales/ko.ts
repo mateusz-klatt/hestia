@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "이름을 입력하세요. 사용자 지정 클라이언트의 경우 프래그먼트가 없는 유효한 HTTPS 리디렉션 URI도 입력하세요.",
   "mcp.loadError": "연결을 불러오지 못했습니다.",
   "mcp.noClients": "등록된 클라이언트가 없습니다.",
+  "mcp.noActiveClients": "활성 상태인 클라이언트가 없습니다.",
   "mcp.noGrants": "활성 연결이 없습니다.",
   "mcp.preset": "사전 설정",
   "mcp.redirectUri": "리디렉션 URI",

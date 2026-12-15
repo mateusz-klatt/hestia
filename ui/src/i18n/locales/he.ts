@@ -91,6 +91,7 @@ const messages: Partial<Messages> = {
   "mcp.invalidClient": "יש להזין שם, וללקוח מותאם אישית גם כתובת הפניה תקינה מסוג HTTPS ללא מקטע.",
   "mcp.loadError": "לא ניתן לטעון את החיבורים.",
   "mcp.noClients": "אין לקוחות רשומים.",
+  "mcp.noActiveClients": "אין לקוחות פעילים.",
   "mcp.noGrants": "אין חיבורים פעילים.",
   "mcp.preset": "תצורה מוגדרת מראש",
   "mcp.redirectUri": "כתובת הפניה",
