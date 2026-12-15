@@ -299,7 +299,8 @@ class PushAlarmNotifier:
         self._replays = asyncio.Queue()
         self._retry = {}
         self._progress = asyncio.Queue()
-        self._progress_retry: dict[str, set[str | tuple[str, str] | None]] = {}
+        self._progress_retry: dict[str, dict[str | tuple[str, str] | None, None]] = {}
+        self._pending_moves: dict[str, set[str]] = {}
         self._idle = asyncio.Event()
         self._draining = asyncio.Event()
         self._drain_deadline: float | None = None
@@ -444,7 +445,8 @@ class PushAlarmNotifier:
             entitled = await self._run(_destinations, None)
             entitled_keys = {_destination_key(destination) for destination in entitled}
             if has_row:
-                for key in owed - entitled_keys:
+                # The outstanding key is still needed by a queued or retained move.
+                for key in owed - entitled_keys - self._pending_moves.get(event_id, set()):
                     self._progress.put_nowait((event_id, key))
             deferred = any(
                 destination.provider not in providers and _destination_key(destination) in owed
@@ -474,6 +476,11 @@ class PushAlarmNotifier:
             self._retry[event_id] = unsent
         elif deferred:
             self._retry[event_id] = set()
+
+    def _queue_delivery_progress(self, event_id, registration) -> None:
+        if isinstance(registration, tuple):
+            self._pending_moves.setdefault(event_id, set()).add(registration[0])
+        self._progress.put_nowait((event_id, registration))
 
     def _requeue_progress(self) -> None:
         for event_id, registrations in self._progress_retry.items():
@@ -514,11 +521,17 @@ class PushAlarmNotifier:
                         wait=self._wait_progress_retry,
                     )
                 except Exception as exc:
-                    self._progress_retry.setdefault(event_id, set()).add(registration)
+                    self._progress_retry.setdefault(event_id, {})[registration] = None
                     log.warning("Alarm push progress not stored for %s (%s)", event_id, type(exc).__name__)
                 else:
                     if registration is None:
                         self._progress_retry.pop(event_id, None)
+                        self._pending_moves.pop(event_id, None)
+                    elif isinstance(registration, tuple):
+                        sources = self._pending_moves.get(event_id, set())
+                        sources.discard(registration[0])
+                        if not sources:
+                            self._pending_moves.pop(event_id, None)
                 finally:
                     self._progress.task_done()
         finally:
@@ -605,7 +618,7 @@ class PushAlarmNotifier:
                         unsent.add(current_key)
                         progress = (key, current_key)
                     if record_progress:
-                        self._progress.put_nowait((event_id, progress))
+                        self._queue_delivery_progress(event_id, progress)
             return outcome, current
 
         for batch in batched(destinations, _CONCURRENCY):
