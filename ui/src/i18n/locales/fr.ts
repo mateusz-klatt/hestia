@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Monter tous les stores",
   "scene.blindsDown": "Baisser tous les stores",
   "scene.badge": "⏏ scène {id}",
+  "rooms.accessLoadError": "Impossible de charger vos autorisations. Réessayez plus tard.",
   "rooms.empty": "Aucun appareil",
   "rooms.other": "Autres",
   "rooms.editIcons": "Modifier les icônes",

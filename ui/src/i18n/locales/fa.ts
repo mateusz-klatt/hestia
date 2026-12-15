@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "بالا بردن همه پرده‌ها",
   "scene.blindsDown": "پایین آوردن همه پرده‌ها",
   "scene.badge": "⏏ صحنه {id}",
+  "rooms.accessLoadError": "مجوزهای شما بارگیری نشد. لطفاً بعداً دوباره تلاش کنید.",
   "rooms.empty": "هیچ دستگاهی نیست",
   "rooms.other": "سایر",
   "rooms.editIcons": "ویرایش نمادها",

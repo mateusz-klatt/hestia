@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Hækka allar gardínur",
   "scene.blindsDown": "Lækka allar gardínur",
   "scene.badge": "⏏ sena {id}",
+  "rooms.accessLoadError": "Ekki tókst að hlaða heimildunum þínum. Reyndu aftur síðar.",
   "rooms.empty": "Engin tæki",
   "rooms.other": "Annað",
   "rooms.editIcons": "Breyta táknum",

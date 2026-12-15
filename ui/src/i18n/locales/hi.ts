@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "सभी ब्लाइंड ऊपर करें",
   "scene.blindsDown": "सभी ब्लाइंड नीचे करें",
   "scene.badge": "⏏ दृश्य {id}",
+  "rooms.accessLoadError": "आपकी अनुमतियाँ लोड नहीं हो सकीं। बाद में फिर कोशिश करें।",
   "rooms.empty": "कोई डिवाइस नहीं",
   "rooms.other": "अन्य",
   "rooms.editIcons": "आइकन संपादित करें",

@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Ngri të gjitha grilat",
   "scene.blindsDown": "Uli të gjitha grilat",
   "scene.badge": "⏏ skenë {id}",
+  "rooms.accessLoadError": "Lejet tuaja nuk u ngarkuan. Provoni përsëri më vonë.",
   "rooms.empty": "Nuk ka pajisje",
   "rooms.other": "Të tjera",
   "rooms.editIcons": "Redakto ikonat",

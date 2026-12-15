@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Ανέβασμα όλων των περσίδων",
   "scene.blindsDown": "Κατέβασμα όλων των περσίδων",
   "scene.badge": "⏏ σκηνή {id}",
+  "rooms.accessLoadError": "Δεν ήταν δυνατή η φόρτωση των δικαιωμάτων σας. Δοκιμάστε ξανά αργότερα.",
   "rooms.empty": "Δεν υπάρχουν συσκευές",
   "rooms.other": "Άλλα",
   "rooms.editIcons": "Επεξεργασία εικονιδίων",

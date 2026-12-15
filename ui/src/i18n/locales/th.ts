@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "ยกมู่ลี่ทั้งหมด",
   "scene.blindsDown": "ลดมู่ลี่ทั้งหมด",
   "scene.badge": "⏏ ฉาก {id}",
+  "rooms.accessLoadError": "โหลดสิทธิ์ของคุณไม่ได้ โปรดลองอีกครั้งในภายหลัง",
   "rooms.empty": "ไม่มีอุปกรณ์",
   "rooms.other": "อื่นๆ",
   "rooms.editIcons": "แก้ไขไอคอน",

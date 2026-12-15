@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "رفع كل الستائر",
   "scene.blindsDown": "إنزال كل الستائر",
   "scene.badge": "⏏ مشهد {id}",
+  "rooms.accessLoadError": "تعذّر تحميل صلاحياتك. يُرجى المحاولة مرة أخرى لاحقًا.",
   "rooms.empty": "لا توجد أجهزة",
   "rooms.other": "أخرى",
   "rooms.editIcons": "تعديل الأيقونات",

@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Tüm panjurları kaldır",
   "scene.blindsDown": "Tüm panjurları indir",
   "scene.badge": "⏏ sahne {id}",
+  "rooms.accessLoadError": "İzinleriniz yüklenemedi. Daha sonra tekrar deneyin.",
   "rooms.empty": "Cihaz yok",
   "rooms.other": "Diğer",
   "rooms.editIcons": "Simgeleri düzenle",

@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Ardaigh gach dallóg",
   "scene.blindsDown": "Ísligh gach dallóg",
   "scene.badge": "⏏ radharc {id}",
+  "rooms.accessLoadError": "Níorbh fhéidir do chuid ceadanna a lódáil. Bain triail eile as ar ball.",
   "rooms.empty": "Gan ghléasanna",
   "rooms.other": "Eile",
   "rooms.editIcons": "Cuir deilbhíní in eagar",

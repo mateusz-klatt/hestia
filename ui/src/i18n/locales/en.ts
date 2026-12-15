@@ -244,6 +244,7 @@ const en = {
   "scene.blindsUp": "Raise all blinds",
   "scene.blindsDown": "Lower all blinds",
   "scene.badge": "⏏ scene {id}", // transient badge on a row when a Central-Scene button is pressed
+  "rooms.accessLoadError": "Could not load your permissions. Try again later.",
   "rooms.empty": "No devices",
   "rooms.other": "Other",
   "rooms.editIcons": "Edit icons",
