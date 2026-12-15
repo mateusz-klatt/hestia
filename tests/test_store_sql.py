@@ -467,10 +467,16 @@ class Phase4UsersTests(unittest.TestCase):
             self.assertIsNone(store_sql.load_device_state())
 
     def test_device_state_cache_best_effort_failures(self):
+        error = OSError("boom")
         with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "sqlite", "HESTIA_DB": str(self.db)}):
-            with mock.patch("hestia.store_sql.init_db", side_effect=OSError("boom")):
-                with self.assertLogs("hestia.store_sql", level="ERROR"):
+            with mock.patch("hestia.store_sql.init_db", side_effect=error):
+                with self.assertLogs("hestia.store_sql", level="WARNING") as logs:
                     self.assertFalse(store_sql.save_device_state({"switches": {"14": True}}))
+                [record] = logs.records
+                self.assertEqual(record.levelname, "ERROR")
+                self.assertEqual(record.getMessage(), "device-state cache save failed")
+                self.assertIs(record.exc_info[1], error)
+                self.assertIsNotNone(record.exc_info[2])
                 with self.assertLogs("hestia.store_sql", level="ERROR"):
                     self.assertIsNone(store_sql.load_device_state())
 

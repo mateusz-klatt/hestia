@@ -1230,6 +1230,7 @@ def seed_device_state(rt, *, rtl_crib_model=_UNSET) -> None:
 async def _persist_state(rt) -> None:
     """Flush the best-effort live telemetry cache to SQLite, if that backend is active."""
     from . import store_sql
+    from .db import _is_sqlite_contention
     if not store_sql._settings_enabled():
         return
     if not rt.state.dirty:
@@ -1239,8 +1240,11 @@ async def _persist_state(rt) -> None:
     loop = asyncio.get_running_loop()
     try:
         ok = await loop.run_in_executor(None, lambda: store_sql.save_device_state(snapshot))
-    except Exception:
-        log.exception("device-state cache save failed")
+    except Exception as error:
+        if _is_sqlite_contention(error):
+            log.warning("device-state cache save skipped, database busy")
+        else:
+            log.exception("device-state cache save failed")
         rt.state.dirty = True
         return
     if not ok:
