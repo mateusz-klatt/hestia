@@ -34,7 +34,7 @@ from .automations import AutomationStore, Rule
 from .budget.i18n import preferred_languages
 from .db import (AlarmPresence, AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
                  BudgetReceiptDeviceToken, BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User,
-                 UserSetting, db_path, init_db, make_engine, session_scope)
+                 UserSetting, _is_sqlite_contention, db_path, init_db, make_engine, session_scope)
 from .registry import Registry
 
 log = logging.getLogger("hestia.store_sql")
@@ -1485,8 +1485,11 @@ def save_device_state(snapshot: dict) -> bool:
         with session_scope(session_factory) as session:
             _upsert(session, AppMeta, "key", _DEVICE_STATE_KEY, {"value": _dump(snapshot)})
         return True
-    except Exception:
-        log.exception("device-state cache save failed")
+    except Exception as error:
+        if _is_sqlite_contention(error):
+            log.warning("device-state cache save skipped, database busy")
+        else:
+            log.exception("device-state cache save failed")
         return False
     finally:
         if engine is not None:

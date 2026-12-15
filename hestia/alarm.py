@@ -11,7 +11,6 @@ import logging
 import math
 import os
 import re
-import sqlite3
 import threading
 import time
 import uuid
@@ -30,7 +29,7 @@ from . import authz, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit, BudgetReceiptDeviceToken,
-    PermissionGrant, PushToken, User, db_path, init_db,
+    PermissionGrant, PushToken, User, _is_sqlite_contention, db_path, init_db,
 )
 
 log = logging.getLogger("hestia.alarm")
@@ -443,17 +442,6 @@ def replaced_code_wanted(headers) -> bool:
     match = re.fullmatch(r"0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})", values[0]) if len(values) == 1 else None
     current = tuple(int(part) for part in CONTRACT_VERSION.split("."))
     return match is not None and PRESENCE_REPLACED_VERSION <= (0, int(match[1]), int(match[2])) <= current
-
-
-def _is_sqlite_contention(error: OperationalError) -> bool:
-    original = error.orig
-    if not isinstance(original, sqlite3.OperationalError):
-        return False
-    code = getattr(original, "sqlite_errorcode", None)
-    if code is not None:
-        # The low byte contains the primary code even for extended result codes.
-        return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-    return str(original) in ("database is locked", "database is busy")
 
 
 def _begin_immediate_or_fail(session) -> None:
