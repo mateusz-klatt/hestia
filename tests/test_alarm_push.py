@@ -125,7 +125,9 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
     def test_registration_rotation_conflict_and_race_with_rejection(self):
         apple = registration("A" * 64, provider="apns", env="sandbox", install=INSTALL.upper())
-        self.assertTrue(push.register_token("manager", apple, now=1.0))
+        check = mock.Mock()
+        self.assertTrue(push.register_token("manager", apple, now=1.0, check=check))
+        check.assert_called_once()
         self.assertFalse(push.register_token("manager", apple.model_copy(update={"device_install_id": OTHER}), now=2.0))
         [original] = push._destinations(("apns",))
         self.assertEqual(original.token, "a" * 64)
@@ -139,7 +141,9 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row.token for row in self._active()], ["b" * 64, "test-token-second"])
         push.unregister_install("other-manager", INSTALL)
         self.assertEqual(len(self._active()), 2)
-        push.unregister_install("manager", INSTALL.upper())
+        check.reset_mock()
+        push.unregister_install("manager", INSTALL.upper(), check=check)
+        check.assert_called_once()
         push.unregister_install("manager", INSTALL)
         self.assertEqual(self._active(), [])
         self.assertTrue(push.register_token("other-manager", apple))
@@ -2403,6 +2407,118 @@ asyncio.run(crash_after_fire())
         restarted.send.assert_awaited_once()
         self.assertEqual(restarted.send.await_args.args[0], replacement)
         self.assertEqual(owed_before_restart, {event_id: [NOW, {push._destination_key(replacement): 1}]})
+        self.assertEqual(self._owed(), {})
+
+    async def test_replay_preserves_source_of_a_pending_move(self):
+        event_id = "replay-during-move"
+        push.register_token("manager", registration("old-sign-in", registration_id=INSTALL))
+        [original] = push._destinations(("fcm",))
+        original_key = push._destination_key(original)
+        busy_orig = sqlite3.OperationalError("database is locked")
+        busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy_err = OperationalError("UPDATE", {}, busy_orig)
+        real_write = push._write_progress
+        release_move = threading.Event()
+        hold_move = False
+        busy = True
+        switched = False
+        minutes = Minutes()
+
+        def write_progress(sessions, event_id, key):
+            if isinstance(key, tuple) and busy:
+                if hold_move and not release_move.wait(3):
+                    raise AssertionError("replay did not finish")
+                raise busy_err
+            return real_write(sessions, event_id, key)
+
+        async def send(_destination, _alert):
+            return push_providers.ProviderResponse(503)
+
+        async def backoff(_delay):
+            nonlocal switched
+            if not switched:
+                switched = True
+                push.register_token("manager", registration("new-sign-in", registration_id=OTHER))
+
+        with (mock.patch.object(push, "_write_progress", side_effect=write_progress) as write,
+              mock.patch.object(alarm, "WRITE_ATTEMPTS", 2),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              self.assertLogs(push.log, "WARNING")):
+            async with self._push_web(fcm=self._provider(send), minutes=minutes) as (engine, _audit):
+                notifier = engine.notifier
+                notifier._sleep = backoff
+                self._pending(event_id)
+                engine._complete(event_id, alarm.EVENT_FIRED)
+                await self._join_push(engine)
+                self.assertEqual(write.call_count, 2)
+                self.assertEqual(self._owed(), {event_id: [NOW, {original_key: 1}]})
+                [replacement] = push._destinations(("fcm",))
+                replacement_key = push._destination_key(replacement)
+
+                # Replay first with the move retained, then while it is back in the writer.
+                notifier._replays.put_nowait((event_id, {replacement_key}))
+                await self._join_push(engine)
+                hold_move = True
+                try:
+                    await minutes.advance()
+                    await asyncio.wait_for(notifier._replays.join(), 3)
+                finally:
+                    release_move.set()
+                await notifier._progress.join()
+                busy = False  # shutdown can now persist the move
+        owed_before_restart = self._owed()
+
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        restarted.send.assert_awaited_once()
+        self.assertEqual(restarted.send.await_args.args[0], replacement)
+        self.assertEqual(owed_before_restart, {event_id: [NOW, {replacement_key: 1}]})
+        self.assertEqual(self._owed(), {})
+
+    async def test_retained_progress_replays_in_insertion_order(self):
+        # Fixed hashes make the former set replay the settle before its move on every hash seed.
+        class Move(tuple):
+            def __hash__(self):
+                return 7
+
+        class Settle(str):
+            def __hash__(self):
+                return 0
+
+        event_id = "ordered-progress"
+        push.register_token("manager", registration("device-a", install=INSTALL, registration_id=INSTALL))
+        push.register_token("manager", registration("device-b", install=OTHER, registration_id=INSTALL))
+        old_a, old_b = push._destinations(("fcm",))
+        busy_orig = sqlite3.OperationalError("database is locked")
+        busy_orig.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy_err = OperationalError("UPDATE", {}, busy_orig)
+
+        with (mock.patch.object(push, "_write_progress", wraps=push._write_progress, side_effect=busy_err) as write,
+              mock.patch.object(alarm, "WRITE_ATTEMPTS", 2),
+              mock.patch.object(alarm, "WRITE_RETRY_S", 0),
+              self.assertLogs(push.log, "WARNING")):
+            async with self._push_web(fcm=self._provider(), minutes=Minutes()) as (engine, _audit):
+                self._pending(event_id)
+                self._fire_without_announcement((event_id,))
+                push.register_token("manager", registration("device-a", install=INSTALL, registration_id=OTHER))
+                push.register_token("manager", registration("device-b", install=OTHER, registration_id=OTHER))
+                new_a, new_b = push._destinations(("fcm",))
+
+                notifier = engine.notifier
+                new_a_key = push._destination_key(new_a)
+                notifier._queue_delivery_progress(event_id, Move((push._destination_key(old_a), new_a_key)))
+                notifier._queue_delivery_progress(event_id, Settle(new_a_key))
+                notifier._queue_delivery_progress(event_id, (push._destination_key(old_b), push._destination_key(new_b)))
+                await notifier._progress.join()
+                self.assertEqual(write.call_count, 6)
+                write.side_effect = None
+
+        restarted = self._provider()
+        async with self._push_web(fcm=restarted) as (engine, _audit):
+            await self._join_push(engine)
+        restarted.send.assert_awaited_once()
+        self.assertEqual(restarted.send.await_args.args[0], new_b)
         self.assertEqual(self._owed(), {})
 
     async def test_exhausted_progress_retries_are_kept_and_persisted_on_retry_tick_and_drain(self):
