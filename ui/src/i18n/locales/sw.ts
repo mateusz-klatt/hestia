@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Pandisha mapazia yote",
   "scene.blindsDown": "Shusha mapazia yote",
   "scene.badge": "⏏ tukio {id}",
+  "rooms.accessLoadError": "Imeshindikana kupakia ruhusa zako. Jaribu tena baadaye.",
   "rooms.empty": "Hakuna vifaa",
   "rooms.other": "Nyingine",
   "rooms.editIcons": "Hariri aikoni",

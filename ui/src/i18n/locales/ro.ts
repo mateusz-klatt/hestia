@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Ridică toate jaluzelele",
   "scene.blindsDown": "Coboară toate jaluzelele",
   "scene.badge": "⏏ scenă {id}",
+  "rooms.accessLoadError": "Permisiunile tale nu au putut fi încărcate. Încearcă din nou mai târziu.",
   "rooms.empty": "Niciun dispozitiv",
   "rooms.other": "Altele",
   "rooms.editIcons": "Editați pictogramele",

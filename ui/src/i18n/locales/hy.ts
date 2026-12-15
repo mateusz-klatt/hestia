@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Բարձրացնել բոլոր շերտավարագույրները",
   "scene.blindsDown": "Իջեցնել բոլոր շերտավարագույրները",
   "scene.badge": "⏏ սցենա {id}",
+  "rooms.accessLoadError": "Չհաջողվեց բեռնել ձեր թույլտվությունները։ Փորձեք ավելի ուշ։",
   "rooms.empty": "Սարքեր չկան",
   "rooms.other": "Այլ",
   "rooms.editIcons": "Խմբագրել պատկերակները",

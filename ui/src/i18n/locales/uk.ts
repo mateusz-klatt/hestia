@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Підняти всі ролети",
   "scene.blindsDown": "Опустити всі ролети",
   "scene.badge": "⏏ сцена {id}",
+  "rooms.accessLoadError": "Не вдалося завантажити ваші дозволи. Спробуйте ще раз пізніше.",
   "rooms.empty": "Немає пристроїв",
   "rooms.other": "Інше",
   "rooms.editIcons": "Редагувати піктограми",

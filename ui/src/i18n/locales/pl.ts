@@ -241,6 +241,7 @@ const pl: Partial<Messages> = {
   "scene.blindsUp": "Podnieś wszystkie żaluzje",
   "scene.blindsDown": "Opuść wszystkie żaluzje",
   "scene.badge": "⏏ scena {id}",
+  "rooms.accessLoadError": "Nie udało się wczytać Twoich uprawnień. Spróbuj ponownie później.",
   "rooms.empty": "Brak urządzeń",
   "rooms.other": "Inne",
   "rooms.editIcons": "Edytuj ikony",

@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Vytiahnuť všetky žalúzie",
   "scene.blindsDown": "Spustiť všetky žalúzie",
   "scene.badge": "⏏ scéna {id}",
+  "rooms.accessLoadError": "Nepodarilo sa načítať vaše povolenia. Skúste to znova neskôr.",
   "rooms.empty": "Žiadne zariadenia",
   "rooms.other": "Ostatné",
   "rooms.editIcons": "Upraviť ikony",

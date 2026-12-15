@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "ဘလိုင်းအားလုံးတင်",
   "scene.blindsDown": "ဘလိုင်းအားလုံးချ",
   "scene.badge": "⏏ မြင်ကွင်း {id}",
+  "rooms.accessLoadError": "သင့်ခွင့်ပြုချက်များကို ဖွင့်၍မရပါ။ နောက်မှ ထပ်စမ်းကြည့်ပါ။",
   "rooms.empty": "စက်ပစ္စည်းမရှိပါ",
   "rooms.other": "အခြား",
   "rooms.editIcons": "အိုင်ကွန်များ ပြင်ဆင်ရန်",

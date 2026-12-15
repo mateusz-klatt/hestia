@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "모든 블라인드 올리기",
   "scene.blindsDown": "모든 블라인드 내리기",
   "scene.badge": "⏏ 씬 {id}",
+  "rooms.accessLoadError": "권한을 불러오지 못했습니다. 나중에 다시 시도해 주세요.",
   "rooms.empty": "기기가 없습니다",
   "rooms.other": "기타",
   "rooms.editIcons": "아이콘 편집",

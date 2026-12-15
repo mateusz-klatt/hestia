@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Naikkan semua tirai",
   "scene.blindsDown": "Turunkan semua tirai",
   "scene.badge": "⏏ skena {id}",
+  "rooms.accessLoadError": "Izin Anda tidak dapat dimuat. Coba lagi nanti.",
   "rooms.empty": "Tidak ada perangkat",
   "rooms.other": "Lainnya",
   "rooms.editIcons": "Edit ikon",

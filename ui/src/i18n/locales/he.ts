@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "הרם את כל התריסים",
   "scene.blindsDown": "הורד את כל התריסים",
   "scene.badge": "⏏ סצנה {id}",
+  "rooms.accessLoadError": "לא ניתן לטעון את ההרשאות שלך. יש לנסות שוב מאוחר יותר.",
   "rooms.empty": "אין מכשירים",
   "rooms.other": "אחרים",
   "rooms.editIcons": "עריכת סמלים",

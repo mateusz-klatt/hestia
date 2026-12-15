@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Nosta kaikki kaihtimet",
   "scene.blindsDown": "Laske kaikki kaihtimet",
   "scene.badge": "⏏ tilanne {id}",
+  "rooms.accessLoadError": "Käyttöoikeuksiasi ei voitu ladata. Yritä myöhemmin uudelleen.",
   "rooms.empty": "Ei laitteita",
   "rooms.other": "Muut",
   "rooms.editIcons": "Muokkaa kuvakkeita",

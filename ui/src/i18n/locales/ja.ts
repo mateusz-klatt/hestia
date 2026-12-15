@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "すべてのブラインドを上げる",
   "scene.blindsDown": "すべてのブラインドを下げる",
   "scene.badge": "⏏ シーン {id}",
+  "rooms.accessLoadError": "権限を読み込めませんでした。時間をおいてもう一度お試しください。",
   "rooms.empty": "デバイスがありません",
   "rooms.other": "その他",
   "rooms.editIcons": "アイコンを編集",

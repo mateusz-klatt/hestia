@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Nâng tất cả rèm",
   "scene.blindsDown": "Hạ tất cả rèm",
   "scene.badge": "⏏ cảnh {id}",
+  "rooms.accessLoadError": "Không thể tải các quyền của bạn. Hãy thử lại sau.",
   "rooms.empty": "Không có thiết bị",
   "rooms.other": "Khác",
   "rooms.editIcons": "Chỉnh sửa biểu tượng",

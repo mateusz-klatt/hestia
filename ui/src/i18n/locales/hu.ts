@@ -239,6 +239,7 @@ const messages: Partial<Messages> = {
   "scene.blindsUp": "Minden redőny fel",
   "scene.blindsDown": "Minden redőny le",
   "scene.badge": "⏏ jelenet {id}",
+  "rooms.accessLoadError": "Nem sikerült betölteni a jogosultságaidat. Próbáld újra később.",
   "rooms.empty": "Nincsenek eszközök",
   "rooms.other": "Egyéb",
   "rooms.editIcons": "Ikonok szerkesztése",

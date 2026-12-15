@@ -241,14 +241,13 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
     )
     : null;
 
-  if (!canViewIoc) {
+  if (canViewIoc) {
+    el("refresh").addEventListener("click", () => { void live.refresh(); });
+  } else {
+    el("admin-tools").remove();
     roomsIrBox.hidden = true;
     roomsKlimaBox.hidden = true;
   }
-
-  el("refresh").addEventListener("click", () => {
-    if (canViewIoc) void live.refresh();
-  });
 
   // View switcher: 🏠 Rooms (default) · 📜 Activity (the event log) · 🔧 Advanced. Applies the persisted
   // choice immediately; switching into the rooms view returns to the room list.
@@ -459,6 +458,13 @@ void (async () => {
   canViewIoc = authOff || (discovered.ok
     ? discovered.data.installation_permissions.includes("ioc.view")
     : discovered.status === 404);
+  if (!canViewIoc && !discovered.ok) {
+    const message = document.createElement("p");
+    message.className = "status err";
+    message.setAttribute("role", "alert");
+    message.textContent = t("rooms.accessLoadError");
+    el("room-list").before(message);
+  }
   roomIcons = canViewIoc ? ((await fetchRoomIcons()) ?? {}) : {};
   const canEditCalendar = authOff || (discovered.ok
     ? discovered.data.installation_permissions.includes("calendar.edit")
