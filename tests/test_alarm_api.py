@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
@@ -1105,6 +1106,160 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
                 "/api/alarm/presence", json={"state": "home"}, headers=self._auth_device(device),
             )
             self.assertEqual(bad.status, 400)
+
+    async def test_busy_presence_retries_and_applies_once_with_the_reporters_audit(self):
+        device = self._hdt1()
+        headers = self._auth_device(device)
+        initial = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers=headers)
+        self.assertEqual(initial.status, 200)
+        engine = self.rt.alarm_engine
+        report = engine.report_presence
+        busy = asyncio.Event()
+
+        def signal_contention(*args):
+            try:
+                return report(*args)
+            except OperationalError:
+                busy.set()
+                raise
+
+        with (
+            self.sessions() as writer,
+            mock.patch.object(engine, "report_presence", side_effect=signal_contention) as attempts,
+            mock.patch.object(engine, "_settle", wraps=engine._settle) as settle,
+            mock.patch.object(engine, "_audit") as audit,
+        ):
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            async with asyncio.TaskGroup() as group:
+                pending = group.create_task(self.client.post(
+                    alarm.PATH_PRESENCE, json={"state": "away"}, headers=headers,
+                ))
+                await asyncio.wait_for(busy.wait(), 2.5)
+                self.assertLess(time.monotonic() - started, 2.5)  # SQLite normally waits 5 s.
+                writer.rollback()
+                response = await asyncio.wait_for(pending, 5)
+
+        self.assertEqual(response.status, 200)
+        payload = await response.json()
+        self.assertEqual((payload["state"], payload["effective_armed"]), ("away", True))
+        self.assertEqual(attempts.call_count, 2)
+        settle.assert_called_once()
+        audit.assert_called_once_with("admin", "alarm_effective", target=None, detail="armed", result=None)
+        with self.sessions() as session:
+            row = session.get(db.AlarmPresence, device["token_id"])
+            self.assertEqual((row.state, row.reported_at), ("away", payload["reported_at"]))
+            self.assertEqual(session.scalar(text("PRAGMA busy_timeout")), 5000)
+
+    async def test_presence_returns_the_same_503_when_sqlite_stays_busy(self):
+        device = self._hdt1()
+        headers = self._auth_device(device)
+        initial = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers=headers)
+        self.assertEqual(initial.status, 200)
+        engine = self.rt.alarm_engine
+        with (
+            self.sessions() as writer,
+            mock.patch.object(engine, "report_presence", wraps=engine.report_presence) as report,
+            self.assertLogs("hestia.alarm_api", level="WARNING") as logs,
+        ):
+            writer.execute(text("BEGIN IMMEDIATE"))
+            response = await asyncio.wait_for(self.client.post(
+                alarm.PATH_PRESENCE, json={"state": "away"}, headers=headers,
+            ), 7)
+
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"ok": False, "error": "alarm_unavailable"})
+        self.assertNotIn("Retry-After", response.headers)
+        self.assertEqual(report.call_count, 1 + alarm._PRESENCE_WRITE_RETRIES)
+        self.assertLessEqual((report.call_count - 1) * alarm._PRESENCE_WRITE_RETRY_S, 3)
+        self.assertEqual(len(logs.records), 1)
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AlarmPresence, device["token_id"]).state, "home")
+
+    async def test_presence_passes_non_contention_operational_error_through(self):
+        device = self._hdt1()
+        failure = OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("disk I/O error"))
+        with (
+            mock.patch.object(self.rt.alarm_engine, "report_presence", side_effect=failure) as report,
+            self.assertLogs("hestia.alarm_api", level="WARNING") as logs,
+        ):
+            response = await self.client.post(
+                alarm.PATH_PRESENCE, json={"state": "away"}, headers=self._auth_device(device),
+            )
+        report.assert_called_once()
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"ok": False, "error": "alarm_unavailable"})
+        self.assertIs(logs.records[0].exc_info[1], failure)
+
+    async def test_presence_waiter_cancellation_preserves_report_order(self):
+        device_id = self._hdt1()["token_id"]
+        engine = self.rt.alarm_engine
+        engine.report_presence(device_id, "admin", "home")
+        retrying = asyncio.Event()
+        resume_retry = asyncio.Event()
+        sleep = asyncio.sleep
+
+        async def hold_retry(delay):
+            self.assertEqual(delay, 0.25)
+            retrying.set()
+            await resume_retry.wait()
+
+        with (
+            self.sessions() as writer,
+            mock.patch.object(alarm.asyncio, "sleep", new=hold_retry),
+            mock.patch.object(engine, "report_presence", wraps=engine.report_presence) as report,
+        ):
+            writer.execute(text("BEGIN IMMEDIATE"))
+            async with asyncio.TaskGroup() as group:
+                first = group.create_task(engine.report_presence_async(device_id, "admin", "away"))
+                await asyncio.wait_for(retrying.wait(), 5)
+
+                cancelled = group.create_task(engine.report_presence_async(device_id, "admin", "away"))
+                await sleep(0)
+                lock, users = engine._presence_locks[device_id]
+                self.assertEqual(users, 2)
+                cancelled.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await cancelled
+                self.assertEqual(engine._presence_locks[device_id], (lock, 1))
+                self.assertTrue(lock.locked())
+
+                writer.rollback()
+                later = group.create_task(engine.report_presence_async(device_id, "admin", "home"))
+                await sleep(0)
+                self.assertEqual(engine._presence_locks[device_id], (lock, 2))
+                report.assert_called_once_with(device_id, "admin", "away")
+                resume_retry.set()
+                await asyncio.wait_for(asyncio.gather(first, later), 5)
+
+        self.assertEqual([call.args[-1] for call in report.call_args_list], ["away", "away", "home"])
+        self.assertTrue(first.result()["effective_armed"])
+        self.assertFalse(later.result()["effective_armed"])
+        self.assertEqual(engine._presence_locks, {})
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AlarmPresence, device_id).state, "home")
+
+    async def test_presence_stops_retrying_during_shutdown(self):
+        device = self._hdt1()
+        engine = self.rt.alarm_engine
+        busy = asyncio.Event()
+        failure = OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"))
+
+        def signal_contention(*args):
+            busy.set()
+            raise failure
+
+        with mock.patch.object(engine, "report_presence", side_effect=signal_contention) as report:
+            pending = asyncio.create_task(engine.report_presence_async(device["token_id"], "admin", "away"))
+            await asyncio.wait_for(busy.wait(), 5)
+            await engine.shutdown()
+            with self.assertRaises(OperationalError) as raised:
+                await asyncio.wait_for(pending, 5)
+            self.assertIs(raised.exception, failure)
+            with self.assertRaisesRegex(OSError, "alarm engine is stopping"):
+                await engine.report_presence_async(device["token_id"], "admin", "home")
+        report.assert_called_once()
+        self.assertEqual(engine._presence_locks, {})
 
 
 if __name__ == "__main__":
