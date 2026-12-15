@@ -97,6 +97,47 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, status)
         self.assertEqual(self._active(), [])
 
+    async def test_push_bearer_requires_upgraded_session_only_in_v2_phase(self):
+        legacy = self._bearer()
+        for method, payload in (("POST", REGISTRATION), ("DELETE", REMOVE)):
+            with self.subTest(phase="legacy", method=method):
+                response = await self.client.request(method, PATH, json=payload, headers=legacy)
+                self.assertEqual(response.status, 200, await response.text())
+
+        self.assertEqual(store_sql.activate_sessions_v2(path=self.path), "activated")
+        native = auth.make_session("manager", now=web._now(), secret=SECRET,
+                                   generation=0, purpose=auth.SESSION_PURPOSE_NATIVE)
+        headers = {**VERSION, "Authorization": "Bearer " + native}
+        for method, payload, active_before in (("POST", REGISTRATION, 0), ("DELETE", REMOVE, 1)):
+            with self.subTest(phase="v2", method=method):
+                refused = await self.client.request(method, PATH, json=payload, headers=legacy)
+                self.assertEqual(refused.status, 401, await refused.text())
+                self.assertEqual(len(self._active()), active_before)
+                accepted = await self.client.request(method, PATH, json=payload, headers=headers)
+                self.assertEqual(accepted.status, 200, await accepted.text())
+        self.assertEqual(self._active(), [])
+
+    async def test_push_v2_browser_requires_an_upgraded_cookie_and_matching_origin(self):
+        store_sql.activate_sessions_v2(path=self.path)
+        browser = auth.make_session("manager", now=web._now(), secret=SECRET,
+                                    generation=0, purpose=auth.SESSION_PURPOSE_BROWSER)
+        cookies = {web._SESSION_COOKIE: browser}
+        stale = {web._SESSION_COOKIE: self._session("manager")}
+        matching = {**VERSION, "Origin": "https://hestia.example.test"}
+        wrong = {**VERSION, "Origin": "https://other.example.test"}
+        for method, payload in (("POST", REGISTRATION), ("DELETE", REMOVE)):
+            with self.subTest(method=method):
+                refused = await self.client.request(method, PATH, json=payload, cookies=stale, headers=matching)
+                self.assertEqual(refused.status, 401, await refused.text())
+                self.assertEqual((await refused.json())["error"], "browser_session_upgrade_required")
+                for headers in (VERSION, wrong):
+                    refused = await self.client.request(method, PATH, json=payload, cookies=cookies, headers=headers)
+                    self.assertEqual(refused.status, 403, await refused.text())
+                    self.assertEqual((await refused.json())["error"], "origin_required")
+                accepted = await self.client.request(method, PATH, json=payload, cookies=cookies, headers=matching)
+                self.assertEqual(accepted.status, 200, await accepted.text())
+        self.assertEqual(self._active(), [])
+
     async def test_contract_ownership_and_sql_failure(self):
         for version in ("", "0.90.0", "invalid"):
             with self.subTest(version=version):
@@ -250,6 +291,7 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_device_registers_without_alarm_view_but_gets_no_alert(self):
         self._enable_device_exchange()
         device = await self._exchange_device("manager", presence_opt_in=True)
+        self.assertTrue(device["token"].startswith(device_token.DEVICE_TOKEN_PREFIX))
         headers = {**VERSION, "Authorization": "Bearer " + device["token"]}
         own_install = {"device_install_id": device["token_id"]}
         with self.sessions.begin() as session:
@@ -257,10 +299,14 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
                 db.PermissionGrant.username == "manager",
                 db.PermissionGrant.permission_id.in_((alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL)),
             ))
-        self.assertEqual((await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)).status, 200)
-        self.assertEqual(len(self._active()), 1)
-        self.assertEqual(alarm_push._destinations((self._active()[0].provider,)), [])
-        self.assertEqual((await self.client.delete(PATH, json=own_install, headers=headers)).status, 200)
+        with mock.patch.object(store_sql, "load_auth_state", wraps=store_sql.load_auth_state) as load_auth_state:
+            response = await self.client.post(PATH, json=REGISTRATION | own_install, headers=headers)
+            self.assertEqual(response.status, 200, await response.text())
+            [row] = self._active()
+            self.assertEqual(alarm_push._destinations((row.provider,)), [])
+            response = await self.client.delete(PATH, json=own_install, headers=headers)
+            self.assertEqual(response.status, 200, await response.text())
+            load_auth_state.assert_not_called()
         reported = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers=headers)
         self.assertEqual(reported.status, 200, await reported.text())
         self.assertEqual(self._active(), [])
