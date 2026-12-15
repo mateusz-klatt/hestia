@@ -423,7 +423,9 @@ class RunTests(unittest.IsolatedAsyncioTestCase):
                 event = engine.status()["last_event"]
                 self.assertEqual(event["state"], "pending")
                 await asyncio.wait_for(sleeping.wait(), 2)
-                self.assertEqual(delay, [30])
+                # The entry delay runs on the monotonic clock, so a little of it has already elapsed.
+                self.assertEqual(len(delay), 1)
+                self.assertAlmostEqual(delay[0], 30, delta=1)
                 notifier.notify_fired.assert_not_called()
                 self.assertFalse(any(call.args[0]["type"] == "alarm" for call in publish.call_args_list))
                 hold.set()
