@@ -27,8 +27,6 @@ it.each([
   });
   vi.spyOn(window, "setInterval").mockReturnValue(0);
   vi.stubGlobal("EventSource", EventTarget);
-  let markStarted = (): void => undefined;
-  const started = new Promise<void>((resolve) => { markStarted = resolve; });
   vi.stubGlobal("fetch", (url: URL) => {
     if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role }));
     if (url.pathname.endsWith("/me/capabilities") && permissions !== null) {
@@ -38,16 +36,18 @@ it.each([
     if (url.pathname.endsWith("/calendars")) {
       return Promise.resolve(Response.json({ enabled: true, groups: [{ id: "family" }], events: [], status: { endpoints: [], pending: [] } }));
     }
-    // The initial discovery starts after the view switch activates the Calendar root.
-    if (url.pathname.endsWith("/discovery")) markStarted();
     return Promise.resolve(new Response(null, { status: 404 }));
   });
 
   await act(async () => {
     await import("./main");
-    await started;
+    await vi.waitFor(() => {
+      expect(document.querySelector("#view-switch button")).not.toBeNull();
+    });
   });
-  expect(document.querySelector("#calendar-root .calendar-group select")?.textContent).toBe("family");
+  await vi.waitFor(() => {
+    expect(document.querySelector("#calendar-root .calendar-group select")?.textContent).toBe("family");
+  });
   const add = document.querySelector<HTMLButtonElement>("#calendar-root .calendar-header button");
   if (editable) expect(add?.textContent).toBe("+ Add event");
   else expect(add).toBeNull();
@@ -69,8 +69,6 @@ it.each([
   });
   vi.spyOn(window, "setInterval").mockReturnValue(0);
   vi.stubGlobal("EventSource", EventTarget);
-  let markStarted = (): void => undefined;
-  const started = new Promise<void>((resolve) => { markStarted = resolve; });
   const versions: (string | null)[] = [];
   vi.stubGlobal("fetch", (url: URL, init: RequestInit = {}) => {
     if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "member-synthetic", role: "operator" }));
@@ -80,13 +78,14 @@ it.each([
         installation_permissions: ["calendar.view"], own_budget: null, delegated_receipts: null, household_available: false,
         ...(delegated === undefined ? {} : { delegated_budget: delegated }) }));
     }
-    if (url.pathname.endsWith("/discovery")) markStarted();
     return Promise.resolve(new Response(null, { status: 404 }));
   });
 
   await act(async () => {
     await import("./main");
-    await started;
+    await vi.waitFor(() => {
+      expect(document.querySelector("#view-switch button")).not.toBeNull();
+    });
   });
   // An older server refuses 0.95.0 as unsupported and omits the key, so the page asks again at 0.87.0.
   expect(versions.slice(0, 2)).toEqual(delegated === undefined ? ["0.95.0", "0.87.0"] : ["0.95.0"]);
@@ -96,12 +95,13 @@ it.each([
 });
 
 it.each([
-  { permissions: ["alarm.view"], visible: true, control: false, manage: false },
-  { permissions: ["alarm.view", "alarm.control"], visible: true, control: true, manage: false },
-  { permissions: ["system.manage_users", "alarm.view", "alarm.control"], visible: true, control: true, manage: true },
-  { permissions: ["system.manage_users"], visible: false, control: false, manage: false },
-  { permissions: ["calendar.view", "ioc.control"], visible: false, control: false, manage: false },
-])("applies the alarm permissions $permissions", async ({ permissions, visible, control, manage }) => {
+  { permissions: ["alarm.view"], visible: true, control: false, viewSettings: false, manage: false },
+  { permissions: ["alarm.view", "alarm.control"], visible: true, control: true, viewSettings: false, manage: false },
+  { permissions: ["system.manage_users", "alarm.view"], visible: true, control: false, viewSettings: true, manage: false },
+  { permissions: ["system.manage_users", "alarm.view", "alarm.control"], visible: true, control: true, viewSettings: true, manage: true },
+  { permissions: ["system.manage_users"], visible: false, control: false, viewSettings: false, manage: false },
+  { permissions: ["calendar.view", "ioc.control"], visible: false, control: false, viewSettings: false, manage: false },
+])("applies the alarm permissions $permissions", async ({ permissions, visible, control, viewSettings, manage }) => {
   vi.resetModules();
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
   const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
@@ -111,8 +111,6 @@ it.each([
   });
   vi.spyOn(window, "setInterval").mockReturnValue(0);
   vi.stubGlobal("EventSource", EventTarget);
-  let markStarted = (): void => undefined;
-  const started = new Promise<void>((resolve) => { markStarted = resolve; });
   const alarmRequests: string[] = [];
   vi.stubGlobal("fetch", (url: URL) => {
     if (url.pathname.includes("/alarm/")) alarmRequests.push(url.pathname);
@@ -132,7 +130,7 @@ it.each([
     if (url.pathname.endsWith("/alarm/settings")) {
       return Promise.resolve(Response.json({
         entry_delay_s: 30, quiet_hours: { start: "23:00", end: "06:00" },
-        presence_stale_s: 86400, enabled_sensors: [],
+        presence_stale_s: 86400, enabled_sensors: [{ node: 11, kind: "door" }],
       }));
     }
     if (url.pathname.includes("/alarm/events")) {
@@ -141,13 +139,14 @@ it.each([
     if (url.pathname.endsWith("/alarm/devices")) {
       return Promise.resolve(Response.json({ silent_device_threshold_s: 86400, devices: [] }));
     }
-    if (url.pathname.endsWith("/discovery")) markStarted();
     return Promise.resolve(new Response(null, { status: 404 }));
   });
 
   await act(async () => {
     await import("./main");
-    await started;
+    await vi.waitFor(() => {
+      expect(document.querySelector("#view-switch button")).not.toBeNull();
+    });
   });
   const chip = document.querySelector("#alarm-home .alarm-chip");
   expect(chip !== null).toBe(visible);
@@ -158,13 +157,100 @@ it.each([
   await act(async () => {
     tab?.click();
     await Promise.resolve();
+    if (viewSettings) {
+      await vi.waitFor(() => {
+        expect(document.querySelector<HTMLInputElement>("#alarm-view .alarm-settings input")?.value).toBe("30");
+      });
+    }
   });
   expect(document.querySelector<HTMLElement>("#alarm-view")?.hidden).toBe(!visible);
   expect(document.querySelector("#alarm-view .alarm-mode-btn") !== null).toBe(control);
-  expect(document.querySelector("#alarm-view .alarm-settings") !== null).toBe(manage);
+  const settingsForm = document.querySelector<HTMLFormElement>("#alarm-view .alarm-settings");
+  expect(settingsForm !== null).toBe(viewSettings);
+  expect(document.querySelector('#alarm-view .alarm-settings button[type="submit"]') !== null).toBe(manage);
+  if (settingsForm !== null) {
+    const inputs = [...settingsForm.querySelectorAll<HTMLInputElement>("input")];
+    expect(inputs.every((input) => input.disabled === !manage)).toBe(true);
+    expect(settingsForm.querySelector<HTMLFieldSetElement>("fieldset.alarm-sensors")?.disabled).toBe(!manage);
+  }
   expect(document.querySelector("#alarm-view .alarm-devices") !== null).toBe(manage);
-  expect(alarmRequests.some((path) => path.endsWith("/alarm/settings"))).toBe(manage);
+  expect(alarmRequests.some((path) => path.endsWith("/alarm/settings"))).toBe(viewSettings);
   expect(alarmRequests.some((path) => path.endsWith("/alarm/devices"))).toBe(manage);
+});
+
+it.each([
+  { name: "alarm.view without ioc.view", permissions: ["alarm.view"], expectsIoc: false, expectsStream: true },
+  { name: "alarm.view with ioc.view", permissions: ["ioc.view", "alarm.view"], expectsIoc: true, expectsStream: true },
+  { name: "calendar.view without ioc.view or alarm.view", permissions: ["calendar.view"], expectsIoc: false, expectsStream: false },
+  { name: "legacy server without capabilities", permissions: null, expectsIoc: true, expectsStream: true },
+])("requests rooms and devices only with ioc.view ($name)", async ({ permissions, expectsIoc, expectsStream }) => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  vi.spyOn(window, "setInterval").mockReturnValue(0);
+  const streams: EventTarget[] = [];
+  class FakeEventSource extends EventTarget {
+    constructor() {
+      super();
+      streams.push(this);
+    }
+  }
+  vi.stubGlobal("EventSource", FakeEventSource);
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", (url: URL) => {
+    requested.push(url.pathname);
+    if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role: "viewer" }));
+    if (url.pathname.endsWith("/me/capabilities")) {
+      if (permissions === null) return Promise.resolve(new Response(null, { status: 404 }));
+      return Promise.resolve(Response.json({
+        user: "alex", actor_tag: "a".repeat(43), installation_permissions: permissions,
+        own_budget: null, delegated_receipts: null, household_available: false,
+      }));
+    }
+    if (url.pathname.endsWith("/alarm/status")) {
+      return Promise.resolve(Response.json({
+        mode: "auto", mode_set_by: null, mode_set_at: 0, effective_armed: false,
+        household: "occupied", members: [{ username: "owner", presence: "home" }], last_event: null,
+      }));
+    }
+    if (url.pathname.includes("/alarm/events")) {
+      return Promise.resolve(Response.json({ events: [], next_cursor: null }));
+    }
+    return Promise.resolve(new Response(null, { status: 403 }));
+  });
+
+  await act(async () => {
+    await import("./main");
+    await vi.waitFor(() => {
+      expect(document.querySelector("#view-switch button")).not.toBeNull();
+    });
+    if (expectsIoc) {
+      await vi.waitFor(() => {
+        expect(requested.some((path) => path.endsWith("/discovery"))).toBe(true);
+      });
+    }
+  });
+
+  expect(streams).toHaveLength(expectsStream ? 1 : 0);
+  if (streams[0] !== undefined) {
+    streams[0].dispatchEvent(new Event("open"));
+    streams[0].dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "discovery_changed" }) }));
+    await Promise.resolve();
+  }
+  expect(requested.some((path) => path.endsWith("/rooms/icons"))).toBe(expectsIoc);
+  expect(requested.some((path) => path.endsWith("/discovery"))).toBe(expectsIoc);
+  const statusEl = document.querySelector<HTMLElement>("#status");
+  expect(statusEl?.hidden).toBe(!expectsIoc);
+  if (!expectsIoc) {
+    expect(statusEl?.textContent).toBe("");
+    expect(document.querySelector("#room-list")?.textContent).toBe("");
+  } else {
+    expect(statusEl?.textContent).toBe("could not load /api/discovery");
+  }
 });
 
 it("does not show the alarm UI when auth is off", async () => {
