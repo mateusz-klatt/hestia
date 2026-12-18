@@ -110,7 +110,7 @@ def _start_web(rt, loop_thread, host="127.0.0.1", port=0):
 
 def _client(address) -> http.client.HTTPConnection:
     host, port = address
-    return http.client.HTTPConnection(host, port, timeout=10.0)  # as in submit(): CI runners can be slow
+    return http.client.HTTPConnection(host, port, timeout=5.0)
 
 
 def _get(address, path, headers=None) -> "tuple[int, dict, bytes]":
@@ -2548,6 +2548,7 @@ class AuthzTests(_WebTestBase):
         self.assertEqual(self._get("/api/automations", "operator"), 403)
 
     def test_admin_clears_every_floor(self):
+        db.init_db(self.tmp / "authz.db")  # run the migrations here, not inside the db-stats request's timeout
         self.assertEqual(self._get("/api/automations", "admin"), 200)
         self.assertEqual(self._get("/api/db/stats", "admin"), 200)
         self.assertNotEqual(self._post("/api/name", "admin", {"node": 5, "name": "x"}), 403)
