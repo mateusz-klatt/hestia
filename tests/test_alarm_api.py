@@ -635,6 +635,9 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
             )).status, 401)
             self.assertEqual((await self.client.get("/api/alarm/events")).status, 401)
             self.assertEqual((await self.client.post(
+                "/api/alarm/members/leave-out", json={"username": "operator", "left_out": True},
+            )).status, 401)
+            self.assertEqual((await self.client.post(
                 "/api/alarm/events/ack", json={"id": "x"},
             )).status, 401)
             refused = await self.client.post(alarm.PATH_ACK_ALL, json={"through": "x"})

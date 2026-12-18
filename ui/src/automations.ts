@@ -73,6 +73,7 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
   const en = document.createElement("input");
   en.type = "checkbox";
   en.className = "auto-en";
+  en.setAttribute("aria-label", `${rule.id} — ${msg("auto.enabled")}`);
   en.checked = rule.enabled;
   enTd.appendChild(en);
   tr.appendChild(enTd);

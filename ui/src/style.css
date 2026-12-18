@@ -340,6 +340,10 @@ td.sub-label {
   color: var(--fg-soft);
 }
 
+.alarm-uncounted {
+  flex-basis: 100%;
+}
+
 .alarm-mode {
   display: flex;
   flex-wrap: wrap;

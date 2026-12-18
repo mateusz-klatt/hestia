@@ -192,6 +192,8 @@ describe("formatAuditAction", () => {
     expect(formatAuditAction("alarm_triggered")).toBe("Alarm triggered");
     expect(formatAuditAction("alarm_acked")).toBe("Alarm acknowledged");
     expect(formatAuditAction("alarm_auto_idle")).toBe("Alarm auto mode idle");
+    expect(formatAuditAction("alarm_member_left_out")).toBe("Alarm: member left out of Auto");
+    expect(formatAuditAction("alarm_member_restored")).toBe("Alarm: member no longer left out of Auto");
     expect(formatAuditAction("mystery")).toBe("mystery");
   });
 });

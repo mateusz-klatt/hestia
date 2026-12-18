@@ -189,6 +189,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 #          accepted by its DELETE (migration 0054).
 # 0.103.0: POST /api/alarm/events/ack-all (#489) acknowledges fired events through a seen fire, and event pages
 #          include fire_at. No migration.
+# 0.104.0: a member who dropped out of the presence count keeps Auto mode from arming (#525): uncounted_members and
+#          the member_not_counted idle reason on the alarm status, POST /api/alarm/members/leave-out, and the
+#          alarm_member_left_out and alarm_member_restored audit actions (negotiated; migration 0055).
 # 0.105.0: GET/POST /api/inactive-devices (#539): a device or the air conditioning marked as inactive is left out of
 #          /api/discovery, whose shape stays. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
@@ -208,6 +211,15 @@ _ALARM_IDLE_NOTE = (
 _AUDIT_IDLE_NOTE = (
     f" The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when "
     f"X-Hestia-Contract-Version is {ALARM_IDLE_VERSION_LABEL} or later."
+)
+ALARM_MEMBERS_VERSION_LABEL = "0.104.0"
+ALARM_MEMBERS_VERSION = tuple(int(part) for part in ALARM_MEMBERS_VERSION_LABEL.split("."))
+_ALARM_MEMBERS_NOTE = (
+    f" From {ALARM_MEMBERS_VERSION_LABEL}, uncounted_members and the member_not_counted value of auto_idle_reason "
+    "are negotiated the same way; an older version reads location_unknown instead."
+)
+_AUDIT_MEMBERS_NOTE = (
+    f" The alarm_member_left_out and alarm_member_restored actions are sent only from {ALARM_MEMBERS_VERSION_LABEL}."
 )
 _DEVICE_LIST_NOTE = " Another member's device that has only presence.report is not listed."
 _DEVICE_REVOKE_NOTE = (
@@ -284,6 +296,7 @@ _P_ALARM_ACK_ALL = "/api/alarm/events/ack-all"
 ALARM_PUSH_PATH = "/api/alarm/push-token"
 ALARM_DEVICES_PATH = "/api/alarm/devices"
 ALARM_DEVICES_UNENROLL_PATH = "/api/alarm/devices/unenroll"
+ALARM_MEMBERS_LEAVE_OUT_PATH = "/api/alarm/members/leave-out"
 _P_BUDGET = "/api/budget/"
 _P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
@@ -1044,6 +1057,18 @@ class AlarmEventRecord(BaseModel):
     )] = None
 
 
+class AlarmUncountedMember(BaseModel):
+    model_config = _READ
+    username: str
+    status: Annotated[Literal["missing", "held", "left_out", "never_counted"], Field(
+        description="missing: counted before, so Auto mode does not arm until the member is counted again or left "
+                    "out. held: dropped out after Auto had armed the alarm, so Auto can stay armed or arm again "
+                    "until a counted member is home or somebody changes the mode. left_out: a manager confirmed that Auto may arm "
+                    "without the member. never_counted: no phone of theirs has ever counted, which does not keep "
+                    "Auto from arming. Treat an unknown value as not counted.",
+    )]
+
+
 class AlarmStatus(BaseModel):
     model_config = _READ
     mode: Literal["auto", "armed", "disarmed"]
@@ -1053,12 +1078,20 @@ class AlarmStatus(BaseModel):
     household: Literal["empty", "occupied", "unknown"]
     members: list[AlarmMemberPresence]
     last_event: AlarmEventRecord | None
-    auto_idle_reason: Annotated[Literal["no_device", "silent_devices", "location_unknown"] | None, Field(
+    auto_idle_reason: Annotated[Literal[
+        "no_device", "silent_devices", "location_unknown", "member_not_counted",
+    ] | None, Field(
         default=None, json_schema_extra=_OMIT,
         description="Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device "
-                    "that could has been silent too long (silent_devices), or the location of at least one "
-                    "member is unknown (location_unknown). Null in another mode and while the household is empty "
+                    "that could has been silent too long (silent_devices), the location of at least one "
+                    "member is unknown (location_unknown), or every counted member is away but somebody who was "
+                    f"counted before no longer is (member_not_counted, from {ALARM_MEMBERS_VERSION_LABEL}). Null in another mode and while the household is empty "
                     f"or occupied. Treat an unknown value as a generic reason. Omitted before {ALARM_IDLE_VERSION_LABEL}.",
+    )] = None
+    uncounted_members: Annotated[list[AlarmUncountedMember], Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Members who may report presence but are not counted in Auto mode, sorted by username. "
+                    f"Omitted before {ALARM_MEMBERS_VERSION_LABEL}.",
     )] = None
 
 
@@ -1168,6 +1201,20 @@ class AlarmDeviceUnenrollResult(BaseModel):
     effective_armed: bool
 
 
+class AlarmMemberLeaveOutRequest(BaseModel):
+    model_config = _STRICT
+    username: Annotated[str, Field(min_length=1, max_length=128)]
+    left_out: Annotated[bool, Field(description="True to let Auto mode arm without the member, false to take it back.")]
+
+
+class AlarmMemberLeaveOutResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    username: str
+    left_out: bool
+    effective_armed: bool
+
+
 class AlarmPresenceWithdrawal(BaseModel):
     model_config = _READ
     ok: Literal[True]
@@ -1217,7 +1264,7 @@ _ALARM_MODELS = (
     AlarmSettingsResult, AlarmAckResult, AlarmAckAllRequest, AlarmAckAllResult,
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
     AlarmPresenceDevice, AlarmDevicesPage, AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
-    AlarmPresenceWithdrawal,
+    AlarmPresenceWithdrawal, AlarmUncountedMember, AlarmMemberLeaveOutRequest, AlarmMemberLeaveOutResult,
 )
 
 class McpConsentDecisionRequest(BaseModel):
@@ -5379,6 +5426,7 @@ _PATH_ROLES = {
     ("DELETE", ALARM_PUSH_PATH): "admin",
     ("GET", ALARM_DEVICES_PATH): "admin",
     ("POST", ALARM_DEVICES_UNENROLL_PATH): "admin",
+    ("POST", ALARM_MEMBERS_LEAVE_OUT_PATH): "admin",
     ("GET", _P_BUDGET_CONNECTIONS): "admin",
     ("GET", _P_BUDGET_ACCOUNTS): "admin",
     ("GET", _P_BUDGET_STATUS): "admin",
@@ -5653,7 +5701,8 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "audit",
                     "summary": "Recent audit-log rows (newest first, capped 200)",
-                    "description": "Alarm audit rows require alarm.view and system.manage_users." + _AUDIT_IDLE_NOTE,
+                    "description": "Alarm audit rows require alarm.view and system.manage_users." + _AUDIT_IDLE_NOTE
+                    + _AUDIT_MEMBERS_NOTE,
                     "responses": {
                         "200": {"description": "the audit feed",
                                 "content": {_APP_JSON: {"schema": _ref("AuditFeed")}}},
@@ -5738,7 +5787,7 @@ def build_openapi() -> dict:
                     "operationId": "getAlarmStatus",
                     "summary": "Arming mode, occupancy, and last event",
                     "description": "Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0."
-                    + _ALARM_IDLE_NOTE,
+                    + _ALARM_IDLE_NOTE + _ALARM_MEMBERS_NOTE,
                     "responses": {
                         "200": {"description": "current alarm status",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmStatus")}}},
@@ -5932,6 +5981,36 @@ def build_openapi() -> dict:
                         "401": {"description": "authentication required", **err},
                         "403": {"description": "permission or origin denied", **err},
                         "404": {"description": "device not enrolled", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            ALARM_MEMBERS_LEAVE_OUT_PATH: {
+                "post": {
+                    "operationId": "leaveAlarmMemberOut",
+                    "summary": "Let Auto mode arm without a member who is no longer counted, or take that back",
+                    "description": "Requires a session with alarm.control and system.manage_users. A cookie session also needs a "
+                    "same-origin Origin header. Being counted again clears the confirmation, so a later drop blocks "
+                    "Auto again, and so does losing the right to report presence. Leaving a member out can arm the alarm at once. Taking it back restores held if the "
+                    "member was held and that hold has not ended since, and missing otherwise, which can disarm the "
+                    "alarm at once. Repeating a choice changes nothing. Audited as alarm_member_left_out "
+                    f"or alarm_member_restored. Available from {ALARM_MEMBERS_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {ALARM_MEMBERS_VERSION_LABEL}.",
+                    }],
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AlarmMemberLeaveOutRequest")}}},
+                    "responses": {
+                        "200": {"description": "saved",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmMemberLeaveOutResult")}}},
+                        "400": {"description": "invalid request or contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission or origin denied", **err},
+                        "404": {"description": "alarm_member_missing: no such household member", **err},
+                        "409": {"description": "alarm_member_counted: the member is counted. "
+                                "alarm_member_never_counted: the member never was, so there is nothing to confirm", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
                         "503": alarm_unavailable,
                     },

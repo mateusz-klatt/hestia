@@ -82,19 +82,24 @@ function finp(placeholder: string, size = 7): HTMLInputElement {
   return i;
 }
 
+/** Name a control that has no visible caption: the part of the rule it belongs to, then the field. */
+function named<T extends HTMLElement>(control: T, part: string, field: string): T {
+  control.setAttribute("aria-label", `${part} — ${field}`);
+  return control;
+}
+
 /** A gang selector for a multi-gang `switch`: "" = the whole device, "1"/"2" = one gang. Shared by the
  *  state-predicate editor and the `switch` action editor so they can't drift. */
-function gangSelect(): HTMLSelectElement {
+function gangSelect(part: string): HTMLSelectElement {
   const s = document.createElement("select");
   s.style.marginRight = "0.25rem";
-  s.setAttribute("aria-label", t("rule.gang"));
   for (const [v, label] of [["", "—"], ["1", "1"], ["2", "2"]] as const) {
     const o = document.createElement("option");
     o.value = v;
     o.textContent = label;
     s.appendChild(o);
   }
-  return s;
+  return named(s, part, t("rule.gang"));
 }
 
 // The shared <datalist> id every `node` input points at, so picking a device name inserts its node id.
@@ -102,10 +107,10 @@ const NODE_LIST_ID = "rule-node-options";
 
 /** A `node` field as a COMBO box: a free-text input (so an undiscovered node id still works, and
  *  `parseNode` reads it unchanged) backed by the shared datalist of discovered device names. */
-function nodeInput(): HTMLInputElement {
+function nodeInput(part: string): HTMLInputElement {
   const i = finp(t("rule.phNode"), 14); // wider so a picked "name · room" label stays readable
   i.setAttribute("list", NODE_LIST_ID);
-  return i;
+  return named(i, part, t("rule.phNode"));
 }
 
 /** Build the datalist of discovered nodes: option value = the node id (what lands in the input and
@@ -189,16 +194,17 @@ export type Predicate = {
  */
 function predicateEditor(
   vocab: RuleVocab,
+  part: string,
   seed?: { node?: number; field: string; op: string; value: unknown; endpoint?: number },
 ): { el: HTMLElement; read: () => Predicate } {
   const wrap = document.createElement("span");
-  const field = sel(Object.keys(vocab.state_fields));
-  const op = sel(vocab.cmp_ops);
-  const val = finp(t("rule.phValue"), 7);
-  const node = nodeInput();
+  const field = named(sel(Object.keys(vocab.state_fields)), part, t("rule.field"));
+  const op = named(sel(vocab.cmp_ops), part, t("rule.comparison"));
+  const val = named(finp(t("rule.phValue"), 7), part, t("rule.phValue"));
+  const node = nodeInput(part);
   // Optional gang selector: "" = the whole device, "1"/"2" = one gang of a multi-gang `switch`. Shown
   // only for the `switch` field (the only place a per-endpoint on/off exists).
-  const endpoint = gangSelect();
+  const endpoint = gangSelect(part);
   const syncNode = (): void => {
     node.style.display = vocab.state_fields[field.value] === true ? "none" : "";
     endpoint.style.display = field.value === "switch" ? "" : "none"; // a gang only applies to a switch
@@ -246,8 +252,9 @@ export type TimeWindow = {
  */
 function timeWindowEditor(seed?: TimeWindow): { el: HTMLElement; read: () => TimeWindow } {
   const wrap = document.createElement("span");
-  const start = finp(t("rule.phWindowStart"), 6);
-  const end = finp(t("rule.phWindowEnd"), 6);
+  const part = t("auto.conditions");
+  const start = named(finp(t("rule.phWindowStart"), 6), part, t("rule.windowStart"));
+  const end = named(finp(t("rule.phWindowEnd"), 6), part, t("rule.windowEnd"));
   const days = daysPicker(seed?.days);
   if (seed !== undefined) {
     start.value = seed.start;
@@ -305,6 +312,7 @@ const WIZARD_ACTION_KEYS: Record<string, readonly string[]> = {
 const FORM_HANDLES = new WeakMap<HTMLElement, RuleFormHandle>();
 /** Gives a built form the current devices and air conditioning; what is already filled in stays. */
 const FORM_UPDATES = new WeakMap<HTMLElement, (klima: Klima, devices: Record<string, DeviceInfo>) => void>();
+let captionedControls = 0; // numbers the ids that link captions to their controls, unique across forms
 
 function isScalar(v: unknown): v is string | number | boolean {
   return typeof v === "string" || typeof v === "number" || typeof v === "boolean";
@@ -467,6 +475,9 @@ export function renderRuleForm(
     const l = document.createElement("label");
     l.textContent = `${label} `;
     l.style.color = "#555";
+    captionedControls += 1;
+    element.id = `rule-field-${String(captionedControls)}`;
+    l.htmlFor = element.id;
     w.append(l, element);
     box.appendChild(w);
     return element;
@@ -509,9 +520,10 @@ export function renderRuleForm(
   const buildTrigger = (seed?: Record<string, unknown>): void => {
     tFields.replaceChildren();
     const tt = tType.value;
+    const part = t("auto.trigger");
     if (tt === "scene") {
-      const node = nodeInput();
-      const sid = finp("scene_id", 5);
+      const node = nodeInput(part);
+      const sid = named(finp("scene_id", 5), part, t("audit.action.scene"));
       tFields.append(node, sid);
       if (seed !== undefined) {
         node.value = scalarToInput(seed.node);
@@ -525,6 +537,7 @@ export function renderRuleForm(
     } else if (tt === "state") {
       const pe = predicateEditor(
         vocab,
+        part,
         seed === undefined
           ? undefined
           : (seed as { node?: number; field: string; op: string; value: unknown; endpoint?: number }),
@@ -532,7 +545,7 @@ export function renderRuleForm(
       tFields.append(pe.el);
       tRead = () => pe.read();
     } else if (tt === "time") {
-      const at = finp("HH:MM", 6);
+      const at = named(finp("HH:MM", 6), part, t("budget.receipts.time"));
       const days = daysPicker(seed?.days as number[] | null | undefined);
       tFields.append(at, days.el);
       if (seed !== undefined) at.value = scalarToInput(seed.at);
@@ -545,8 +558,8 @@ export function renderRuleForm(
         return o;
       };
     } else if (tt === "sun") {
-      const ev = sel(vocab.sun_events);
-      const off = finp(t("rule.phOffset"), 6);
+      const ev = named(sel(vocab.sun_events), part, t("rule.event"));
+      const off = named(finp(t("rule.phOffset"), 6), part, t("rule.phOffset"));
       off.value = "0";
       const days = daysPicker(seed?.days as number[] | null | undefined);
       tFields.append(ev, off, days.el);
@@ -564,8 +577,8 @@ export function renderRuleForm(
         return o;
       };
     } else if (tt === "presence") {
-      const mac = finp("aa:bb:cc:dd:ee:ff", 17);
-      const ev = sel(vocab.presence_events);
+      const mac = named(finp("aa:bb:cc:dd:ee:ff", 17), part, "MAC");
+      const ev = named(sel(vocab.presence_events), part, t("rule.event"));
       tFields.append(mac, ev);
       if (seed !== undefined) {
         mac.value = scalarToInput(seed.mac);
@@ -577,7 +590,7 @@ export function renderRuleForm(
         return { mac: m, event: ev.value };
       };
     } else {
-      const expr = finp("* * * * *", 14);
+      const expr = named(finp("* * * * *", 14), part, "cron");
       tFields.append(expr);
       if (seed !== undefined) expr.value = scalarToInput(seed.expr);
       tRead = () => {
@@ -610,6 +623,7 @@ export function renderRuleForm(
     rm.type = "button";
     rm.textContent = "×";
     rm.title = t("rule.remove");
+    rm.setAttribute("aria-label", t("rule.remove"));
     rm.addEventListener("click", () => {
       condBox.removeChild(row);
       const i = conds.indexOf(entry);
@@ -622,7 +636,7 @@ export function renderRuleForm(
   const addCondBtn = document.createElement("button");
   addCondBtn.type = "button";
   addCondBtn.textContent = t("rule.addCondition");
-  addCondBtn.addEventListener("click", () => { addCondRow(predicateEditor(vocab)); });
+  addCondBtn.addEventListener("click", () => { addCondRow(predicateEditor(vocab, t("auto.conditions"))); });
   const addWindowBtn = document.createElement("button");
   addWindowBtn.type = "button";
   addWindowBtn.style.marginLeft = "0.3rem";
@@ -649,6 +663,7 @@ export function renderRuleForm(
     const klimaModes = Object.keys(shownKlima.power_on ?? {}).sort();
     const row = document.createElement("span");
     row.style.marginRight = "0.3rem";
+    const part = t("auto.actions");
     const op = sel(
       (klimaModes.length > 0 ? ["klima"] : []).concat([
         "switch",
@@ -659,6 +674,7 @@ export function renderRuleForm(
         "ir",
       ]),
     );
+    op.setAttribute("aria-label", part);
     const fields = document.createElement("span");
     let aRead: () => ReadObj = () => ({});
     // `s` seeds the per-op fields ONLY on the initial build; a manual op-type change rebuilds empty
@@ -667,8 +683,8 @@ export function renderRuleForm(
       fields.replaceChildren();
       const k = op.value;
       if (k === "klima") {
-        const mode = sel(klimaModes.concat(["off"]));
-        const temp = sel([]);
+        const mode = named(sel(klimaModes.concat(["off"])), part, t("ctl.mode"));
+        const temp = named(sel([]), part, t("user.temperature"));
         const fill = (): void => {
           temp.replaceChildren();
           temp.style.display = mode.value === "off" ? "none" : "";
@@ -684,8 +700,8 @@ export function renderRuleForm(
           button: mode.value === "off" ? "off" : `on_${mode.value}_${temp.value}`,
         });
       } else if (k === "ir") {
-        const file = finp("/ext/infrared/x.ir", 18);
-        const btn = finp(t("rule.phButton"), 10);
+        const file = named(finp("/ext/infrared/x.ir", 18), part, t("rule.file"));
+        const btn = named(finp(t("rule.phButton"), 10), part, t("rule.phButton"));
         fields.append(file, btn);
         if (s !== undefined) {
           file.value = scalarToInput(s.file);
@@ -698,10 +714,10 @@ export function renderRuleForm(
           return { op: "ir", file: f, button: b };
         };
       } else if (k === "switch" || k === "thermostat_power") {
-        const node = nodeInput();
-        const on = sel(["on", "off"]);
+        const node = nodeInput(part);
+        const on = named(sel(["on", "off"]), part, t("tbl.state"));
         // `switch` can act on ONE gang of a multi-gang switch; thermostat_power is always whole-node.
-        const endpoint = k === "switch" ? gangSelect() : null;
+        const endpoint = k === "switch" ? gangSelect(part) : null;
         fields.append(node, on);
         if (endpoint !== null) fields.append(endpoint);
         if (s !== undefined) {
@@ -717,8 +733,8 @@ export function renderRuleForm(
           return act;
         };
       } else if (k === "level" || k === "cover") {
-        const node = nodeInput();
-        const value = finp(t("rule.phValue"), 5);
+        const node = nodeInput(part);
+        const value = named(finp(t("rule.phValue"), 5), part, t("rule.phValue"));
         fields.append(node, value);
         if (s !== undefined) {
           node.value = scalarToInput(s.node);
@@ -730,8 +746,8 @@ export function renderRuleForm(
           return { op: k, node: n, value: num(value.value, `${k} value`) };
         };
       } else {
-        const node = nodeInput();
-        const c = finp("°C", 5);
+        const node = nodeInput(part);
+        const c = named(finp("°C", 5), part, t("user.temperature"));
         fields.append(node, c);
         if (s !== undefined) {
           node.value = scalarToInput(s.node);
@@ -754,6 +770,7 @@ export function renderRuleForm(
     rm.type = "button";
     rm.textContent = "×";
     rm.title = t("rule.remove");
+    rm.setAttribute("aria-label", t("rule.remove"));
     rm.addEventListener("click", () => {
       if (acts.length <= 1) return; // always keep at least one action
       actBox.removeChild(row);
@@ -869,6 +886,7 @@ export function renderRuleForm(
       } else {
         addCondRow(predicateEditor(
           vocab,
+          t("auto.conditions"),
           o as { node?: number; field: string; op: string; value: unknown; endpoint?: number },
         ));
       }

@@ -6,6 +6,7 @@ import type {
   AlarmEventRecord,
   AlarmEventsPage,
   AlarmLiveEvent,
+  AlarmMemberLeaveOutResult,
   AlarmMemberPresence,
   AlarmModeResult,
   AlarmPresenceDevice,
@@ -14,6 +15,7 @@ import type {
   AlarmSettingsRequest,
   AlarmSettingsResult,
   AlarmStatus,
+  AlarmUncountedMember,
   DeviceInfo,
   LiveEvent,
 } from "./api/types";
@@ -52,7 +54,9 @@ export interface AlarmApi {
   /** Contract 0.94.0 presence-device management; the section is omitted without both. */
   fetchDevices?: () => Promise<AlarmDevicesPage | null>;
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
-  /** Confirms a bulk acknowledgement or an unenroll; defaults to `window.confirm`. */
+  /** Contract 0.104.0: let Auto arm without a member who is no longer counted, or take that back. */
+  leaveMemberOut?: (username: string, leftOut: boolean) => Promise<AlarmMemberLeaveOutResult | null>;
+  /** Confirms a bulk acknowledgement, an unenroll, or leaving a member out and back; defaults to `window.confirm`. */
   confirm?: (message: string) => boolean;
 }
 
@@ -103,11 +107,24 @@ const IDLE_KEYS: Record<string, MessageKey> = {
   no_device: "alarm.idle.noDevice",
   silent_devices: "alarm.idle.silentDevices",
   location_unknown: "alarm.idle.locationUnknown",
+  member_not_counted: "alarm.idle.memberNotCounted",
 };
 
 /** Why Auto mode cannot arm, from `auto_idle_reason`; a newer server's reason reads generically. */
 export function autoIdleText(reason: string): string {
   return t(IDLE_KEYS[reason] ?? "alarm.idle.other");
+}
+
+const UNCOUNTED_KEYS: Record<string, MessageKey> = {
+  missing: "alarm.uncounted.missing",
+  held: "alarm.uncounted.held",
+  left_out: "alarm.uncounted.leftOut",
+  never_counted: "alarm.uncounted.neverCounted",
+};
+
+/** What it means that Auto doesn't count this member; a newer server's status reads generically. */
+function uncountedText(status: string): string {
+  return t(UNCOUNTED_KEYS[status] ?? "alarm.uncounted.other");
 }
 
 export function sensorLabel(node: number, kind: AlarmSensor["kind"], devices: Record<string, DeviceInfo>): string {
@@ -353,6 +370,22 @@ export function mountAlarm(
   const idleReason = el("span", "alarm-idle");
   idleReason.hidden = true;
   const members = el("span", "alarm-members");
+  const uncounted = el("section", "alarm-uncounted");
+  uncounted.hidden = true;
+  const uncountedTitle = el("h3");
+  uncountedTitle.textContent = t("alarm.uncounted.title");
+  const uncountedList = el("ul", "alarm-device-list");
+  const uncountedStatus = statusRegion();
+  // Choosing Auto while it is on ends no hold, so say what does.
+  const startAfresh = el("p", "alarm-device-meta");
+  startAfresh.textContent = t("alarm.uncounted.startAfresh", {
+    disarmed: t("alarm.mode.disarmed"), auto: t("alarm.mode.auto"),
+  });
+  uncounted.append(uncountedTitle, uncountedList, startAfresh);
+  let uncountedPaintKey = "";
+  let nobodyCounted = false;
+  let leavingOut = false;
+  const leaveMemberOut = canManage ? api.leaveMemberOut : undefined;
   const modeGroup = el("div", "alarm-mode");
   modeGroup.setAttribute("role", "group");
   modeGroup.setAttribute("aria-label", t("alarm.mode.label"));
@@ -370,7 +403,10 @@ export function mountAlarm(
     modeBtns.set(mode, btn);
     modeGroup.appendChild(btn);
   }
-  els.home.replaceChildren(chip, idleReason, members, ...(canControl ? [modeGroup, modeStatus] : []));
+  els.home.replaceChildren(
+    chip, idleReason, members, ...(canControl ? [modeGroup, modeStatus] : []), uncounted,
+    ...(leaveMemberOut === undefined ? [] : [uncountedStatus]),
+  );
 
   const panelTitle = el("h2");
   panelTitle.textContent = t("alarm.settings.title");
@@ -597,6 +633,74 @@ export function mountAlarm(
     paintMode(status.mode);
   }
 
+  function uncountedRow(member: AlarmUncountedMember): HTMLLIElement {
+    const row = el("li", "alarm-device");
+    row.dataset.username = member.username;
+    row.dataset.status = member.status;
+    const name = el("bdi", "alarm-device-name");
+    name.textContent = member.username;
+    const meaning = el("span", "alarm-device-meta");
+    meaning.textContent = nobodyCounted ? t("alarm.uncounted.other") : uncountedText(member.status);
+    row.append(name, meaning);
+    const leftOut = member.status === "left_out";
+    const droppedOut = member.status === "missing" || member.status === "held";
+    if (leaveMemberOut !== undefined && (leftOut || (droppedOut && !nobodyCounted))) {
+      const toggle = el("button", "alarm-device-remove");
+      toggle.type = "button";
+      toggle.textContent = t(leftOut ? "alarm.uncounted.restore" : "alarm.uncounted.leaveOut");
+      toggle.disabled = leavingOut;
+      toggle.addEventListener("click", () => { void setLeftOut(member.username, !leftOut); });
+      row.appendChild(toggle);
+    }
+    return row;
+  }
+
+  function uncountedButton(username: string | undefined): HTMLButtonElement | undefined {
+    return [...uncountedList.querySelectorAll("button")]
+      .find((button) => button.closest("li")?.dataset.username === username);
+  }
+
+  /** Auto's count only matters in Auto, and with nobody counted Auto can't arm whoever is left out. */
+  function paintUncounted(shown: AlarmUncountedMember[], nobody = false): void {
+    nobodyCounted = nobody;
+    uncounted.hidden = shown.length === 0;
+    startAfresh.hidden = nobody || !shown.some((member) => member.status === "held");
+    // Keep unchanged rows, so clicks and focus survive the next poll.
+    const key = JSON.stringify([nobody, shown]);
+    if (key === uncountedPaintKey) return;
+    uncountedPaintKey = key;
+    const active = document.activeElement;
+    const focused = uncountedList.contains(active) ? active?.closest("li")?.dataset.username : undefined;
+    uncountedList.replaceChildren(...shown.map(uncountedRow));
+    if (focused !== undefined) uncountedButton(focused)?.focus();
+  }
+
+  function setLeavingOut(active: boolean): void {
+    leavingOut = active;
+    for (const button of uncountedList.querySelectorAll("button")) button.disabled = active;
+  }
+
+  async function setLeftOut(username: string, leftOut: boolean): Promise<void> {
+    if (leaveMemberOut === undefined || leavingOut) return;
+    const question = leftOut ? "alarm.uncounted.leaveOutConfirm" : "alarm.uncounted.restoreConfirm";
+    if (!confirm(t(question, { user: username }))) return;
+    const hadFocus = uncountedButton(username) === document.activeElement;
+    uncountedStatus.textContent = "";
+    uncountedStatus.className = "status";
+    setLeavingOut(true);
+    const result = await callApi("write", () => leaveMemberOut(username, leftOut));
+    if (isStopped()) return;
+    setLeavingOut(false);
+    if (result === null) {
+      uncountedStatus.textContent = t("alarm.uncounted.error");
+      uncountedStatus.className = "status err";
+    }
+    // Disabling the button drops keyboard focus; hand it back unless it moved elsewhere.
+    if (hadFocus && document.activeElement === document.body) uncountedButton(username)?.focus();
+    // Also after a refusal: the member may be counted again by now.
+    void refreshStatus();
+  }
+
   function canEditSettings(): boolean {
     return canManage && lastSettings !== null && !settingsSaving && !stopped;
   }
@@ -788,6 +892,7 @@ export function mountAlarm(
       chip.textContent = t("alarm.loadError");
       chip.dataset.state = "error";
       paintIdleReason(null);
+      paintUncounted([]);
       paintMode(null);
       return gen;
     }
@@ -796,6 +901,7 @@ export function mountAlarm(
     if (wasDisarmed !== (status.mode === "disarmed")) armPoll();
     paintChip(status);
     members.textContent = status.members.map(memberLine).join(" · ");
+    paintUncounted(status.mode === "auto" ? status.uncounted_members ?? [] : [], status.members.length === 0);
     const event = status.last_event;
     if (event !== null && event.acked_at !== null) {
       const previous = eventsById.get(event.id);
