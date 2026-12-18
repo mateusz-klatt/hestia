@@ -98,10 +98,10 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
                 await self._left(seconds)
                 if days is not None:
                     expected += [("first", OWN[days]), ("second", OWN[days])]
-                self.assertEqual(self.sent, expected)
+                self.assertCountEqual(self.sent, expected)  # the phones are told at the same time
                 self._restart()
                 await self._pass()
-                self.assertEqual(self.sent, expected)
+                self.assertCountEqual(self.sent, expected)
         self.assertEqual(self.audit.call_args_list, [mock.call("credential_ending", sent=2, failed=0, revoked=0)] * 2)
 
     async def test_a_server_that_was_off_sends_only_the_stage_that_is_true(self):
