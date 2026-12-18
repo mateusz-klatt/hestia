@@ -87,7 +87,7 @@ export function renderViewSwitch(
   }
   if (els.alarmEl !== undefined) {
     const alarmBtn = document.createElement("button");
-    alarmBtn.textContent = t("grants.domain.alarm");
+    alarmBtn.textContent = `🛡️ ${t("grants.domain.alarm")}`;
     tabs.push({ name: "alarm", btn: alarmBtn, section: els.alarmEl });
   }
   if (showAdmin) tabs.push({ name: "admin", btn: adminBtn, section: els.adminEl });

@@ -98,12 +98,20 @@ function typeCell(info: DeviceInfo): HTMLTableCellElement {
   return td;
 }
 
+/** How a screen reader should refer to a device: its name, or its node id while it has none. */
+function deviceLabel(node: string, info: DeviceInfo): string {
+  const name = info.name?.trim() ?? "";
+  return name === "" ? `${t("tbl.node")} ${node}` : name;
+}
+
 /** An editable label cell: `<input class="name|room">` + Save + a status span. */
-function editCell(field: "name" | "room", value: string): HTMLTableCellElement {
+function editCell(field: "name" | "room", value: string, device: string): HTMLTableCellElement {
   const td = document.createElement("td");
-  td.dataset.label = field === "name" ? t("tbl.name") : t("tbl.room");
+  const column = field === "name" ? t("tbl.name") : t("tbl.room");
+  td.dataset.label = column;
   const input = document.createElement("input");
   input.className = field;
+  input.setAttribute("aria-label", `${device} — ${column}`);
   input.value = value;
   const save = document.createElement("button");
   save.type = "button";
@@ -134,6 +142,7 @@ function stanCell(info: DeviceInfo): HTMLTableCellElement {
 /** One device row: node / last seen / battery / inferred type / stan / name / room. */
 export function deviceRow(node: string, info: DeviceInfo): HTMLTableRowElement {
   const tr = document.createElement("tr");
+  const device = deviceLabel(node, info);
   tr.dataset.node = node;
   tr.dataset.type = info.type;
   tr.appendChild(cell(node, undefined, t("tbl.node")));
@@ -142,17 +151,18 @@ export function deviceRow(node: string, info: DeviceInfo): HTMLTableRowElement {
   tr.appendChild(typeCell(info));
   tr.appendChild(stanCell(info));
   tr.appendChild(cell("", "actions", t("tbl.actions"))); // akcje — control buttons wired by the live decorator (PR-4a)
-  tr.appendChild(editCell("name", info.name ?? "")); // name + Save — wired by the registry binder (PR-4b)
-  tr.appendChild(editCell("room", info.room ?? ""));
+  tr.appendChild(editCell("name", info.name ?? "", device)); // name + Save — wired by the registry binder (PR-4b)
+  tr.appendChild(editCell("room", info.room ?? "", device));
   return tr;
 }
 
 /** An editable per-endpoint label cell: `<input class="ep-name">` + Save + status. */
-function epNameCell(name: string): HTMLTableCellElement {
+function epNameCell(name: string, channel: string): HTMLTableCellElement {
   const td = document.createElement("td");
   td.dataset.label = t("tbl.name");
   const input = document.createElement("input");
   input.className = "ep-name";
+  input.setAttribute("aria-label", `${channel} — ${t("tbl.name")}`);
   input.value = name;
   const save = document.createElement("button");
   save.type = "button";
@@ -163,18 +173,19 @@ function epNameCell(name: string): HTMLTableCellElement {
 }
 
 /** A per-endpoint sub-row of a multi-gang switch (label + on/off + editable name). */
-function subRow(node: string, ep: string, on: boolean, name: string): HTMLTableRowElement {
+function subRow(node: string, ep: string, on: boolean, name: string, device: string): HTMLTableRowElement {
   const tr = document.createElement("tr");
+  const channel = t("dev.channel", { ep });
   tr.className = "subrow";
   tr.dataset.node = node; // shares its parent's node id so SSE can address it…
   tr.dataset.ep = ep; // …and data-ep makes the individual channel addressable
   tr.appendChild(cell("")); // node
   tr.appendChild(cell("")); // last seen
   tr.appendChild(cell("")); // battery
-  tr.appendChild(cell(t("dev.channel", { ep }), "sub-label"));
+  tr.appendChild(cell(channel, "sub-label"));
   tr.appendChild(cell(onOff(on), "stan ep-stan", t("tbl.state")));
   tr.appendChild(cell("", "actions", t("tbl.actions"))); // akcje — endpoint buttons wired by the live decorator
-  tr.appendChild(epNameCell(name)); // per-channel label — wired by the registry binder (PR-4b)
+  tr.appendChild(epNameCell(name, `${device} ${channel.replace("↳ ", "")}`)); // per-channel label — wired by the registry binder (PR-4b)
   tr.appendChild(cell("")); // room
   return tr;
 }
@@ -189,7 +200,7 @@ export function renderDeviceRows(tbody: HTMLElement, devices: Record<string, Dev
     if (eps !== null && Object.keys(eps).length > 1) {
       const names = info.endpoint_names ?? {};
       for (const ep of Object.keys(eps).sort((a, b) => Number(a) - Number(b))) {
-        tbody.appendChild(subRow(node, ep, eps[ep] === true, names[ep] ?? ""));
+        tbody.appendChild(subRow(node, ep, eps[ep] === true, names[ep] ?? "", deviceLabel(node, info)));
       }
     }
   }

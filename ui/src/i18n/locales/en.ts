@@ -402,6 +402,13 @@ const en = {
   "rule.phNode": "node",
   "rule.phValue": "value",
   "rule.gang": "gang", // a11y name for the per-gang selector on a `switch` predicate (— / 1 / 2)
+  // Screen-reader names for wizard controls without a visible caption.
+  "rule.field": "field",
+  "rule.comparison": "comparison",
+  "rule.event": "event",
+  "rule.file": "file",
+  "rule.windowStart": "start time",
+  "rule.windowEnd": "end time",
   "rule.phRuleId": "rule-id",
   "rule.phButton": "button",
   "rule.phOffset": "offset min",

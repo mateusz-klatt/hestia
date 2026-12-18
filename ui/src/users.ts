@@ -176,6 +176,7 @@ export function renderUsersPanel(container: HTMLElement, api: UsersApi): UsersPa
   addPass.autocomplete = "new-password";
   const addRole = roleSelect("viewer");
   addRole.classList.add("users-add-role");
+  addRole.setAttribute("aria-label", t("users.role"));
   const addBtn = button("users-add-btn", t("users.add"));
   addBtn.type = "submit";
   const addStatus = document.createElement("span");
