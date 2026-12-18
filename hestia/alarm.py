@@ -375,10 +375,17 @@ def _is_held(row: "AlarmHouseholdMember", *, was_armed: bool, home: bool) -> boo
 
 def _phone_drops_out(session, username: str, *, armed: "bool | None") -> None:
     """A phone is about to end its own reporting. It works, so its person may be at home: unless the alarm is armed
-    right now, they are missing and not held, whatever is remembered. Still counted by another phone, they forget it."""
+    right now, they are missing and not held, whatever is remembered. If another phone still counts, that is kept for
+    when it drops out too, until :func:`_phone_reports` (#544)."""
     if not armed:
         session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
                         .values(held=False))
+
+
+def _phone_reports(session, username: str) -> None:
+    """A phone of this member has reported, so a later drop is decided afresh."""
+    session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
+                    .values(held=None, left_out_by=None, left_out_at=None))
 
 
 def _uncounted_status(row: "AlarmHouseholdMember | None", *, was_armed: bool, home: bool) -> str:
@@ -395,8 +402,9 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
     Once counted, a member who no longer is blocks new arming in Auto, whatever the cause. If Auto has had the
     alarm armed, the member is held instead: losing a phone must not switch the alarm off in an empty home. That
     memory, and every hold, ends when a counted member is home or a person changes the mode (:func:`_end_holds`),
-    not when a report merely goes stale. Counting again ends the member's own hold. Somebody who isn't eligible is
-    ignored, and is missing once they are eligible again without a counted phone.
+    not when a report merely goes stale. Counting again ends the member's own hold. A member who was missing, or who
+    ended a phone's reporting themselves, is missing again if they drop out before any phone of theirs has reported.
+    Somebody who isn't eligible is ignored, and is missing once they are eligible again without a counted phone.
 
     With ``settle`` the answer is also stored, which needs the write lock. Without it nothing is written, and a
     later settling gives the same answer.
@@ -421,7 +429,9 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
             session.add(AlarmHouseholdMember(username=username))
         for username, row in rows.items():
             if username in counted:
-                row.held = row.left_out_by = row.left_out_at = None
+                row.left_out_by = row.left_out_at = None
+                if row.held:
+                    row.held = None
             elif username in uncounted:
                 row.held = _is_held(row, was_armed=was_armed, home=home)
             else:
@@ -919,6 +929,7 @@ class AlarmEngine:
             stale_s, silent_s = settings.presence_stale_s, settings.silent_device_threshold_s
         phase = authz.require_supported_policy_phase(session)
         enrollments = []
+        unheard = set()
         for row, eligible, token in session.execute(
             select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
             .join(User, User.username == AlarmPresence.username)
@@ -927,8 +938,10 @@ class AlarmEngine:
             if not eligible or device_token_withdrawn(token):
                 withdraw(row)
             else:
-                silent = device_inactive(row, token, now, silent_s)
-                enrollments.append((row, device_token_live(token, now), silent))
+                live, silent = device_token_live(token, now), device_inactive(row, token, now, silent_s)
+                enrollments.append((row, live, silent))
+                if not silent and (not live or device_inactive(row, token, now, stale_s)):
+                    unheard.add(row.username)
         # A live, non-dormant device supersedes its member's expired enrollments.
         live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
         if live_users:
@@ -946,12 +959,10 @@ class AlarmEngine:
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
         occ = occupancy_from_reports(reports, now=now, stale_s=stale_s)
-        # Members whose phone went quiet: their report is stale, or their credential has expired. A phone that can
-        # report and never did has not gone quiet.
-        spoke = {row.username for row, live, dormant in enrollments
-                 if not dormant and (not live or row.reported_at is not None)}
+        # Members whose phone went quiet, only for the notice: their report is stale, their credential has expired, or
+        # they enrolled ``presence_stale_s`` ago and have never reported (#546).
         quiet = [member["username"] for member in occ["members"]
-                 if member["presence"] == PERSON_UNKNOWN and member["username"] in spoke]
+                 if member["presence"] == PERSON_UNKNOWN and member["username"] in unheard]
         return {**occ, "unknown_reason": reason, "quiet_members": quiet}
 
     @staticmethod
@@ -1530,6 +1541,7 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
+                _phone_reports(session, username)
             # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
             # The daily evaluation notes one that lasts.
             armed, _occ, _settings, _mode = self._settle(session, now)

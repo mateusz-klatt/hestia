@@ -713,6 +713,85 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(self.engine.status()["effective_armed"])
         self._assert_sent()
 
+    def _signs_in_without_reporting(self):
+        _live_token(self.sessions, "spouse-new", "spouse", self.clock())
+        self.engine.enroll("spouse-new", "spouse")
+        self.signed_in_at = self.clock()
+        self.assertFalse(self.engine.status()["effective_armed"])
+
+    def _owner_is_away_after(self, seconds):
+        """That long after the sign-in. Return whether the alarm is armed."""
+        self.clock.value = self.signed_in_at + seconds
+        self._report("away", "owner")
+        return self.engine.status()["effective_armed"]
+
+    def test_a_new_sign_in_that_never_reports_is_told_once_after_a_day(self):
+        self._everyone_leaves()
+        self.engine.unenroll("spouse-phone")
+        self._signs_in_without_reporting()
+        self.assertFalse(self._owner_is_away_after(DAY - 120))
+        self._assert_sent()
+        self._restart()
+        self.clock.value = self.signed_in_at + DAY - 1
+        self.engine.status()
+        self.assertEqual(self.notifier.sent, [])
+        self.assertFalse(self._owner_is_away_after(DAY))
+        self._assert_sent(STALE)
+        for day in (2, 6):
+            self._restart()
+            self.assertFalse(self._owner_is_away_after(day * DAY))
+            self._assert_sent(STALE)
+        self.assertTrue(self._owner_is_away_after(SILENT))  # the arming follows the same limit as before
+        self._assert_sent(STALE)
+        # Its first report ends the silence, and the next silence is told.
+        self.engine.report_presence("spouse-new", "spouse", "away")
+        self._assert_sent(STALE)
+        self._owner_reports_after(DAY + 1)
+        self._assert_sent(STALE, STALE)
+
+    def test_a_new_sign_in_counts_as_quiet_by_the_stale_limit_of_the_settings(self):
+        self.engine.put_settings({"presence_stale_s": 2 * DAY}, "owner")
+        self._count("owner", "away")
+        self._signs_in_without_reporting()
+        self._owner_is_away_after(2 * DAY - 120)
+        self._assert_sent()
+        self._owner_is_away_after(2 * DAY)
+        self._assert_sent(STALE)
+
+    def test_a_new_sign_in_that_never_reports_is_no_news_while_somebody_is_home_or_in_another_mode(self):
+        self._count("owner", "home")
+        self._signs_in_without_reporting()
+        self._owner_reports_after(DAY + 1, "home")
+        self._assert_sent()
+        self.engine.set_mode("disarmed", "owner")
+        self._report("away", "owner")
+        self._assert_sent()
+        self.engine.set_mode("auto", "owner")
+        self._assert_sent(STALE)
+
+    def test_a_new_sign_in_is_no_news_if_auto_was_not_armed_and_nobody_is_known_to_be_away(self):
+        self._count("owner", "home")
+        self._signs_in_without_reporting()
+        self.clock.advance(DAY + 1)
+        self.engine.status()
+        self._assert_sent()
+
+    def test_a_new_sign_in_that_reports_in_time_is_no_news(self):
+        self._count("owner", "away")
+        self._signs_in_without_reporting()
+        self.clock.advance(DAY - 60)
+        self.engine.report_presence("spouse-new", "spouse", "away")
+        self.assertTrue(self._owner_is_away_after(DAY + 1))
+        self._assert_sent()
+
+    def test_a_new_sign_in_without_a_report_continues_a_silence_that_was_told(self):
+        self._everyone_leaves()
+        self._owner_reports_after(DAY + 1)
+        self._assert_sent(STALE)
+        self._signs_in_without_reporting()
+        self._owner_is_away_after(DAY + 1)
+        self._assert_sent(STALE)
+
     # -- why a device left ------------------------------------------------------------------------
 
     def test_every_way_out_is_journalled_with_its_cause(self):

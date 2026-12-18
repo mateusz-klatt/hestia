@@ -299,6 +299,75 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.withdraw_presence("spouse-phone", "spouse")
         self._assert_state(False, {}, household="occupied")
 
+    # -- a member with a second, dead phone (#544) -------------------------------------------------
+
+    def _everyone_leaves_and_the_spouse_has_two_phones(self):
+        self._reset()
+        self._count("spouse", "home", "spouse-tablet")
+        self.died_at = self.clock()
+        for device_id, username in (("spouse-tablet", "spouse"), ("spouse-phone", "spouse"), ("owner-phone", "owner")):
+            self.engine.report_presence(device_id, username, "away")
+        self._assert_state(True, {}, household="empty")
+
+    def test_a_dead_phone_does_not_undo_that_its_owner_turned_reporting_off_on_the_other_one(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self._everyone_leaves_and_the_spouse_has_two_phones()
+                self._only_the_owner_reports(1)
+                self.engine.withdraw_presence("spouse-phone", "spouse")  # at home, unseen
+                for day in (2, 4, 6):
+                    if restart:
+                        self._restart()
+                    self._only_the_owner_reports(day)
+                self._the_dead_phone_goes_silent()
+                self._assert_blocked()
+                self._restart()
+                self._assert_blocked()
+
+    def test_a_report_from_the_other_phone_ends_the_memory_of_a_withdrawal(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self._everyone_leaves_and_the_spouse_has_two_phones()
+                self._only_the_owner_reports(1)
+                self.engine.withdraw_presence("spouse-phone", "spouse")
+                if restart:
+                    self._restart()
+                self.died_at = self.clock()
+                self.engine.report_presence("spouse-tablet", "spouse", "away")  # only now does it die
+                self._assert_state(True, {}, household="empty")
+                if restart:
+                    self._restart()
+                self._only_the_owner_reports(1, 6)
+                self._the_dead_phone_goes_silent()
+                self._assert_held()
+
+    def test_with_a_second_phone_a_withdrawal_while_armed_or_a_removal_by_a_manager_is_not_remembered(self):
+        for name, days, drop in (
+            ("withdrawn while armed", (), lambda: self.engine.withdraw_presence("spouse-phone", "spouse")),
+            ("removed while idle", (1,), lambda: self.engine.remove_device("spouse-phone", "owner")),
+        ):
+            with self.subTest(name):
+                self._everyone_leaves_and_the_spouse_has_two_phones()
+                self._only_the_owner_reports(*days)
+                drop()
+                self._restart()
+                self._only_the_owner_reports(2, 6)
+                self._the_dead_phone_goes_silent()
+                self._assert_held()
+
+    def test_a_new_sign_in_that_never_reports_does_not_undo_a_withdrawal(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1)
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self._assert_blocked()
+        self.died_at = self.clock()
+        _live_token(self.sessions, "spouse-new", "spouse", self.clock(), issued_permissions=PRESENCE_SCOPE)
+        self.engine.enroll("spouse-new", "spouse")
+        self._restart()
+        self._only_the_owner_reports(1, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_blocked()
+
     # -- how a hold ends --------------------------------------------------------------------------
 
     def _hold(self):
