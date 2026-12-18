@@ -713,6 +713,30 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(self.engine.status()["effective_armed"])
         self._assert_sent()
 
+    def test_a_second_phone_that_dies_after_a_withdrawal_blocks_auto_although_it_had_armed(self):
+        """The choice for #544: a phone lost while armed holds its member, but one that dies doesn't, because its
+        person may have come home with it. The managers are told."""
+        self._both_home()
+        self._count("spouse", "away", "spouse-tablet")
+        self._report("away", "spouse")
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        died_at = self.clock()
+        self._report("away", "owner")
+        self.assertTrue(self.engine.status()["effective_armed"])
+        self._assert_sent()
+        for day in (1, 6):
+            self._restart()
+            self.clock.value = died_at + day * DAY + 1
+            self._report("away", "owner")
+            self.assertEqual(self.engine.status()["auto_idle_reason"], "location_unknown")
+            self._assert_sent(STALE)
+        self.clock.value = died_at + SILENT
+        self._report("away", "owner")
+        status = self.engine.status()
+        self.assertEqual((status["effective_armed"], status["uncounted_members"]),
+                         (False, [{"username": "spouse", "status": "missing"}]))
+        self._assert_sent(STALE, BLOCKED)
+
     def _signs_in_without_reporting(self):
         _live_token(self.sessions, "spouse-new", "spouse", self.clock())
         self.engine.enroll("spouse-new", "spouse")

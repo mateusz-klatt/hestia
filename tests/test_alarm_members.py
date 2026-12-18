@@ -355,6 +355,59 @@ class MemberRuleTests(unittest.TestCase):
                 self._the_dead_phone_goes_silent()
                 self._assert_held()
 
+    def test_losing_the_second_phone_while_armed_keeps_the_alarm_armed_despite_an_earlier_withdrawal(self):
+        def signs_out():
+            with self.sessions.begin() as session:
+                alarm.unenroll_device(session, "spouse-tablet", clock=self.clock, by_phone=True)
+
+        def password_reset():
+            with alarm.watching_quorum(self.engine):
+                store_sql.set_user_password("spouse", "synthetic-hash", path=self.path)
+
+        for name, drop in (
+            ("withdrawn", lambda: self.engine.withdraw_presence("spouse-tablet", "spouse")),
+            ("removed by a manager", lambda: self.engine.remove_device("spouse-tablet", "owner")),
+            ("signed out", signs_out),
+            ("revoked", lambda: self.engine.unenroll("spouse-tablet")),
+            ("password reset", password_reset),
+        ):
+            for restart in (False, True):
+                with self.subTest(name, restart=restart):
+                    self._reset()
+                    self._count("spouse", "away", "spouse-tablet")
+                    self.engine.report_presence("spouse-phone", "spouse", "away")
+                    self.engine.withdraw_presence("spouse-phone", "spouse")
+                    self._assert_state(False, {}, household="occupied")
+                    self.engine.report_presence("owner-phone", "owner", "away")
+                    self._assert_state(True, {}, household="empty")
+                    if restart:
+                        self._restart()
+                    drop()
+                    self._assert_held()
+                    if restart:
+                        self._restart()
+                    self._door_fires()
+                    self._assert_held()
+
+    def test_a_left_out_member_who_signs_in_again_and_never_reports_is_missing_once_that_phone_drops_out(self):
+        self._left_out_while_missing()
+        self.died_at = self.clock()
+        _live_token(self.sessions, "spouse-new", "spouse", self.clock(), issued_permissions=PRESENCE_SCOPE)
+        self.engine.enroll("spouse-new", "spouse")
+        self._only_the_owner_reports(1, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_blocked()
+
+    def test_removing_the_silent_phone_of_a_left_out_member_keeps_what_a_take_back_restores(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self.engine.report_presence("owner-phone", "owner", "home")
+        self._the_dead_phone_goes_silent()
+        self._assert_blocked()
+        self.assertTrue(self.engine.leave_member_out("spouse", True, "owner")["effective_armed"])
+        self.assertTrue(self.engine.remove_device("spouse-phone", "owner")["effective_armed"])
+        self._take_back(False)
+        self._assert_blocked()
+
     def test_a_new_sign_in_that_never_reports_does_not_undo_a_withdrawal(self):
         self._everyone_leaves_and_one_phone_dies()
         self._only_the_owner_reports(1)

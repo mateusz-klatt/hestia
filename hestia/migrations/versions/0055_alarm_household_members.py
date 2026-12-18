@@ -3,15 +3,20 @@
 Adds ``alarm_household_members``. Auto waits for a member who has a row here and is no longer counted, so
 everybody who may have dropped out before the upgrade gets one: a member enrolled now, one with a device
 credential that was issued presence.report, and one named by an ``alarm_device_unenrolled`` audit entry. All are
-seeded as missing (``held`` = 0), and the first evaluation clears that for everybody who is counted. Nobody is
-seeded as held or left out. Accounts that aren't eligible for the household are seeded too: their rows are ignored
-until they are eligible, as after a later loss of eligibility. A row goes only with the account, by the cascading
-foreign key.
+seeded undecided (``held`` is null), and nobody as left out. No arming is remembered yet, so the first evaluation makes
+everybody missing who isn't counted. Accounts that aren't eligible for the household are seeded too: their rows are
+ignored until they are eligible, as after a later loss of eligibility. A row goes only with the account, by the
+cascading foreign key.
 
 Only accounts that exist at the upgrade get a row. ``users`` has no creation time; the audit log's ``user_add`` entry
 is the only record of it, so an entry about a phone from before the newest ``user_add`` for that name belongs to an
 earlier account and is ignored. That record can be missing (pruned, not written, or the account wasn't added in the
 app). Then a new account that reuses an old name may start as missing, and a manager can leave the person out.
+
+The seed was 0 (missing) at first. The service then cleared that for everybody who was counted; since #544 it keeps it
+until a phone of theirs reports. After an upgrade straight to that version while everyone is away, losing a phone
+before its next report could have switched the alarm off. A database upgraded with the old seed needs no repair if the
+older service has evaluated it since.
 
 The upgrade doesn't assume that Auto has had the alarm armed; the running service remembers that from its first
 evaluation on. The downgrade drops the table, with the managers' confirmations, that memory, and the state of the
@@ -30,7 +35,7 @@ depends_on = None
 
 _SEED = """
 INSERT INTO alarm_household_members (username, held)
-SELECT u.username, 0 FROM users AS u
+SELECT u.username, NULL FROM users AS u
 WHERE EXISTS (SELECT 1 FROM alarm_presence AS p WHERE p.username = u.username)
 OR EXISTS (
     SELECT 1 FROM budget_receipt_device_tokens AS t

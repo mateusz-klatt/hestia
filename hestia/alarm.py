@@ -236,9 +236,10 @@ def _quorum_clock(clock: "Callable[[], float] | None") -> Callable[[], float]:
 def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
     """Record an explicit change using the same clock reading on both sides of the mutation.
 
-    Yields whether the alarm was armed before it, or None when that isn't known or an outer change covers it."""
-    if session.info.get(_CHANGING_QUORUM):
-        yield None
+    Yields whether the alarm was armed before it, or before the outer change that covers it. None if that isn't known.
+    """
+    if _CHANGING_QUORUM in session.info:
+        yield session.info[_CHANGING_QUORUM]
         return
     connection = session.connection()
     if not connection.connection.driver_connection.in_transaction:
@@ -247,7 +248,7 @@ def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
     clock = _quorum_clock(clock)
     now = clock()
     before = _settled_arming(session, now)
-    session.info[_CHANGING_QUORUM] = True
+    session.info[_CHANGING_QUORUM] = before
     try:
         yield before
         armed = _settled_arming(session, now)
@@ -374,11 +375,21 @@ def _is_held(row: "AlarmHouseholdMember", *, was_armed: bool, home: bool) -> boo
     return (was_armed if row.held is None else row.held) and not home
 
 
-def _phone_drops_out(session, username: str, *, armed: "bool | None") -> None:
-    """A phone is about to end its own reporting. It works, so its person may be at home: unless the alarm is armed
+def _phone_drops_out(session, username: str, *, armed: "bool | None", by_phone: bool) -> None:
+    """An enrollment is about to end. Call this before settling.
+
+    ``by_phone``: the phone ends its own reporting. It works, so its person may be at home: unless the alarm is armed
     right now, they are missing and not held, whatever is remembered. If another phone still counts, that is kept for
-    when it drops out too, until :func:`_phone_reports` (#544)."""
-    if not armed:
+    when it drops out too, until :func:`_phone_reports` (#544).
+
+    While the alarm is armed, losing a phone must not switch it off, whoever ends the enrollment. So an earlier
+    withdrawal is forgotten, and the member is held. Somebody left out keeps what a take-back restores."""
+    if armed:
+        session.execute(update(AlarmHouseholdMember).where(
+            AlarmHouseholdMember.username == username, AlarmHouseholdMember.held.is_(False),
+            AlarmHouseholdMember.left_out_by.is_(None),
+        ).values(held=None))
+    elif by_phone:
         session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
                         .values(held=False))
 
@@ -404,7 +415,8 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
     alarm armed, the member is held instead: losing a phone must not switch the alarm off in an empty home. That
     memory, and every hold, ends when a counted member is home or a person changes the mode (:func:`_end_holds`),
     not when a report merely goes stale. Counting again ends the member's own hold. A member who was missing, or who
-    ended a phone's reporting themselves, is missing again if they drop out before any phone of theirs has reported.
+    ended a phone's reporting themselves, is missing again if they drop out before any phone of theirs has reported,
+    unless the alarm is armed at that moment (:func:`_phone_drops_out`).
     Somebody who isn't eligible is ignored, and is missing once they are eligible again without a counted phone.
 
     With ``settle`` the answer is also stored, which needs the write lock. Without it nothing is written, and a
@@ -701,13 +713,11 @@ def _begin_immediate_or_fail(session) -> None:
 
 
 def unenroll_device(session, device_id: str, *, clock=None, by_phone: bool = False) -> None:
-    """End an enrollment along with its credential or scope. ``by_phone``: the phone itself ends its reporting, see
-    :func:`_phone_drops_out`."""
+    """End an enrollment along with its credential or scope, see :func:`_phone_drops_out`."""
     row = session.get(AlarmPresence, device_id)
     if row is not None:
         with changing_quorum(session, clock=clock) as armed:
-            if by_phone:
-                _phone_drops_out(session, row.username, armed=armed)
+            _phone_drops_out(session, row.username, armed=armed, by_phone=by_phone)
             _drop_and_journal(session, row, _quorum_clock(clock)(), by_phone=by_phone)
 
 
@@ -961,7 +971,7 @@ class AlarmEngine:
                 reports.append((row.username, state, row.reported_at))
         occ = occupancy_from_reports(reports, now=now, stale_s=stale_s)
         # Members whose phone went quiet, only for the notice: their report is stale, their credential has expired, or
-        # they enrolled ``presence_stale_s`` ago and have never reported (#546).
+        # it was issued ``presence_stale_s`` ago and they have never reported (#546).
         quiet = [member["username"] for member in occ["members"]
                  if member["presence"] == PERSON_UNKNOWN and member["username"] in unheard]
         return {**occ, "unknown_reason": reason, "quiet_members": quiet}
@@ -1289,6 +1299,7 @@ class AlarmEngine:
             # Read without dropping anything, so that this device leaves once, with its own cause.
             armed_before, _occ, _mode = self._arming_projection(session, now, settle=True)
             username = row.username
+            _phone_drops_out(session, username, armed=armed_before, by_phone=False)
             store_sql.append_audit_in_session(
                 session, actor=actor, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
                 result=UNENROLLED_REMOVED, ts=now,
@@ -1368,7 +1379,7 @@ class AlarmEngine:
                     session, actor=username, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
                     result=UNENROLLED_WITHDRAWN, ts=now,
                 )
-                _phone_drops_out(session, username, armed=armed_before)
+                _phone_drops_out(session, username, armed=armed_before, by_phone=True)
                 # Dropped here, so that the quorum is settled once, below, and not also by its watcher.
                 drop_enrollment(session, device_id)
                 session.flush()
