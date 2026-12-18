@@ -3,7 +3,8 @@
 Adds ``alarm_household_members``. Auto waits for a member who has a row here and is no longer counted, so
 everybody who may have dropped out before the upgrade gets one: a member enrolled now, one with a device
 credential that was issued presence.report, and one named by an ``alarm_device_unenrolled`` audit entry. Only
-members eligible for the household at the upgrade are added. Nobody is seeded as held or left out.
+members eligible for the household at the upgrade are added, all as missing (``held`` = 0); the first evaluation
+clears that for everybody who is counted. Nobody is seeded as held or left out.
 
 The upgrade doesn't assume that Auto has had the alarm armed; the running service remembers that from its first
 evaluation on. The downgrade drops the table, with the managers' confirmations, and that memory.
@@ -22,8 +23,8 @@ depends_on = None
 # The household rule of the running version at this revision: the role counts outside the custom policy phase,
 # the grant outside the legacy one.
 _SEED = """
-INSERT INTO alarm_household_members (username)
-SELECT u.username FROM users AS u, (
+INSERT INTO alarm_household_members (username, held)
+SELECT u.username, 0 FROM users AS u, (
     SELECT coalesce((SELECT value FROM app_meta WHERE key = 'authz_policy_phase'), 'legacy') AS phase
 ) AS policy
 WHERE u.disabled = 0
@@ -47,13 +48,13 @@ def upgrade() -> None:
     op.create_table(
         "alarm_household_members",
         sa.Column("username", sa.String(), nullable=False),
-        sa.Column("held", sa.Boolean(), server_default=sa.text("0"), nullable=False),
+        sa.Column("held", sa.Boolean(), nullable=True),
         sa.Column("left_out_by", sa.String(), nullable=True),
         sa.Column("left_out_at", sa.Float(), nullable=True),
         sa.CheckConstraint("held IN (0, 1)", name="ck_alarm_household_members_held"),
         sa.CheckConstraint(
-            "(left_out_by IS NULL AND left_out_at IS NULL) OR ("
-            "typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
+            "(left_out_by IS NULL AND left_out_at IS NULL) OR (held IS NOT NULL "
+            "AND typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
             "AND typeof(left_out_at) = 'real' AND left_out_at >= 0)",
             name="ck_alarm_household_members_left_out",
         ),

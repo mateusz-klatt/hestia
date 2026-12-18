@@ -322,13 +322,18 @@ def _armed_at(session, now: float, *, clear_future: bool = False) -> float | Non
     return stamp if 0 <= stamp <= now else None
 
 
+def _is_held(row: "AlarmHouseholdMember", *, was_armed: bool, home: bool) -> bool:
+    """Whether a member who isn't counted is held, also while left out. It is decided when they drop out, by the
+    memory of an arming in Auto (``was_armed``), and then kept. A counted member at ``home`` ends every hold."""
+    return (was_armed if row.held is None else row.held) and not home
+
+
 def _uncounted_status(row: "AlarmHouseholdMember | None", *, was_armed: bool, home: bool) -> str:
-    """``was_armed``: the memory of an arming in Auto. ``home``: a counted member is at home, which ends every hold."""
     if row is None:
         return MEMBER_NEVER_COUNTED
     if row.left_out_by is not None:
         return MEMBER_LEFT_OUT
-    return MEMBER_HELD if (row.held or was_armed) and not home else MEMBER_MISSING
+    return MEMBER_HELD if _is_held(row, was_armed=was_armed, home=home) else MEMBER_MISSING
 
 
 def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
@@ -344,34 +349,34 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
     """
     counted = {member["username"] for member in occ["members"]}
     home = any(member["presence"] == STATE_HOME for member in occ["members"])
-    was_armed = session.get(AppMeta, _AUTO_WAS_ARMED_KEY)
+    memory = session.get(AppMeta, _AUTO_WAS_ARMED_KEY)
+    was_armed = memory is not None
     rows = {row.username: row for row in session.scalars(select(AlarmHouseholdMember))}
     eligible = session.scalars(
         select(User.username).where(household_member_clause(authz.require_supported_policy_phase(session)))
         .order_by(User.username)
     )
     uncounted = {
-        username: _uncounted_status(rows.get(username), was_armed=was_armed is not None, home=home)
+        username: _uncounted_status(rows.get(username), was_armed=was_armed, home=home)
         for username in eligible if username not in counted
     }
     blocks = (mode == MODE_AUTO and occ["household"] == HOUSEHOLD_EMPTY and MEMBER_MISSING in uncounted.values())
     household = HOUSEHOLD_UNKNOWN if blocks else occ["household"]
     if settle:
         for username in counted - rows.keys():
-            session.add(AlarmHouseholdMember(username=username, held=False))
+            session.add(AlarmHouseholdMember(username=username))
         for username, row in rows.items():
             if username in counted:
-                row.held, row.left_out_by, row.left_out_at = False, None, None
+                row.held = row.left_out_by = row.left_out_at = None
             elif username in uncounted:
-                # One who is left out keeps the mark for a take-back, until whatever ends every hold ends it too.
-                row.held = not home and (row.held or uncounted[username] == MEMBER_HELD)
+                row.held = _is_held(row, was_armed=was_armed, home=home)
             else:
                 session.delete(row)
-        if was_armed is None:
+        if not was_armed:
             if mode == MODE_AUTO and effective_armed(mode, household):
                 session.add(AppMeta(key=_AUTO_WAS_ARMED_KEY, value="1"))
         elif home:
-            session.delete(was_armed)
+            session.delete(memory)
         session.flush()
     return {
         **occ, "household": household, "member_blocks": blocks,
@@ -381,11 +386,7 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
 
 def _end_holds(session) -> None:
     """A person sets the mode: arming after that is a new arming, which a member who dropped out blocks."""
-    session.execute(update(AlarmHouseholdMember).values(held=False))
-    _forget_arming(session)
-
-
-def _forget_arming(session) -> None:
+    session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.held.is_(True)).values(held=False))
     session.execute(delete(AppMeta).where(AppMeta.key == _AUTO_WAS_ARMED_KEY))
 
 
@@ -1032,8 +1033,8 @@ class AlarmEngine:
     ) -> dict:
         """A manager confirms that Auto may arm without a member who dropped out of the count, or takes that back.
 
-        Taken back, a member who was held is held again if that arming is still remembered. Anyone else is missing
-        and blocks at once: a missing member rules out an arming, so one remembered now was made without them.
+        Taken back, a member who was held is held again, unless that hold has ended since. Anyone else is missing
+        and blocks at once, also when Auto has armed without them in the meantime.
         Repeating a choice changes nothing. ``check`` runs first in the write transaction, as in ``remove_device``.
         """
         with self._factory().begin() as session:
@@ -1051,8 +1052,6 @@ class AlarmEngine:
                 raise ValueError("alarm_member_never_counted")
             if left_out != (status == MEMBER_LEFT_OUT):
                 row = session.get(AlarmHouseholdMember, username)
-                if not left_out and not row.held:
-                    _forget_arming(session)
                 row.left_out_by, row.left_out_at = (actor, now) if left_out else (None, None)
                 store_sql.append_audit_in_session(
                     session, actor=actor, action=AUDIT_MEMBER_LEFT_OUT if left_out else AUDIT_MEMBER_RESTORED,

@@ -280,6 +280,27 @@ describe("mountAlarm", () => {
       }
     });
 
+    it("promises nothing about Auto while nobody is counted", async () => {
+      const els = harness();
+      const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve({
+        ...everyStatus, members: [], auto_idle_reason: "no_device",
+      }));
+      const handle = mounted(els, api({ fetchStatus, leaveMemberOut: () => Promise.resolve(null) }));
+      await flush();
+      for (const user of ["guest", "lodger", "partner", "visitor", "later"]) {
+        expect(row(els.home, user)?.querySelector(".alarm-device-meta")?.textContent)
+          .toBe("Auto doesn’t check whether they’re home.");
+      }
+      expect(button(els.home, "partner")).toBeNull();
+      expect(button(els.home, "guest")).toBeNull();
+      expect(button(els.home, "lodger")?.textContent).toBe("Don’t leave out");
+
+      fetchStatus.mockResolvedValue(everyStatus); // somebody is counted again, and the list is the same
+      await handle.refresh();
+      expect(button(els.home, "partner")?.textContent).toBe("Leave out");
+      expect(row(els.home, "guest")?.textContent).toContain("Auto can still arm the alarm without them until");
+    });
+
     it("offers the choice only to a manager", async () => {
       const els = harness();
       const leaveMemberOut = vi.fn<NonNullable<AlarmApi["leaveMemberOut"]>>();

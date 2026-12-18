@@ -462,6 +462,16 @@ class MemberRuleTests(unittest.TestCase):
         self._take_back(False)
         self._assert_blocked()
 
+    def test_taking_back_a_missing_member_leaves_the_hold_of_another_one(self):
+        self._left_out_while_missing()
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._count("lodger", "away")
+        self._assert_state(True, {"spouse": "left_out"}, household="empty")
+        self.engine.leave_member_out("spouse", False, "owner")
+        self.engine.unenroll("lodger-phone")  # drops out while that arming is still remembered
+        self._assert_state(False, {"spouse": "missing", "lodger": "held"}, reason="member_not_counted")
+        self.assertTrue(self.engine.leave_member_out("spouse", True, "owner")["effective_armed"])
+
     def test_taking_back_a_held_member_during_the_same_arming_keeps_the_alarm_armed(self):
         for restart in (False, True):
             with self.subTest(restart=restart):
@@ -600,7 +610,9 @@ class MemberRuleTests(unittest.TestCase):
         self.assertTrue(held())
 
     def test_the_table_refuses_an_incomplete_confirmation(self):
-        for fields in ({"left_out_by": "owner"}, {"left_out_at": 1.0}, {"left_out_by": "", "left_out_at": 1.0}):
+        for fields in ({"held": False, "left_out_by": "owner"}, {"held": False, "left_out_at": 1.0},
+                       {"held": False, "left_out_by": "", "left_out_at": 1.0},
+                       {"left_out_by": "owner", "left_out_at": 1.0}):
             with self.subTest(fields), self.assertRaises(IntegrityError), self.sessions.begin() as session:
                 session.add(db.AlarmHouseholdMember(username="owner", **fields))
 
