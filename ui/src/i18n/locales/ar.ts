@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "آخر ظهور {time}",
   "alarm.devices.neverSeen": "لم يرسل أي بلاغ",
   "alarm.devices.silent": "صامت",
+  "alarm.devices.endsAt": "الاقتران صالح حتى {time}",
+  "alarm.devices.pairAgain": "ألغِ الاقتران ثم أقرنه من جديد",
   "alarm.devices.unenroll": "إزالة",
   "alarm.devices.unenrollConfirm": "هل تريد إزالة {device} ({user}) من حساب الحضور؟ للانضمام مجددًا، يجب تفعيل مشاركة الحضور على الجهاز مرة أخرى.",
   "alarm.devices.unenrollArmWarning": "في وضع Auto، قد تؤدي إزالة آخر هاتف لشخص ما إلى تفعيل الإنذار فورًا أو إيقافه، أو إلى منع تفعيله حتى يستثني أحد المديرين ذلك الشخص.",

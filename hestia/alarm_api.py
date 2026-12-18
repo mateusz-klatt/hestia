@@ -164,6 +164,13 @@ def _settings_response(payload: dict, version: tuple) -> dict:
     return payload
 
 
+def _devices_response(payload: dict, version: tuple) -> dict:
+    if version < api_contract.ALARM_CREDENTIAL_VERSION:
+        for device in payload["devices"]:
+            del device["credential_ends_at"], device["credential_ending"]
+    return payload
+
+
 def _require_devices_contract(request) -> "web.Response | None":
     if _version(request) < api_contract.ALARM_DEVICES_VERSION:
         return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
@@ -402,7 +409,7 @@ def register(app, read_json_body) -> None:
         denied = _require_permission(request) or _require_devices_contract(request)
         if denied is not None:
             return denied
-        response = _json(HTTPStatus.OK, _engine(request).list_devices())
+        response = _json(HTTPStatus.OK, _devices_response(_engine(request).list_devices(), _version(request)))
         response.headers["Cache-Control"] = "no-store"
         return response
 

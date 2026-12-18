@@ -194,7 +194,7 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
             "kind": "auto_idle", "registration_id": "Synthetic-ID"}, "android": {"priority": "HIGH", "collapse_key": "hestia-alarm-auto-idle", "ttl": "86400s"}}})
 
     async def test_fcm_keeps_every_missing_member_notice_apart_from_the_four_collapse_keys(self):
-        alerts = (push.ACTIVITY, *push.NOTICES)
+        alerts = (push.ACTIVITY, *push.FOR_MANAGERS, *push.CREDENTIAL_ENDING.values())
         http = FCMHTTP((200, '{"access_token":"synthetic-access","expires_in":3600}', {}),
                        *[(200, '{}', {})] * len(alerts))
         provider = push.FCM(push.FCMConfig("test-project", "robot@example.test", self.rsa_key), http,
@@ -204,7 +204,8 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await provider.send(destination, alert)).status, 200)
         android = {call[1]["json"]["message"]["data"]["kind"]: call[1]["json"]["message"]["android"]
                    for call in http.calls[1:]}
-        self.assertEqual(android.pop("member_missing"), {"priority": "HIGH", "ttl": "86400s"})
+        for kind in ("member_missing", "credential_ending"):
+            self.assertEqual(android.pop(kind), {"priority": "HIGH", "ttl": "86400s"})
         self.assertEqual(len({options["collapse_key"] for options in android.values()}), 4)
 
     async def test_fcm_malformed_responses_and_transient_oauth_status(self):

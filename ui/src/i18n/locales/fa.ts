@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "آخرین مشاهده {time}",
   "alarm.devices.neverSeen": "تاکنون گزارشی نداده است",
   "alarm.devices.silent": "بی‌گزارش",
+  "alarm.devices.endsAt": "جفت‌سازی تا {time} معتبر است",
+  "alarm.devices.pairAgain": "جفت‌سازی را لغو و دوباره جفت کنید",
   "alarm.devices.unenroll": "حذف",
   "alarm.devices.unenrollConfirm": "‏{device} ({user}) از تشخیص حضور حذف شود؟ برای پیوستن دوباره، باید اشتراک‌گذاری حضور در دستگاه دوباره فعال شود.",
   "alarm.devices.unenrollArmWarning": "در حالت Auto، حذف آخرین تلفن یک شخص ممکن است دزدگیر را فوراً فعال کند، آن را خاموش کند یا تا وقتی که یک مدیر آن شخص را کنار نگذارد مانع فعال شدن آن شود.",

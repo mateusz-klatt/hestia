@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Utoljára észlelve: {time}",
   "alarm.devices.neverSeen": "Még nem küldött jelentést",
   "alarm.devices.silent": "Inaktív",
+  "alarm.devices.endsAt": "A párosítás érvényes eddig: {time}",
+  "alarm.devices.pairAgain": "Szüntesse meg a párosítást, majd párosítsa újra",
   "alarm.devices.unenroll": "Eltávolítás",
   "alarm.devices.unenrollConfirm": "Eltávolítja a következő eszközt a jelenlétérzékelésből: {device} ({user})? Az újbóli csatlakozáshoz újra engedélyezni kell a jelenlét megosztását az eszközön.",
   "alarm.devices.unenrollArmWarning": "Auto módban egy személy utolsó telefonjának eltávolítása azonnal élesítheti a riasztót, kikapcsolhatja, vagy megakadályozhatja az élesítését, amíg egy kezelő ki nem hagyja az adott személyt.",

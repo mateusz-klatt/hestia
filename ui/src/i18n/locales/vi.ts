@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Lần cuối ghi nhận {time}",
   "alarm.devices.neverSeen": "Chưa từng báo cáo",
   "alarm.devices.silent": "Không báo cáo",
+  "alarm.devices.endsAt": "Ghép nối có hiệu lực đến {time}",
+  "alarm.devices.pairAgain": "Hủy ghép nối rồi ghép nối lại",
   "alarm.devices.unenroll": "Gỡ bỏ",
   "alarm.devices.unenrollConfirm": "Gỡ {device} ({user}) khỏi tính năng phát hiện hiện diện? Để thêm lại, hãy bật lại tính năng chia sẻ trạng thái hiện diện trên thiết bị.",
   "alarm.devices.unenrollArmWarning": "Ở chế độ Auto, việc gỡ điện thoại cuối cùng của một người có thể bật hệ thống báo động ngay lập tức, tắt hệ thống này hoặc khiến hệ thống không bật được cho đến khi người quản lý loại trừ người đó.",

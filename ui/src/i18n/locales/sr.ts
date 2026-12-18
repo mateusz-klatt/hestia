@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Последња активност {time}",
   "alarm.devices.neverSeen": "Никада није послао податке",
   "alarm.devices.silent": "Без пријаве",
+  "alarm.devices.endsAt": "Упаривање важи до {time}",
+  "alarm.devices.pairAgain": "Прекините упаривање и упарите поново",
   "alarm.devices.unenroll": "Уклони",
   "alarm.devices.unenrollConfirm": "Уклонити {device} ({user}) из провере присутности? За поновно укључивање на уређају треба поново омогућити дељење присутности.",
   "alarm.devices.unenrollArmWarning": "У режиму Auto уклањање последњег телефона неке особе може одмах да укључи аларм, да га искључи или да спречи његово укључивање док управник не изостави ту особу.",

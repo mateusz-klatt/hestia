@@ -107,8 +107,8 @@ over, and the journal records `alarm_push_takeover` with the previous user. A la
 `registration_id` of a sign-in that a newer one has followed on the phone gets the same `409`. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
-tells an alarm from a notice by `kind` (`fired`, `auto_idle`, `member_missing`, `auto_blocked` or `auto_stale`).
-Vesta for Android 2.1.0 and older show all of them as alarm activity. For an offline phone, FCM keeps messages for up to a day: the latest of each kind, and every `member_missing`. That one has no collapse key, because FCM keeps at most four keys per phone.
+tells an alarm from a notice by `kind` (`fired`, `auto_idle`, `member_missing`, `auto_blocked`, `auto_stale` or `credential_ending`).
+Vesta for Android 2.1.0 and older show all of them as alarm activity. For an offline phone, FCM keeps messages for up to a day: the latest of each kind, and every `member_missing` and `credential_ending`. Those two have no collapse key, because FCM keeps at most four keys per phone.
 Registered installations whose users also hold `system.manage_users` are told once, with
 “Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
@@ -152,6 +152,13 @@ The same managers get three more notices, also without names, sent and retried l
   phone went quiet. One for each silence, until that phone reports again; phones that go quiet one after the other are
   told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
   so arm it by hand if nobody is home.
+
+A phone's credential ends 180 days after pairing, however often it is used or rotated. `credential_ending` warns of that
+21 days before and again 3 days before, in every mode: the phone must be unpaired in the app and paired again. Pairing
+again without unpairing only rotates the credential, which keeps the date. The warning goes to the phones of the member
+whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. With nobody to tell, it
+waits. Each is sent once for a credential, and retried like the other notices. There is none if the member has since
+paired a phone of the same name and the old one has not reported since. The alarm screen shows the date for each phone.
 
 If no device can report at all, only “There is no active presence device” is sent. The journal records each member who
 drops out (`alarm_member_uncounted`), and why each presence device left: `withdrawn` by the phone (also by a

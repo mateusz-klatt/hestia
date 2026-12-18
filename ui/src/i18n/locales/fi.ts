@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Nähty viimeksi {time}",
   "alarm.devices.neverSeen": "Ei ole koskaan ilmoittanut",
   "alarm.devices.silent": "Ei ilmoituksia",
+  "alarm.devices.endsAt": "Laitepari voimassa {time} asti",
+  "alarm.devices.pairAgain": "Poista laitepari ja muodosta se uudelleen",
   "alarm.devices.unenroll": "Poista",
   "alarm.devices.unenrollConfirm": "Poistetaanko {device} ({user}) läsnäolon tunnistuksesta? Laitteen läsnäolon jakaminen on otettava uudelleen käyttöön, jotta se voidaan liittää uudelleen.",
   "alarm.devices.unenrollArmWarning": "Auto-tilassa henkilön viimeisen puhelimen poistaminen voi kytkeä hälytyksen heti päälle, kytkeä sen pois päältä tai estää sitä kytkeytymästä päälle, kunnes ylläpitäjä jättää henkilön pois.",

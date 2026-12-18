@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Laatst gezien {time}",
   "alarm.devices.neverSeen": "Nog nooit gemeld",
   "alarm.devices.silent": "Geen melding",
+  "alarm.devices.endsAt": "Koppeling geldig tot {time}",
+  "alarm.devices.pairAgain": "Ontkoppelen en opnieuw koppelen",
   "alarm.devices.unenroll": "Verwijderen",
   "alarm.devices.unenrollConfirm": "{device} ({user}) uit de aanwezigheidsdetectie verwijderen? Schakel op het apparaat het delen van aanwezigheid opnieuw in om het weer toe te voegen.",
   "alarm.devices.unenrollArmWarning": "In de modus Auto kan het verwijderen van iemands laatste telefoon het alarm direct inschakelen, het uitschakelen of voorkomen dat het wordt ingeschakeld totdat een beheerder die persoon weglaat.",

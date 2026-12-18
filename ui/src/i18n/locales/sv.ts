@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Senast sedd {time}",
   "alarm.devices.neverSeen": "Har aldrig rapporterat",
   "alarm.devices.silent": "Ingen rapport",
+  "alarm.devices.endsAt": "Parkopplingen gäller till {time}",
+  "alarm.devices.pairAgain": "Koppla från och parkoppla igen",
   "alarm.devices.unenroll": "Ta bort",
   "alarm.devices.unenrollConfirm": "Vill du ta bort {device} ({user}) från närvarodetekteringen? För att lägga till enheten igen måste närvarodelning aktiveras på enheten på nytt.",
   "alarm.devices.unenrollArmWarning": "I läget Auto kan borttagning av en persons sista telefon slå på larmet direkt, stänga av det eller hindra att det slås på tills en administratör utelämnar personen.",

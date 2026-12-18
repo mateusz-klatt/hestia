@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "最終確認 {time}",
   "alarm.devices.neverSeen": "通知の履歴なし",
   "alarm.devices.silent": "通知なし",
+  "alarm.devices.endsAt": "ペアリングの有効期限：{time}",
+  "alarm.devices.pairAgain": "ペアリングを解除して再度ペアリング",
   "alarm.devices.unenroll": "削除",
   "alarm.devices.unenrollConfirm": "{device}（{user}）を在宅検知から削除しますか？再登録するには、デバイスで在宅状況の共有を再度有効にしてください。",
   "alarm.devices.unenrollArmWarning": "Auto モードでは、ある人の最後のスマートフォンを削除すると、すぐにアラームの警戒が開始されたり、解除されたり、管理者がその人を除外するまで警戒が開始されなくなったりすることがあります。",

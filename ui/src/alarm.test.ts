@@ -582,6 +582,12 @@ describe("mountAlarm", () => {
       {
         device_id: "test-phone", username: "test-owner", device_name: "Synthetic Phone",
         platform: "ios", state: "away", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: true,
+        credential_ends_at: 1_800_086_400, credential_ending: true,
+      },
+      {
+        device_id: "test-watch", username: "test-guest", device_name: "Synthetic Watch",
+        platform: null, state: null, last_seen_at: null, enrolled_at: 1_800_000_000, silent: false,
+        credential_ends_at: 1_815_552_000, credential_ending: false,
       },
       {
         device_id: "test-tablet", username: "test-guest", device_name: "Synthetic Tablet",
@@ -611,6 +617,14 @@ describe("mountAlarm", () => {
     expect(phone?.querySelector("time")?.dateTime).toBe("2027-01-15T08:00:00.000Z");
     expect(phone?.querySelector(".alarm-device-silent")?.textContent).toBe("Silent");
     expect(els.panel.querySelector('.alarm-device[data-id="test-tablet"]')?.textContent).toContain("Never reported");
+    const ends = (id: string) => els.panel.querySelector(`.alarm-device[data-id="${id}"] .alarm-device-ends`);
+    const ending = (id: string) => els.panel.querySelector(`.alarm-device[data-id="${id}"] .alarm-device-ending`);
+    expect(ends("test-phone")?.textContent).toMatch(/^Pairing valid until .+/);
+    expect(ends("test-phone")?.querySelector("time")?.dateTime).toBe("2027-01-16T08:00:00.000Z");
+    expect(ending("test-phone")?.textContent).toBe("Unpair and pair again");
+    expect(ends("test-watch")?.querySelector("time")?.dateTime).toBe("2027-07-14T08:00:00.000Z");
+    expect(ending("test-watch")).toBeNull();
+    expect([ends("test-tablet"), ending("test-tablet")]).toEqual([null, null]); // a server before 0.107.0
     const remove = phone?.querySelector<HTMLButtonElement>(".alarm-device-remove");
     remove?.click();
     expect(unenrollDevice).not.toHaveBeenCalled();

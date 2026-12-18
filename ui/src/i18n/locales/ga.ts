@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Chonacthas go deireanach {time}",
   "alarm.devices.neverSeen": "Níor thuairiscigh sé riamh",
   "alarm.devices.silent": "Gan tuairisc",
+  "alarm.devices.endsAt": "Péireáil bailí go dtí {time}",
+  "alarm.devices.pairAgain": "Díphéireáil agus péireáil arís",
   "alarm.devices.unenroll": "Bain",
   "alarm.devices.unenrollConfirm": "An mbainfear {device} ({user}) den bhrath láithreachta? Chun é a chlárú arís, cumasaigh comhroinnt láithreachta ar an ngléas arís.",
   "alarm.devices.unenrollArmWarning": "Sa mhód Auto, má bhaintear an fón deireanach atá ag duine, d’fhéadfadh an t-aláram dul ar siúl láithreach, múchadh, nó gan dul ar siúl go dtí go bhfágfaidh bainisteoir an duine sin ar lár.",

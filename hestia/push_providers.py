@@ -45,6 +45,22 @@ AUTO_STALE = Alert("Alarm: Auto mode is not armed. A household member's phone ha
                    "has expired. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-stale", "auto_stale")
 # For the alarm managers only, most urgent first. Each ``kind`` is the notice's name in the engine.
 NOTICES = (AUTO_BLOCKED, AUTO_STALE, MEMBER_MISSING, AUTO_IDLE)
+
+
+def _credential_ending(phone: str, within: str, collapse_id: str, more: str = "") -> Alert:
+    return Alert(f"Alarm: {phone} must be unpaired and paired with Hestia again within {within}. After that it cannot "
+                 f"report who is home, and Auto mode may not arm.{more}", collapse_id, "credential_ending",
+                 fcm_collapses=False)
+
+
+# By the days left: for the member whose phone it is, and for the alarm managers if that member gets no alerts.
+CREDENTIAL_ENDING = {days: _credential_ending("One of your phones", within, "hestia-alarm-credential")
+                     for days, within in ((21, "3 weeks"), (3, "3 days"))}
+MEMBER_CREDENTIAL_ENDING = {
+    days: _credential_ending("A household member's phone", within, "hestia-alarm-member-credential",
+                             " Hestia's alarm page shows which phone it is.")
+    for days, within in ((21, "3 weeks"), (3, "3 days"))}
+FOR_MANAGERS = (*NOTICES, *MEMBER_CREDENTIAL_ENDING.values())
 _APNS_HOST = {"production": "api.push.apple.com", "sandbox": "api.sandbox.push.apple.com"}
 _DEFAULT_TOPIC = "ie.klatt.vesta"
 _OAUTH_URL = "https://oauth2.googleapis.com/token"

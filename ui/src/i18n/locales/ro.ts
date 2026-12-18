@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Ultima activitate {time}",
   "alarm.devices.neverSeen": "Nu a raportat niciodată",
   "alarm.devices.silent": "Fără raportare",
+  "alarm.devices.endsAt": "Asociere valabilă până la {time}",
+  "alarm.devices.pairAgain": "Anulați asocierea și asociați din nou",
   "alarm.devices.unenroll": "Elimină",
   "alarm.devices.unenrollConfirm": "Eliminați {device} ({user}) din detectarea prezenței? Pentru a-l adăuga din nou, reactivați partajarea prezenței pe dispozitiv.",
   "alarm.devices.unenrollArmWarning": "În modul Auto, eliminarea ultimului telefon al unei persoane poate arma imediat alarma, o poate dezactiva sau poate împiedica armarea ei până când un administrator exclude persoana.",

@@ -1523,6 +1523,8 @@ async def _audit_feed(request):
         known.append(alarm.auto_idle_audit().is_not(True))
     if version < api_contract.ALARM_MEMBERS_VERSION:
         known.append(alarm.member_audit().is_not(True))
+    if version < api_contract.ALARM_CREDENTIAL_VERSION:
+        known.append(alarm.credential_audit().is_not(True))
     events = await asyncio.get_running_loop().run_in_executor(
         None, lambda: store_sql.recent_audit(rt.audit_engine, where=known))
     actor = request.get(_USER_KEY)

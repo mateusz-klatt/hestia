@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Zuletzt gesehen {time}",
   "alarm.devices.neverSeen": "Noch nie gemeldet",
   "alarm.devices.silent": "Ohne Meldung",
+  "alarm.devices.endsAt": "Kopplung gültig bis {time}",
+  "alarm.devices.pairAgain": "Entkoppeln und neu koppeln",
   "alarm.devices.unenroll": "Entfernen",
   "alarm.devices.unenrollConfirm": "{device} ({user}) aus der Anwesenheitserkennung entfernen? Zur erneuten Teilnahme muss die Anwesenheitsfreigabe auf dem Gerät wieder aktiviert werden.",
   "alarm.devices.unenrollArmWarning": "Im Modus Auto kann das Entfernen des letzten Telefons einer Person die Alarmanlage sofort scharf schalten, sie ausschalten oder verhindern, dass sie scharf geschaltet wird, bis ein Verwalter die Person auslässt.",

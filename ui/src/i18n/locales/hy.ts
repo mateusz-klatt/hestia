@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Վերջին անգամ նկատվել է {time}",
   "alarm.devices.neverSeen": "Երբեք չի հաղորդել",
   "alarm.devices.silent": "Լուռ",
+  "alarm.devices.endsAt": "Զուգակցումը վավեր է մինչև {time}",
+  "alarm.devices.pairAgain": "Ապազուգակցեք և նորից զուգակցեք",
   "alarm.devices.unenroll": "Հեռացնել",
   "alarm.devices.unenrollConfirm": "Հեռացնե՞լ {device} ({user})-ը ներկայության ստուգումից։ Նորից միանալու համար սարքում պետք է կրկին միացնել ներկայության մասին տեղեկությունների փոխանցումը։",
   "alarm.devices.unenrollArmWarning": "Auto ռեժիմում անձի վերջին հեռախոսը հեռացնելը կարող է անմիջապես միացնել ահազանգման համակարգը, անջատել այն կամ թույլ չտալ, որ այն միանա, մինչև կառավարիչը բաց չթողնի այդ անձին։",

@@ -420,15 +420,18 @@ td.sub-label {
 
 .alarm-device-user,
 .alarm-device-meta,
-.alarm-device-seen {
+.alarm-device-seen,
+.alarm-device-ends {
   color: var(--fg-soft);
 }
 
-.alarm-device-seen time {
+.alarm-device-seen time,
+.alarm-device-ends time {
   unicode-bidi: isolate;
 }
 
-.alarm-device-silent {
+.alarm-device-silent,
+.alarm-device-ending {
   padding-block: 0.05rem;
   padding-inline: 0.45rem;
   border-radius: 999px;

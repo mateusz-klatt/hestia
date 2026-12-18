@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "最後出現時間：{time}",
   "alarm.devices.neverSeen": "從未回報",
   "alarm.devices.silent": "未回報",
+  "alarm.devices.endsAt": "配對有效期限：{time}",
+  "alarm.devices.pairAgain": "解除配對後重新配對",
   "alarm.devices.unenroll": "移除",
   "alarm.devices.unenrollConfirm": "要將 {device}（{user}）從在家偵測中移除嗎？如要重新加入，請在裝置上重新啟用在家狀態分享。",
   "alarm.devices.unenrollArmWarning": "在 Auto 模式下，移除某人的最後一支手機可能會使警報立即佈防、解除警報佈防，或使警報在管理員排除此人之前無法佈防。",

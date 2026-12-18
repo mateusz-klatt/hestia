@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Sást síðast {time}",
   "alarm.devices.neverSeen": "Hefur aldrei tilkynnt",
   "alarm.devices.silent": "Án tilkynninga",
+  "alarm.devices.endsAt": "Pörun gildir til {time}",
+  "alarm.devices.pairAgain": "Afparaðu og paraðu aftur",
   "alarm.devices.unenroll": "Fjarlægja",
   "alarm.devices.unenrollConfirm": "Fjarlægja {device} ({user}) úr viðverugreiningu? Til að skrá tækið aftur þarf að virkja deilingu viðveru á því á ný.",
   "alarm.devices.unenrollArmWarning": "Í Auto-stillingu getur það að fjarlægja síðasta síma einhvers sett viðvörunarkerfið strax á vörð, slökkt á því eða komið í veg fyrir að það fari á vörð þar til stjórnandi undanskilur viðkomandi.",

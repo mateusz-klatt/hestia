@@ -76,6 +76,9 @@ PUSH_AUTO_IDLE = "auto_idle"  # the last device that could report has left
 PUSH_MEMBER_MISSING = "member_missing"  # a member started to keep Auto from arming (#525)
 PUSH_AUTO_BLOCKED = "auto_blocked"  # everyone counted is away, and a missing member keeps Auto unarmed (#525)
 PUSH_AUTO_STALE = "auto_stale"  # a counted phone went quiet, which keeps Auto unarmed (#530)
+# Not one of those: it goes to the member whose phone it is, see credential_warnings.
+PUSH_CREDENTIAL_ENDING = "credential_ending"  # a phone's credential nears its hard limit (#541)
+CREDENTIAL_WARNING_DAYS = (3, 21)  # how long before that limit, the last stage first
 # ``app_meta``: whether a device could report presence when the quorum was last noted, and the id of the idle
 # notice still to be sent.
 _QUORUM_KEY = "alarm_quorum"
@@ -461,6 +464,11 @@ def member_audit():
                & Audit.target.in_((PUSH_MEMBER_MISSING, PUSH_AUTO_BLOCKED, PUSH_AUTO_STALE))))
 
 
+def credential_audit():
+    """The delivery rows of the warnings that a phone must be paired again (contract 0.107.0)."""
+    return (Audit.action == "alarm_push") & (Audit.target == PUSH_CREDENTIAL_ENDING)
+
+
 def reset_limits() -> None:
     with _bucket_lock:
         _buckets.clear()
@@ -789,6 +797,8 @@ def device_payload(row: AlarmPresence, token, platform: "str | None", now: float
         "last_seen_at": row.reported_at,
         "enrolled_at": token.created_at,
         "silent": device_inactive(row, token, now, silent_s),
+        "credential_ends_at": token.hard_expires_at,
+        "credential_ending": token.hard_expires_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
     }
 
 
@@ -1206,6 +1216,12 @@ class AlarmEngine:
         counts as told if there is one."""
         with self._factory().begin() as session:
             session.merge(AppMeta(key=_PROGRESS_KEYS[target], value=json.dumps([notice, since, sorted(reached)])))
+
+    def credential_warnings(self) -> list:
+        """The warnings still to be sent that a phone must be paired again (#541)."""
+        from . import credential_warnings
+
+        return credential_warnings.due(self)
 
     def note_quorum(self, session, now: float) -> None:
         """Note a device that joined or left in someone else's transaction (a revoked credential, a disabled account).

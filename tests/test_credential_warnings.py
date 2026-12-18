@@ -1,0 +1,341 @@
+"""The warnings before a phone's presence credential reaches its hard limit (#541). Synthetic data only."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from hestia import alarm, alarm_push, api_contract, authz, credential_warnings, db, push_providers, web
+from hestia.budget import device_token
+from tests import test_alarm_api
+from tests.test_alarm import _Clock, _live_token
+from tests.test_alarm_push import registration, until
+
+DAY = 86400
+LIFE = device_token.HARD_TTL
+PHONE, SECOND, THIRD = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "abc")
+SCOPE = json.dumps([alarm.PERMISSION_REPORT])
+OWN, MANAGERS = push_providers.CREDENTIAL_ENDING, push_providers.MEMBER_CREDENTIAL_ENDING
+
+
+class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        self.enterContext(mock.patch.dict(os.environ, {"HESTIA_DB": str(Path(directory.name) / "test.db")}))
+        _, self.sessions = db.init_db()
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+            for username, role, permissions in (
+                ("manager", "admin", (alarm.PERMISSION_VIEW, alarm.PERMISSION_REPORT, "system.manage_users")),
+                ("member", "operator", (alarm.PERMISSION_VIEW, alarm.PERMISSION_REPORT)),
+            ):
+                session.add(db.User(username=username, password_hash="synthetic", role=role))
+                session.flush()
+                session.add_all(db.PermissionGrant(username=username, permission_id=name) for name in permissions)
+        self.clock = _Clock()
+        self.start = self.clock()
+        self.audit = mock.Mock()
+        self.replies = {}
+        self.sent = []
+        self.backoff = mock.Mock()
+        self._restart()
+
+    def _restart(self):
+        self.engine = alarm.AlarmEngine(clock=self.clock)
+        self.notifier = alarm_push.PushAlarmNotifier({"fcm": SimpleNamespace(send=self._send)}, self.audit,
+                                                     clock=self.clock, sleep=self._sleep)
+
+    async def _sleep(self, _seconds):
+        self.backoff()
+
+    async def _send(self, destination, alert):
+        status = self.replies.get(destination.token, 200)
+        if status == 200:
+            self.sent.append((destination.token, alert))
+        return push_providers.ProviderResponse(status, revoke=status == 404)
+
+    def _pair(self, device_id=PHONE, username="member", **fields):
+        """A credential that is used often enough for only the hard limit to end it."""
+        end = self.clock() + LIFE
+        _live_token(self.sessions, device_id, username, self.clock(), **{
+            "issued_permissions": SCOPE, "expires_at": end, "hard_expires_at": end, **fields})
+        self.engine.enroll(device_id, username)
+
+    def _change(self, device_id=PHONE, **fields):
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, device_id)
+            for name, value in fields.items():
+                setattr(row, name, value)
+
+    @staticmethod
+    def _register(username, token, install=PHONE):
+        alarm_push.register_token(username, registration(token, install=install))
+
+    async def _left(self, seconds):
+        """Go to the moment with this much left of a credential from the start, and let the worker pass."""
+        self.clock.value = self.start + LIFE - seconds
+        await self._pass()
+
+    async def _pass(self):
+        await self.notifier._send_warnings(self.engine, self.notifier.providers)
+
+    async def test_both_stages_are_told_once_to_the_member_also_across_restarts(self):
+        self._pair()
+        self._register("member", "first")
+        self._register("member", "second", SECOND)
+        self._register("manager", "manager-phone", THIRD)
+        expected = []
+        for seconds, days in ((21 * DAY + 1, None), (21 * DAY, 21), (3 * DAY + 1, None), (3 * DAY, 3), (0, None),
+                              (-DAY, None)):
+            with self.subTest(left=seconds):
+                await self._left(seconds)
+                if days is not None:
+                    expected += [("first", OWN[days]), ("second", OWN[days])]
+                self.assertEqual(self.sent, expected)
+                self._restart()
+                await self._pass()
+                self.assertEqual(self.sent, expected)
+        self.assertEqual(self.audit.call_args_list, [mock.call("credential_ending", sent=2, failed=0, revoked=0)] * 2)
+
+    async def test_a_server_that_was_off_sends_only_the_stage_that_is_true(self):
+        self._pair()
+        self._register("member", "first")
+        await self._left(2 * DAY)
+        await self._pass()
+        self.assertEqual(self.sent, [("first", OWN[3])])
+
+    async def test_a_clock_that_steps_back_repeats_nothing(self):
+        self._pair()
+        self._register("member", "first")
+        for seconds in (20 * DAY, 60 * DAY, 20 * DAY):
+            await self._left(seconds)
+        self.assertEqual(self.sent, [("first", OWN[21])])
+
+    async def test_a_clock_that_jumps_ahead_and_back_does_not_cost_the_first_stage(self):
+        self._pair()
+        self._register("member", "first")
+        for seconds in (DAY, 60 * DAY, 20 * DAY, DAY):
+            await self._left(seconds)
+        self.assertEqual(self.sent, [("first", OWN[3]), ("first", OWN[21])])
+
+    async def test_a_warning_that_is_no_longer_true_is_not_sent_and_not_counted_as_told(self):
+        self._pair()
+        self._register("member", "first")
+        self.replies["first"] = 503
+        self.backoff.side_effect = lambda: setattr(self.clock, "value", self.start)
+        await self._left(20 * DAY)
+        self.backoff.assert_called_once()
+        self.replies.clear()
+        await self._left(20 * DAY)
+        self.assertEqual(self.sent, [("first", OWN[21])])
+        self.replies["first"] = 503
+        self.backoff.side_effect = lambda: self._change(revoked_at=self.clock())
+        await self._left(2 * DAY)
+        self.replies.clear()
+        await self._pass()
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_only_a_credential_that_can_report_is_warned_of(self):
+        self._register("member", "first")
+
+        def disable():
+            with self.sessions.begin() as session:
+                session.get(db.User, "member").disabled = True
+
+        for name, spoil in (
+            ("revoked", lambda: self._change(revoked_at=self.clock())),
+            ("without presence", lambda: self._change(issued_permissions='["budget.view"]')),
+            ("from before stored scopes", lambda: self._change(issued_permissions=None)),
+            ("expired from disuse", lambda: self._change(expires_at=self.start + 1)),
+            ("not enrolled", lambda: self.engine.unenroll(PHONE)),
+            ("disabled account", disable),
+        ):
+            with self.subTest(name):
+                self.clock.value = self.start
+                self._pair(revoked_at=None)
+                self.clock.value = self.start + LIFE - DAY
+                self.assertEqual([warning.days for warning in self.engine.credential_warnings()], [3])
+                spoil()
+                await self._pass()
+                self.assertEqual(self.sent, [])
+
+    async def test_a_newer_credential_on_the_same_phone_ends_the_warning(self):
+        self._pair()
+        self._register("member", "first")
+        self.clock.advance(100 * DAY)
+        self._pair(SECOND)
+        await self._left(20 * DAY)
+        self.assertEqual(self.sent, [])
+        self._change(SECOND, revoked_at=self.clock())
+        await self._pass()
+        self.assertEqual(self.sent, [("first", OWN[21])])
+
+    async def test_several_phones_are_warned_of_one_by_one(self):
+        self._pair()
+        self._register("member", "first")
+        self.clock.advance(DAY)
+        self._pair(SECOND, device_name="another")
+        self._pair(THIRD)  # the same name as the first phone, which still reports
+        self.clock.advance(DAY)
+        self.engine.report_presence(PHONE, "member", "home")
+        for seconds, count in ((21 * DAY, 1), (20 * DAY, 3), (3 * DAY, 4), (2 * DAY, 6)):
+            await self._left(seconds)
+            self.assertEqual(len(self.sent), count)
+
+    async def test_the_managers_are_told_if_the_member_gets_no_alerts(self):
+        self._pair()
+        await self._left(21 * DAY)
+        self.audit.assert_not_called()  # nobody to tell yet
+        self._register("manager", "manager-phone", THIRD)
+        await self._pass()
+        self._register("member", "first")
+        await self._pass()
+        await self._left(3 * DAY)
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS[21]), ("first", OWN[3])])
+
+    async def test_the_managers_are_told_if_the_only_phone_is_rejected(self):
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        self.replies["first"] = 404
+        await self._left(21 * DAY)
+        self.assertEqual(self.sent, [])
+        await self._pass()
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS[21])])
+
+    async def test_a_retry_spares_the_phone_that_has_the_warning(self):
+        self._pair()
+        self._register("member", "first")
+        self._register("member", "second", SECOND)
+        self.replies["second"] = 403
+        await self._left(20 * DAY)
+        self._restart()
+        await self._pass()
+        self.assertEqual(self.sent, [("first", OWN[21])])
+        self.replies.clear()
+        for _ in range(2):
+            await self._pass()
+        self.assertEqual(self.sent, [("first", OWN[21]), ("second", OWN[21])])
+
+    async def test_a_failure_stops_no_other_warning(self):
+        self._pair()
+        self._pair(SECOND, "manager")
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        with mock.patch.object(credential_warnings.CredentialWarning, "notice_progress",
+                               side_effect=[OSError("synthetic"), None]), self.assertLogs(alarm_push.log, "ERROR"):
+            await self._left(20 * DAY)
+        self.assertEqual(self.sent, [("manager-phone", OWN[21])])
+        self.assertEqual(self.audit.call_args_list[0], mock.call("credential_ending", dispatch_errors=1))
+        await self._pass()
+        self.assertEqual(self.sent[1:], [("first", OWN[21])])
+
+    async def test_the_worker_survives_a_failure_and_no_evaluation_depends_on_it(self):
+        self._pair()
+        self._register("member", "first")
+        self.clock.value = self.start + LIFE - DAY
+        worker = asyncio.create_task(self.notifier.run_idle(self.engine, self.notifier.providers))
+        with mock.patch.object(credential_warnings, "due", side_effect=OSError("synthetic")), \
+                self.assertLogs(alarm_push.log, "ERROR") as logs:
+            self.assertFalse(self.engine.status()["effective_armed"])
+            self.notifier.notify_auto_idle()
+            await until(lambda: self.audit.called)
+        self.assertNotIn("synthetic", logs.output[0])
+        self.notifier.notify_auto_idle()
+        await until(lambda: not self.engine.credential_warnings())
+        self.assertEqual(self.sent, [("first", OWN[3])])
+        worker.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await worker
+
+    async def test_what_was_told_is_forgotten_with_the_enrollment(self):
+        self._pair()
+        self._pair(SECOND, "manager")
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        await self._left(20 * DAY)
+        self.engine.unenroll(PHONE)
+        await self._left(2 * DAY)
+        with self.sessions() as session:
+            stored = json.loads(session.get(db.AppMeta, credential_warnings._KEY).value)
+        self.assertEqual(stored, {SECOND: {"told": [21, 3], "progress": None}})
+
+
+class CredentialApiTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp
+    headers = test_alarm_api.AlarmApiTests.headers
+    _hdt1 = test_alarm_api.AlarmApiTests._hdt1
+
+    async def _get(self, path, version):
+        response = await self.client.get(path, headers={
+            **self.headers("admin"), "X-Hestia-Contract-Version": version})
+        self.assertEqual(response.status, 200, await response.text())
+        return await response.json()
+
+    async def test_the_end_of_a_credential_is_negotiated(self):
+        device = self._hdt1()
+        with self.sessions() as session:
+            end = session.get(db.BudgetReceiptDeviceToken, device["token_id"]).hard_expires_at
+        for left, ending in ((LIFE, False), (21 * DAY - 60, True)):
+            with self.subTest(left=left):
+                with self.sessions.begin() as session:
+                    row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+                    row.hard_expires_at = row.expires_at = end - LIFE + left
+                page = api_contract.AlarmDevicesPage.model_validate(
+                    await self._get(alarm.PATH_DEVICES, api_contract.ALARM_CREDENTIAL_VERSION_LABEL))
+                self.assertEqual([(row.credential_ends_at, row.credential_ending) for row in page.devices],
+                                 [(end - LIFE + left, ending)])
+        older, = (await self._get(alarm.PATH_DEVICES, api_contract.ALARM_MEMBERS_VERSION_LABEL))["devices"]
+        self.assertFalse({"credential_ends_at", "credential_ending"} & older.keys())
+
+    async def test_the_delivery_row_is_negotiated(self):
+        self.rt.audit_engine = self.engine_db
+        with self.sessions.begin() as session:
+            session.add_all(db.Audit(ts=1.0, actor="system", action="alarm_push", target=target)
+                            for target in ("credential_ending", "synthetic-event"))
+        for version, targets in ((api_contract.ALARM_CREDENTIAL_VERSION_LABEL, ["synthetic-event", "credential_ending"]),
+                                 (api_contract.ALARM_MEMBERS_VERSION_LABEL, ["synthetic-event"])):
+            self.assertEqual([row["target"] for row in (await self._get("/api/audit", version))["events"]], targets)
+
+    async def test_a_rotation_neither_moves_the_limit_nor_repeats_a_stage(self):
+        device = self._hdt1()
+        clock = _Clock(web._now())
+        store = device_token.DeviceTokenStore(self.sessions, clock=clock, session_secret=test_alarm_api.SECRET)
+        engine = alarm.AlarmEngine(sessions=self.sessions, clock=clock)
+
+        def rotate():
+            rotated = store.exchange("admin", "Vesta", device["token"], generation=0, presence_opt_in=True)
+            self.assertEqual(rotated["token_id"], device["token_id"])
+            device.update(rotated)
+
+        def due():
+            return [(warning.device_id, warning.days) for warning in engine.credential_warnings()]
+
+        clock.advance(80 * DAY)
+        rotate()
+        self.assertEqual(due(), [])
+        clock.advance(80 * DAY)
+        self.assertEqual(due(), [(device["token_id"], 21)])
+        warning, = engine.credential_warnings()
+        warning.store_notice_progress("", warning.notice, clock(), ["synthetic"])
+        warning.idle_notice_sent(warning.notice, "")
+        rotate()
+        self.assertEqual(due(), [])
+        clock.advance(18 * DAY)
+        rotate()
+        self.assertEqual(due(), [(device["token_id"], 3)])
+        # Pairing again, which sends no earlier token, is what ends the warning.
+        paired = store.exchange("admin", "Vesta", generation=0, presence_opt_in=True)
+        self.assertNotEqual(paired["token_id"], device["token_id"])
+        self.assertEqual(due(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

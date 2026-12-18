@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Ultima attività {time}",
   "alarm.devices.neverSeen": "Nessuna segnalazione ricevuta",
   "alarm.devices.silent": "Senza segnalazioni",
+  "alarm.devices.endsAt": "Associazione valida fino al {time}",
+  "alarm.devices.pairAgain": "Dissocia e associa di nuovo",
   "alarm.devices.unenroll": "Rimuovi",
   "alarm.devices.unenrollConfirm": "Rimuovere {device} ({user}) dal rilevamento della presenza? Per aggiungerlo di nuovo occorre riattivare la condivisione della presenza sul dispositivo.",
   "alarm.devices.unenrollArmWarning": "In modalità Auto, rimuovere l’ultimo telefono di una persona può inserire subito l’allarme, disinserirlo o impedirne l’inserimento finché un gestore non esclude quella persona.",

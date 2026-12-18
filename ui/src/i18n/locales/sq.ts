@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Parë për herë të fundit {time}",
   "alarm.devices.neverSeen": "Nuk ka raportuar kurrë",
   "alarm.devices.silent": "Pa raportim",
+  "alarm.devices.endsAt": "Çiftimi është i vlefshëm deri më {time}",
+  "alarm.devices.pairAgain": "Hiqni çiftimin dhe çiftojeni përsëri",
   "alarm.devices.unenroll": "Hiq",
   "alarm.devices.unenrollConfirm": "Ta heqësh {device} ({user}) nga kontrolli i pranisë? Për ta shtuar përsëri, duhet të riaktivizosh ndarjen e pranisë në pajisje.",
   "alarm.devices.unenrollArmWarning": "Në modalitetin Auto, heqja e telefonit të fundit të një personi mund ta aktivizojë alarmin menjëherë, ta çaktivizojë ose ta pengojë aktivizimin e tij derisa një administrues ta përjashtojë atë person.",

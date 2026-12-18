@@ -243,6 +243,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Sidst set {time}",
   "alarm.devices.neverSeen": "Har aldrig rapporteret",
   "alarm.devices.silent": "Ingen rapportering",
+  "alarm.devices.endsAt": "Parringen gælder til {time}",
+  "alarm.devices.pairAgain": "Ophæv parringen, og par igen",
   "alarm.devices.unenroll": "Fjern",
   "alarm.devices.unenrollConfirm": "Fjern {device} ({user}) fra registrering af tilstedeværelse? For at tilmelde den igen skal tilstedeværelsesdeling aktiveres på enheden igen.",
   "alarm.devices.unenrollArmWarning": "I tilstanden Auto kan det at fjerne en persons sidste telefon straks slå alarmen til, slå den fra eller forhindre, at den slås til, indtil en administrator udelader personen.",
