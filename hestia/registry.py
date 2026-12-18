@@ -31,6 +31,16 @@ def _key(node) -> str:
     return str(int(node, 0) if isinstance(node, str) else int(node))
 
 
+KLIMA_KEY = "klima"   # the registry entry of the air conditioning: an IR remote, so it has no node id
+
+
+def is_inactive(registry, key) -> bool:
+    """Whether an admin marked the device (a node id, or :data:`KLIMA_KEY`) as inactive: hidden from the
+    clients, and not controllable."""
+    nodes = getattr(registry, "nodes", None) or {}
+    return nodes.get(str(key), {}).get("inactive") is True
+
+
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
     """True when :meth:`Registry.set_user` has nothing to write: an ``ep`` edit
     carrying neither a ``name`` nor a flag, or a node edit with every field ``None``.
@@ -179,6 +189,18 @@ class Registry:
                 entry.setdefault("endpoint_exclude", {})[str(ep)] = exclude_from_all
             else:
                 entry["exclude_from_all"] = exclude_from_all   # node-level scene-sweep opt-out (bool)
+        self.dirty = True
+
+    def set_inactive(self, key, inactive: bool) -> None:
+        """Mark a device (a node id, or :data:`KLIMA_KEY`) as inactive or active. Its other fields stay."""
+        key = str(key)
+        if inactive:
+            entry = self.nodes.setdefault(key, {} if key == KLIMA_KEY else {"first_seen": _now()})
+            entry["inactive"] = True
+        elif key in self.nodes:
+            self.nodes[key].pop("inactive", None)
+            if key == KLIMA_KEY:
+                del self.nodes[key]
         self.dirty = True
 
     def record_scene(self, node, scene_id, batch_hex) -> bool:

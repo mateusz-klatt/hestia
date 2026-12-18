@@ -194,6 +194,8 @@ from .db import PAYSLIP_COMPONENT_CODES
 #          alarm_member_left_out and alarm_member_restored audit actions (negotiated; migration 0055). Also the
 #          alarm_member_uncounted action, the delivery rows of three new push notices (negotiated), and the cause
 #          of each alarm_device_unenrolled row in its result.
+# 0.105.0: GET/POST /api/inactive-devices (#539): a device or the air conditioning marked as inactive is left out of
+#          /api/discovery, whose shape stays. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -272,7 +274,8 @@ PUSH_REGISTRATION_VERSION_LABEL = "0.102.0"
 PUSH_REGISTRATION_VERSION = tuple(int(part) for part in PUSH_REGISTRATION_VERSION_LABEL.split("."))
 ALARM_ACK_ALL_VERSION_LABEL = "0.103.0"
 ALARM_ACK_ALL_VERSION = tuple(int(part) for part in ALARM_ACK_ALL_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ALARM_MEMBERS_VERSION_LABEL
+INACTIVE_DEVICES_VERSION_LABEL = "0.105.0"
+CONTRACT_VERSION = INACTIVE_DEVICES_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -283,6 +286,7 @@ _P_ROOM_ICONS = "/api/rooms/icons"
 _P_AUTOMATIONS = "/api/automations"
 _P_USERS = "/api/users"
 _P_WHOLE_HOME = "/api/whole-home"
+_P_INACTIVE = "/api/inactive-devices"
 _P_CALENDARS = "/api/calendars"
 _P_CALENDAR_INSTANCES = _P_CALENDARS + "/instances"
 _P_CALENDAR_EVENTS = _P_CALENDARS + "/events"
@@ -535,8 +539,17 @@ class WholeHomeRequest(BaseModel):
     ep: Annotated[int | None, Field(default=None, ge=1, le=2, json_schema_extra=_OMIT)] = None
 
 
+class InactiveRequest(BaseModel):
+    """POST /api/inactive-devices — mark a device (a node id) or the air conditioning (``klima``) as inactive, or
+    active again."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    target: NodeId | Literal["klima"]
+    inactive: bool
+
+
 _COMMAND_MODELS = (IrRequest, SceneRequest, SceneResult, NameRequest, Settings, SettingsUpdate,
-                   RoomIconRequest, WholeHomeConfig, WholeHomeRequest)
+                   RoomIconRequest, WholeHomeConfig, WholeHomeRequest, InactiveRequest)
 
 
 # ---- automation rules (the Rule.to_dict wire shape) ------------------------
@@ -828,7 +841,25 @@ class Discovery(BaseModel):
     env_override: str | None
 
 
-_READ_MODELS = (Globals, Summary, DeviceInfo, RuleVocab, KlimaState, IrButton, Klima, Discovery)
+class InactiveKlima(BaseModel):
+    """``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions."""
+
+    model_config = _READ
+    available: bool
+    inactive: bool
+    file: str
+
+
+class InactiveDevices(BaseModel):
+    """GET /api/inactive-devices — what /api/discovery leaves out because an admin marked it as inactive."""
+
+    model_config = _READ
+    devices: dict[str, DeviceInfo]
+    klima: InactiveKlima
+
+
+_READ_MODELS = (Globals, Summary, DeviceInfo, RuleVocab, KlimaState, IrButton, Klima, Discovery,
+                InactiveKlima, InactiveDevices)
 
 
 # ---- audit feed -------------------------------------------------------------
@@ -5353,6 +5384,8 @@ _PATH_ROLES = {
     ("POST", "/api/name"): "admin",
     ("GET", _P_WHOLE_HOME): "admin",
     ("POST", _P_WHOLE_HOME): "admin",
+    ("GET", _P_INACTIVE): "admin",
+    ("POST", _P_INACTIVE): "admin",
     ("GET", _P_SETTINGS): "viewer",
     ("POST", _P_SETTINGS): "viewer",
     ("GET", _P_ROOM_ICONS): "viewer",
@@ -5642,6 +5675,33 @@ def build_openapi() -> dict:
                     },
                 },
             },
+            _P_INACTIVE: {
+                "get": {
+                    "operationId": "getInactiveDevices",
+                    "summary": "The devices that discovery leaves out because they are marked as inactive",
+                    "description": f"{_ADMIN_ROLE_DESC} Available from {INACTIVE_DEVICES_VERSION_LABEL}.",
+                    "responses": {
+                        "200": {"description": "the inactive devices and the air conditioning",
+                                "content": {_APP_JSON: {"schema": _ref("InactiveDevices")}}},
+                    },
+                },
+                "post": {
+                    "operationId": "setInactiveDevice",
+                    "summary": "Mark a device or the air conditioning as inactive, or active again",
+                    "description": f"{_ADMIN_ROLE_DESC} It never switches the device itself. Available from "
+                                   f"{INACTIVE_DEVICES_VERSION_LABEL}.",
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("InactiveRequest")}}},
+                    "responses": {
+                        "200": {"description": "saved",
+                                "content": {_APP_JSON: {"schema": _ref("OkResult")}}},
+                        "400": {"description": "malformed, an unknown device, or alarm_sensor_in_use: the alarm "
+                                               "settings still name this sensor", **err},
+                        "500": {"description": "registry save failed, or alarm_unavailable: the alarm settings could "
+                                               "not be read. Nothing is marked. A device made active is active, and the save is repeated.", **err},
+                    },
+                },
+            },
             "/api/audit": {
                 "get": {
                     "operationId": "audit",
@@ -5778,7 +5838,8 @@ def build_openapi() -> dict:
                     "responses": {
                         "200": {"description": "saved",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettingsResult")}}},
-                        "400": {"description": "invalid settings", **err},
+                        "400": {"description": "invalid settings, or alarm_sensor_inactive: a sensor to add is marked "
+                                               "as inactive", **err},
                         "503": alarm_unavailable,
                     },
                 },

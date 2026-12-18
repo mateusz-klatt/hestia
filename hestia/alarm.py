@@ -32,6 +32,7 @@ from .db import (
     AlarmEventRow, AlarmHouseholdMember, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit,
     BudgetReceiptDeviceToken, PermissionGrant, PushToken, User, _is_sqlite_contention, db_path, init_db,
 )
+from .registry import is_inactive
 
 log = logging.getLogger("hestia.alarm")
 
@@ -553,7 +554,7 @@ def sensors_from_registry(registry) -> list[dict[str, object]]:
     seen: set[tuple[int, str]] = set()
     for key, entry in nodes.items():
         kind = entry.get("type") if isinstance(entry, dict) else None
-        if kind not in SENSOR_KINDS:
+        if kind not in SENSOR_KINDS or is_inactive(registry, key):
             continue
         try:
             node = int(key)
@@ -1546,6 +1547,13 @@ class AlarmEngine:
             row, sensors = self.load_settings(session)
             return settings_payload(row, sensors)
 
+    def uses_sensor(self, node: int) -> bool:
+        """Whether the alarm watches this node. The write lock makes a settings change in progress finish first."""
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN IMMEDIATE"))
+            _row, sensors = self.load_settings(session)
+            return any(item["node"] == node for item in sensors)
+
     def put_settings(self, body: dict, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
@@ -1584,6 +1592,9 @@ class AlarmEngine:
                 parsed = parse_sensors(body["enabled_sensors"])
                 if not isinstance(body["enabled_sensors"], list) or len(parsed) != len(body["enabled_sensors"]):
                     raise ValueError("alarm_settings_invalid")
+                # The other direction is _control_inactive_set: a sensor in use can't become inactive.
+                if any(item not in sensors and is_inactive(self.registry, item["node"]) for item in parsed):
+                    raise ValueError("alarm_sensor_inactive")
                 sensors = parsed
                 row.enabled_sensors = json.dumps(sensors)
             payload = settings_payload(row, sensors)

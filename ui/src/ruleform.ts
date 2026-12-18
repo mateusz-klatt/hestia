@@ -310,6 +310,8 @@ const WIZARD_ACTION_KEYS: Record<string, readonly string[]> = {
 };
 
 const FORM_HANDLES = new WeakMap<HTMLElement, RuleFormHandle>();
+/** Gives a built form the current devices and air conditioning; what is already filled in stays. */
+const FORM_UPDATES = new WeakMap<HTMLElement, (klima: Klima, devices: Record<string, DeviceInfo>) => void>();
 let captionedControls = 0; // numbers the ids that link captions to their controls, unique across forms
 
 function isScalar(v: unknown): v is string | number | boolean {
@@ -453,14 +455,18 @@ export function renderRuleForm(
   devices: Record<string, DeviceInfo> = {},
 ): RuleFormHandle {
   const cached = FORM_HANDLES.get(box);
-  if (cached !== undefined) return cached; // built once → re-renders return the same handle
+  if (cached !== undefined) {
+    FORM_UPDATES.get(box)?.(klima, devices);
+    return cached; // built once → re-renders return the same handle
+  }
   // Clear any partial build left by a prior throw so a retry can't duplicate nodes. The handle is
   // cached only at the very end (on success) — if a malformed runtime payload makes the build throw,
   // the form stays un-built and a later well-formed render rebuilds it cleanly.
   box.replaceChildren();
   // The shared device-name datalist (built once from the discovery snapshot). Every `node` input is a
   // combo box over it: pick a name → its node id lands in the field; an undiscovered id is still typable.
-  box.appendChild(nodeDatalist(devices));
+  let nodes = nodeDatalist(devices);
+  box.appendChild(nodes);
 
   // label + control on one inline span; returns the control so callers keep its precise type.
   const mk = <T extends HTMLElement>(label: string, element: T): T => {
@@ -647,10 +653,14 @@ export function renderRuleForm(
   const actBox = document.createElement("span");
   box.appendChild(actBox);
   const acts: { read: () => ReadObj }[] = [];
-  const klimaModes = klima.power_on !== undefined ? Object.keys(klima.power_on).sort() : [];
+  let currentKlima = klima;
+  let touched = false;
+  for (const event of ["input", "change", "click"]) box.addEventListener(event, () => { touched = true; });
   // `seed` (a saved action) pre-fills the row when reconstructing. A saved `ir` action reconstructs as
   // the generic `ir` editor (lossless), never as the `klima` preset — that preset is authoring-only.
   const addAction = (seed?: RuleAction): void => {
+    const shownKlima = currentKlima; // the row keeps what it was built from
+    const klimaModes = Object.keys(shownKlima.power_on ?? {}).sort();
     const row = document.createElement("span");
     row.style.marginRight = "0.3rem";
     const part = t("auto.actions");
@@ -678,7 +688,7 @@ export function renderRuleForm(
         const fill = (): void => {
           temp.replaceChildren();
           temp.style.display = mode.value === "off" ? "none" : "";
-          for (const c of klima.power_on?.[mode.value] ?? []) opt(temp, String(c), `${String(c)}°`);
+          for (const c of shownKlima.power_on?.[mode.value] ?? []) opt(temp, String(c), `${String(c)}°`);
         };
         mode.addEventListener("change", fill);
         fields.append(mode, temp);
@@ -686,7 +696,7 @@ export function renderRuleForm(
         // the idempotent power-on signal `on_<mode>_<temp>` (or `off`) — an `ir` action under the hood.
         aRead = () => ({
           op: "ir",
-          file: klima.file,
+          file: shownKlima.file,
           button: mode.value === "off" ? "off" : `on_${mode.value}_${temp.value}`,
         });
       } else if (k === "ir") {
@@ -843,9 +853,16 @@ export function renderRuleForm(
     addAction();
     buildBtn.disabled = false;
     setStatus("", false);
+    touched = false;
   };
 
   const loadRule = (rule: Rule): RuleFormLoadReport => {
+    const report = fillFrom(rule);
+    touched = true;
+    return report;
+  };
+
+  const fillFrom = (rule: Rule): RuleFormLoadReport => {
     const reason = reconstructionBlocker(rule, vocab);
     if (reason !== null) {
       // raw-only: clear the wizard so it can't misrepresent the saved rule, and disable Build JSON so a
@@ -883,6 +900,15 @@ export function renderRuleForm(
   };
 
   const handle: RuleFormHandle = { loadRule, reset };
+  FORM_UPDATES.set(box, (nextKlima, nextDevices) => {
+    const klimaChanged = nextKlima.file !== currentKlima.file;
+    currentKlima = nextKlima;
+    if (klimaChanged && !touched) reset(); // its first action row offers the air conditioning
+    const next = nodeDatalist(nextDevices);
+    if (next.isEqualNode(nodes)) return; // an open suggestion list stays open
+    nodes.replaceWith(next);
+    nodes = next;
+  });
   FORM_HANDLES.set(box, handle); // re-renders return this same handle (built once)
   box.dataset.built = "1";
   return handle;
