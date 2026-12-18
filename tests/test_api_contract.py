@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.105.0 (#539): inactive devices have their own path; discovery keeps its shape.
+        self.assertEqual(set(paths.pop("/api/inactive-devices")), {"get", "post"})
+        invalid = paths["/api/alarm/settings"]["put"]["responses"]["400"]
+        self.assertIn("alarm_sensor_inactive", invalid["description"])
+        invalid["description"] = "invalid settings"
+        del schemas["InactiveRequest"], schemas["InactiveKlima"], schemas["InactiveDevices"]
         # 0.104.0 (#525): members whom Auto doesn't count, and leaving one out.
         leave_out = paths.pop(api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH)["post"]
         self.assertIn(api_contract.ALARM_MEMBERS_VERSION_LABEL, leave_out["description"])
@@ -1764,6 +1770,7 @@ class TolerantResponseContractTests(unittest.TestCase):
     the emitted artifact ONLY on request-side schemas, never on anything a client decodes."""
 
     REQUEST_ONLY = {
+        "InactiveRequest",
         "BudgetAnalyticsCategoryCreateRequest", "BudgetAnalyticsCategoryUpdateRequest",
         "BudgetCategoryTranslationSetRequest", "BudgetCategoryTranslationDeleteRequest",
         "BudgetLabelTranslationSetRequest", "BudgetLabelTranslationDeleteRequest",

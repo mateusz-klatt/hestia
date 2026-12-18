@@ -61,9 +61,10 @@ from .alarm import PATH_STATUS as _PATH_ALARM_STATUS
 from .classifier import DeviceType
 from .db import AppMeta
 from .automations import rule_vocab
-from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, _CLOSED_SENTINEL, _LOOPBACK, _audit,
+from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, KLIMA_IR_FILE, _CLOSED_SENTINEL, _LOOPBACK, _audit,
                     _battery_warn_enabled, _merged_discovery, _num_env, _truthy_env,
-                    globals_snapshot, process_control_op)
+                    active_part, globals_snapshot, process_control_op)
+from .registry import KLIMA_KEY, is_inactive
 
 log = logging.getLogger("hestia.web")
 
@@ -227,6 +228,7 @@ _PATH_RECEIPT_ATTACH_EVIDENCE = device_token.ATTACH_EVIDENCE_PATH
 _PATH_RECEIPT_BULK_PREVIEW = "/api/budget/receipts/bulk-preview"
 _PATH_USER_GRANTS = "/api/users/grants"
 _PATH_WHOLE_HOME = "/api/whole-home"
+_PATH_INACTIVE = "/api/inactive-devices"
 _AUTH_API_PREFIX = "/api/auth/"
 _BROWSER_SESSION_REQUIRED = "browser_session_required"
 _BROWSER_SESSION_UPGRADE_REQUIRED = "browser_session_upgrade_required"
@@ -376,6 +378,8 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/name"): _ADMIN,
     ("GET", _PATH_WHOLE_HOME): _ADMIN,             # which devices are in "all" — admin config (registry-only)
     ("POST", _PATH_WHOLE_HOME): _ADMIN,
+    ("GET", _PATH_INACTIVE): _ADMIN,
+    ("POST", _PATH_INACTIVE): _ADMIN,
     ("GET", _PATH_AUTOMATIONS): _ADMIN,
     ("POST", _PATH_AUTOMATIONS): _ADMIN,
     ("POST", "/api/automations/delete"): _ADMIN,
@@ -557,6 +561,7 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", "/api/me/password"),
     ("POST", "/api/name"),
     ("POST", _PATH_WHOLE_HOME),
+    ("POST", _PATH_INACTIVE),
     ("POST", _PATH_AUTOMATIONS),
     ("POST", "/api/automations/delete"),
     ("POST", "/api/graduate"),
@@ -1626,6 +1631,41 @@ async def _settings_set(request):
 _WHOLE_HOME_FIELDS = {"node", "exclude", "ep"}   # allowlist for POST /api/whole-home (ep = one gang)
 
 
+async def _inactive_devices(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
+    """GET /api/inactive-devices — the devices that /api/discovery leaves out, and the air conditioning. Admin."""
+    rt = _rt(request)
+    inactive = is_inactive(rt.registry, KLIMA_KEY)
+    return _json(HTTPStatus.OK, {
+        "devices": _merged_discovery(rt, inactive=True),
+        "klima": {"available": bool(KLIMA), "inactive": inactive, "file": KLIMA_IR_FILE},
+    })
+
+
+def _inactive_error(body) -> "str | None":
+    if not isinstance(body, dict):
+        return _BODY_NOT_OBJECT
+    unknown = set(body) - {"target", "inactive"}
+    if unknown:
+        return f"unknown field(s): {sorted(unknown)}"
+    target = body.get("target")
+    if target != KLIMA_KEY and (type(target) is not int or not 0 <= target <= 255):
+        return f"target must be an integer 0..255 or {KLIMA_KEY!r}"
+    if not isinstance(body.get("inactive"), bool):
+        return "inactive must be a boolean"
+    return None
+
+
+async def _inactive_set(request):
+    """POST /api/inactive-devices — mark a device or the air conditioning as inactive, or active again. Admin."""
+    body, err = await _read_json_body(request)
+    if err:
+        return body
+    error = _inactive_error(body)
+    if error is not None:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": error})
+    return await _dispatch_op(_rt(request), {"op": "inactive_set", **body}, actor=_actor(request))
+
+
 def _excluded_endpoints(entry: dict) -> "list[int]":
     """The gang numbers this node has opted out (truthy ``endpoint_exclude`` keys), sorted."""
     return sorted(int(k) for k, v in (entry.get("endpoint_exclude") or {}).items() if v)
@@ -2067,6 +2107,8 @@ async def _scene(request):
     for i, op in enumerate(ops):
         if i > 0 and INJECT_GAP_SECS > 0:
             await asyncio.sleep(INJECT_GAP_SECS)   # pace the fan-out so a big sweep doesn't wedge the gateway
+        if active_part(rt, op) is None:
+            continue                               # marked as inactive since the sweep began
         resp = await process_control_op(rt, op)
         if resp.get("ok"):
             sent += 1
@@ -2214,11 +2256,14 @@ async def _discovery(request):  # NOSONAR S7503: aiohttp route handlers must be 
     rt = _rt(request)
     devices = _merged_discovery(rt)
     globs = globals_snapshot(rt.state, include_crib_extras=version >= _CRIB_HUMIDITY_VERSION)
+    # Inactive looks like a hestia without a klima.ir, which every client already handles.
+    klima, klima_state = ({}, None) if is_inactive(rt.registry, KLIMA_KEY) else (KLIMA, rt.state.klima)
+    ir_buttons = [button for button in IR_BUTTONS if active_part(rt, {**button, "op": "ir"}) is not None]
     # mode = the RUNNING server; target_mode = the PERSISTED registry mode (Phase-3 graduation,
     # applied on next restart); env_override = HESTIA_MODE if it is pinning the mode (else null).
     return _json(HTTPStatus.OK,
                  {"devices": devices, "summary": _summary(devices), "globals": globs,
-                  "ir_buttons": IR_BUTTONS, "klima": KLIMA, "klima_state": rt.state.klima,
+                  "ir_buttons": ir_buttons, "klima": klima, "klima_state": klima_state,
                   "rule_vocab": rule_vocab(),
                   "mode": rt.mode, "target_mode": rt.registry.mode,
                   "env_override": os.environ.get("HESTIA_MODE")})
@@ -2377,7 +2422,7 @@ def _audit_fields(op):
         rule = op.get("rule")
         rid = rule.get("id") if isinstance(rule, dict) else op.get("id")
         return (rid if isinstance(rid, str) else None), ("rule update" if name == "automation_set" else "rule delete")
-    target = op.get("node", op.get("file", op.get("id")))
+    target = op.get("node", op.get("file", op.get("id", op.get("target"))))
     detail = json.dumps({k: v for k, v in op.items() if k != "op"}, sort_keys=True)
     return (str(target) if target is not None else None), detail[:_AUDIT_DETAIL_MAX]
 
@@ -2628,6 +2673,8 @@ def make_app(rt):
     app.router.add_post(_PATH_ROOM_ICONS, _room_icon_set)
     app.router.add_get(_PATH_WHOLE_HOME, _whole_home, allow_head=False)
     app.router.add_post(_PATH_WHOLE_HOME, _whole_home_set)
+    app.router.add_get(_PATH_INACTIVE, _inactive_devices, allow_head=False)
+    app.router.add_post(_PATH_INACTIVE, _inactive_set)
     app.router.add_post("/api/name", _name)
     app.router.add_post("/api/ir", _ir)
     app.router.add_post("/api/control", _control)
