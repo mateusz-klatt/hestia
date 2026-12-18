@@ -29,6 +29,7 @@ If `AGENTS.local.md` exists in the repository root, read it before anything else
 ## Git, Worktrees & PR Discipline
 
 - **`master` is PR-only** (protected by the `master` ruleset; auto-merge is disabled at the repository level). By agent policy, always squash-merge (even though GitHub allows merge/squash/rebase). Work in separate git worktrees/branches (one PR per topic) and remove worktrees and branches only after confirming `gh pr view <N> --json state` is `MERGED`.
+- **Unfinished work stays on GitHub:** another agent, possibly from another model family, must be able to take over without your machine, memory or chat history. Push work in progress to its remote branch, never keep it only in a local branch, stash or archive, and record in its PR or issue what the branch is for, its state and what is left. Delete an unmerged branch only when its content is already on `master` or was done another way, and name the PR that did it.
 - **Merge gates:**
   - CI checks (`.github/workflows/ci.yml`): `tests · 100% coverage · SonarCloud` (required by the `master` ruleset) and `ui · typecheck · lint · test · build`.
   - Quality Gate: `SonarCloud Code Analysis` Quality Gate passing (configured for >=80% new-code coverage and quality ratings) and GitHub Code Quality error-free; by stricter agent policy, also require `0` new Sonar issues and 100% coverage on new code.
