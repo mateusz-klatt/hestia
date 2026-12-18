@@ -152,7 +152,7 @@ it.each([
   expect(chip !== null).toBe(visible);
   expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(!visible);
   const tab = [...document.querySelectorAll<HTMLButtonElement>("#view-switch button")]
-    .find((button) => button.textContent === "Alarm");
+    .find((button) => button.textContent === "🛡️ Alarm");
   expect(tab !== undefined).toBe(visible);
   await act(async () => {
     tab?.click();
