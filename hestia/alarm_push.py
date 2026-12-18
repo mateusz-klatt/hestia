@@ -204,6 +204,7 @@ class _NoticeTry:
     since: float | None = None  # the first attempt
     reached: set[str] = field(default_factory=set)
     tried: float | None = None  # the last attempt of this process, on the monotonic clock
+    storing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def due(self, now: float) -> bool:
         return (self.since is None or self.tried is None or now - self.since < _NOTICE_RETRY_S
@@ -628,9 +629,7 @@ class PushAlarmNotifier:
     async def _send_notice(self, engine, alert, providers) -> None:
         try:
             notice = await asyncio.to_thread(engine.idle_notice, alert.kind)
-            if notice is None:
-                self._notice_tries.pop(alert.kind, None)
-            else:
+            if notice is not None:
                 await self._try_notice(engine, alert, providers, notice)
         except Exception as exc:
             log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
@@ -644,10 +643,7 @@ class PushAlarmNotifier:
         """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
         state = self._notice_tries.get(alert.kind)
         if state is None or state.notice != notice:
-            state = _NoticeTry(notice)
-            stored = await asyncio.to_thread(engine.notice_progress, alert.kind)
-            if stored is not None and stored[0] == notice:
-                state.since, state.reached = stored[1], set(stored[2])
+            state = await self._load_notice_progress(engine, alert.kind, notice)
             self._notice_tries[alert.kind] = state
         now = self._clock()
         if not state.due(now):
@@ -661,6 +657,7 @@ class PushAlarmNotifier:
             delivered = await self._deliver(
                 alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, alert.kind),
                 reached=state.reached, retry=retry,
+                note_reached=partial(self._store_notice_progress, engine, alert.kind, state),
             )
         finally:
             if not delivered:
@@ -669,9 +666,24 @@ class PushAlarmNotifier:
             await asyncio.to_thread(engine.idle_notice_sent, notice, alert.kind)
             del self._notice_tries[alert.kind]
 
+    async def _load_notice_progress(self, engine, kind, notice) -> _NoticeTry:
+        """A dropped notice that is stored again starts anew, but spares the phones that have it."""
+        state = _NoticeTry(notice)
+        earlier = self._notice_tries.get(kind)
+        stored = await asyncio.to_thread(engine.notice_progress, kind)
+        if earlier is not None and alarm.notice_base(earlier.notice) == alarm.notice_base(notice):
+            state.reached = earlier.reached
+        elif stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
+            state.reached = set(stored[2])
+        if stored is not None and stored[0] == notice:
+            state.since = stored[1]
+        return state
+
     async def _store_notice_progress(self, engine, kind, state) -> None:
         try:
-            await asyncio.to_thread(engine.store_notice_progress, kind, state.notice, state.since, state.reached)
+            async with state.storing:  # the newest set last
+                await asyncio.to_thread(engine.store_notice_progress, kind, state.notice, state.since,
+                                        tuple(state.reached))
         except Exception as exc:  # this process still knows it
             log.warning("Alarm notice progress not stored (%s)", type(exc).__name__)
 
@@ -705,10 +717,12 @@ class PushAlarmNotifier:
     async def _deliver(
         self, event_id, alert, providers, wanted=None, *,
         destinations=None, pending=None, unsent=None, record_progress=False, reached=None, retry=False,
+        note_reached=None,
     ) -> bool:
         """Send to eligible registrations while the alert is wanted. False if a send failed.
 
-        Phones in ``reached`` are left out, and those that get the alert are added. A ``retry`` is journalled only
+        Phones in ``reached`` are left out, and those that get the alert are added, with a call of ``note_reached``
+        each time. A ``retry`` is journalled only
         if it changed something.
         """
         if destinations is None:
@@ -723,6 +737,7 @@ class PushAlarmNotifier:
                                                 pending=pending)
             if reached is not None and outcome == "sent":
                 reached.add(_phone_key(destination))
+                await note_reached()
             if unsent is not None:
                 key = _destination_key(destination)
                 current_key = _destination_key(current)

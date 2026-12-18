@@ -89,16 +89,16 @@ _NOTICE_KEYS = {
     PUSH_AUTO_BLOCKED: "alarm_notice:auto_blocked",
     PUSH_AUTO_STALE: "alarm_notice:auto_stale",
 }
-# ``app_meta``, for a notice that hasn't reached everyone: its id, when it was first tried, and the phones reached.
+# ``app_meta``, for the notice tried last: its id, when it was first tried, and the phones reached.
 _PROGRESS_KEYS = {target: f"alarm_notice_progress:{target}" for target in _NOTICE_KEYS}
 # ``app_meta``: who was last noted as dropped out of the count, each with the id of the notice that tells of it, ""
 # if none is due, or null while they don't block.
 _UNCOUNTED_KEY = "alarm_uncounted_noted"
-# ``app_meta``: when the last notice that a missing member blocks Auto was noted, and whether the current block has
-# been told.
+# ``app_meta``: when the last notice that a missing member blocks Auto was noted, whether the current block has been
+# told, and the id of that notice if it was dropped before it had reached everyone.
 _BLOCKED_NOTED_KEY = "alarm_auto_blocked_noted"
 # ``app_meta``: the members whose phone went quiet and has not reported since, each with the id of the notice that tells
-# of it.
+# of it, and the id of the one that was dropped before it had reached everyone.
 _STALE_NOTED_KEY = "alarm_auto_stale_noted"
 # ``app_meta``: Auto has had the alarm armed, and since then no counted member was home and nobody changed the mode. A
 # member who drops out meanwhile is held instead of missing. It is a memory, not the current state: it outlasts an
@@ -218,6 +218,11 @@ def watching_quorum(engine: "AlarmEngine") -> Iterator[None]:
         yield
     finally:
         _watching.remove(engine)
+
+
+def notice_base(notice: str) -> str:
+    """A dropped notice that is stored again keeps its id up to the dot, so that the phones that have it are spared."""
+    return notice.partition(".")[0]
 
 
 def _quorum_clock(clock: "Callable[[], float] | None") -> Callable[[], float]:
@@ -1001,9 +1006,14 @@ class AlarmEngine:
         )
         self._queue_notice(session, PUSH_AUTO_IDLE)
 
-    def _queue_notice(self, session, target: str) -> str:
-        """Store a notice still to be sent, in place of an unsent one of the same kind, and send it after the commit."""
-        notice = uuid.uuid4().hex
+    def _queue_notice(self, session, target: str, again: "str | None" = None) -> str:
+        """Store a notice still to be sent, in place of an unsent one of the same kind, and send it after the commit.
+        ``again`` is a dropped one whose situation is back: only the phones that don't have it get it."""
+        if again is None:
+            notice = uuid.uuid4().hex
+        else:
+            base, _, times = again.partition(".")
+            notice = f"{base}.{int(times or 0) + 1}"
         session.merge(AppMeta(key=_NOTICE_KEYS[target], value=notice))
 
         def committed(session) -> None:
@@ -1035,28 +1045,51 @@ class AlarmEngine:
         BLOCKED_NOTICE_GAP_S of the last notice is told by the first evaluation after that time, if it still lasts. A
         clock that steps back to before the last notice ends the wait.
 
-        Return the id of a notice queued now, and of one dropped unsent. A dropped one doesn't count as told.
+        Return the id of a notice queued now, and of one dropped before it reached anybody. Only that one doesn't
+        count as told.
         """
         home = any(member["presence"] == STATE_HOME for member in occ["members"])
         row = session.get(AppMeta, _BLOCKED_NOTED_KEY)
-        noted_at, told = (None, False) if row is None else json.loads(row.value)
+        noted = (None, False, None) if row is None else json.loads(row.value)
         missing = _somebody_missing(occ)
         if auto and missing and not home:
-            recent = noted_at is not None and 0 <= now - noted_at < BLOCKED_NOTICE_GAP_S
-            if told or recent or not occ["member_blocks"]:
-                return None, None
-            session.merge(AppMeta(key=_BLOCKED_NOTED_KEY, value=json.dumps([now, True])))
-            return self._queue_notice(session, PUSH_AUTO_BLOCKED), None
+            return self._tell_block(session, now, *noted) if occ["member_blocks"] else None, None
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_AUTO_BLOCKED])
+        dropped = None if unsent is None else unsent.value
+        if unsent is not None:
+            session.delete(unsent)
         if row is not None:
-            if armed or not missing or unsent is not None:
+            if armed or not missing:
                 session.delete(row)
-            elif home:
-                row.value = json.dumps([noted_at, False])
-        if unsent is None:
+            elif home or dropped is not None:
+                noted_at, told, earlier = noted
+                row.value = json.dumps([noted_at, told and not home, dropped or earlier])
+        if dropped is None or self._reached_somebody(session, PUSH_AUTO_BLOCKED, dropped):
             return None, None
-        session.delete(unsent)
-        return None, unsent.value
+        return None, dropped
+
+    def _tell_block(self, session, now: float, noted_at: "float | None", told: bool, dropped: "str | None"):
+        """Queue the notice of a block that lasts, unless it has been told or must wait. Return its id."""
+        if told and dropped is None:
+            return None
+        reached = dropped is not None and self._reached_somebody(session, PUSH_AUTO_BLOCKED, dropped)
+        if dropped is not None and (told or not reached):  # the same block, or a notice that nobody has
+            again = dropped
+        elif noted_at is not None and 0 <= now - noted_at < BLOCKED_NOTICE_GAP_S:
+            return None
+        else:
+            again = None
+        noted = [noted_at if told and reached else now, True, None]
+        session.merge(AppMeta(key=_BLOCKED_NOTED_KEY, value=json.dumps(noted)))
+        return self._queue_notice(session, PUSH_AUTO_BLOCKED, again)
+
+    @staticmethod
+    def _reached_somebody(session, target: str, notice: str) -> bool:
+        row = session.get(AppMeta, _PROGRESS_KEYS[target])
+        if row is None:
+            return False
+        tried, _since, reached = json.loads(row.value)
+        return bool(reached) and notice_base(tried) == notice_base(notice)
 
     def _note_uncounted(
         self, session, now: float, occ: dict, *, tell: bool, auto: bool, blocked: "str | None", dropped: "str | None",
@@ -1102,29 +1135,33 @@ class AlarmEngine:
         to be home. The silence lasts until the member's presence is known again, whatever happens meanwhile. Phones
         that go quiet one after the other are told one by one, and together if one evaluation finds them.
 
-        A notice dropped unsent doesn't count as told.
+        A notice dropped unsent is stored again if somebody leaves during the same silence, for the phones that
+        don't have it.
         """
         row = session.get(AppMeta, _STALE_NOTED_KEY)
-        before = {} if row is None else json.loads(row.value)
+        before = [{}, None] if row is None else json.loads(row.value)
         presence = {member["username"]: member["presence"] for member in occ["members"]}
         known = presence | {member["username"]: PERSON_UNKNOWN for member in occ["uncounted_members"]}
-        told = {name: notice for name, notice in before.items() if known.get(name) == PERSON_UNKNOWN}
+        told = {name: notice for name, notice in before[0].items() if known.get(name) == PERSON_UNKNOWN}
         idle = idle and STATE_HOME not in presence.values()
-        quiet = occ["quiet_members"]
+        quiet = set(occ["quiet_members"])
+        dropped = before[1]
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_AUTO_STALE])
-        waiting = [] if unsent is None else [name for name, notice in told.items() if notice == unsent.value]
-        if unsent is not None and not (idle and set(waiting) & set(quiet)):
+        if unsent is not None and not (idle and any(told.get(name) == unsent.value for name in quiet)):
+            dropped = unsent.value
             session.delete(unsent)
             session.flush()
-            for name in waiting:
-                del told[name]
-            waiting = []
-        new = [name for name in quiet if name not in told]
-        if new and idle and tell and self._quiet_is_news(session, presence, told.keys() & set(quiet)):
-            notice = self._queue_notice(session, PUSH_AUTO_STALE)
-            told.update(dict.fromkeys([*new, *waiting], notice))
-        if told != before:
-            session.merge(AppMeta(key=_STALE_NOTED_KEY, value=json.dumps(told)))
+            unsent = None
+        pending = dropped if unsent is None else unsent.value
+        waiting = {name for name, notice in told.items() if notice == pending}
+        new = quiet - told.keys()
+        due = new if dropped is None else new | (waiting & quiet)
+        if due and idle and tell and self._quiet_is_news(session, presence, (told.keys() & quiet) - due):
+            notice = self._queue_notice(session, PUSH_AUTO_STALE, None if new else dropped)
+            told.update(dict.fromkeys(sorted(new | waiting), notice))
+            dropped = None
+        if [told, dropped] != before:
+            session.merge(AppMeta(key=_STALE_NOTED_KEY, value=json.dumps([told, dropped])))
 
     @staticmethod
     def _quiet_is_news(session, presence: dict, told: "set[str]") -> bool:
@@ -1132,8 +1169,10 @@ class AlarmEngine:
         or Auto had the alarm armed and no quiet phone has been told yet. If the managers know that a missing member
         blocks Auto, it is not."""
         blocked = session.get(AppMeta, _BLOCKED_NOTED_KEY)
-        if blocked is not None and json.loads(blocked.value)[1]:
-            return False
+        if blocked is not None:
+            _noted_at, block_told, dropped = json.loads(blocked.value)
+            if block_told and dropped is None:
+                return False
         return STATE_AWAY in presence.values() or (
             not told and session.get(AppMeta, _AUTO_WAS_ARMED_KEY) is not None)
 
@@ -1155,7 +1194,6 @@ class AlarmEngine:
     def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE) -> None:
         with self._factory().begin() as session:
             session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice))
-            session.execute(delete(AppMeta).where(AppMeta.key == _PROGRESS_KEYS[target]))
 
     def notice_progress(self, target: str) -> "tuple[str, float, list[str]] | None":
         """What :meth:`store_notice_progress` stored last, perhaps for an older notice."""
@@ -1164,7 +1202,8 @@ class AlarmEngine:
         return None if value is None else tuple(json.loads(value))
 
     def store_notice_progress(self, target: str, notice: str, since: float, reached: Iterable[str]) -> None:
-        """Remember the phones that have the notice, so that a retry after a restart spares them."""
+        """Remember the phones that have the notice. A retry after a restart spares them, and a notice that is dropped
+        counts as told if there is one."""
         with self._factory().begin() as session:
             session.merge(AppMeta(key=_PROGRESS_KEYS[target], value=json.dumps([notice, since, sorted(reached)])))
 

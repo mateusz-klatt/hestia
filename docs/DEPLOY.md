@@ -119,6 +119,10 @@ phones it hasn't reached, until it is no longer true. After a day without succes
 start. The journal records the first attempt and each later one that reaches or removes a phone. A crash while a
 notice is being sent, or a provider's answer that gets lost, can repeat it.
 
+A notice that is no longer true is dropped. It counts as told if it has reached at least one phone. If the same
+silence, or the same blocked departure, matters again later, only the phones that missed the notice get it. A phone
+that missed a notice about a departure that has ended is not told of it afterwards.
+
 Auto mode waits for a household member who was counted once and no longer is, whether the phone was withdrawn,
 removed, signed out or silent for too long. It does not arm until the member is counted again or an alarm manager
 leaves them out on the alarm screen; being counted again ends that confirmation, and taking it back can disarm the
