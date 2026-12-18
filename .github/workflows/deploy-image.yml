@@ -8,8 +8,6 @@ on:
       sha:
         description: Full SHA of a commit on master
         required: true
-  push:
-    branches: [ci/deploy-image]
 
 permissions:
   contents: read
@@ -20,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      SHA: ${{ inputs.sha || '6bdf67b1c3d1f79a9e92590fdca9d494c7594a47' }}
+      SHA: ${{ inputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
