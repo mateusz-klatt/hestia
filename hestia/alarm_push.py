@@ -38,6 +38,9 @@ _DRAIN_S = 3
 _DRAIN_RETRY_S = 0.05
 _REPLAY_MAX_AGE_S = 3600
 _RETRY_S = 60
+# A notice that hasn't reached everyone is retried at every reminder of the engine for this long, then once per this
+# time.
+_NOTICE_RETRY_S = 86400
 _OWED_PREFIX = "alarm_push_owed:"
 _FAILED = "failed"
 _DISCOVER_OWED = object()
@@ -190,6 +193,23 @@ def _destination_key(destination) -> str:
                              destination.device_install_id, destination.registration_id)
 
 
+def _phone_key(destination) -> str:
+    """The same person on the same phone. A notice isn't repeated there because they signed in again."""
+    return _registration_key(destination.provider, destination.username, destination.device_install_id, None)
+
+
+@dataclass
+class _NoticeTry:
+    notice: str
+    since: float | None = None  # the first attempt
+    reached: set[str] = field(default_factory=set)
+    tried: float | None = None  # the last attempt of this process, on the monotonic clock
+
+    def due(self, now: float) -> bool:
+        return (self.since is None or self.tried is None or now - self.since < _NOTICE_RETRY_S
+                or _monotonic() - self.tried >= _NOTICE_RETRY_S)
+
+
 def _owed_ids(sessions) -> list[str]:
     with sessions() as session:
         keys = session.scalars(select(AppMeta.key).where(AppMeta.key.startswith(_OWED_PREFIX, autoescape=True)))
@@ -304,6 +324,8 @@ class PushAlarmNotifier:
         self._progress_retry: dict[str, None] = {}
         self._pending_moves: dict[str, Counter[str]] = {}
         self._idle = asyncio.Event()
+        self._notice_tries: dict[str, _NoticeTry] = {}
+        self._notice_errors: set[str] = set()  # the kinds whose last attempt ended in a journalled error
         self._draining = asyncio.Event()
         self._drain_deadline: float | None = None
         self._discover_owed = False
@@ -589,13 +611,52 @@ class PushAlarmNotifier:
     async def _send_notice(self, engine, alert, providers) -> None:
         try:
             notice = await asyncio.to_thread(engine.idle_notice, alert.kind)
-            if notice is not None and await self._deliver(
-                alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, alert.kind),
-            ):
-                await asyncio.to_thread(engine.idle_notice_sent, notice, alert.kind)
+            if notice is None:
+                self._notice_tries.pop(alert.kind, None)
+            else:
+                await self._try_notice(engine, alert, providers, notice)
         except Exception as exc:
             log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
-            self.audit(alert.kind, dispatch_errors=1)
+            if alert.kind not in self._notice_errors:
+                self._notice_errors.add(alert.kind)
+                self.audit(alert.kind, dispatch_errors=1)
+        else:
+            self._notice_errors.discard(alert.kind)
+
+    async def _try_notice(self, engine, alert, providers, notice) -> None:
+        """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
+        state = self._notice_tries.get(alert.kind)
+        if state is None or state.notice != notice:
+            state = _NoticeTry(notice)
+            stored = await asyncio.to_thread(engine.notice_progress, alert.kind)
+            if stored is not None and stored[0] == notice:
+                state.since, state.reached = stored[1], set(stored[2])
+            self._notice_tries[alert.kind] = state
+        now = self._clock()
+        if not state.due(now):
+            return
+        retry = state.since is not None
+        if not retry:
+            state.since = now
+        state.tried = _monotonic()
+        delivered = False
+        try:
+            delivered = await self._deliver(
+                alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, alert.kind),
+                reached=state.reached, retry=retry,
+            )
+        finally:
+            if not delivered:
+                await self._store_notice_progress(engine, alert.kind, state)
+        if delivered:
+            await asyncio.to_thread(engine.idle_notice_sent, notice, alert.kind)
+            del self._notice_tries[alert.kind]
+
+    async def _store_notice_progress(self, engine, kind, state) -> None:
+        try:
+            await asyncio.to_thread(engine.store_notice_progress, kind, state.notice, state.since, state.reached)
+        except Exception as exc:  # this process still knows it
+            log.warning("Alarm notice progress not stored (%s)", type(exc).__name__)
 
     async def _send(self, provider, destination, alert, wanted=None, *, pending=None) -> tuple[str, Destination]:
         """The outcome, and the registration as it was at the last attempt."""
@@ -626,18 +687,25 @@ class PushAlarmNotifier:
 
     async def _deliver(
         self, event_id, alert, providers, wanted=None, *,
-        destinations=None, pending=None, unsent=None, record_progress=False,
+        destinations=None, pending=None, unsent=None, record_progress=False, reached=None, retry=False,
     ) -> bool:
-        """Send to eligible registrations while the alert is wanted. False if every attempted send failed."""
+        """Send to eligible registrations while the alert is wanted. False if a send failed.
+
+        Phones in ``reached`` are left out, and those that get the alert are added. A ``retry`` is journalled only
+        if it changed something.
+        """
         if destinations is None:
-            destinations = await self._run(_destinations, tuple(providers),
-                                           managers_only=alert in push_providers.NOTICES)
+            everyone = await self._run(_destinations, tuple(providers),
+                                       managers_only=alert in push_providers.NOTICES)
+            destinations = [destination for destination in everyone if _phone_key(destination) not in (reached or ())]
         sent = failed = 0
         rejected = []
 
         async def send(destination):
             outcome, current = await self._send(providers[destination.provider], destination, alert, wanted,
                                                 pending=pending)
+            if reached is not None and outcome == "sent":
+                reached.add(_phone_key(destination))
             if unsent is not None:
                 key = _destination_key(destination)
                 current_key = _destination_key(current)
@@ -658,8 +726,9 @@ class PushAlarmNotifier:
             failed += len(outcomes) - outcomes.count("sent") - outcomes.count("unwanted")
             rejected.extend(destination for outcome, destination in results if outcome == "rejected")
         revoked = await self._run(_revoke_rejected, rejected) if rejected else 0
-        self.audit(event_id, sent=sent, failed=failed, revoked=revoked)
-        return sent > 0 or failed == 0
+        if sent or revoked or not retry:
+            self.audit(event_id, sent=sent, failed=failed, revoked=revoked)
+        return failed == 0
 
 
 async def push_context(rt, engine):

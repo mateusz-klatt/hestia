@@ -108,14 +108,16 @@ over, and the journal records `alarm_push_takeover` with the previous user. A la
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
 tells an alarm from a notice by `kind` (`fired`, `auto_idle`, `member_missing`, `auto_blocked` or `auto_stale`).
-Vesta for Android 2.1.0 and older show all of them as alarm activity. For an offline phone, FCM keeps the latest of each kind for up to a day.
+Vesta for Android 2.1.0 and older show all of them as alarm activity. For an offline phone, FCM keeps messages for up to a day: the latest of each kind, and every `member_missing`. That one has no collapse key, because FCM keeps at most four keys per phone.
 Registered installations whose users also hold `system.manage_users` are told once, with
 “Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
 service is noticed at once; one that expired, fell silent or was revoked by a command-line tool is noticed at the
 next alarm evaluation, within about a minute. The journal records the notice and the delivery counts.
-A notice that could not be sent is tried again at the next start or a day later, if it is still true. A crash
-while it is being sent can repeat it.
+A notice that could not be sent to every one of those phones is tried again about every five minutes, only for the
+phones it hasn't reached, until it is no longer true. After a day without success it is tried once a day, and at each
+start. The journal records the first attempt and each later one that reaches or removes a phone. A crash while a
+notice is being sent, or a provider's answer that gets lost, can repeat it.
 
 Auto mode waits for a household member who was counted once and no longer is, whether the phone was withdrawn,
 removed, signed out or silent for too long. It does not arm until the member is counted again or an alarm manager
@@ -140,8 +142,12 @@ The same managers get three more notices, also without names, sent and retried l
   a member out was taken back. One each time, until the alarm is armed again or a counted member is home. If a counted
   member returns and leaves again within ten minutes of the notice, the next one waits until those ten minutes are over,
   and is sent only if the alarm is still kept unarmed then. It replaces `member_missing` when both have the same cause.
-- `auto_stale`, when Auto mode had the alarm armed and goes idle because a phone has sent nothing for longer than
-  `presence_stale_s`. One each time Auto mode had armed. The alarm stays idle, so arm it by hand if nobody is home.
+- `auto_stale`, when a counted member's phone went quiet and so keeps Auto mode from being armed: it has sent nothing for
+  longer than `presence_stale_s`, or its sign-in has expired. It is sent while nobody counted is known to be home and
+  another counted member is known to be away. If Auto mode had the alarm armed, it is also sent when every counted
+  phone went quiet. One for each silence, until that phone reports again; phones that go quiet one after the other are
+  told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
+  so arm it by hand if nobody is home.
 
 If no device can report at all, only “There is no active presence device” is sent. The journal records each member who
 drops out (`alarm_member_uncounted`), and why each presence device left: `withdrawn` by the phone (also by a

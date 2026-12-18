@@ -479,7 +479,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
     _lose_the_notice = IdleEngineTests._lose_the_notice
     _watch_the_lock = IdleEngineTests._watch_the_lock
 
-    async def test_the_daily_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
+    async def test_the_regular_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
         with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self._enroll("phone", expires_at=self.clock() + 10)
             self.engine.recover()
@@ -493,7 +493,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assert_notices("no_device")
         self.assertNotIn(False, held)
 
-    async def test_the_daily_evaluation_sends_an_unsent_notice_again(self):
+    async def test_the_regular_evaluation_sends_an_unsent_notice_again(self):
         self._lose_the_notice()
         with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self.engine._ensure_evaluations()

@@ -69,6 +69,8 @@ def downgrade() -> None:
     op.execute("""
         DELETE FROM app_meta WHERE key IN (
             'alarm_auto_was_armed', 'alarm_uncounted_noted', 'alarm_auto_blocked_noted', 'alarm_auto_stale_noted',
-            'alarm_notice:member_missing', 'alarm_notice:auto_blocked', 'alarm_notice:auto_stale')
+            'alarm_notice:member_missing', 'alarm_notice:auto_blocked', 'alarm_notice:auto_stale',
+            'alarm_notice_progress:auto_idle', 'alarm_notice_progress:member_missing',
+            'alarm_notice_progress:auto_blocked', 'alarm_notice_progress:auto_stale')
     """)
     op.drop_table("alarm_household_members")

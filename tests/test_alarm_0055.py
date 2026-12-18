@@ -129,7 +129,7 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
 
     def test_downgrade_restores_0054_and_a_second_upgrade_seeds_again(self):
         dropped = {alarm._AUTO_WAS_ARMED_KEY, alarm._UNCOUNTED_KEY, alarm._BLOCKED_NOTED_KEY, alarm._STALE_NOTED_KEY,
-                   *alarm._NOTICE_KEYS.values()} - {"alarm_idle_notice"}  # which 0054 has too
+                   *alarm._NOTICE_KEYS.values(), *alarm._PROGRESS_KEYS.values()} - {"alarm_idle_notice"}  # which 0054 has too
         engine = self.upgrade()
         with engine.begin() as conn:
             self.assertIsNone(conn.exec_driver_sql(

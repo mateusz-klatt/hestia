@@ -75,7 +75,7 @@ PRESENCE_REPLACED = "alarm_presence_replaced"
 PUSH_AUTO_IDLE = "auto_idle"  # the last device that could report has left
 PUSH_MEMBER_MISSING = "member_missing"  # a member started to keep Auto from arming (#525)
 PUSH_AUTO_BLOCKED = "auto_blocked"  # everyone counted is away, and a missing member keeps Auto unarmed (#525)
-PUSH_AUTO_STALE = "auto_stale"  # Auto was armed and went idle over a stale report (#530)
+PUSH_AUTO_STALE = "auto_stale"  # a counted phone went quiet, which keeps Auto unarmed (#530)
 # ``app_meta``: whether a device could report presence when the quorum was last noted, and the id of the idle
 # notice still to be sent.
 _QUORUM_KEY = "alarm_quorum"
@@ -89,13 +89,16 @@ _NOTICE_KEYS = {
     PUSH_AUTO_BLOCKED: "alarm_notice:auto_blocked",
     PUSH_AUTO_STALE: "alarm_notice:auto_stale",
 }
+# ``app_meta``, for a notice that hasn't reached everyone: its id, when it was first tried, and the phones reached.
+_PROGRESS_KEYS = {target: f"alarm_notice_progress:{target}" for target in _NOTICE_KEYS}
 # ``app_meta``: who was last noted as dropped out of the count, each with the id of the notice that tells of it, ""
 # if none is due, or null while they don't block.
 _UNCOUNTED_KEY = "alarm_uncounted_noted"
 # ``app_meta``: when the last notice that a missing member blocks Auto was noted, and whether the current block has
 # been told.
 _BLOCKED_NOTED_KEY = "alarm_auto_blocked_noted"
-# ``app_meta``: the current arming has had its notice about a stale report.
+# ``app_meta``: the members whose phone went quiet and has not reported since, each with the id of the notice that tells
+# of it.
 _STALE_NOTED_KEY = "alarm_auto_stale_noted"
 # ``app_meta``: Auto has had the alarm armed, and since then no counted member was home and nobody changed the mode. A
 # member who drops out meanwhile is held instead of missing. It is a memory, not the current state: it outlasts an
@@ -125,7 +128,7 @@ DEBOUNCE_S = 60.0
 TRIGGER_MAX_AGE_S = 5 * 60.0
 EVENT_RETENTION_S = 90 * 86400.0
 EVALUATION_INTERVAL_S = 60.0
-NOTICE_RETRY_INTERVAL_S = 86400.0
+NOTICE_RETRY_INTERVAL_S = 300.0
 # While a member stays missing, a new block this soon after the last notice waits before it is told, and is told only if
 # it lasts. So a phone whose reports flip between home and away doesn't cause a burst.
 BLOCKED_NOTICE_GAP_S = 600.0
@@ -938,12 +941,13 @@ class AlarmEngine:
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
         occ = occupancy_from_reports(reports, now=now, stale_s=stale_s)
-        # Members who have reported before, but not lately. A phone that never reported has no report to go stale.
-        unknown = {member["username"] for member in occ["members"] if member["presence"] == PERSON_UNKNOWN}
-        heard = [(username, now - at <= stale_s) for username, _state, at in reports if at is not None]
-        recent = {username for username, fresh in heard if fresh}
-        stale = any(username in unknown - recent for username, _fresh in heard)
-        return {**occ, "unknown_reason": reason, "stale_report": stale}
+        # Members whose phone went quiet: their report is stale, or their credential has expired. A phone that can
+        # report and never did has not gone quiet.
+        spoke = {row.username for row, live, dormant in enrollments
+                 if not dormant and (not live or row.reported_at is not None)}
+        quiet = [member["username"] for member in occ["members"]
+                 if member["presence"] == PERSON_UNKNOWN and member["username"] in spoke]
+        return {**occ, "unknown_reason": reason, "quiet_members": quiet}
 
     @staticmethod
     def _arming_projection(session, now: float, *, settle: bool = False):
@@ -1011,7 +1015,7 @@ class AlarmEngine:
 
     def _note_members(self, session, now: float, occ: dict, *, auto: bool, armed: bool) -> None:
         """Tell the managers once when a member starts to block Auto, when that leaves an empty home unarmed, and
-        when Auto went idle over a stale report (#525, #530). Only eligible members are in ``occ``.
+        when a phone that went quiet does (#525, #530). Only eligible members are in ``occ``.
 
         As in :meth:`_note_quorum`, what was noted is stored with the notices still to be sent, and outside Auto
         mode it is noted without a notice. Nothing here changes the arming, and a failure is logged and left to
@@ -1021,7 +1025,7 @@ class AlarmEngine:
             can_report = occ["unknown_reason"] == IDLE_LOCATION_UNKNOWN
             blocked, dropped = self._note_blocked(session, now, occ, auto=auto, armed=armed)
             self._note_uncounted(session, now, occ, tell=can_report, auto=auto, blocked=blocked, dropped=dropped)
-            self._note_stale_report(session, occ, tell=can_report, idle=auto and not armed)
+            self._note_quiet_phones(session, occ, tell=can_report, idle=auto and not armed)
 
     def _note_blocked(
         self, session, now: float, occ: dict, *, auto: bool, armed: bool,
@@ -1093,18 +1097,45 @@ class AlarmEngine:
         if noted != before:
             session.merge(AppMeta(key=_UNCOUNTED_KEY, value=json.dumps(noted)))
 
-    def _note_stale_report(self, session, occ: dict, *, tell: bool, idle: bool) -> None:
-        """One notice for each time Auto had the alarm armed. The memory of that arming ends when a counted member
-        is home or a person changes the mode, and so does the notice. While a missing member blocks Auto, the report
-        is not what keeps it idle."""
-        noted = session.get(AppMeta, _STALE_NOTED_KEY)
-        if not idle or session.get(AppMeta, _AUTO_WAS_ARMED_KEY) is None:
-            if noted is not None:
-                session.delete(noted)
-                session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[PUSH_AUTO_STALE]))
-        elif noted is None and tell and occ["stale_report"] and not _somebody_missing(occ):
-            session.add(AppMeta(key=_STALE_NOTED_KEY, value="1"))
-            self._queue_notice(session, PUSH_AUTO_STALE)
+    def _note_quiet_phones(self, session, occ: dict, *, tell: bool, idle: bool) -> None:
+        """One notice for each silence of a counted member's phone that keeps Auto from arming while nobody is known
+        to be home. The silence lasts until the member's presence is known again, whatever happens meanwhile. Phones
+        that go quiet one after the other are told one by one, and together if one evaluation finds them.
+
+        A notice dropped unsent doesn't count as told.
+        """
+        row = session.get(AppMeta, _STALE_NOTED_KEY)
+        before = {} if row is None else json.loads(row.value)
+        presence = {member["username"]: member["presence"] for member in occ["members"]}
+        known = presence | {member["username"]: PERSON_UNKNOWN for member in occ["uncounted_members"]}
+        told = {name: notice for name, notice in before.items() if known.get(name) == PERSON_UNKNOWN}
+        idle = idle and STATE_HOME not in presence.values()
+        quiet = occ["quiet_members"]
+        unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_AUTO_STALE])
+        waiting = [] if unsent is None else [name for name, notice in told.items() if notice == unsent.value]
+        if unsent is not None and not (idle and set(waiting) & set(quiet)):
+            session.delete(unsent)
+            session.flush()
+            for name in waiting:
+                del told[name]
+            waiting = []
+        new = [name for name in quiet if name not in told]
+        if new and idle and tell and self._quiet_is_news(session, presence, told.keys() & set(quiet)):
+            notice = self._queue_notice(session, PUSH_AUTO_STALE)
+            told.update(dict.fromkeys([*new, *waiting], notice))
+        if told != before:
+            session.merge(AppMeta(key=_STALE_NOTED_KEY, value=json.dumps(told)))
+
+    @staticmethod
+    def _quiet_is_news(session, presence: dict, told: "set[str]") -> bool:
+        """Whether an unarmed home with a newly quiet phone is worth a notice: a counted member is known to be away,
+        or Auto had the alarm armed and no quiet phone has been told yet. If the managers know that a missing member
+        blocks Auto, it is not."""
+        blocked = session.get(AppMeta, _BLOCKED_NOTED_KEY)
+        if blocked is not None and json.loads(blocked.value)[1]:
+            return False
+        return STATE_AWAY in presence.values() or (
+            not told and session.get(AppMeta, _AUTO_WAS_ARMED_KEY) is not None)
 
     def _tell_auto_idle(self) -> None:
         try:
@@ -1124,6 +1155,18 @@ class AlarmEngine:
     def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE) -> None:
         with self._factory().begin() as session:
             session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice))
+            session.execute(delete(AppMeta).where(AppMeta.key == _PROGRESS_KEYS[target]))
+
+    def notice_progress(self, target: str) -> "tuple[str, float, list[str]] | None":
+        """What :meth:`store_notice_progress` stored last, perhaps for an older notice."""
+        with self._factory()() as session:
+            value = session.scalar(select(AppMeta.value).where(AppMeta.key == _PROGRESS_KEYS[target]))
+        return None if value is None else tuple(json.loads(value))
+
+    def store_notice_progress(self, target: str, notice: str, since: float, reached: Iterable[str]) -> None:
+        """Remember the phones that have the notice, so that a retry after a restart spares them."""
+        with self._factory().begin() as session:
+            session.merge(AppMeta(key=_PROGRESS_KEYS[target], value=json.dumps([notice, since, sorted(reached)])))
 
     def note_quorum(self, session, now: float) -> None:
         """Note a device that joined or left in someone else's transaction (a revoked credential, a disabled account).
