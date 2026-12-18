@@ -16,6 +16,7 @@ import type {
   ControlResult,
   DbStats,
   Discovery,
+  InactiveDevices,
   NamePayload,
   NameResult,
   Rf433Device,
@@ -28,6 +29,7 @@ import type {
 } from "./types";
 import { t } from "../i18n";
 import type { GrantSelection, UserGrants } from "../grant_editor";
+import type { InactiveOutcome, InactiveTarget } from "../inactive";
 
 /**
  * The API root, derived from the page URL so it works at any mount point.
@@ -289,6 +291,32 @@ export async function setWholeHomeExclude(node: number, exclude: boolean, ep?: n
     return response.ok;
   } catch {
     return false;
+  }
+}
+
+/** GET `/api/inactive-devices`; what discovery leaves out, or `null` on failure. */
+export async function fetchInactive(): Promise<InactiveDevices | null> {
+  try {
+    const response = await fetch(apiUrl("inactive-devices"));
+    return response.ok ? ((await response.json()) as InactiveDevices) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** POST `/api/inactive-devices`. `alarm` = refused, because the alarm uses this sensor. */
+export async function setInactive(target: InactiveTarget, inactive: boolean): Promise<InactiveOutcome> {
+  try {
+    const response = await fetch(apiUrl("inactive-devices"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, inactive }),
+    });
+    if (response.ok) return "ok";
+    const body = (await response.json()) as { error?: string };
+    return body.error === "alarm_sensor_in_use" ? "alarm" : "failed";
+  } catch {
+    return "failed";
   }
 }
 

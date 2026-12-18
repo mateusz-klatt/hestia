@@ -175,6 +175,14 @@ describe("formatAuditActor", () => {
   });
 });
 
+describe("a device marked as inactive", () => {
+  it("is named in the log", () => {
+    expect(formatAuditTarget("5", "inactive_set", { "5": device({ name: "Lamp", room: "Hall" }) })).toBe("Lamp · Hall");
+    expect(formatAuditTarget("klima", "inactive_set", {})).toBe("Air conditioning");
+    expect(formatAuditAction("inactive_set")).toBe("Inactive devices");
+  });
+});
+
 describe("formatAuditAction", () => {
   it("localizes a known action and passes an unknown one through raw", () => {
     expect(formatAuditAction("switch")).toBe("Switch");
