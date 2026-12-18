@@ -83,6 +83,12 @@ class RecordingTests(unittest.TestCase):
     def accept(self, username):
         return presence_history.accept(self.engine._factory, username, self.clock, lambda _session: None)
 
+    def unseen(self, username):
+        """``username`` loses the right to see the alarm for as long as this lasts."""
+        permitted = alarm.permitted
+        return mock.patch.object(alarm, "permitted", lambda session, actor, permission: (
+            actor != username and permitted(session, actor, permission)))
+
     def spans(self):
         with self.sessions() as session:
             return [(row.device_id, row.state, row.started_at - self.start, row.ended_at - self.start)
@@ -250,7 +256,10 @@ class RecordingTests(unittest.TestCase):
     def test_a_write_that_waited_for_the_lock_uses_the_time_it_got_it(self):
         self.accept(ANNA)
         self.report("anna-1", "home")
-        self.clock.advance(2 * DAY)
+        self.clock.advance(60)
+        with self.unseen(ANNA):
+            presence_history.settle(self.engine._factory, self.clock)
+        self.clock.advance(60)
         writing = presence_history._writing
 
         @contextmanager
@@ -260,11 +269,13 @@ class RecordingTests(unittest.TestCase):
                 yield session
 
         with mock.patch.object(presence_history, "_writing", waiting):
-            self.report("anna-1", "away")
+            presence_history.settle(self.engine._factory, self.clock)  # seen again
             self.accept(BEN)
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 60.0), ("anna-1", "home", 125.0, DAY)])
         with self.sessions() as session:
-            consent = session.get(db.AlarmPresenceHistoryConsent, BEN)
-            self.assertEqual((consent.accepted_at, consent.kept_since), (self.clock(), self.clock()))
+            anna, ben = (session.get(db.AlarmPresenceHistoryConsent, name) for name in (ANNA, BEN))
+            self.assertEqual(anna.kept_since, self.start + 125)
+            self.assertEqual((ben.accepted_at, ben.kept_since), (self.start + 130, self.start + 130))
 
     def test_a_write_that_failed_is_made_up_for(self):
         self.accept(ANNA)
@@ -408,9 +419,7 @@ class RecordingTests(unittest.TestCase):
         self.accept(BEN)
         self.report("anna-1", "home")
         self.clock.advance(60)
-        permitted = alarm.permitted
-        with mock.patch.object(alarm, "permitted", lambda session, actor, permission: (
-                actor != ANNA and permitted(session, actor, permission))):
+        with self.unseen(ANNA):
             presence_history.settle(self.engine._factory, self.clock)
             self.assertEqual([person["username"] for person in self.seen(BEN)["people"]], [BEN])
             self.clock.advance(60)

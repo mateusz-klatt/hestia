@@ -83,10 +83,8 @@ function pieceText(piece: Piece, day: HistoryDay, user: string): string {
   return `${stateText(piece.state, user)} · \u2066${clock(piece.start)}–${clock(piece.end, day)}\u2069`;
 }
 
-function place(node: HTMLElement, day: HistoryDay, start: number, end: number): void {
-  const share = (ms: number): string => `${String(((ms - day.start) / (day.end - day.start)) * 100)}%`;
-  node.style.insetInlineStart = share(start);
-  node.style.inlineSize = share(day.start + end - start);
+function share(day: HistoryDay, ms: number): string {
+  return `${String((ms / (day.end - day.start)) * 100)}%`;
 }
 
 export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi): PresenceHistoryHandle {
@@ -113,7 +111,8 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
     for (const piece of piecesOf(spans, day)) {
       const bar = el("span", "history-bar");
       bar.dataset.state = piece.state;
-      place(bar, day, piece.start, piece.end);
+      bar.style.insetInlineStart = share(day, piece.start - day.start);
+      bar.style.inlineSize = share(day, piece.end - piece.start);
       const text = pieceText(piece, day, user);
       bar.addEventListener("pointerover", () => { readout.textContent = text; });
       track.appendChild(bar);
@@ -129,7 +128,7 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
       const at = new Date(day.start);
       at.setHours(hour);
       const tick = el("span", undefined, String(hour).padStart(2, "0"));
-      place(tick, day, at.getTime(), at.getTime());
+      tick.style.insetInlineStart = share(day, at.getTime() - day.start);
       axis.appendChild(tick);
     }
     block.append(el("h4", undefined, dayLabel(day)), ...people.map((person) => line(person.username, person.spans, day)), axis);
