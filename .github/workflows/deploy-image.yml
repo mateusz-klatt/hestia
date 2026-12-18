@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      SHA: ${{ inputs.sha || 'f710eaef7828352617cd604e953a52d2bb9d94e3' }}
+      SHA: ${{ inputs.sha || '6bdf67b1c3d1f79a9e92590fdca9d494c7594a47' }}
     steps:
       - uses: actions/checkout@v7
         with:
