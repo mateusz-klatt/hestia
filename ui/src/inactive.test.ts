@@ -163,6 +163,13 @@ describe("renderInactive", () => {
     expect(select.value).toBe("9");
     select.blur();
     expect(labels(root)).toEqual(["Air conditioning"]);
+    // The chosen door is gone: nothing is chosen in its place.
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    expect(select.selectedIndex).toBe(-1);
+    expect(mark.disabled).toBe(true);
+    select.value = "klima";
+    select.dispatchEvent(new Event("change"));
+    expect(mark.disabled).toBe(false);
   });
 
   it("has nothing to mark without devices", () => {

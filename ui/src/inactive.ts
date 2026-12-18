@@ -91,7 +91,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   };
 
   /** Replacing the options would close an open list, so a background update leaves a focused one alone. */
-  function drawChoice(background: boolean): void {
+  function drawChoice(background: boolean, late = false): void {
     choiceSkipped = background && document.activeElement === select;
     if (choiceSkipped) return;
     const chosen = select.value;
@@ -100,7 +100,9 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (hidden?.klima.available === true && !hidden.klima.inactive) options.unshift(["klima", t("inactive.klima")]);
     select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
     if (options.some(([value]) => value === chosen)) select.value = chosen;
-    mark.disabled = busy || options.length === 0;
+    // Gone while the person was choosing: they choose again, rather than confirm another one.
+    else if (late) select.selectedIndex = -1;
+    mark.disabled = busy || select.selectedIndex < 0;
   }
 
   function hiddenRow(target: InactiveTarget, label: string): HTMLLIElement {
@@ -201,7 +203,8 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (deps.confirm(message)) await change(target, true);
   }
 
-  select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false); });
+  select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false, true); });
+  select.addEventListener("change", () => { mark.disabled = busy; });
   mark.addEventListener("click", () => {
     if (asking) return;
     asking = true;
