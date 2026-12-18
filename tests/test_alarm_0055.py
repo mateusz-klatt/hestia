@@ -8,7 +8,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 
-from hestia import db
+from hestia import alarm, db
 from tests.migration_head import HEAD
 
 _TOKEN = (
@@ -93,12 +93,14 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         self.assertEqual(self.seeded(engine), ["enrolled", "viewer"])
 
     def test_downgrade_restores_0054_and_a_second_upgrade_seeds_again(self):
+        dropped = {alarm._AUTO_WAS_ARMED_KEY, alarm._UNCOUNTED_KEY, alarm._BLOCKED_NOTED_KEY, alarm._STALE_NOTED_KEY,
+                   *alarm._NOTICE_KEYS.values()} - {"alarm_idle_notice"}  # which 0054 has too
         engine = self.upgrade()
         with engine.begin() as conn:
             self.assertIsNone(conn.exec_driver_sql(
                 "SELECT value FROM app_meta WHERE key = 'alarm_auto_was_armed'").scalar_one_or_none())
-            conn.exec_driver_sql("INSERT INTO app_meta (key, value) "
-                                 "VALUES ('alarm_auto_was_armed', '1'), ('kept', '1')")
+            for key in (*dropped, "alarm_idle_notice", "kept"):
+                conn.exec_driver_sql("INSERT INTO app_meta (key, value) VALUES (?, '1')", (key,))
             conn.exec_driver_sql("UPDATE alarm_household_members SET left_out_by = 'ledger', left_out_at = 1.0 "
                                  "WHERE username = 'revoked'")
         engine.dispose()
@@ -109,8 +111,8 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
             self.assertEqual(_schema(conn), self.before)
             self.assertEqual(conn.exec_driver_sql("PRAGMA integrity_check").fetchall(), [("ok",)])
             keys = conn.exec_driver_sql("SELECT key FROM app_meta").scalars().all()
-            self.assertIn("kept", keys)
-            self.assertNotIn("alarm_auto_was_armed", keys)
+            self.assertLessEqual({"alarm_idle_notice", "kept"}, set(keys))
+            self.assertEqual(dropped & set(keys), set())
             self.assertEqual(conn.exec_driver_sql("SELECT device_id FROM alarm_presence ORDER BY device_id")
                              .scalars().all(), ["enrolled-phone", "viewer-phone"])
         older.dispose()
