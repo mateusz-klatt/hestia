@@ -159,6 +159,8 @@ class DeviceEngineTests(unittest.TestCase):
             [("manager", "alarm_device_unenrolled", "mixed-phone", "owner"),
              ("manager", "alarm_device_unenrolled", "presence-phone", "spouse"),
              ("manager", "alarm_device_unenrolled", "legacy-phone", "owner"),
+             ("system", "alarm_member_uncounted", "spouse", None),
+             ("system", "alarm_member_uncounted", "owner", None),
              ("system", "alarm_auto_idle", None, "no_device")],
         )
         with self.sessions() as session:
@@ -475,7 +477,8 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.device_id, result.username), (device["token_id"], "admin"))
         self.assertEqual([(row["actor"], row["action"], row["target"], row["detail"])
                           for row in store_sql.recent_audit(self.engine_db)],
-                         [("system", "alarm_auto_idle", None, "no_device"),
+                         [("system", "alarm_member_uncounted", "admin", None),
+                          ("system", "alarm_auto_idle", None, "no_device"),
                           ("admin", "alarm_device_unenrolled", device["token_id"], "admin")])
         self.assertEqual((await (await self._list()).json())["devices"], [])
         # The presence scope is withdrawn, so the device cannot report or silently rejoin.

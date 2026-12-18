@@ -623,13 +623,10 @@ def drop_enrollment(session, device_id: str) -> bool:
     return row is not None
 
 
-def _drop_revoked(session, device_id: str, now: float) -> None:
+def _drop_revoked(session, row: AlarmPresence, now: float) -> None:
     """Drop an enrollment that nobody withdrew or removed by itself, and journal that. A journal failure doesn't
     undo the change that ended it."""
-    row = session.get(AlarmPresence, device_id)
-    if row is None:
-        return
-    username = row.username
+    device_id, username = row.device_id, row.username
     session.delete(row)
     with _optional_step(session, "alarm device removal not journalled"):
         store_sql.append_audit_in_session(
@@ -660,9 +657,10 @@ def _begin_immediate_or_fail(session) -> None:
 
 def unenroll_device(session, device_id: str, *, clock=None) -> None:
     """End an enrollment along with its credential or scope."""
-    if is_enrolled(session, device_id):
+    row = session.get(AlarmPresence, device_id)
+    if row is not None:
         with changing_quorum(session, clock=clock):
-            _drop_revoked(session, device_id, _quorum_clock(clock)())
+            _drop_revoked(session, row, _quorum_clock(clock)())
 
 
 def is_enrolled(session, device_id: str) -> bool:
@@ -866,15 +864,15 @@ class AlarmEngine:
         if settings is None:
             settings, _sensors = self.load_settings(session, seed_registry=False)
         now = self._clock() if now is None else now
-        dropped: list[str] = []
+        dropped: list[AlarmPresence] = []
         occ = self._evaluate_occupancy(session, now, settings, dropped.append)
-        for device_id in dropped:
-            _drop_revoked(session, device_id, now)
+        for row in dropped:
+            _drop_revoked(session, row, now)
         return occ
 
     @staticmethod
     def _evaluate_occupancy(
-        session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[str], None],
+        session, now: float, settings: "AlarmSettings | None", withdraw: Callable[[AlarmPresence], None],
     ) -> dict:
         """The quorum; ``withdraw`` is called for each ineligible, withdrawn or superseded enrollment
         (:meth:`occupancy` removes it, the read-only projection ignores it)."""
@@ -890,7 +888,7 @@ class AlarmEngine:
             .outerjoin(BudgetReceiptDeviceToken, BudgetReceiptDeviceToken.id == AlarmPresence.device_id)
         ):
             if not eligible or device_token_withdrawn(token):
-                withdraw(row.device_id)
+                withdraw(row)
             else:
                 silent = device_inactive(row, token, now, silent_s)
                 enrollments.append((row, device_token_live(token, now), silent))
@@ -905,7 +903,7 @@ class AlarmEngine:
         reports = []
         for row, live, dormant in enrollments:
             if not live and row.username in live_users:
-                withdraw(row.device_id)
+                withdraw(row)
             elif not dormant:
                 # An expired device cannot report a return home. Its last home still ages normally.
                 state = row.state if live or row.state == STATE_HOME else None
@@ -922,7 +920,7 @@ class AlarmEngine:
     def _arming_projection(session, now: float, *, settle: bool = False):
         settings = session.get(AlarmSettings, 1)
         mode_row = session.get(AlarmMode, 1)
-        occ = AlarmEngine._evaluate_occupancy(session, now, settings, lambda _device_id: None)
+        occ = AlarmEngine._evaluate_occupancy(session, now, settings, lambda _row: None)
         mode = MODE_AUTO if mode_row is None else mode_row.mode
         occ = _apply_member_rule(session, mode, occ, settle=settle)
         return effective_armed(mode, occ["household"]), occ, mode_row

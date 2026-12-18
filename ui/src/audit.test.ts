@@ -184,6 +184,7 @@ describe("formatAuditAction", () => {
     expect(formatAuditAction("alarm_triggered")).toBe("Alarm triggered");
     expect(formatAuditAction("alarm_acked")).toBe("Alarm acknowledged");
     expect(formatAuditAction("alarm_auto_idle")).toBe("Alarm auto mode idle");
+    expect(formatAuditAction("alarm_member_uncounted")).toBe("Alarm: member no longer counted in Auto");
     expect(formatAuditAction("alarm_member_left_out")).toBe("Alarm: member left out of Auto");
     expect(formatAuditAction("alarm_member_restored")).toBe("Alarm: member no longer left out of Auto");
     expect(formatAuditAction("mystery")).toBe("mystery");
@@ -198,6 +199,9 @@ describe("formatAuditResult", () => {
     expect(formatAuditResult("fired")).toBe("Fired");
     expect(formatAuditResult("armed")).toBe("Armed");
     expect(formatAuditResult("idle")).toBe("Idle");
+    expect(formatAuditResult("withdrawn")).toBe("Turned off on the device");
+    expect(formatAuditResult("removed")).toBe("Removed by a manager");
+    expect(formatAuditResult("revoked")).toBe("Sign-in or access ended");
     expect(formatAuditResult("error: serial closed")).toBe("error: serial closed");
     expect(formatAuditResult("2/3")).toBe("2/3");
     expect(formatAuditResult(null)).toBeNull();

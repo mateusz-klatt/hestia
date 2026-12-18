@@ -41,15 +41,18 @@ class IdleNotices:
 
     def __init__(self):
         self.notice = None
+        self.others = {}  # the notices of the other kinds
         self.repeats = False  # whether the quorum empties again during every send
         self.sent = []
 
-    def idle_notice(self):
-        return self.notice
+    def idle_notice(self, target):
+        return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
 
-    def idle_notice_sent(self, notice):
+    def idle_notice_sent(self, notice, target):
         self.sent.append(notice)
-        if not self.repeats:
+        if target != alarm.PUSH_AUTO_IDLE:
+            del self.others[target]
+        elif not self.repeats:
             self.notice = None
 
 
@@ -518,6 +521,38 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                                          ("member-token", push_providers.ACTIVITY)])
         self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=1, failed=0, revoked=0)] * 2
                          + [mock.call("synthetic-fired", sent=2, failed=0, revoked=0)])
+
+    async def test_every_kind_of_notice_goes_to_alarm_managers_and_one_failure_stops_no_other(self):
+        self.assertEqual({alert.kind for alert in push_providers.NOTICES}, set(alarm._NOTICE_KEYS))
+        self.assertEqual(len({alert.collapse_id for alert in (*push_providers.NOTICES, push_providers.ACTIVITY)}), 5)
+        push.register_token("manager", registration("manager-token"))
+        push.register_token("member", registration("member-token"))
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+            session.add_all([
+                db.PermissionGrant(username="manager", permission_id=alarm.PERMISSION_VIEW),
+                db.PermissionGrant(username="manager", permission_id="system.manage_users"),
+                db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW),
+            ])
+
+        async def send(_destination, alert):
+            return push_providers.ProviderResponse(403 if alert is push_providers.AUTO_STALE else 200)
+
+        provider = SimpleNamespace(send=mock.AsyncMock(side_effect=send))
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
+        engine = IdleNotices()
+        engine.notice = "idle"
+        engine.others = {"member_missing": "missing", "auto_blocked": "blocked", "auto_stale": "stale"}
+        async with self._working(notifier, engine):
+            notifier.notify_auto_idle()
+            await until(lambda: engine.notice is None)
+        self.assertEqual([(call.args[0].token, call.args[1]) for call in provider.send.await_args_list],
+                         [("manager-token", alert) for alert in push_providers.NOTICES])
+        self.assertEqual((engine.sent, engine.others), (["blocked", "missing", "idle"], {"auto_stale": "stale"}))
+        self.assertEqual(audit.call_args_list, [
+            mock.call(kind, sent=sent, failed=1 - sent, revoked=0)
+            for kind, sent in (("auto_blocked", 1), ("auto_stale", 0), ("member_missing", 1), ("auto_idle", 1))])
 
     async def test_auto_idle_notice_is_sent_unless_every_send_fails(self):
         replies = {"good": 200, "bad": 403}

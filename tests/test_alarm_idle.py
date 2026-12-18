@@ -144,7 +144,7 @@ class IdleEngineTests(unittest.TestCase):
         self._enroll("phone")
         self.engine.remove_device("phone", "manager")
         self.assertEqual([row["action"] for row in store_sql.recent_audit(self.engine_db)],
-                         ["alarm_auto_idle", "alarm_device_unenrolled"])
+                         ["alarm_member_uncounted", "alarm_auto_idle", "alarm_device_unenrolled"])
 
     def test_no_notice_outside_auto_mode_or_for_a_departure_noted_there(self):
         for mode in ("armed", "disarmed"):
@@ -298,7 +298,7 @@ class IdleEngineTests(unittest.TestCase):
         self.assert_notices("no_device")
 
     def test_the_push_waits_for_the_outermost_commit(self):
-        for device_id in ("phone", "tablet"):
+        for device_id in ("phone", "tablet"):  # of one member
             self._enroll(device_id)
         self.notifier.woken = 0
         with self.sessions.begin() as session:

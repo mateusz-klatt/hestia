@@ -107,8 +107,8 @@ over, and the journal records `alarm_push_takeover` with the previous user. A la
 `registration_id` of a sign-in that a newer one has followed on the phone gets the same `409`. Fired alarms go to installations whose users
 currently have alarm read permission. APNs and FCM use the same generic text, “Alarm: activity at home”.
 FCM messages are data-only and high priority: the Android app shows the alert itself, and
-tells an alarm from a notice by `kind` (`fired` or `auto_idle`). Vesta for Android 2.1.0 and older show both as alarm
-activity. For an offline phone, FCM keeps the latest of each kind for up to a day.
+tells an alarm from a notice by `kind` (`fired`, `auto_idle`, `member_missing`, `auto_blocked` or `auto_stale`).
+Vesta for Android 2.1.0 and older show all of them as alarm activity. For an offline phone, FCM keeps the latest of each kind for up to a day.
 Registered installations whose users also hold `system.manage_users` are told once, with
 “Alarm: Auto mode cannot arm. There is no active presence device.”,
 when Auto mode loses the last device that could report presence. A device removed or revoked through the running
@@ -124,6 +124,17 @@ alarm before the member dropped out, it can stay armed, or arm again after a gap
 is home or somebody sets the mode. A member who never had a reporting phone is listed but does not keep Auto from arming. The upgrade to contract 0.104.0
 (migration 0055) treats an eligible member with any trace of a reporting phone as counted once, so Auto may stop
 arming until that member is counted or left out.
+
+The same managers get three more notices, also without names, sent and retried like the one above:
+- `member_missing`, when a member starts to keep Auto mode from arming.
+- `auto_blocked`, when everyone counted has left and a missing member kept Auto mode from arming. At most one until a
+  counted member is home again. It replaces `member_missing` when both have the same cause.
+- `auto_stale`, when Auto mode had the alarm armed and goes idle because a phone has sent nothing for longer than
+  `presence_stale_s`. One each time Auto mode had armed. The alarm stays idle, so arm it by hand if nobody is home.
+
+If no device can report at all, only “There is no active presence device” is sent. The journal records each member who
+drops out (`alarm_member_uncounted`), and why each presence device left: `withdrawn` by the phone, `removed` by a
+manager, or `revoked` with its credential or its member's access.
 
 Only an alarm manager withdraws another member's presence. When a budget owner without those rights revokes a
 member's device, the device loses all budget access for good but keeps reporting presence; an alarm manager can

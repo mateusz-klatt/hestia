@@ -87,6 +87,7 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   alarm_effective: "audit.action.alarm_effective",
   alarm_device_unenrolled: "audit.action.alarm_device_unenrolled",
   alarm_auto_idle: "audit.action.alarm_auto_idle",
+  alarm_member_uncounted: "audit.action.alarm_member_uncounted",
   alarm_member_left_out: "audit.action.alarm_member_left_out",
   alarm_member_restored: "audit.action.alarm_member_restored",
 };
@@ -106,6 +107,9 @@ const RESULT_KEYS: Record<string, MessageKey> = {
   idle: "audit.result.idle",
   pending: "audit.result.pending",
   cancelled: "audit.result.cancelled",
+  withdrawn: "audit.result.withdrawn",
+  removed: "audit.result.removed",
+  revoked: "audit.result.revoked",
 };
 
 /** Localise the fixed result enums; `error: <msg>` and `<sent>/<total>` (technical) stay raw. */
