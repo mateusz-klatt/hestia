@@ -52,14 +52,8 @@ class CredentialWarning:
     def idle_notice(self, _target: str) -> "str | None":
         return self.notice if self in due(self.engine) else None
 
-    def idle_notice_sent(self, notice: str, _target: str) -> None:
-        """It stays due if it has reached nobody, as when the only phone left or the clock stepped back meanwhile."""
-        def tell(entry: dict) -> None:
-            progress = entry["progress"]
-            if progress is not None and progress[0] == notice and progress[2]:
-                entry.update(told=[*entry["told"], self.days], progress=None)
-
-        self._update(tell)
+    def idle_notice_sent(self, _notice: str, _target: str) -> None:
+        self._update(lambda entry: entry.update(told=[*entry["told"], self.days], progress=None))
 
     def notice_progress(self, _target: str) -> "tuple[str, float, list[str]] | None":
         with self.engine._factory()() as session:

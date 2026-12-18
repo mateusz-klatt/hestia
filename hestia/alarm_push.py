@@ -623,9 +623,12 @@ class PushAlarmNotifier:
         while True:
             await self._idle.wait()
             self._idle.clear()
-            for alert in push_providers.NOTICES:
-                await self._send_notice(engine, alert, providers)
+            await self._send_notices(engine, providers)
             await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warnings(engine, providers))
+
+    async def _send_notices(self, engine, providers) -> None:
+        for alert in push_providers.NOTICES:
+            await self._send_notice(engine, alert, providers)
 
     async def _send_notice(self, engine, alert, providers) -> None:
         await self._guard(alert.kind, self._send_stored_notice(engine, alert, providers))
@@ -650,15 +653,18 @@ class PushAlarmNotifier:
 
     async def _send_warnings(self, engine, providers) -> None:
         for warning in await asyncio.to_thread(engine.credential_warnings):
+            if self._idle.is_set():  # a notice came up meanwhile: a slow warning must not hold it up
+                self._idle.clear()
+                await self._send_notices(engine, providers)
             await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warning(warning, providers), warning.device_id)
 
     async def _send_warning(self, warning, providers) -> None:
         """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due."""
         own = (PushToken.username == warning.username,)
         if await self._run(_destinations, tuple(providers), *own):
-            alert, recipients = push_providers.CREDENTIAL_ENDING[warning.days], own
+            alert, recipients = push_providers.CREDENTIAL_ENDING, own
         elif await self._run(_destinations, tuple(providers), managers_only=True):
-            alert, recipients = push_providers.MEMBER_CREDENTIAL_ENDING[warning.days], ()
+            alert, recipients = push_providers.MEMBER_CREDENTIAL_ENDING, ()
         else:
             return
         await self._try_notice(warning, alert, providers, warning.notice, key=warning.device_id, recipients=recipients)
@@ -688,7 +694,9 @@ class PushAlarmNotifier:
             if not delivered:
                 await self._store_notice_progress(engine, key, state)
         if delivered:
-            await asyncio.to_thread(engine.idle_notice_sent, notice, key)
+            # A warning that has reached nobody, as when the only phone left meanwhile, stays due.
+            if state.reached or key == alert.kind:
+                await asyncio.to_thread(engine.idle_notice_sent, notice, key)
             del self._notice_tries[key]
 
     async def _load_notice_progress(self, engine, kind, notice) -> _NoticeTry:

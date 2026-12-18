@@ -155,7 +155,8 @@ The same managers get three more notices, also without names, sent and retried l
 
 A phone's credential ends 180 days after pairing, however often it is used or rotated. `credential_ending` warns of that
 21 days before and again 3 days before, in every mode: the phone must be unpaired in the app and paired again. Pairing
-again without unpairing only rotates the credential, which keeps the date. The warning goes to the phones of the member
+again without unpairing only rotates the credential, which keeps the date. Both warnings use the same text, which asks for that
+at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. With nobody to tell, it
 waits. Each is sent once for a credential, and retried like the other notices. There is none if the member has since
 paired a phone of the same name and the old one has not reported since. The alarm screen shows the date for each phone.

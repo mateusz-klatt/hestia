@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from sqlalchemy import delete
+
 from hestia import alarm, alarm_push, api_contract, authz, credential_warnings, db, push_providers, web
 from hestia.budget import device_token
 from tests import test_alarm_api
@@ -35,6 +37,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
             for username, role, permissions in (
                 ("manager", "admin", (alarm.PERMISSION_VIEW, alarm.PERMISSION_REPORT, "system.manage_users")),
                 ("member", "operator", (alarm.PERMISSION_VIEW, alarm.PERMISSION_REPORT)),
+                ("guest", "operator", (alarm.PERMISSION_VIEW,)),  # gets alarms, and manages nothing
             ):
                 session.add(db.User(username=username, password_hash="synthetic", role=role))
                 session.flush()
@@ -78,6 +81,10 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
     def _register(username, token, install=PHONE):
         alarm_push.register_token(username, registration(token, install=install))
 
+    def _stored(self):
+        with self.sessions() as session:
+            return json.loads(session.get(db.AppMeta, credential_warnings._KEY).value)
+
     async def _left(self, seconds):
         """Go to the moment with this much left of a credential from the start, and let the worker pass."""
         self.clock.value = self.start + LIFE - seconds
@@ -92,38 +99,49 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self._register("member", "second", SECOND)
         self._register("manager", "manager-phone", THIRD)
         expected = []
-        for seconds, days in ((21 * DAY + 1, None), (21 * DAY, 21), (3 * DAY + 1, None), (3 * DAY, 3), (0, None),
-                              (-DAY, None)):
+        for seconds, due in ((21 * DAY + 1, False), (21 * DAY, True), (3 * DAY + 1, False), (3 * DAY, True),
+                             (0, False), (-DAY, False)):
             with self.subTest(left=seconds):
                 await self._left(seconds)
-                if days is not None:
-                    expected += [("first", OWN[days]), ("second", OWN[days])]
+                if due:
+                    expected += [("first", OWN), ("second", OWN)]
                 self.assertCountEqual(self.sent, expected)  # the phones are told at the same time
                 self._restart()
                 await self._pass()
                 self.assertCountEqual(self.sent, expected)
         self.assertEqual(self.audit.call_args_list, [mock.call("credential_ending", sent=2, failed=0, revoked=0)] * 2)
 
-    async def test_a_server_that_was_off_sends_only_the_stage_that_is_true(self):
+    async def test_a_late_first_warning_is_sent_once_for_the_stage_that_is_true(self):
         self._pair()
         self._register("member", "first")
-        await self._left(2 * DAY)
-        await self._pass()
-        self.assertEqual(self.sent, [("first", OWN[3])])
+        for seconds, stage in ((10 * DAY, 21), (2 * DAY, 3), (DAY, 3), (2 * 3600, 3)):
+            with self.subTest(left=seconds):
+                with self.sessions.begin() as session:  # as if the server had been off until now
+                    session.execute(delete(db.AppMeta).where(db.AppMeta.key == credential_warnings._KEY))
+                self.sent.clear()
+                for _ in range(2):
+                    await self._left(seconds)
+                self.assertEqual(self.sent, [("first", OWN)])
+                self.assertEqual(self._stored(), {PHONE: {"told": [stage], "progress": None}})
+
+    def test_the_texts_name_no_period_and_ask_to_unpair_first(self):
+        for alert in (OWN, MANAGERS):
+            self.assertNotRegex(alert.body, r"\d|hour|day|week|month")
+            self.assertRegex(alert.body, "ends soon.*[Uu]npair.* now, then pair.* again")
 
     async def test_a_clock_that_steps_back_repeats_nothing(self):
         self._pair()
         self._register("member", "first")
         for seconds in (20 * DAY, 60 * DAY, 20 * DAY):
             await self._left(seconds)
-        self.assertEqual(self.sent, [("first", OWN[21])])
+        self.assertEqual(self.sent, [("first", OWN)])
 
     async def test_a_clock_that_jumps_ahead_and_back_does_not_cost_the_first_stage(self):
         self._pair()
         self._register("member", "first")
-        for seconds in (DAY, 60 * DAY, 20 * DAY, DAY):
+        for seconds, count in ((DAY, 1), (60 * DAY, 1), (20 * DAY, 2), (DAY, 2)):
             await self._left(seconds)
-        self.assertEqual(self.sent, [("first", OWN[3]), ("first", OWN[21])])
+            self.assertEqual(self.sent, [("first", OWN)] * count)
 
     async def test_a_warning_that_is_no_longer_true_is_not_sent_and_not_counted_as_told(self):
         self._pair()
@@ -134,7 +152,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.backoff.assert_called_once()
         self.replies.clear()
         await self._left(20 * DAY)
-        self.assertEqual(self.sent, [("first", OWN[21])])
+        self.assertEqual(self.sent, [("first", OWN)])
         self.replies["first"] = 503
         self.backoff.side_effect = lambda: self._change(revoked_at=self.clock())
         await self._left(2 * DAY)
@@ -175,7 +193,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [])
         self._change(SECOND, revoked_at=self.clock())
         await self._pass()
-        self.assertEqual(self.sent, [("first", OWN[21])])
+        self.assertEqual(self.sent, [("first", OWN)])
 
     async def test_several_phones_are_warned_of_one_by_one(self):
         self._pair()
@@ -191,6 +209,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_managers_are_told_if_the_member_gets_no_alerts(self):
         self._pair()
+        self._register("guest", "guest-phone")
         await self._left(21 * DAY)
         self.audit.assert_not_called()  # nobody to tell yet
         self._register("manager", "manager-phone", THIRD)
@@ -198,17 +217,18 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self._register("member", "first")
         await self._pass()
         await self._left(3 * DAY)
-        self.assertEqual(self.sent, [("manager-phone", MANAGERS[21]), ("first", OWN[3])])
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS), ("first", OWN)])
 
     async def test_the_managers_are_told_if_the_only_phone_is_rejected(self):
         self._pair()
         self._register("member", "first")
         self._register("manager", "manager-phone", THIRD)
+        self._register("guest", "guest-phone")
         self.replies["first"] = 404
         await self._left(21 * DAY)
         self.assertEqual(self.sent, [])
         await self._pass()
-        self.assertEqual(self.sent, [("manager-phone", MANAGERS[21])])
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
 
     async def test_a_retry_spares_the_phone_that_has_the_warning(self):
         self._pair()
@@ -218,11 +238,50 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._left(20 * DAY)
         self._restart()
         await self._pass()
-        self.assertEqual(self.sent, [("first", OWN[21])])
+        self.assertEqual(self.sent, [("first", OWN)])
         self.replies.clear()
         for _ in range(2):
             await self._pass()
-        self.assertEqual(self.sent, [("first", OWN[21]), ("second", OWN[21])])
+        self.assertEqual(self.sent, [("first", OWN), ("second", OWN)])
+
+    async def test_a_failing_database_does_not_repeat_a_warning(self):
+        self._pair()
+        self._register("member", "first")
+        broken = {"side_effect": OSError("synthetic")}
+        warning = credential_warnings.CredentialWarning
+        for seconds, count in ((20 * DAY, 1), (2 * DAY, 2)):
+            with self.subTest(left=seconds), mock.patch.object(warning, "store_notice_progress", **broken), \
+                    self.assertLogs(alarm_push.log, "WARNING"):
+                if count == 2:  # what was told can't be stored either, at first
+                    with mock.patch.object(warning, "idle_notice_sent", **broken):
+                        await self._left(seconds)
+                        await self._pass()
+                    self.assertEqual(len(self.engine.credential_warnings()), 1)
+                await self._left(seconds)
+                self.assertEqual(self.sent, [("first", OWN)] * count)
+                self.assertEqual(self.engine.credential_warnings(), [])
+        self._restart()
+        await self._pass()
+        self.assertEqual(len(self.sent), 2)
+
+    async def test_a_notice_does_not_wait_for_all_warnings(self):
+        self._pair()
+        self._pair(SECOND, "manager")
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        self.replies["first"] = 503
+
+        def come_up():
+            self.replies.clear()
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(key=alarm._NOTICE_KEYS["auto_idle"], value="synthetic-notice"))
+            self.notifier._idle.set()
+
+        self.backoff.side_effect = come_up
+        await self._left(20 * DAY)
+        self.assertEqual(self.sent, [("first", OWN), ("manager-phone", push_providers.AUTO_IDLE),
+                                     ("manager-phone", OWN)])
+        self.assertFalse(self.notifier._idle.is_set())
 
     async def test_a_failure_stops_no_other_warning(self):
         self._pair()
@@ -232,10 +291,10 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(credential_warnings.CredentialWarning, "notice_progress",
                                side_effect=[OSError("synthetic"), None]), self.assertLogs(alarm_push.log, "ERROR"):
             await self._left(20 * DAY)
-        self.assertEqual(self.sent, [("manager-phone", OWN[21])])
+        self.assertEqual(self.sent, [("manager-phone", OWN)])
         self.assertEqual(self.audit.call_args_list[0], mock.call("credential_ending", dispatch_errors=1))
         await self._pass()
-        self.assertEqual(self.sent[1:], [("first", OWN[21])])
+        self.assertEqual(self.sent[1:], [("first", OWN)])
 
     async def test_the_worker_survives_a_failure_and_no_evaluation_depends_on_it(self):
         self._pair()
@@ -250,7 +309,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("synthetic", logs.output[0])
         self.notifier.notify_auto_idle()
         await until(lambda: not self.engine.credential_warnings())
-        self.assertEqual(self.sent, [("first", OWN[3])])
+        self.assertEqual(self.sent, [("first", OWN)])
         worker.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await worker
@@ -263,9 +322,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._left(20 * DAY)
         self.engine.unenroll(PHONE)
         await self._left(2 * DAY)
-        with self.sessions() as session:
-            stored = json.loads(session.get(db.AppMeta, credential_warnings._KEY).value)
-        self.assertEqual(stored, {SECOND: {"told": [21, 3], "progress": None}})
+        self.assertEqual(self._stored(), {SECOND: {"told": [21, 3], "progress": None}})
 
 
 class CredentialApiTests(unittest.IsolatedAsyncioTestCase):
@@ -324,7 +381,6 @@ class CredentialApiTests(unittest.IsolatedAsyncioTestCase):
         clock.advance(80 * DAY)
         self.assertEqual(due(), [(device["token_id"], 21)])
         warning, = engine.credential_warnings()
-        warning.store_notice_progress("", warning.notice, clock(), ["synthetic"])
         warning.idle_notice_sent(warning.notice, "")
         rotate()
         self.assertEqual(due(), [])

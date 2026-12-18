@@ -194,7 +194,7 @@ class PushProviderTests(unittest.IsolatedAsyncioTestCase):
             "kind": "auto_idle", "registration_id": "Synthetic-ID"}, "android": {"priority": "HIGH", "collapse_key": "hestia-alarm-auto-idle", "ttl": "86400s"}}})
 
     async def test_fcm_keeps_every_missing_member_notice_apart_from_the_four_collapse_keys(self):
-        alerts = (push.ACTIVITY, *push.FOR_MANAGERS, *push.CREDENTIAL_ENDING.values())
+        alerts = (push.ACTIVITY, *push.FOR_MANAGERS, push.CREDENTIAL_ENDING)
         http = FCMHTTP((200, '{"access_token":"synthetic-access","expires_in":3600}', {}),
                        *[(200, '{}', {})] * len(alerts))
         provider = push.FCM(push.FCMConfig("test-project", "robot@example.test", self.rsa_key), http,
