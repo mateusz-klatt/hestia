@@ -243,7 +243,7 @@ describe("fetchAudit", () => {
       Promise.resolve(new Response(JSON.stringify({ events: [event] }))));
     vi.stubGlobal("fetch", fetchMock);
     expect(await fetchAudit()).toEqual([event]);
-    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.104.0" });
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.107.0" });
   });
 
   it("returns [] when the events key is absent", async () => {
@@ -655,7 +655,7 @@ describe("alarm API", () => {
     expect(await unenrollAlarmDevice("test-phone")).not.toBeNull();
     expect(await leaveAlarmMemberOut("partner", true)).not.toBeNull();
     expect(calls.map((call) => call.version)).toEqual([
-      "0.104.0", "0.90.0", "0.94.0", "0.94.0", "0.103.0", "0.90.0", "0.94.0", "0.94.0", "0.104.0",
+      "0.104.0", "0.90.0", "0.94.0", "0.94.0", "0.103.0", "0.90.0", "0.107.0", "0.94.0", "0.104.0",
     ]);
     expect(calls[4]?.url).toContain("limit=2");
     expect(calls[4]?.url).toContain("cursor=1.5");

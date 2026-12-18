@@ -134,7 +134,7 @@ class DeviceEngineTests(unittest.TestCase):
         self.assertEqual(by_id["owner-iphone"], {
             "device_id": "owner-iphone", "username": "owner", "device_name": "Synthetic iPhone",
             "platform": "ios", "state": None, "last_seen_at": None, "enrolled_at": self.clock(),
-            "silent": False,
+            "silent": False, "credential_ends_at": self.clock() + 10 ** 8, "credential_ending": False,
         })
         self.assertIsNone(by_id["owner-tablet"]["platform"])
         self.assertEqual((by_id["spouse-pixel"]["platform"], by_id["spouse-pixel"]["state"],

@@ -267,6 +267,8 @@ const en = {
   "alarm.devices.lastSeen": "Last seen {time}",
   "alarm.devices.neverSeen": "Never reported",
   "alarm.devices.silent": "Silent",
+  "alarm.devices.endsAt": "Pairing valid until {time}",
+  "alarm.devices.pairAgain": "Unpair and pair again",
   "alarm.devices.unenroll": "Remove",
   "alarm.devices.unenrollConfirm": "Remove {device} ({user}) from the presence quorum? It must opt in again to rejoin.",
   "alarm.devices.unenrollArmWarning": "In Auto mode, removing a person’s last phone can arm the alarm immediately, turn it off, or keep it from arming until a manager leaves that person out.",

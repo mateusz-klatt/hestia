@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "พบล่าสุดเมื่อ {time}",
   "alarm.devices.neverSeen": "ไม่เคยรายงาน",
   "alarm.devices.silent": "ไม่มีรายงาน",
+  "alarm.devices.endsAt": "การจับคู่ใช้ได้ถึง {time}",
+  "alarm.devices.pairAgain": "ยกเลิกการจับคู่แล้วจับคู่ใหม่",
   "alarm.devices.unenroll": "นำออก",
   "alarm.devices.unenrollConfirm": "นำ {device} ({user}) ออกจากการตรวจจับการอยู่บ้านหรือไม่ หากต้องการเพิ่มอีกครั้ง ให้เปิดการแชร์สถานะการอยู่บ้านบนอุปกรณ์อีกครั้ง",
   "alarm.devices.unenrollArmWarning": "ในโหมด Auto การนำโทรศัพท์เครื่องสุดท้ายของใครออกอาจทำให้ระบบเตือนภัยเปิดทำงานทันที ปิดลง หรือทำให้เปิดไม่ได้จนกว่าผู้จัดการจะยกเว้นคนนั้น",

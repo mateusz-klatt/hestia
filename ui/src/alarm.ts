@@ -1070,6 +1070,18 @@ export function mountAlarm(
     await Promise.all(updates);
   }
 
+  /** A device text with the moment in place of `{time}`. */
+  function deviceTime(className: string, key: "alarm.devices.lastSeen" | "alarm.devices.endsAt", epochS: number): HTMLElement {
+    const text = el("span", className);
+    const when = el("time");
+    when.dateTime = new Date(epochS * 1000).toISOString();
+    when.dir = "ltr";
+    when.textContent = formatTs(epochS);
+    const [before = "", after = ""] = t(key, { time: "\u0000" }).split("\u0000");
+    text.append(before, when, after);
+    return text;
+  }
+
   function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
     const row = el("li", "alarm-device");
     row.dataset.id = device.device_id;
@@ -1080,18 +1092,22 @@ export function mountAlarm(
     user.textContent = device.username;
     const meta = el("span", "alarm-device-meta");
     meta.textContent = device.platform === null ? "—" : device.platform === "ios" ? "iOS" : "Android";
-    const seen = el("span", "alarm-device-seen");
+    let seen: HTMLElement;
     if (device.last_seen_at === null) {
+      seen = el("span", "alarm-device-seen");
       seen.textContent = t("alarm.devices.neverSeen");
     } else {
-      const when = el("time");
-      when.dateTime = new Date(device.last_seen_at * 1000).toISOString();
-      when.dir = "ltr";
-      when.textContent = formatTs(device.last_seen_at);
-      const [before = "", after = ""] = t("alarm.devices.lastSeen", { time: "\u0000" }).split("\u0000");
-      seen.append(before, when, after);
+      seen = deviceTime("alarm-device-seen", "alarm.devices.lastSeen", device.last_seen_at);
     }
     row.append(name, user, meta, seen);
+    if (device.credential_ends_at !== undefined) {
+      row.appendChild(deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
+    }
+    if (device.credential_ending === true) {
+      const badge = el("span", "alarm-device-ending");
+      badge.textContent = t("alarm.devices.pairAgain");
+      row.appendChild(badge);
+    }
     if (device.silent) {
       const badge = el("span", "alarm-device-silent");
       badge.textContent = t("alarm.devices.silent");

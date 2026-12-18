@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "आखिरी बार {time} पर देखा गया",
   "alarm.devices.neverSeen": "कभी रिपोर्ट नहीं भेजी",
   "alarm.devices.silent": "कोई रिपोर्ट नहीं",
+  "alarm.devices.endsAt": "पेयरिंग {time} तक मान्य है",
+  "alarm.devices.pairAgain": "अनपेयर करके फिर से पेयर करें",
   "alarm.devices.unenroll": "हटाएँ",
   "alarm.devices.unenrollConfirm": "क्या {device} ({user}) को मौजूदगी की जाँच से हटाएँ? फिर से जोड़ने के लिए डिवाइस पर मौजूदगी साझा करना दोबारा चालू करना होगा।",
   "alarm.devices.unenrollArmWarning": "Auto मोड में किसी व्यक्ति का आख़िरी फ़ोन हटाने से अलार्म तुरंत चालू हो सकता है, बंद हो सकता है, या जब तक कोई प्रबंधक उस व्यक्ति को छोड़ नहीं देता तब तक चालू होने से रुक सकता है।",

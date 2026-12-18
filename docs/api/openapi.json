@@ -578,6 +578,16 @@
       "AlarmPresenceDevice": {
         "description": "One enrolled presence device (contract 0.94.0). No coordinates; no credential material.",
         "properties": {
+          "credential_ending": {
+            "description": "True from 21 days before credential_ends_at, and after it. Omitted before 0.107.0.",
+            "title": "Credential Ending",
+            "type": "boolean"
+          },
+          "credential_ends_at": {
+            "description": "Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.",
+            "title": "Credential Ends At",
+            "type": "number"
+          },
           "device_id": {
             "description": "The hdt1 credential id the device reports with.",
             "title": "Device Id",
@@ -22443,7 +22453,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.106.0"
+    "version": "0.107.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -23858,7 +23868,7 @@
     },
     "/api/audit": {
       "get": {
-        "description": "Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows.",
+        "description": "Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows. An alarm_push action with the target credential_ending is sent only from 0.107.0.",
         "operationId": "audit",
         "responses": {
           "200": {

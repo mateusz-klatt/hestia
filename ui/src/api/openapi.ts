@@ -289,7 +289,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows.
+         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows. An alarm_push action with the target credential_ending is sent only from 0.107.0.
          */
         get: operations["audit"];
         put?: never;
@@ -3479,6 +3479,16 @@ export interface components {
          * @description One enrolled presence device (contract 0.94.0). No coordinates; no credential material.
          */
         AlarmPresenceDevice: {
+            /**
+             * Credential Ending
+             * @description True from 21 days before credential_ends_at, and after it. Omitted before 0.107.0.
+             */
+            credential_ending?: boolean;
+            /**
+             * Credential Ends At
+             * @description Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.
+             */
+            credential_ends_at?: number;
             /**
              * Device Id
              * @description The hdt1 credential id the device reports with.

@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Kilionekana mara ya mwisho {time}",
   "alarm.devices.neverSeen": "Hakijawahi kutuma ripoti",
   "alarm.devices.silent": "Hakuna ripoti",
+  "alarm.devices.endsAt": "Uoanishaji ni halali hadi {time}",
+  "alarm.devices.pairAgain": "Tenganisha kisha uoanishe tena",
   "alarm.devices.unenroll": "Ondoa",
   "alarm.devices.unenrollConfirm": "Uondoe {device} ({user}) kwenye utambuzi wa uwepo? Ili kijiunge tena, washa kushiriki taarifa za uwepo kwenye kifaa hicho tena.",
   "alarm.devices.unenrollArmWarning": "Katika hali ya Auto, kuondoa simu ya mwisho ya mtu kunaweza kuwasha kengele mara moja, kuizima au kuizuia isiwake hadi msimamizi amwache nje mtu huyo.",

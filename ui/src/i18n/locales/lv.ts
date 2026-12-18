@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Pēdējo reizi redzēta {time}",
   "alarm.devices.neverSeen": "Vēl nav ziņojusi",
   "alarm.devices.silent": "Bez ziņojuma",
+  "alarm.devices.endsAt": "Savienojums pārī derīgs līdz {time}",
+  "alarm.devices.pairAgain": "Atvienojiet un savienojiet pārī vēlreiz",
   "alarm.devices.unenroll": "Noņemt",
   "alarm.devices.unenrollConfirm": "Vai noņemt {device} ({user}) no klātbūtnes noteikšanas? Lai ierīci atkal pievienotu, tajā no jauna jāieslēdz klātbūtnes kopīgošana.",
   "alarm.devices.unenrollArmWarning": "Režīmā Auto personas pēdējā tālruņa noņemšana var nekavējoties ieslēgt signalizāciju, to izslēgt vai neļaut tai ieslēgties, līdz pārvaldnieks izlaiž šo personu.",

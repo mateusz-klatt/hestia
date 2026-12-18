@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Dernière activité {time}",
   "alarm.devices.neverSeen": "N’a jamais envoyé de signal",
   "alarm.devices.silent": "Sans signal",
+  "alarm.devices.endsAt": "Association valable jusqu’au {time}",
+  "alarm.devices.pairAgain": "Dissocier puis associer à nouveau",
   "alarm.devices.unenroll": "Retirer",
   "alarm.devices.unenrollConfirm": "Retirer {device} ({user}) de la détection de présence ? Pour le réinscrire, réactivez le partage de présence sur l’appareil.",
   "alarm.devices.unenrollArmWarning": "En mode Auto, retirer le dernier téléphone d’une personne peut armer immédiatement l’alarme, la désactiver ou empêcher son armement tant qu’un gestionnaire n’a pas exclu cette personne.",

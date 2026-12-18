@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Visto pela última vez em {time}",
   "alarm.devices.neverSeen": "Nunca comunicou",
   "alarm.devices.silent": "Sem comunicação",
+  "alarm.devices.endsAt": "Emparelhamento válido até {time}",
+  "alarm.devices.pairAgain": "Desemparelhar e emparelhar novamente",
   "alarm.devices.unenroll": "Remover",
   "alarm.devices.unenrollConfirm": "Remover {device} ({user}) da deteção de presença? Para voltar a adicionar o dispositivo, ative novamente a partilha de presença no mesmo.",
   "alarm.devices.unenrollArmWarning": "No modo Auto, remover o último telefone de uma pessoa pode armar o alarme de imediato, desativá-lo ou impedir que seja armado até que um gestor exclua essa pessoa.",

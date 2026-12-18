@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Τελευταία εμφάνιση {time}",
   "alarm.devices.neverSeen": "Δεν έχει στείλει αναφορά",
   "alarm.devices.silent": "Χωρίς αναφορά",
+  "alarm.devices.endsAt": "Η σύζευξη ισχύει έως {time}",
+  "alarm.devices.pairAgain": "Καταργήστε τη σύζευξη και κάντε την ξανά",
   "alarm.devices.unenroll": "Αφαίρεση",
   "alarm.devices.unenrollConfirm": "Να αφαιρεθεί η συσκευή {device} ({user}) από τον έλεγχο παρουσίας; Για να συμμετάσχει ξανά, ενεργοποιήστε εκ νέου την κοινή χρήση παρουσίας στη συσκευή.",
   "alarm.devices.unenrollArmWarning": "Στη λειτουργία Auto, η αφαίρεση του τελευταίου τηλεφώνου ενός ατόμου μπορεί να οπλίσει αμέσως τον συναγερμό, να τον απενεργοποιήσει ή να εμποδίσει την όπλισή του μέχρι ένας διαχειριστής να εξαιρέσει το άτομο.",

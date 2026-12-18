@@ -56,9 +56,11 @@ export const ALARM_CONTRACT_VERSION = "0.90.0";
 /** Alarm settings with silent_device_threshold_s, plus the presence-device list and unenroll. */
 export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
 const ALARM_ACK_ALL_CONTRACT_VERSION = "0.103.0";
-/** Why Auto mode is idle and whom it doesn't count (alarm status, audit feed), and leaving a member out. */
+/** Why Auto mode is idle and whom it doesn't count (alarm status), and leaving a member out. */
 export const ALARM_MEMBERS_CONTRACT_VERSION = "0.104.0";
 const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
+/** When each presence device's credential ends, and the journal rows of the warnings about it. */
+const ALARM_CREDENTIAL_CONTRACT_VERSION = "0.107.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -175,7 +177,7 @@ export async function fetchAutomations(): Promise<Rule[] | null> {
 /** GET `/api/audit`; the audit event list, or `null` on any load failure. */
 export async function fetchAudit(): Promise<AuditEvent[] | null> {
   try {
-    const response = await fetch(apiUrl("audit"), { headers: { [CONTRACT_HEADER]: ALARM_MEMBERS_CONTRACT_VERSION } });
+    const response = await fetch(apiUrl("audit"), { headers: { [CONTRACT_HEADER]: ALARM_CREDENTIAL_CONTRACT_VERSION } });
     if (!response.ok) return null;
     const data = (await response.json()) as { events?: AuditEvent[] };
     return data.events ?? [];
@@ -559,7 +561,7 @@ export function saveAlarmSettings(body: AlarmSettingsRequest): Promise<AlarmSett
 
 /** GET `/api/alarm/devices` — requires alarm.control and system.manage_users. */
 export function fetchAlarmDevices(): Promise<AlarmDevicesPage | null> {
-  return alarmGet<AlarmDevicesPage>("alarm/devices", ALARM_DEVICES_CONTRACT_VERSION);
+  return alarmGet<AlarmDevicesPage>("alarm/devices", ALARM_CREDENTIAL_CONTRACT_VERSION);
 }
 
 /** POST `/api/alarm/devices/unenroll` — remove a device from the presence quorum. */

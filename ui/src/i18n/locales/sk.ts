@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Naposledy zaznamenané {time}",
   "alarm.devices.neverSeen": "Zatiaľ neposlalo žiadne hlásenie",
   "alarm.devices.silent": "Bez hlásenia",
+  "alarm.devices.endsAt": "Párovanie platí do {time}",
+  "alarm.devices.pairAgain": "Zrušte párovanie a spárujte znova",
   "alarm.devices.unenroll": "Odstrániť",
   "alarm.devices.unenrollConfirm": "Odstrániť {device} ({user}) zo zisťovania prítomnosti? Ak chcete zariadenie znova pridať, znova na ňom povoľte zdieľanie prítomnosti.",
   "alarm.devices.unenrollArmWarning": "V režime Auto môže odstránenie posledného telefónu niektorej osoby alarm okamžite zapnúť, vypnúť alebo zabrániť jeho zapnutiu, kým správca túto osobu nevynechá.",

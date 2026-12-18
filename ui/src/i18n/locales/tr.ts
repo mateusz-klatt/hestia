@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Son görülme: {time}",
   "alarm.devices.neverSeen": "Hiç bildirim göndermedi",
   "alarm.devices.silent": "Bildirim yok",
+  "alarm.devices.endsAt": "Eşleştirme geçerlilik sonu: {time}",
+  "alarm.devices.pairAgain": "Eşleştirmeyi kaldırıp yeniden eşleştirin",
   "alarm.devices.unenroll": "Kaldır",
   "alarm.devices.unenrollConfirm": "{device} ({user}) varlık algılamadan kaldırılsın mı? Tekrar eklemek için cihazda varlık paylaşımını yeniden etkinleştirin.",
   "alarm.devices.unenrollArmWarning": "Auto modunda bir kişinin son telefonunu kaldırmak alarmı hemen devreye alabilir, devre dışı bırakabilir veya bir yönetici o kişiyi hariç tutana kadar devreye girmesini engelleyebilir.",

@@ -623,28 +623,59 @@ class PushAlarmNotifier:
         while True:
             await self._idle.wait()
             self._idle.clear()
-            for alert in push_providers.NOTICES:
-                await self._send_notice(engine, alert, providers)
+            await self._send_notices(engine, providers)
+            await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warnings(engine, providers))
+
+    async def _send_notices(self, engine, providers) -> None:
+        for alert in push_providers.NOTICES:
+            await self._send_notice(engine, alert, providers)
 
     async def _send_notice(self, engine, alert, providers) -> None:
+        await self._guard(alert.kind, self._send_stored_notice(engine, alert, providers))
+
+    async def _guard(self, kind, sending, key=None) -> None:
+        """Await ``sending``. A failure stops nothing else, and is journalled once until a try succeeds."""
+        key = key or kind
         try:
-            notice = await asyncio.to_thread(engine.idle_notice, alert.kind)
-            if notice is not None:
-                await self._try_notice(engine, alert, providers, notice)
+            await sending
         except Exception as exc:
             log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
-            if alert.kind not in self._notice_errors:
-                self._notice_errors.add(alert.kind)
-                self.audit(alert.kind, dispatch_errors=1)
+            if key not in self._notice_errors:
+                self._notice_errors.add(key)
+                self.audit(kind, dispatch_errors=1)
         else:
-            self._notice_errors.discard(alert.kind)
+            self._notice_errors.discard(key)
 
-    async def _try_notice(self, engine, alert, providers, notice) -> None:
+    async def _send_stored_notice(self, engine, alert, providers) -> None:
+        notice = await asyncio.to_thread(engine.idle_notice, alert.kind)
+        if notice is not None:
+            await self._try_notice(engine, alert, providers, notice)
+
+    async def _send_warnings(self, engine, providers) -> None:
+        for warning in await asyncio.to_thread(engine.credential_warnings):
+            if self._idle.is_set():  # a notice came up meanwhile: a slow warning must not hold it up
+                self._idle.clear()
+                await self._send_notices(engine, providers)
+            await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warning(warning, providers), warning.device_id)
+
+    async def _send_warning(self, warning, providers) -> None:
+        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due."""
+        own = (PushToken.username == warning.username,)
+        if await self._run(_destinations, tuple(providers), *own):
+            alert, recipients = push_providers.CREDENTIAL_ENDING, own
+        elif await self._run(_destinations, tuple(providers), managers_only=True):
+            alert, recipients = push_providers.MEMBER_CREDENTIAL_ENDING, ()
+        else:
+            return
+        await self._try_notice(warning, alert, providers, warning.notice, key=warning.device_id, recipients=recipients)
+
+    async def _try_notice(self, engine, alert, providers, notice, *, key=None, recipients=()) -> None:
         """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
-        state = self._notice_tries.get(alert.kind)
+        key = key or alert.kind
+        state = self._notice_tries.get(key)
         if state is None or state.notice != notice:
-            state = await self._load_notice_progress(engine, alert.kind, notice)
-            self._notice_tries[alert.kind] = state
+            state = await self._load_notice_progress(engine, key, notice)
+            self._notice_tries[key] = state
         now = self._clock()
         if not state.due(now):
             return
@@ -655,16 +686,18 @@ class PushAlarmNotifier:
         delivered = False
         try:
             delivered = await self._deliver(
-                alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, alert.kind),
+                alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, key),
                 reached=state.reached, retry=retry,
-                note_reached=partial(self._store_notice_progress, engine, alert.kind, state),
+                note_reached=partial(self._store_notice_progress, engine, key, state), recipients=recipients,
             )
         finally:
             if not delivered:
-                await self._store_notice_progress(engine, alert.kind, state)
+                await self._store_notice_progress(engine, key, state)
         if delivered:
-            await asyncio.to_thread(engine.idle_notice_sent, notice, alert.kind)
-            del self._notice_tries[alert.kind]
+            # A warning that has reached nobody, as when the only phone left meanwhile, stays due.
+            if state.reached or key == alert.kind:
+                await asyncio.to_thread(engine.idle_notice_sent, notice, key)
+            del self._notice_tries[key]
 
     async def _load_notice_progress(self, engine, kind, notice) -> _NoticeTry:
         """A dropped notice that is stored again starts anew, but spares the phones that have it."""
@@ -693,7 +726,7 @@ class PushAlarmNotifier:
         while True:
             try:
                 current = await self._run(
-                    _refreshed, destination, managers_only=alert in push_providers.NOTICES, wanted=wanted,
+                    _refreshed, destination, managers_only=alert in push_providers.FOR_MANAGERS, wanted=wanted,
                 )
                 if current is None or (pending is not None and _destination_key(current) not in pending):
                     return "unwanted", destination
@@ -717,16 +750,18 @@ class PushAlarmNotifier:
     async def _deliver(
         self, event_id, alert, providers, wanted=None, *,
         destinations=None, pending=None, unsent=None, record_progress=False, reached=None, retry=False,
-        note_reached=None,
+        note_reached=None, recipients=(),
     ) -> bool:
         """Send to eligible registrations while the alert is wanted. False if a send failed.
+
+        ``recipients`` are further conditions on the registrations.
 
         Phones in ``reached`` are left out, and those that get the alert are added, with a call of ``note_reached``
         each time. A ``retry`` is journalled only if it changed something.
         """
         if destinations is None:
-            everyone = await self._run(_destinations, tuple(providers),
-                                       managers_only=alert in push_providers.NOTICES)
+            everyone = await self._run(_destinations, tuple(providers), *recipients,
+                                       managers_only=alert in push_providers.FOR_MANAGERS)
             destinations = [destination for destination in everyone if _phone_key(destination) not in (reached or ())]
         sent = failed = 0
         rejected = []

@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "সর্বশেষ দেখা গেছে {time}",
   "alarm.devices.neverSeen": "কখনও রিপোর্ট পাঠায়নি",
   "alarm.devices.silent": "নীরব",
+  "alarm.devices.endsAt": "পেয়ারিং {time} পর্যন্ত বৈধ",
+  "alarm.devices.pairAgain": "পেয়ারিং বাতিল করে আবার পেয়ার করুন",
   "alarm.devices.unenroll": "সরান",
   "alarm.devices.unenrollConfirm": "উপস্থিতি গণনা থেকে {device} ({user}) সরাবেন? আবার যোগ দিতে ডিভাইসটিতে উপস্থিতি শেয়ারিং পুনরায় চালু করতে হবে।",
   "alarm.devices.unenrollArmWarning": "Auto মোডে কারও শেষ ফোনটি সরালে অ্যালার্ম সঙ্গে সঙ্গে চালু হয়ে যেতে পারে, বন্ধ হয়ে যেতে পারে, অথবা কোনো ম্যানেজার ওই ব্যক্তিকে বাদ না দেওয়া পর্যন্ত অ্যালার্ম চালু নাও হতে পারে।",

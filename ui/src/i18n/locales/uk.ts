@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Остання активність: {time}",
   "alarm.devices.neverSeen": "Ще не надсилав звітів",
   "alarm.devices.silent": "Без звітів",
+  "alarm.devices.endsAt": "Сполучення дійсне до {time}",
+  "alarm.devices.pairAgain": "Скасуйте сполучення та виконайте його знову",
   "alarm.devices.unenroll": "Вилучити",
   "alarm.devices.unenrollConfirm": "Вилучити {device} ({user}) із перевірки присутності? Щоб додати пристрій знову, повторно ввімкніть на ньому обмін даними про присутність.",
   "alarm.devices.unenrollArmWarning": "У режимі Auto вилучення останнього телефона людини може одразу ввімкнути сигналізацію, вимкнути її або не дати їй увімкнутися, доки керівник не виключить цю людину.",

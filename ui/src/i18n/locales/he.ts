@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "נראה לאחרונה {time}",
   "alarm.devices.neverSeen": "טרם התקבל דיווח",
   "alarm.devices.silent": "ללא דיווח",
+  "alarm.devices.endsAt": "הצימוד בתוקף עד {time}",
+  "alarm.devices.pairAgain": "יש לבטל את הצימוד ולצמד מחדש",
   "alarm.devices.unenroll": "הסרה",
   "alarm.devices.unenrollConfirm": "להסיר את {device} ({user}) מזיהוי הנוכחות? כדי לצרף אותו מחדש, יש להפעיל שוב את שיתוף הנוכחות בהתקן.",
   "alarm.devices.unenrollArmWarning": "במצב Auto, הסרת הטלפון האחרון של אדם עלולה לדרוך את האזעקה באופן מיידי, לכבות אותה, או למנוע את דריכתה עד שמנהל יחריג את אותו אדם.",

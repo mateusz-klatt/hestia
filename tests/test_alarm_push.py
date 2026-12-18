@@ -53,6 +53,9 @@ class IdleNotices:
     def store_notice_progress(self, target, notice, since, reached):
         self.progress[target] = (notice, since, sorted(reached))
 
+    def credential_warnings(self):
+        return []
+
     def idle_notice(self, target):
         return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
 

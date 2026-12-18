@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Huling nakita noong {time}",
   "alarm.devices.neverSeen": "Hindi pa nag-ulat",
   "alarm.devices.silent": "Walang ulat",
+  "alarm.devices.endsAt": "May bisa ang pagpapares hanggang {time}",
+  "alarm.devices.pairAgain": "Alisin ang pagkakapares at ipares muli",
   "alarm.devices.unenroll": "Alisin",
   "alarm.devices.unenrollConfirm": "Alisin ang {device} ({user}) sa pagtukoy ng presensya? Kailangang i-enable muli ang pagbabahagi ng presensya sa device para makasali ulit.",
   "alarm.devices.unenrollArmWarning": "Sa Auto mode, kapag inalis ang huling telepono ng isang tao, maaaring agad na ma-activate ang alarma, ma-off ito, o hindi ito ma-activate hangga’t hindi inaalis ng isang manager ang taong iyon sa bilang.",

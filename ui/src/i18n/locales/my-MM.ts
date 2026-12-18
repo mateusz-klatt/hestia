@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "နောက်ဆုံးတွေ့ရှိချိန် {time}",
   "alarm.devices.neverSeen": "အစီရင်ခံချက် မပို့ဖူးပါ",
   "alarm.devices.silent": "အစီရင်ခံချက်မရှိ",
+  "alarm.devices.endsAt": "တွဲချိတ်မှု သက်တမ်းကုန်ချိန် {time}",
+  "alarm.devices.pairAgain": "တွဲချိတ်မှုကို ဖြုတ်ပြီး ပြန်တွဲချိတ်ပါ",
   "alarm.devices.unenroll": "ဖယ်ရှားရန်",
   "alarm.devices.unenrollConfirm": "{device} ({user}) ကို ရှိနေမှု စစ်ဆေးခြင်းမှ ဖယ်ရှားမလား။ ပြန်ထည့်ရန် စက်တွင် ရှိနေမှုမျှဝေခြင်းကို ပြန်ဖွင့်ရပါမည်။",
   "alarm.devices.unenrollArmWarning": "Auto မုဒ်တွင် လူတစ်ဦး၏ နောက်ဆုံးဖုန်းကို ဖယ်ရှားပါက အချက်ပေးစနစ် ချက်ချင်း ပွင့်သွားနိုင်သည်၊ ပိတ်သွားနိုင်သည် သို့မဟုတ် စီမံသူက ထိုသူကို မချန်လှပ်မချင်း ပွင့်မည်မဟုတ်ပါ။",

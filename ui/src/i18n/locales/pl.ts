@@ -264,6 +264,8 @@ const pl: Partial<Messages> = {
   "alarm.devices.lastSeen": "Ostatnia aktywność: {time}",
   "alarm.devices.neverSeen": "Nie wysłano jeszcze żadnego raportu",
   "alarm.devices.silent": "Nieaktywne",
+  "alarm.devices.endsAt": "Parowanie ważne do {time}",
+  "alarm.devices.pairAgain": "Usuń parowanie i sparuj ponownie",
   "alarm.devices.unenroll": "Usuń",
   "alarm.devices.unenrollConfirm": "Usunąć {device} ({user}) z wykrywania obecności? Aby dodać urządzenie ponownie, trzeba na nim ponownie włączyć udostępnianie obecności.",
   "alarm.devices.unenrollArmWarning": "W trybie Auto usunięcie ostatniego telefonu danej osoby może natychmiast uzbroić alarm, wyłączyć go albo uniemożliwić jego uzbrojenie, dopóki menedżer nie pominie tej osoby.",

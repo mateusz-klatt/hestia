@@ -45,6 +45,18 @@ AUTO_STALE = Alert("Alarm: Auto mode is not armed. A household member's phone is
                    "has expired. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-stale", "auto_stale")
 # For the alarm managers only, most urgent first. Each ``kind`` is the notice's name in the engine.
 NOTICES = (AUTO_BLOCKED, AUTO_STALE, MEMBER_MISSING, AUTO_IDLE)
+
+# Both warnings before a pairing ends use one text, which names no period: it must be true and useful with weeks or with
+# hours left. Unpairing comes first, because pairing again alone keeps the old end. The first one is for the member whose
+# phone it is, the second one for the alarm managers if that member gets no alerts.
+CREDENTIAL_ENDING = Alert("Alarm: The pairing of one of your phones ends soon. Unpair that phone in the app now, then "
+                          "pair it again. Otherwise it will stop reporting, and Auto mode may not arm.",
+                          "hestia-alarm-credential", "credential_ending", fcm_collapses=False)
+MEMBER_CREDENTIAL_ENDING = Alert("Alarm: The pairing of a household member's phone ends soon. It must be unpaired in the "
+                                 "app now, then paired again. Otherwise it will stop reporting, and Auto mode may not "
+                                 "arm. Hestia's alarm page shows which phone it is.",
+                                 "hestia-alarm-member-credential", "credential_ending", fcm_collapses=False)
+FOR_MANAGERS = (*NOTICES, MEMBER_CREDENTIAL_ENDING)
 _APNS_HOST = {"production": "api.push.apple.com", "sandbox": "api.sandbox.push.apple.com"}
 _DEFAULT_TOPIC = "ie.klatt.vesta"
 _OAUTH_URL = "https://oauth2.googleapis.com/token"

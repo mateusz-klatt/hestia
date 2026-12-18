@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Kali terakhir dilihat {time}",
   "alarm.devices.neverSeen": "Tidak pernah melaporkan",
   "alarm.devices.silent": "Tiada laporan",
+  "alarm.devices.endsAt": "Gandingan sah hingga {time}",
+  "alarm.devices.pairAgain": "Nyahganding dan gandingkan semula",
   "alarm.devices.unenroll": "Alih keluar",
   "alarm.devices.unenrollConfirm": "Alih keluar {device} ({user}) daripada pengesanan kehadiran? Untuk menyertai semula, hidupkan semula perkongsian kehadiran pada peranti.",
   "alarm.devices.unenrollArmWarning": "Dalam mod Auto, mengalih keluar telefon terakhir seseorang boleh mengaktifkan penggera serta-merta, mematikannya atau menghalangnya daripada aktif sehingga pengurus mengecualikan orang itu.",

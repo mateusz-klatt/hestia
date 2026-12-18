@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "Последняя активность: {time}",
   "alarm.devices.neverSeen": "Ещё не отправляло отчёты",
   "alarm.devices.silent": "Без отчётов",
+  "alarm.devices.endsAt": "Сопряжение действует до {time}",
+  "alarm.devices.pairAgain": "Отмените сопряжение и выполните его снова",
   "alarm.devices.unenroll": "Удалить",
   "alarm.devices.unenrollConfirm": "Удалить {device} ({user}) из проверки присутствия? Чтобы подключить устройство снова, включите на нём передачу данных о присутствии.",
   "alarm.devices.unenrollArmWarning": "В режиме Auto удаление последнего телефона человека может сразу включить сигнализацию, отключить её или не дать ей включиться, пока управляющий не исключит этого человека.",

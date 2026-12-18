@@ -262,6 +262,8 @@ const messages: Partial<Messages> = {
   "alarm.devices.lastSeen": "마지막 확인 {time}",
   "alarm.devices.neverSeen": "보고 기록 없음",
   "alarm.devices.silent": "보고 없음",
+  "alarm.devices.endsAt": "페어링 유효 기한: {time}",
+  "alarm.devices.pairAgain": "페어링 해제 후 다시 페어링",
   "alarm.devices.unenroll": "제거",
   "alarm.devices.unenrollConfirm": "{device} ({user})을(를) 재실 감지에서 제거할까요? 다시 등록하려면 기기에서 재실 상태 공유를 다시 켜야 합니다.",
   "alarm.devices.unenrollArmWarning": "Auto 모드에서 어떤 사람의 마지막 휴대전화를 제거하면 알람 경비가 즉시 설정되거나, 해제되거나, 관리자가 그 사람을 제외할 때까지 경비가 설정되지 않을 수 있습니다.",

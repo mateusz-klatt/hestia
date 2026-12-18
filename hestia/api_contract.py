@@ -226,6 +226,11 @@ _AUDIT_MEMBERS_NOTE = (
     f"{ALARM_MEMBERS_VERSION_LABEL}. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed "
     "(by a manager) or revoked (its credential or its member's access ended); it is null in older rows."
 )
+ALARM_CREDENTIAL_VERSION_LABEL = "0.107.0"
+ALARM_CREDENTIAL_VERSION = tuple(int(part) for part in ALARM_CREDENTIAL_VERSION_LABEL.split("."))
+_AUDIT_CREDENTIAL_NOTE = (
+    f" An alarm_push action with the target credential_ending is sent only from {ALARM_CREDENTIAL_VERSION_LABEL}."
+)
 _DEVICE_LIST_NOTE = " Another member's device that has only presence.report is not listed."
 _DEVICE_REVOKE_NOTE = (
     " Another member's device that reports presence for the alarm is always cut off from the budget, but it leaves "
@@ -279,7 +284,9 @@ INACTIVE_DEVICES_VERSION_LABEL = "0.105.0"
 #          (migration 0056).
 PRESENCE_HISTORY_VERSION_LABEL = "0.106.0"
 PRESENCE_HISTORY_VERSION = tuple(int(part) for part in PRESENCE_HISTORY_VERSION_LABEL.split("."))
-CONTRACT_VERSION = PRESENCE_HISTORY_VERSION_LABEL
+# 0.107.0: credential_ends_at and credential_ending on the presence devices (#541), and the alarm_push delivery row of
+#          the warning that a phone must be paired again (negotiated). No migration.
+CONTRACT_VERSION = ALARM_CREDENTIAL_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1191,6 +1198,17 @@ class AlarmPresenceDevice(BaseModel):
         description="No report for at least silent_device_threshold_s since last_seen_at (or enrolled_at "
                     "when it never reported); a silent device is left out of the quorum until it reports.",
     )]
+    credential_ends_at: Annotated[float, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the "
+                    "device can report only with a new credential: unpair it and pair it again. "
+                    f"Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
+    )] = None
+    credential_ending: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="True from 21 days before credential_ends_at, and after it. "
+                    f"Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
+    )] = None
 
 
 class AlarmDevicesPage(BaseModel):
@@ -5754,7 +5772,7 @@ def build_openapi() -> dict:
                     "operationId": "audit",
                     "summary": "Recent audit-log rows (newest first, capped 200)",
                     "description": "Alarm audit rows require alarm.view and system.manage_users." + _AUDIT_IDLE_NOTE
-                    + _AUDIT_MEMBERS_NOTE,
+                    + _AUDIT_MEMBERS_NOTE + _AUDIT_CREDENTIAL_NOTE,
                     "responses": {
                         "200": {"description": "the audit feed",
                                 "content": {_APP_JSON: {"schema": _ref("AuditFeed")}}},

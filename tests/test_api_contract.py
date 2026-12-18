@@ -62,6 +62,16 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.107.0 (#541): when a presence device's credential ends.
+        device = schemas["AlarmPresenceDevice"]
+        for name in ("credential_ends_at", "credential_ending"):
+            self.assertNotIn(name, device["required"])
+            field = device["properties"].pop(name)
+            self.assertIn(api_contract.ALARM_CREDENTIAL_VERSION_LABEL, field["description"])
+            self.assertNotIn("default", field)
+        audit = paths["/api/audit"]["get"]
+        self.assertTrue(audit["description"].endswith(api_contract._AUDIT_CREDENTIAL_NOTE))
+        audit["description"] = audit["description"].removesuffix(api_contract._AUDIT_CREDENTIAL_NOTE)
         # 0.106.0 (#543): when each person was home or away, for those who accepted it.
         for path, methods in ((api_contract.PRESENCE_HISTORY_PATH, {"get"}),
                               (api_contract.PRESENCE_HISTORY_CONSENT_PATH, {"put", "delete"})):
