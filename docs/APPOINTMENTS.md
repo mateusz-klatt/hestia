@@ -264,7 +264,7 @@ Which specialties, doctors, or clinics a person is looking for can reveal **data
 
 1. **Owner only.** Data belongs to the one configured `owner`, with no household or delegated access.
 2. **Config file.** It holds portal IDs and possibly the exact booked appointment time, so it is Art. 9-relevant. Keep names and medical terms out of it, including the label fields, and keep it at `0600` or `0400`.
-3. **Database.** Only hashes, dates, watch IDs, and health data are stored (§8). Use neutral watch IDs.
+3. **Database.** Only hashes, dates, watch IDs, and poll status are stored (§8). Use neutral watch IDs.
 4. **Logs.** Only counts and fixed codes are logged.
 5. **Outbound traffic.** Only the configured portal is contacted. It receives the search criteria, and the token if one is set.
 6. **Privacy policy.** `ui/public/privacy-policy.html` does not mention the monitor yet. **It must be updated before the monitor is enabled in production** (and `ui/public/terms-of-service.html` reviewed). It must cover:
