@@ -633,6 +633,31 @@ td.sub-label {
 }
 
 /* ---- 433 MHz device-discovery feed ------------------------------------ */
+.inactive-pick,
+.inactive-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.inactive-pick select {
+  max-width: 100%;
+}
+
+.inactive-list {
+  list-style: none;
+  padding: 0;
+}
+
+.inactive-list li {
+  padding: 0.35rem 0;
+}
+
+.inactive-list small {
+  flex-basis: 100%;
+}
+
 #rf433 {
   margin: 1.8rem 0 1.2rem;
 }

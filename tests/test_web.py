@@ -2350,6 +2350,7 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/api/users/grants"): 403,
     ("GET", "/api/whoami"): 200,
     ("GET", "/api/whole-home"): 403,
+    ("GET", "/api/inactive-devices"): 403,
     ("GET", "/assets/asset.js"): 404,
     ("GET", "/budget/connect/complete"): 200,
     ("GET", "/budget/connect/complete.js"): 200,
@@ -2453,6 +2454,7 @@ SPOUSE_ROUTE_STATUS = {
     ("POST", "/api/users/reset-password"): 403,
     ("POST", "/api/users/role"): 403,
     ("POST", "/api/whole-home"): 403,
+    ("POST", "/api/inactive-devices"): 403,
 }
 
 OPERATOR_ROUTE_STATUS = SPOUSE_ROUTE_STATUS | {
@@ -3414,6 +3416,7 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
             ("/api/me/password", {}),
             ("/api/name", {}),
             ("/api/whole-home", {}),
+            ("/api/inactive-devices", {}),
             ("/api/automations", {}),
             ("/api/automations/delete", {}),
             ("/api/graduate", None),

@@ -19,6 +19,7 @@ import {
   fetchAutomations,
   fetchDbStats,
   fetchDiscovery,
+  fetchInactive,
   fetchRf433,
   fetchRoomIcons,
   fetchSettings,
@@ -36,6 +37,7 @@ import {
   saveSettings as saveUserSettings,
   saveUserGrants,
   setAlarmMode,
+  setInactive,
   setUserDisabled,
   setUserRole,
   setWholeHomeExclude,
@@ -49,6 +51,7 @@ import { renderAutomations } from "./automations";
 import { renderActions } from "./controls";
 import { renderDbStats } from "./dbstats";
 import { applyStaticI18n, initLocale, t } from "./i18n";
+import { renderInactive, type InactivePanel } from "./inactive";
 import { applyKlimaState, renderIrButtons, renderKlima } from "./klima";
 import { LiveController } from "./live";
 import { renderLogin, renderUser } from "./login";
@@ -100,6 +103,7 @@ let canViewBudget = false;
 let canViewAlarm = false;
 let canControlAlarm = false;
 let alarmHandle: AlarmHandle | null = null;
+let inactivePanel: InactivePanel | null = null;
 let currentUsername: string | null = null; // the signed-in user (null when auth is off); the admin Users panel marks/guards this row
 
 // Audit feed: the live discovery map feeds the display-time humanizers (Codex/Copilot: read-time,
@@ -189,6 +193,7 @@ const live = new LiveController(
     }
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
     alarmHandle?.setDevices(data.devices);
+    inactivePanel?.setDevices(data.devices);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
   },
@@ -209,6 +214,15 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => latestDevices);
   const rf433 = renderRf433(el("rf433"), fetchRf433);
   const dbStats = renderDbStats(el("dbstats"), fetchDbStats);
+  inactivePanel = isAdmin
+    ? renderInactive(el("inactive"), {
+        fetchInactive,
+        setInactive,
+        fetchRules: fetchAutomations,
+        confirm: (message) => window.confirm(message),
+        onChanged: () => { void live.refresh(); },
+      })
+    : null;
   // The Users panel follows live account-management capability, independently of the legacy role projection.
   const users = canManageUsers
     ? renderUsersPanel(el("users"), {
@@ -277,6 +291,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         if (isAdmin) {
           void rf433.refresh();
           void dbStats.refresh();
+          void inactivePanel?.refresh();
         }
         void users?.refresh();
         void mcp?.refresh();

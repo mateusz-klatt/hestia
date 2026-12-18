@@ -42,7 +42,7 @@ from . import commands, resolve
 from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs
 from .classifier import Classifier, DeviceType
 from .protocol import FLAG, FRAME_TYPES, Deframer, Frame
-from .registry import Registry
+from .registry import KLIMA_KEY, Registry, _key, is_inactive
 from .rf433 import Rf433Registry
 from .state import State, _bool, _int, tlv_value
 from .tuya import TuyaDevice, TuyaError
@@ -677,17 +677,23 @@ def dispatch_alarm_state(rt, node_b: "bytes | None", changed: dict) -> "asyncio.
         log.exception("alarm trigger failed")
 
 
+def publish_device(rt, event: dict) -> None:
+    """Publish a live event of one device, unless the device is inactive: the clients don't have it."""
+    if not is_inactive(rt.registry, event["node"]):
+        rt.event_bus.publish(event)
+
+
 def _publish_proxy_events(rt, frame: Frame, node_b: "bytes | None", changed: dict, scene) -> None:
     if _feed_discovery(rt, frame):          # identity changed → full refetch
         rt.event_bus.publish({"type": "discovery_changed"})
     elif changed and node_b:               # live value(s) → cheap cell patch
-        rt.event_bus.publish({"type": "state", "node": node_b[0], "fields": changed})
+        publish_device(rt, {"type": "state", "node": node_b[0], "fields": changed})
     dispatch_alarm_state(rt, node_b, changed)
     if node_b:
         event = {"type": "activity", "node": node_b[0], "ts": time.time()}
         if scene:                           # function-button scene rides the flash
             event["scene"] = scene
-        rt.event_bus.publish(event)         # heatmap: row flashes (every event)
+        publish_device(rt, event)           # heatmap: row flashes (every event)
 
 
 def _switch_op_from_payload(node: int, data: bytes) -> "dict | None":
@@ -1126,18 +1132,21 @@ def _discovery_entry(rt, node: int, cls: dict, reg: dict) -> dict:
     return entry
 
 
-def _merged_discovery(rt) -> dict:
+def _merged_discovery(rt, *, inactive: bool = False) -> dict:
     """Merge the classifier's inference with the user registry. Canonical
     decimal-string keys. Precedence per field:
     - registry wins on a *user-confirmed* type / name / room;
     - otherwise the classifier wins when it has a real (non-`unknown`) type;
     - otherwise the registry's stored type (e.g. inferred in a previous session)
-      survives — so restarting before classification re-runs doesn't lose data."""
+      survives — so restarting before classification re-runs doesn't lose data.
+    Holds either the active devices or, with ``inactive``, the ones an admin marked as inactive."""
     report = rt.classifier.report()                       # int-keyed
     reg_nodes = rt.registry.nodes                          # str-keyed
-    reg_node_ids = {n for n in (_safe_int_key(k) for k in reg_nodes) if n is not None}
+    reg_node_ids = {n for n in (_safe_int_key(k) for k in reg_nodes if k != KLIMA_KEY) if n is not None}
     devices = {}
     for node in sorted(set(report) | reg_node_ids):
+        if is_inactive(rt.registry, node) is not inactive:
+            continue
         cls = report.get(node, {})
         reg = reg_nodes.get(str(node), {})
         devices[str(node)] = _discovery_entry(rt, node, cls, reg)
@@ -1750,7 +1759,8 @@ def _record_klima_state(rt, ir_file: str, button: str) -> None:
         return
     rt.state.klima = new_state
     rt.state.dirty = True                                          # cached in the device-state snapshot
-    rt.event_bus.publish({"type": "klima", "klima": new_state})
+    if not is_inactive(rt.registry, KLIMA_KEY):
+        rt.event_bus.publish({"type": "klima", "klima": new_state})
 
 
 async def _ir_worker(rt) -> None:
@@ -1892,10 +1902,65 @@ async def _control_whole_home(rt, op):
     return {"ok": True}
 
 
+DEVICE_INACTIVE = "device_inactive"
+ALARM_SENSOR_IN_USE = "alarm_sensor_in_use"
+
+
+def action_target_inactive(rt, op) -> bool:
+    """Whether a control op or a rule action would drive a device that is marked as inactive."""
+    if op.get("op") == "ir":
+        return op.get("file") == KLIMA.get("file") and is_inactive(rt.registry, KLIMA_KEY)
+    try:
+        key = _key(op.get("node"))
+    except (TypeError, ValueError):
+        return False   # building the command reports it
+    return is_inactive(getattr(rt, "registry", None), key)
+
+
+async def _alarm_uses(rt, node: int) -> bool:
+    engine = getattr(rt, "alarm_engine", None)
+    return engine is not None and await asyncio.to_thread(engine.uses_sensor, node)
+
+
+async def _control_inactive_set(rt, op):
+    """Mark a device or the air conditioning as inactive, or active again. It never switches the device itself.
+    A sensor that the alarm uses is refused: the house would silently lose it."""
+    target, inactive = op.get("target"), op.get("inactive")
+    if not isinstance(inactive, bool):
+        raise ValueError(f"inactive_set requires a boolean 'inactive', got {inactive!r}")
+    if target == KLIMA_KEY:
+        known = bool(KLIMA) or is_inactive(rt.registry, KLIMA_KEY)
+    elif isinstance(target, int) and not isinstance(target, bool):
+        known = str(target) in _merged_discovery(rt) or is_inactive(rt.registry, target)
+    else:
+        raise ValueError(f"inactive_set requires a node id or {KLIMA_KEY!r} as 'target', got {target!r}")
+    if not known:
+        raise ValueError("unknown device")
+    before = is_inactive(rt.registry, target)
+    # Set before the alarm is asked, whose settings refuse an inactive sensor: whichever of the two changes comes
+    # second sees the first.
+    rt.registry.set_inactive(target, inactive)
+    kept = False
+    try:
+        if inactive and not before and target != KLIMA_KEY and await _alarm_uses(rt, target):
+            raise ValueError(ALARM_SENSOR_IN_USE)
+        await _persist(rt)
+        kept = True
+    except OSError as exc:
+        return {"ok": False, "error": f"registry save failed: {exc!r}"}
+    finally:
+        if not kept:
+            rt.registry.set_inactive(target, before)
+    rt.event_bus.publish({"type": "discovery_changed"})
+    return {"ok": True}
+
+
 async def _control_ir(rt, op):
     ir_file, button = op.get("file"), op.get("button")
     if not (isinstance(ir_file, str) and ir_file and isinstance(button, str) and button):
         return {"ok": False, "error": "ir requires non-empty 'file' and 'button'"}
+    if action_target_inactive(rt, op):
+        raise ValueError(DEVICE_INACTIVE)
     if rt.ir_queue is None:
         return {"ok": False, "error": "flipper IR is disabled"}
     future = asyncio.get_running_loop().create_future()
@@ -1936,6 +2001,7 @@ _CONTROL_OP_HANDLERS = {
     "automation_delete": _control_automation_delete,
     "name": _control_name,
     "whole_home_set": _control_whole_home,
+    "inactive_set": _control_inactive_set,
     "ir": _control_ir,
     "graduate": _control_graduate,
 }
@@ -1949,10 +2015,12 @@ def _publish_command_state(rt, op) -> None:
     report path publishes, so the client patch is identical."""
     changed = rt.state.apply_command(op)
     if changed:
-        rt.event_bus.publish({"type": "state", "node": _int(op["node"]), "fields": changed})
+        publish_device(rt, {"type": "state", "node": _int(op["node"]), "fields": changed})
 
 
 async def _control_device_command(rt, op):
+    if action_target_inactive(rt, op):
+        raise ValueError(DEVICE_INACTIVE)
     session = rt.sessions[-1] if rt.sessions else None
     if session is None:
         return {"ok": False, "error": "no device connected"}

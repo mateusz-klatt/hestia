@@ -87,6 +87,16 @@ describe("renderIrButtons", () => {
 });
 
 describe("renderKlima", () => {
+  it("goes away when the air conditioning becomes inactive, and comes back", () => {
+    const el = box();
+    renderKlima(el, KLIMA, okIr);
+    const before = labels(el);
+    renderKlima(el, {}, okIr);
+    expect(el.childElementCount).toBe(0);
+    renderKlima(el, KLIMA, okIr);
+    expect(labels(el)).toEqual(before);
+  });
+
   it("builds mode/temp dropdowns + Ustaw + Wyłącz from the signal map", () => {
     const el = box();
     renderKlima(el, KLIMA, okIr);

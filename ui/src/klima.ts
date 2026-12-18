@@ -97,6 +97,11 @@ export function renderIrButtons(box: HTMLElement, buttons: IrButton[], postIr: P
  * built when the map is empty / has no usable signals.
  */
 export function renderKlima(box: HTMLElement, klima: Klima, postIr: PostIr): void {
+  if (klima.file === undefined && box.dataset.built !== undefined) {
+    // Marked as inactive while the page is open.
+    box.replaceChildren();
+    delete box.dataset.built;
+  }
   if (box.dataset.built !== undefined) return;
   const programs = klima.power_on ?? {};
   const file = klima.file;

@@ -894,13 +894,18 @@ class AutomationEngine:
         if rule.debounce > 0 and now - self._last_fired.get(rule.id, -math.inf) < rule.debounce:
             return []
         self._last_fired[rule.id] = now
-        from .proxy import _audit, _cover_reps, build_command   # lazy: avoid a proxy<->automations cycle
+        # lazy: avoid a proxy<->automations cycle
+        from .proxy import _audit, _cover_reps, action_target_inactive, build_command
         actor = f"automation:{rule.id}"            # #56: distinguishes a rule firing from a user action
         frames = []
         for action in rule.actions:
             op = action.get("op")
             target = action.get("node", action.get("file"))
             target = str(target) if target is not None else None
+            if action_target_inactive(rt, action):
+                log.info("automation %r: %s on %s skipped, the device is inactive", rule.id, op, target)
+                _audit(rt, actor, op, target=target, result="skipped: inactive")
+                continue
             if op == "ir":                           # effect op: no frame — hand to the Flipper worker
                 self._dispatch_ir(rt, rule, action)
                 _audit(rt, actor, op, target=target, result="fired")
