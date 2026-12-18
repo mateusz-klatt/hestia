@@ -298,6 +298,16 @@ class NoticeTests(unittest.TestCase):
             self._report(state, "owner")
         self._assert_sent(MISSING, BLOCKED, BLOCKED)
 
+    def test_a_member_who_was_counted_again_in_between_makes_the_next_block_news(self):
+        self._both_home()
+        self.engine.unenroll("spouse-phone")
+        self._report("away", "owner")
+        self._report("home", "owner")
+        self._count("spouse", "home")
+        self.engine.unenroll("spouse-phone")
+        self._report("away", "owner")
+        self._assert_sent(MISSING, BLOCKED, MISSING, BLOCKED)
+
     def test_a_report_that_goes_stale_during_a_block_is_not_the_cause(self):
         store_sql.add_user("lodger", "h", "operator", path=self.path)
         self._armed_without_the_lodger(lambda: store_sql.set_user_disabled("lodger", True, path=self.path))
