@@ -1152,7 +1152,8 @@ class AlarmEngine:
             if enrollment is None:
                 raise KeyError("alarm_device_missing")
             row, token = enrollment
-            armed_before, _occ, _settings, _mode = self._arming(session, now)
+            # Read without dropping anything, so that this device leaves once, with its own cause.
+            armed_before, _occ, _mode = self._arming_projection(session, now, settle=True)
             username = row.username
             store_sql.append_audit_in_session(
                 session, actor=actor, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
@@ -1227,7 +1228,7 @@ class AlarmEngine:
             remaining = live - {PERMISSION_REPORT}
             withdrawn = PERMISSION_REPORT in issued or is_enrolled(session, device_id)
             if withdrawn:
-                armed_before, _occ, _settings, _mode = self._arming(session, now)
+                armed_before, _occ, _mode = self._arming_projection(session, now, settle=True)  # as in remove_device
                 store_sql.append_audit_in_session(
                     session, actor=username, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
                     result=UNENROLLED_WITHDRAWN, ts=now,

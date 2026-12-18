@@ -434,6 +434,15 @@ class NoticeTests(unittest.TestCase):
                 self.assertEqual(self._journal("alarm_device_unenrolled")[before:],
                                  [(actor, "alarm_device_unenrolled", "spouse-phone", "spouse", cause)])
 
+    def test_a_replaced_device_that_withdraws_itself_leaves_once(self):
+        self._both_home()
+        _live_token(self.sessions, "old-phone", "spouse", self.clock(), expires_at=self.clock() + 1)
+        self.engine.enroll("old-phone", "spouse")
+        self.clock.advance(1)
+        self.engine.withdraw_presence("old-phone", "spouse")
+        self.assertEqual(self._journal("alarm_device_unenrolled"),
+                         [("spouse", "alarm_device_unenrolled", "old-phone", "spouse", "withdrawn")])
+
     def test_a_journal_failure_does_not_undo_a_revocation(self):
         self._both_home()
         with mock.patch.object(store_sql, "append_audit_in_session", side_effect=RuntimeError("synthetic")), \

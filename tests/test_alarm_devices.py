@@ -195,7 +195,7 @@ class DeviceEngineTests(unittest.TestCase):
         self.engine.remove_device("old-phone", "manager")
         self.assertEqual(list(self._devices()), ["new-phone"])
         audit, = store_sql.recent_audit(self.engine_db)
-        self.assertEqual(audit["target"], "old-phone")
+        self.assertEqual((audit["target"], audit["result"]), ("old-phone", "removed"))
 
     def test_audit_failure_rolls_back_unenrollment_and_revocation(self):
         self._enroll("presence-phone", issued_permissions=json.dumps([alarm.PERMISSION_REPORT]))
