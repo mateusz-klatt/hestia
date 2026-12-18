@@ -63,7 +63,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   let shown: string | null = null;
   let choiceSkipped = false;
   let choiceGone = false; // until the person chooses again
-  let marked = ""; // what this panel marked last: the next entry may take its place
+  let marked = ""; // what this panel marks or marked last: the next entry may take its place
   let started = 0;
   let newest = 0; // the last complete load that is shown
 
@@ -130,11 +130,15 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     return item;
   }
 
+  function focusPick(): void {
+    (mark.disabled ? select : mark).focus(); // a disabled button takes no focus
+  }
+
   function draw(background = false): void {
     const inList = list.contains(document.activeElement);
     drawChoice(background);
     drawList();
-    if (inList && background) mark.focus(); // the focused button was replaced
+    if (inList && background) focusPick(); // the focused button was replaced
   }
 
   function drawList(): void {
@@ -185,18 +189,17 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     busy = true;
     draw();
     say("…");
+    marked = inactive ? String(target) : ""; // a snapshot without it can come before the answer
     const outcome = await deps.setInactive(target, inactive);
-    if (outcome === "ok") {
-      marked = inactive ? String(target) : "";
-      deps.onChanged();
-    }
+    if (outcome === "ok") deps.onChanged();
+    else marked = "";
     await load();
     busy = false;
     draw();
     if (outcome === "ok") say(t("wholeHome.saved"), "ok");
     else say(outcome === "alarm" ? t("inactive.alarm") : t("wholeHome.saveError"), "err");
     // The button that was used is disabled or gone.
-    if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) mark.focus();
+    if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) focusPick();
   }
 
   async function ask(): Promise<void> {
@@ -214,6 +217,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false); });
   select.addEventListener("change", () => {
     choiceGone = false;
+    marked = "";
     mark.disabled = busy;
   });
   mark.addEventListener("click", () => {

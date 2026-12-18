@@ -203,6 +203,49 @@ describe("renderInactive", () => {
     expect(q<HTMLButtonElement>(root, ".inactive-pick button").disabled).toBe(false);
   });
 
+  it("offers the next device also when the new list comes before the answer", async () => {
+    const answers: ((outcome: "ok") => void)[] = [];
+    const { root, panel } = mount({ setInactive: () => new Promise((resolve) => answers.push(resolve)) });
+    await panel.refresh();
+    const select = q<HTMLSelectElement>(root, "select");
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    select.value = "5";
+    mark.focus();
+    mark.click();
+    await vi.waitFor(() => { expect(answers).toHaveLength(1); });
+    panel.setDevices({ "9": device({ type: "door" }) }, true);
+    answers[0]?.("ok");
+    await vi.waitFor(() => { expect(q(root, ".status").textContent).toContain("Saved"); });
+    expect(select.value).toBe("klima");
+    expect(document.activeElement).toBe(mark);
+    // Chosen again after another browser made it active, and marked there once more.
+    panel.setDevices({ "5": device({ type: "light", name: "Lamp" }) }, true);
+    select.value = "5";
+    select.dispatchEvent(new Event("change"));
+    panel.setDevices({}, true);
+    expect(select.selectedIndex).toBe(-1);
+  });
+
+  it("moves the focus to the list when nothing is left to mark", async () => {
+    const klima = (inactive: boolean): InactiveDevices => ({ devices: {}, klima: { available: true, inactive, file: FILE } });
+    let hidden = klima(false);
+    const { root, panel } = mount({
+      fetchInactive: () => Promise.resolve(hidden),
+      setInactive: () => { hidden = klima(true); return Promise.resolve("ok"); },
+    });
+    panel.setDevices({}, true);
+    await panel.refresh();
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    const select = q<HTMLSelectElement>(root, "select");
+    select.value = "klima";
+    select.dispatchEvent(new Event("change"));
+    mark.focus();
+    mark.click();
+    await vi.waitFor(() => { expect(q(root, ".status").textContent).toContain("Saved"); });
+    expect(mark.disabled).toBe(true);
+    expect(document.activeElement).toBe(select);
+  });
+
   it("has nothing to mark without devices", () => {
     const { root, panel } = mount({ fetchInactive: () => Promise.resolve(null) });
     panel.setDevices({}, true);
