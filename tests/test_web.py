@@ -2550,6 +2550,7 @@ class AuthzTests(_WebTestBase):
         self.assertEqual(self._get("/api/automations", "operator"), 403)
 
     def test_admin_clears_every_floor(self):
+        db.init_db(self.tmp / "authz.db")  # run the migrations here, not inside the db-stats request's timeout
         self.assertEqual(self._get("/api/automations", "admin"), 200)
         self.assertEqual(self._get("/api/db/stats", "admin"), 200)
         self.assertNotEqual(self._post("/api/name", "admin", {"node": 5, "name": "x"}), 403)
