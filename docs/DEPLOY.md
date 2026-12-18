@@ -117,6 +117,14 @@ next alarm evaluation, within about a minute. The journal records the notice and
 A notice that could not be sent is tried again at the next start or a day later, if it is still true. A crash
 while it is being sent can repeat it.
 
+Auto mode waits for a household member who was counted once and no longer is, whether the phone was withdrawn,
+removed, signed out or silent for too long. It does not arm until the member is counted again or an alarm manager
+leaves them out on the alarm screen; being counted again ends that confirmation. If Auto had the alarm armed when
+the member dropped out, the alarm stays armed until a counted member is home or somebody sets the mode. A member
+who never had a reporting phone is listed but does not keep Auto from arming. The upgrade to contract 0.104.0
+(migration 0055) treats an eligible member with any trace of a reporting phone as counted once, so Auto may stop
+arming until that member is counted or left out.
+
 Only an alarm manager withdraws another member's presence. When a budget owner without those rights revokes a
 member's device, the device loses all budget access for good but keeps reporting presence; an alarm manager can
 remove it under the presence devices.

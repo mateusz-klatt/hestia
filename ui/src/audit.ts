@@ -87,6 +87,8 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   alarm_effective: "audit.action.alarm_effective",
   alarm_device_unenrolled: "audit.action.alarm_device_unenrolled",
   alarm_auto_idle: "audit.action.alarm_auto_idle",
+  alarm_member_left_out: "audit.action.alarm_member_left_out",
+  alarm_member_restored: "audit.action.alarm_member_restored",
 };
 
 /** Localise a known audit action verb; an unknown/new action falls back to its raw code. */

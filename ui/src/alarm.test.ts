@@ -16,7 +16,8 @@ import {
 } from "./alarm";
 import { ackAlarmEvent, ackAllAlarmEvents, saveAlarmSettings, setAlarmMode } from "./api/client";
 import type {
-  AlarmDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmModeResult, AlarmSettings, AlarmSettingsRequest, AlarmStatus,
+  AlarmDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmMemberLeaveOutResult, AlarmModeResult, AlarmSettings,
+  AlarmSettingsRequest, AlarmStatus, AlarmUncountedMember,
 } from "./api/types";
 import { device } from "./fixtures";
 import { loadLocale, LOCALES } from "./i18n";
@@ -227,6 +228,135 @@ describe("mountAlarm", () => {
     }
     await loadLocale("en");
     expect(texts.size).toBeGreaterThanOrEqual(LOCALES.length - 1); // only bs and hr may read alike
+  });
+
+  describe("members Auto doesn't count", () => {
+    const everyStatus = status({
+      household: "unknown", members: [{ username: "owner", presence: "away" }], auto_idle_reason: "member_not_counted",
+      uncounted_members: [
+        { username: "guest", status: "held" }, { username: "lodger", status: "left_out" },
+        { username: "partner", status: "missing" }, { username: "visitor", status: "never_counted" },
+        { username: "later", status: "a_later_status" } as unknown as AlarmUncountedMember,
+      ],
+    });
+    const section = (home: HTMLElement): HTMLElement | null => home.querySelector<HTMLElement>(".alarm-uncounted");
+    const row = (home: HTMLElement, user: string): HTMLElement | null =>
+      home.querySelector<HTMLElement>(`.alarm-uncounted li[data-username="${user}"]`);
+    const button = (home: HTMLElement, user: string): HTMLButtonElement | null | undefined =>
+      row(home, user)?.querySelector("button");
+
+    it("lists them with what it means, only in Auto", async () => {
+      const els = harness();
+      const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve(everyStatus));
+      const handle = mounted(els, api({ fetchStatus, leaveMemberOut: () => Promise.resolve(null) }));
+      await flush();
+      expect(section(els.home)?.hidden).toBe(false);
+      expect(els.home.querySelector(".alarm-idle")?.textContent)
+        .toBe("Auto can’t arm the alarm: someone who used to be counted no longer is.");
+      expect(row(els.home, "partner")?.textContent).toContain("Auto won’t arm the alarm until it does");
+      expect(row(els.home, "guest")?.textContent).toContain("The alarm stays armed until a counted person comes home");
+      expect(row(els.home, "lodger")?.textContent).toContain("Left out by a manager");
+      expect(row(els.home, "visitor")?.textContent).toContain("never had a phone that counts");
+      expect(row(els.home, "later")?.textContent).toContain("Auto doesn’t check whether they’re home.");
+      expect(button(els.home, "partner")?.textContent).toBe("Leave out");
+      expect(button(els.home, "guest")?.textContent).toBe("Leave out");
+      expect(button(els.home, "lodger")?.textContent).toBe("Don’t leave out");
+      expect(button(els.home, "visitor")).toBeNull();
+      expect(button(els.home, "later")).toBeNull();
+
+      const painted = row(els.home, "partner");
+      await handle.refresh();
+      expect(row(els.home, "partner")).toBe(painted); // an unchanged list is not painted again
+
+      for (const next of [
+        { ...everyStatus, mode: "armed" as const }, status(), status({ uncounted_members: [] }), null,
+      ]) {
+        fetchStatus.mockResolvedValue(everyStatus);
+        await handle.refresh();
+        expect(section(els.home)?.hidden).toBe(false);
+        fetchStatus.mockResolvedValue(next);
+        await handle.refresh();
+        expect(section(els.home)?.hidden).toBe(true);
+      }
+    });
+
+    it("offers the choice only to a manager", async () => {
+      const els = harness();
+      const leaveMemberOut = vi.fn<NonNullable<AlarmApi["leaveMemberOut"]>>();
+      mounted(els, api({ fetchStatus: () => Promise.resolve(everyStatus), leaveMemberOut }), true, false);
+      await flush();
+      expect(row(els.home, "partner")).not.toBeNull();
+      expect(section(els.home)?.querySelector("button")).toBeNull();
+    });
+
+    it("leaves a member out after a confirmation and takes it back without one", async () => {
+      const els = harness();
+      let state: AlarmUncountedMember["status"] = "missing";
+      const fetchStatus = vi.fn(() => Promise.resolve(status({
+        uncounted_members: [{ username: "partner", status: state }],
+      })));
+      const gate = deferred<AlarmMemberLeaveOutResult | null>();
+      const leaveMemberOut = vi.fn<NonNullable<AlarmApi["leaveMemberOut"]>>((username, leftOut) => {
+        state = leftOut ? "left_out" : "missing";
+        return leftOut ? gate.promise : Promise.resolve({ ok: true, username, left_out: false, effective_armed: false });
+      });
+      const confirm = vi.fn(() => false);
+      mounted(els, api({ fetchStatus, leaveMemberOut, confirm }));
+      await flush();
+
+      button(els.home, "partner")?.click();
+      await flush();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        "Leave partner out? Auto will arm the alarm without checking whether they’re home, possibly right away. "
+        + "If they’re home then, they can set it off.");
+      expect(leaveMemberOut).not.toHaveBeenCalled();
+
+      confirm.mockReturnValue(true);
+      button(els.home, "partner")?.focus();
+      button(els.home, "partner")?.click();
+      await flush();
+      expect(button(els.home, "partner")?.disabled).toBe(true);
+      gate.resolve({ ok: true, username: "partner", left_out: true, effective_armed: true });
+      await flush();
+      expect(leaveMemberOut).toHaveBeenLastCalledWith("partner", true);
+      expect(button(els.home, "partner")?.textContent).toBe("Don’t leave out");
+      expect(button(els.home, "partner")?.disabled).toBe(false);
+      expect(document.activeElement).toBe(button(els.home, "partner"));
+
+      confirm.mockClear();
+      button(els.home, "partner")?.click();
+      await flush();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(leaveMemberOut).toHaveBeenLastCalledWith("partner", false);
+      expect(button(els.home, "partner")?.textContent).toBe("Leave out");
+    });
+
+    it("says when the change was not saved, and reads the status again", async () => {
+      const els = harness();
+      const fetchStatus = vi.fn(() => Promise.resolve(everyStatus));
+      mounted(els, api({ fetchStatus, leaveMemberOut: () => Promise.resolve(null), confirm: () => true }));
+      await flush();
+      const reads = fetchStatus.mock.calls.length;
+      button(els.home, "partner")?.click();
+      await flush();
+      expect(els.home.querySelector(".status.err")?.textContent).toBe("Couldn’t save the change — try again");
+      expect(fetchStatus.mock.calls.length).toBeGreaterThan(reads);
+      expect(button(els.home, "partner")?.disabled).toBe(false);
+    });
+
+    it("stops quietly when the panel closes during the change", async () => {
+      const els = harness();
+      const gate = deferred<AlarmMemberLeaveOutResult | null>();
+      const handle = mounted(els, api({
+        fetchStatus: () => Promise.resolve(everyStatus), leaveMemberOut: () => gate.promise, confirm: () => true,
+      }));
+      await flush();
+      button(els.home, "partner")?.click();
+      handle.dispose();
+      gate.resolve(null);
+      await flush();
+      expect(els.home.childElementCount).toBe(0);
+    });
   });
 
   it("shows a pending banner without Ack and a fired banner with Ack", async () => {

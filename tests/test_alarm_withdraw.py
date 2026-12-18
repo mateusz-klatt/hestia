@@ -291,7 +291,8 @@ class WithdrawTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(engine.status()["effective_armed"])
         body = await self._ok(home)
         self.assertNotIn("effective_armed", body)
-        self.assertTrue(engine.status()["effective_armed"])
+        status = engine.status()  # the person at home is no longer counted, so Auto waits for them (#525)
+        self.assertEqual((status["effective_armed"], status["auto_idle_reason"]), (False, "member_not_counted"))
 
 
 if __name__ == "__main__":

@@ -288,6 +288,9 @@ class EngineTests(unittest.TestCase):
             self.engine.report_presence("home-phone", "spouse", "home")
             self.clock.advance(1)
             remove()
+            self.assertEqual(armed_at(), old)  # the spouse dropped out of the count, so Auto waits (#525)
+            self.clock.advance(1)
+            self.engine.leave_member_out("spouse", True, "owner")
             self.assertEqual(armed_at(), self.clock())
 
         self._enroll("rollback-phone", "spouse")
@@ -295,7 +298,8 @@ class EngineTests(unittest.TestCase):
         old = armed_at()
         self.clock.advance(1)
         with self.sessions() as session, alarm.watching_quorum(self.engine):
-            alarm.unenroll_device(session, "rollback-phone")
+            with alarm.changing_quorum(session):
+                session.get(db.User, "spouse").disabled = True
             self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), self.clock())
             session.rollback()
         self.assertEqual(armed_at(), old)
@@ -374,7 +378,8 @@ class EngineTests(unittest.TestCase):
                     else:
                         token.revoked_at = fields["revoked_at"]
                 status = self.engine.status()
-                self.assertTrue(status["effective_armed"])
+                self.assertEqual((status["effective_armed"], status["uncounted_members"]),
+                                 (False, [{"username": "owner", "status": "missing"}]))
                 self.assertEqual([row["username"] for row in status["members"]], ["spouse"])
                 with self.sessions() as session:
                     self.assertIsNone(session.get(db.AlarmPresence, "owner-phone"))
@@ -420,7 +425,8 @@ class EngineTests(unittest.TestCase):
                 self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S)
                 self.engine.report_presence("spouse-phone", "spouse", "away")
                 status = self.engine.status()
-                self.assertEqual((status["household"], status["effective_armed"]), ("empty", True))
+                self.assertEqual((status["household"], status["effective_armed"], status["auto_idle_reason"]),
+                                 ("unknown", False, "member_not_counted"))
                 with self.sessions.begin() as session:
                     alarm.unenroll_device(session, "owner-phone")
 
@@ -447,13 +453,15 @@ class EngineTests(unittest.TestCase):
         self.engine.report_presence("spouse-phone", "spouse", "away")
         self._enroll("lost-phone")
         self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S - 1)
-        for offset, members, household in (
-            (-1, ["owner", "spouse"], "unknown"), (0, ["spouse"], "empty"), (1, ["spouse"], "empty"),
+        for offset, members, reason in (
+            (-1, ["owner", "spouse"], "location_unknown"), (0, ["spouse"], "member_not_counted"),
+            (1, ["spouse"], "member_not_counted"),
         ):
             with self.subTest(seconds_from_cutoff=offset):
                 self.engine.report_presence("spouse-phone", "spouse", "away")
                 status = self.engine.status()
-                self.assertEqual((status["household"], status["effective_armed"]), (household, offset >= 0))
+                self.assertEqual((status["household"], status["effective_armed"], status["auto_idle_reason"]),
+                                 ("unknown", False, reason))
                 self.assertEqual([row["username"] for row in status["members"]], members)
                 self.clock.advance(1)
         with self.sessions() as session:
@@ -1336,15 +1344,16 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(self.engine.status_projection()["effective_armed"])
                     clock.advance(31)
                     self.engine.unenroll("new-phone")
+                    self.engine.leave_member_out("neighbor", True, "owner")
                     self.assertTrue(self.engine.status_projection()["effective_armed"])
                     self.hold.set()
                     await asyncio.wait_for(timer, 10)
         self.assertEqual([state for _, _, state in self._event_rows()], ["cancelled", "cancelled"])
         self.engine.notifier.notify_fired.assert_not_called()
 
-    async def test_time_only_arming_does_not_replace_an_explicit_timestamp(self):
+    async def test_an_opening_just_before_the_phone_at_home_goes_silent_is_not_recorded(self):
+        """Issue #497, case 1: the opening is written only after the silence, which no longer arms Auto."""
         clock = self.engine._clock
-        first_arm = clock()
         store_sql.add_user("neighbor", "h", "operator", path=self.path)
         for token_id, username, state in (("phone", "owner", "away"), ("other", "neighbor", "home")):
             _live_token(self.sessions, token_id, username, clock())
@@ -1354,17 +1363,13 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         clock.advance(alarm.DEFAULT_SILENT_DEVICE_S - 10)
         self.engine.report_presence("phone", "owner", "away")
         self.assertFalse(self.engine._last_effective)
-        clock.advance(10)
-        observed = clock()
         task = self.engine.queue_state(18, {"door": "open"})
-        clock.advance(1)
+        clock.advance(10)
         self.engine._record_evaluation()
         await asyncio.wait_for(task, 10)
-        with self.sessions() as session:
-            self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), first_arm)
-        self.hold.set()
-        await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
-        self.assertEqual(self._event_rows(), [(observed, clock(), "fired")])
+        self.assertEqual(self._event_rows(), [])
+        self.assertEqual(self.engine._pending, {})
+        self.assertEqual(self.engine.status()["auto_idle_reason"], "member_not_counted")
 
     async def test_an_opening_after_clock_rollback_fires_after_the_clock_catches_up(self):
         clock = self.engine._clock

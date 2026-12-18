@@ -467,7 +467,8 @@ class IdleEngineTests(unittest.TestCase):
     def test_reasons_match_the_contract(self):
         field = api_contract.AlarmStatus.model_json_schema()["properties"]["auto_idle_reason"]
         self.assertEqual(field["anyOf"][0]["enum"],
-                         [alarm.IDLE_NO_DEVICE, alarm.IDLE_SILENT_DEVICES, alarm.IDLE_LOCATION_UNKNOWN])
+                         [alarm.IDLE_NO_DEVICE, alarm.IDLE_SILENT_DEVICES, alarm.IDLE_LOCATION_UNKNOWN,
+                          alarm.IDLE_MEMBER_NOT_COUNTED])
 
 
 class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):

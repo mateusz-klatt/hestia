@@ -30,6 +30,7 @@ _RATE_ACK = 20
 _RATE_ACK_ALL = 5
 _RATE_UNENROLL = 20
 _RATE_WITHDRAW = 20
+_RATE_LEAVE_OUT = 20
 _RATE_WINDOW = 60.0
 
 
@@ -148,6 +149,10 @@ def _version(request) -> tuple:
 
 
 def _status_response(payload: dict, version: tuple) -> dict:
+    if version < api_contract.ALARM_MEMBERS_VERSION:
+        payload.pop("uncounted_members")
+        if payload["auto_idle_reason"] == alarm_mod.IDLE_MEMBER_NOT_COUNTED:
+            payload["auto_idle_reason"] = alarm_mod.IDLE_LOCATION_UNKNOWN
     if version < api_contract.ALARM_IDLE_VERSION:
         payload.pop("auto_idle_reason")
     return payload
@@ -421,6 +426,31 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.NOT_FOUND, "alarm_device_missing")
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
+    async def leave_out(request):
+        denied = _require_permission(request)
+        if denied is not None:
+            return denied
+        if _version(request) < api_contract.ALARM_MEMBERS_VERSION:
+            return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+        parsed, err = await _body(request, read_json_body, api_contract.AlarmMemberLeaveOutRequest)
+        if err:
+            return parsed
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("leave-out", actor), _RATE_LEAVE_OUT, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        try:
+            result = _engine(request).leave_member_out(
+                parsed.username, parsed.left_out, actor, _session_write_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
+        except KeyError:
+            return _fail(HTTPStatus.NOT_FOUND, "alarm_member_missing")
+        except ValueError as exc:
+            return _fail(HTTPStatus.CONFLICT, str(exc))
+        return _json(HTTPStatus.OK, {"ok": True, **result})
+
     app.router.add_post(alarm_mod.PATH_PRESENCE, presence)
     app.router.add_delete(alarm_mod.PATH_PRESENCE, withdraw)
     app.router.add_get(alarm_mod.PATH_STATUS, status, allow_head=False)
@@ -432,3 +462,4 @@ def register(app, read_json_body) -> None:
     app.router.add_post(alarm_mod.PATH_ACK_ALL, ack_all)
     app.router.add_get(alarm_mod.PATH_DEVICES, devices, allow_head=False)
     app.router.add_post(alarm_mod.PATH_DEVICES_UNENROLL, unenroll)
+    app.router.add_post(alarm_mod.PATH_MEMBERS_LEAVE_OUT, leave_out)

@@ -1,0 +1,567 @@
+"""Auto mode waits for a household member who dropped out of the count (#525). Synthetic data only."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from hestia import alarm, api_contract, authz, db, store_sql, web
+from hestia.alarm import AlarmEngine
+from hestia.budget import device_token
+from tests import test_alarm_api
+from tests.test_alarm import _Clock, _live_token, _Registry
+
+DAY = 86400
+SILENT = alarm.DEFAULT_SILENT_DEVICE_S
+PRESENCE_SCOPE = json.dumps([alarm.PERMISSION_REPORT])
+
+
+class MemberRuleTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        self.path = Path(directory.name) / "alarm-members.db"
+        os.environ["HESTIA_DB"] = str(self.path)
+        self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
+        self.engine_db, self.sessions = db.init_db(self.path)
+        store_sql.cutover_users(self.engine_db, {"owner": "h", "spouse": "h"})
+        self.clock = _Clock()
+        self.engine = self._engine()
+        self.engine.recover()
+        self.engine.put_settings({"entry_delay_s": 0}, "owner")
+
+    def _engine(self):
+        return AlarmEngine(sessions=self.sessions, clock=self.clock, zone=ZoneInfo("Europe/Warsaw"),
+                           registry=_Registry({"18": {"type": "door"}}))
+
+    def _count(self, username, state, device_id=None):
+        """Enroll a phone (once) and report from it."""
+        device_id = device_id or f"{username}-phone"
+        _live_token(self.sessions, device_id, username, self.clock(), issued_permissions=PRESENCE_SCOPE)
+        self.engine.enroll(device_id, username)
+        self.engine.report_presence(device_id, username, state)
+
+    def _reset(self):
+        """Both members counted and at home, with nothing left over from before."""
+        self.engine.set_mode("auto", "owner")
+        for username in ("owner", "spouse"):
+            self._count(username, "home")
+        self._assert_state(False, {}, household="occupied")
+
+    def _statuses(self):
+        """Who isn't counted and why; the read-only status must agree with the settled one."""
+        projected = self.engine.status_projection()
+        self.assertEqual(self.engine.status(), projected)
+        self.assertEqual(self.engine.status_projection(), projected)
+        return projected, {row["username"]: row["status"] for row in projected["uncounted_members"]}
+
+    def _assert_state(self, armed, uncounted, *, household=None, reason=None):
+        status, statuses = self._statuses()
+        self.assertEqual((status["effective_armed"], statuses), (armed, uncounted))
+        self.assertEqual(status["auto_idle_reason"], reason)
+        if household is not None:
+            self.assertEqual(status["household"], household)
+
+    def _assert_blocked(self):
+        self._assert_state(False, {"spouse": "missing"}, household="unknown", reason="member_not_counted")
+        self.assertIsNone(self.engine.consider_trigger(18, "door"))
+
+    def _assert_held(self):
+        self._assert_state(True, {"spouse": "held"}, household="empty")
+
+    def _door_fires(self):
+        self.clock.advance(61)
+        self.assertIsNotNone(self.engine.consider_trigger(18, "door"))
+        self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
+
+    def _drops(self):
+        """Every way the spouse's only phone leaves the count at once."""
+        def revoked_by_another_process():
+            with self.sessions.begin() as session:
+                session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at = self.clock()
+
+        def password_reset():
+            store_sql.set_user_password("spouse", "synthetic-hash", path=self.path)
+
+        def password_reset_seen_by_the_engine():
+            with alarm.watching_quorum(self.engine):
+                password_reset()
+
+        return (
+            ("withdrawn by the phone", lambda: self.engine.withdraw_presence("spouse-phone", "spouse")),
+            ("removed by a manager", lambda: self.engine.remove_device("spouse-phone", "owner")),
+            ("signed out", lambda: self.engine.unenroll("spouse-phone")),
+            ("revoked by another process", revoked_by_another_process),
+            ("password reset by another process", password_reset),
+            ("password reset", password_reset_seen_by_the_engine),
+        )
+
+    # -- dropping out -----------------------------------------------------------------------------
+
+    def test_a_member_who_drops_out_at_home_keeps_auto_from_arming(self):
+        for name, drop in self._drops():
+            with self.subTest(name):
+                self._reset()
+                drop()
+                self._assert_state(False, {"spouse": "missing"}, household="occupied")
+                self.assertFalse(self.engine.report_presence("owner-phone", "owner", "away")["effective_armed"])
+                self._assert_blocked()
+                # Counted again, the same departure arms.
+                self._count("spouse", "away")
+                self._assert_state(True, {}, household="empty")
+
+    def test_a_drop_while_everyone_is_away_leaves_the_alarm_armed(self):
+        for name, drop in self._drops():
+            with self.subTest(name):
+                self._reset()
+                for username in ("owner", "spouse"):
+                    self.engine.report_presence(f"{username}-phone", username, "away")
+                with self.sessions() as session:
+                    before = session.get(db.AppMeta, alarm._ARMING_ORDER_KEY).value
+                drop()
+                self._door_fires()
+                self._assert_held()
+                with self.sessions() as session:  # the same arming, not a new one
+                    self.assertEqual(session.get(db.AppMeta, alarm._ARMING_ORDER_KEY).value, before)
+                # A counted member comes home, and leaves again.
+                self.engine.report_presence("owner-phone", "owner", "home")
+                self._assert_state(False, {"spouse": "missing"}, household="occupied")
+                self.engine.report_presence("owner-phone", "owner", "away")
+                self._assert_blocked()
+
+    def test_silence_while_armed_holds_the_arming(self):
+        self.engine.put_settings({"presence_stale_s": 7 * DAY, "silent_device_threshold_s": DAY}, "owner")
+        self._reset()
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        self.clock.advance(DAY - 60)
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_state(True, {}, household="empty")
+        self.clock.advance(60)
+        self._assert_held()
+        self._door_fires()
+        self.engine.report_presence("spouse-phone", "spouse", "away")  # it was only offline
+        self._assert_state(True, {}, household="empty")
+
+    def test_a_stale_away_phone_that_goes_silent_is_missing_because_auto_was_already_idle(self):
+        self._reset()
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_state(True, {}, household="empty")
+        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_state(False, {}, household="unknown", reason="location_unknown")
+        self.clock.advance(SILENT)
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_blocked()
+
+    def test_issue_497_auto_does_not_arm_when_the_only_phone_at_home_goes_silent(self):
+        """One member is away and the other's only phone, at home, is about to count as silent."""
+        for mode_before in ("auto", "disarmed"):
+            for evaluated in (True, False):
+                with self.subTest(mode_before=mode_before, evaluated_while_stale=evaluated):
+                    self._reset()
+                    self.engine.set_mode(mode_before, "owner")
+                    self.engine.set_mode("auto", "owner")
+                    self.clock.advance(SILENT - 1)
+                    self.engine.report_presence("owner-phone", "owner", "away")
+                    if evaluated:
+                        self._assert_state(False, {}, household="unknown", reason="location_unknown")
+                    self.clock.advance(1)  # only time passes
+                    self._assert_blocked()
+                    self.clock.advance(3600)
+                    self._assert_blocked()
+                    self._engine().recover()
+                    self._assert_blocked()
+
+    def test_auto_does_not_arm_when_the_only_counted_member_goes_silent(self):
+        """Afterwards nobody is counted."""
+        for state in ("home", "away"):
+            for stale_s in (DAY, 7 * DAY):
+                with self.subTest(state=state, stale_s=stale_s):
+                    self.engine.put_settings({"presence_stale_s": stale_s}, "owner")
+                    self._count("owner", state)
+                    self._assert_state(state == "away", {"spouse": "never_counted"})
+                    self.clock.advance(SILENT)
+                    for _ in range(2):  # at the threshold, and an hour later
+                        status, statuses = self._statuses()
+                        self.assertEqual((status["effective_armed"], status["members"], status["household"],
+                                          status["auto_idle_reason"]), (False, [], "unknown", "silent_devices"))
+                        self.assertNotEqual(statuses["owner"], "never_counted")
+                        self.assertIsNone(self.engine.consider_trigger(18, "door"))
+                        self.clock.advance(3600)
+
+    def test_an_expired_credential_at_home_never_lets_auto_arm(self):
+        self._reset()
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, "spouse-phone").expires_at = self.clock()
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_state(False, {}, household="occupied")
+        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_state(False, {}, household="unknown", reason="location_unknown")
+        self.clock.advance(SILENT)
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_blocked()
+
+    def test_a_drop_just_after_the_report_went_stale_is_not_held(self):
+        """Nothing has evaluated the alarm since it went idle, so the last settled answer is still armed."""
+        for name, drop in self._drops()[:3]:
+            with self.subTest(name):
+                self._reset()
+                self.engine.report_presence("spouse-phone", "spouse", "away")
+                self.clock.advance(10)
+                self.engine.report_presence("owner-phone", "owner", "away")
+                self.clock.advance(alarm.DEFAULT_STALE_S - 5)
+                drop()
+                self._assert_blocked()
+
+    def test_another_phone_of_the_same_member_keeps_them_counted(self):
+        self._reset()
+        self._count("spouse", "home", "spouse-tablet")
+        self.engine.unenroll("spouse-phone")
+        self._assert_state(False, {}, household="occupied")
+
+    # -- how a hold ends --------------------------------------------------------------------------
+
+    def _hold(self):
+        self._reset()
+        for username in ("owner", "spouse"):
+            self.engine.report_presence(f"{username}-phone", username, "away")
+        self.engine.unenroll("spouse-phone")
+        self._assert_held()
+
+    def test_a_person_who_sets_the_mode_ends_the_hold(self):
+        for modes in (("auto",), ("disarmed", "auto"), ("armed", "auto")):
+            with self.subTest(modes=modes):
+                self._hold()
+                for mode in modes:
+                    result = self.engine.set_mode(mode, "owner")
+                self.assertEqual((result["effective_armed"], result["household"]), (False, "unknown"))
+                self._assert_blocked()
+
+    def test_a_gap_in_reports_does_not_end_the_hold(self):
+        self._hold()
+        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+        self._assert_state(False, {"spouse": "held"}, household="unknown", reason="location_unknown")
+        self.assertTrue(self.engine.report_presence("owner-phone", "owner", "away")["effective_armed"])
+        self._assert_held()
+        self._door_fires()
+
+    def test_a_gap_does_not_hold_a_member_who_drops_out_during_it(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._count("lodger", "away")
+        self._hold()
+        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+        self.engine.unenroll("lodger-phone")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_state(False, {"spouse": "held", "lodger": "missing"}, reason="member_not_counted")
+
+    def test_a_held_member_who_is_counted_again_is_not_held_any_more(self):
+        self._hold()
+        self._count("spouse", "home")
+        self._assert_state(False, {}, household="occupied")
+
+    def test_a_drop_in_a_manual_mode_blocks_once_auto_is_set(self):
+        for mode, armed in (("armed", True), ("disarmed", False)):
+            with self.subTest(mode=mode):
+                self._reset()
+                for username in ("owner", "spouse"):
+                    self.engine.report_presence(f"{username}-phone", username, "away")
+                self.engine.set_mode(mode, "owner")
+                self.engine.unenroll("spouse-phone")
+                self._assert_state(armed, {"spouse": "missing"}, household="empty")
+                self.engine.set_mode("auto", "owner")
+                self._assert_blocked()
+
+    def test_when_nobody_is_counted_any_more_auto_cannot_arm(self):
+        self._hold()
+        self.engine.unenroll("owner-phone")
+        self._assert_state(False, {"owner": "held", "spouse": "held"}, household="unknown", reason="no_device")
+
+    # -- restarts and the clock -------------------------------------------------------------------
+
+    def test_a_restart_keeps_every_state(self):
+        def missing():
+            self._reset()
+            self.engine.unenroll("spouse-phone")
+            self.engine.report_presence("owner-phone", "owner", "away")
+
+        def left_out():
+            missing()
+            self.engine.leave_member_out("spouse", True, "owner")
+
+        for prepare in (self._hold, missing, left_out):
+            with self.subTest(prepare.__name__):
+                prepare()
+                before = self.engine.status()
+                self.engine = self._engine()
+                self.engine.recover()
+                self.assertEqual(self.engine.status(), before)
+
+    def test_a_phone_revoked_while_the_server_is_down_is_held_or_missing_as_if_it_ran(self):
+        for away, check in ((True, self._assert_held), (False, self._assert_blocked)):
+            with self.subTest(away=away):
+                self._reset()
+                if away:
+                    self.engine.report_presence("spouse-phone", "spouse", "away")
+                self.engine.report_presence("owner-phone", "owner", "away")
+                with self.sessions.begin() as session:
+                    session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at = self.clock()
+                self.engine = self._engine()
+                self.assertEqual(self.engine.status_projection()["effective_armed"], away)
+                self.engine.recover()
+                check()
+
+    def test_a_clock_step_back_changes_nothing(self):
+        self._hold()
+        self.clock.advance(-3600)
+        self._assert_held()
+        self.engine.set_mode("auto", "owner")
+        self.clock.advance(-3600)
+        self._assert_blocked()
+        self.engine.leave_member_out("spouse", True, "owner")
+        self.clock.advance(-3600)
+        self._assert_state(True, {"spouse": "left_out"}, household="empty")
+
+    # -- leaving out ------------------------------------------------------------------------------
+
+    def _journal(self):
+        return [(row["actor"], row["action"], row["target"]) for row in store_sql.recent_audit(self.engine_db)
+                if row["action"].startswith("alarm_member")]
+
+    def test_leaving_a_member_out_lets_auto_arm_until_they_are_counted_again(self):
+        self._reset()
+        self.engine.unenroll("spouse-phone")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_blocked()
+        for _ in range(2):  # a repeat changes nothing
+            self.assertEqual(self.engine.leave_member_out("spouse", True, "owner"),
+                             {"username": "spouse", "left_out": True, "effective_armed": True})
+            self.clock.advance(1)
+        with self.sessions() as session:
+            self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), self.clock() - 2)
+            row = session.get(db.AlarmHouseholdMember, "spouse")
+            self.assertEqual((row.held, row.left_out_by, row.left_out_at), (False, "owner", self.clock() - 2))
+        self.assertEqual(self._journal(), [("owner", "alarm_member_left_out", "spouse")])
+        self._assert_state(True, {"spouse": "left_out"}, household="empty")
+        self._door_fires()
+        # A return and the next departure, and setting the mode, keep the confirmation.
+        self.engine.report_presence("owner-phone", "owner", "home")
+        self.engine.set_mode("auto", "owner")
+        self.assertTrue(self.engine.report_presence("owner-phone", "owner", "away")["effective_armed"])
+        # Counted again, the confirmation is gone, so the next drop asks again.
+        self._count("spouse", "home")
+        self.engine.unenroll("spouse-phone")
+        self._assert_blocked()
+
+    def test_taking_it_back_blocks_unless_auto_is_armed(self):
+        self._reset()
+        self.engine.unenroll("spouse-phone")
+        self.engine.leave_member_out("spouse", True, "owner")
+        for _ in range(2):
+            self.assertFalse(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"])
+        self._assert_state(False, {"spouse": "missing"}, household="occupied")
+        self.assertEqual(self._journal(), [("owner", "alarm_member_restored", "spouse"),
+                                           ("owner", "alarm_member_left_out", "spouse")])
+        self.engine.leave_member_out("spouse", True, "owner")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self.assertTrue(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"])
+        self._assert_held()
+
+    def test_a_held_member_can_be_left_out(self):
+        self._hold()
+        self.assertTrue(self.engine.leave_member_out("spouse", True, "owner")["effective_armed"])
+        self.engine.report_presence("owner-phone", "owner", "home")
+        self.assertTrue(self.engine.report_presence("owner-phone", "owner", "away")["effective_armed"])
+
+    def test_only_a_member_who_dropped_out_can_be_left_out(self):
+        store_sql.add_user("observer", "h", "viewer", path=self.path)
+        self._count("owner", "away")
+        for left_out in (True, False):
+            for username, error, code in (
+                ("owner", ValueError, "alarm_member_counted"), ("spouse", ValueError, "alarm_member_never_counted"),
+                ("observer", KeyError, "alarm_member_missing"), ("nobody", KeyError, "alarm_member_missing"),
+            ):
+                with self.subTest(username=username, left_out=left_out), self.assertRaises(error) as caught:
+                    self.engine.leave_member_out(username, left_out, "owner")
+                self.assertEqual(caught.exception.args, (code,))
+        self.assertEqual(self._journal(), [])
+
+    # -- who belongs to the household -------------------------------------------------------------
+
+    def test_a_member_who_never_had_a_phone_is_listed_and_does_not_block(self):
+        store_sql.add_user("observer", "h", "viewer", path=self.path)
+        self._count("owner", "away")
+        self._assert_state(True, {"spouse": "never_counted"}, household="empty")
+
+    def test_losing_eligibility_ends_the_block_and_forgets_the_member(self):
+        def custom_grant_lost():
+            store_sql.activate_catalog_compat(path=self.path)
+            for grants in ([alarm.PERMISSION_REPORT, "calendar.view"], ["calendar.view"]):
+                store_sql.replace_user_grants("spouse", [
+                    {"permission_id": permission, "target_owner": None} for permission in grants
+                ], actor="owner", path=self.path)
+
+        for name, lose, after in (
+            ("disabled", lambda: store_sql.set_user_disabled("spouse", True, path=self.path), {}),
+            ("enabled", lambda: store_sql.set_user_disabled("spouse", False, path=self.path),
+             {"spouse": "never_counted"}),
+            ("role", lambda: store_sql.set_user_role("spouse", "viewer", path=self.path), {}),
+            ("role back", lambda: store_sql.set_user_role("spouse", "admin", path=self.path),
+             {"spouse": "never_counted"}),
+            ("permission", custom_grant_lost, {}),
+        ):
+            with self.subTest(name):
+                if after == {}:
+                    self._reset()
+                    self.engine.unenroll("spouse-phone")
+                    self.engine.report_presence("owner-phone", "owner", "away")
+                    self._assert_blocked()
+                lose()
+                self._assert_state(True, after, household="empty")
+                with self.sessions() as session:
+                    self.assertEqual(session.scalars(select(db.AlarmHouseholdMember.username)).all(), ["owner"])
+
+    def test_entering_the_catalog_phase_keeps_who_dropped_out(self):
+        self._reset()
+        self.engine.unenroll("spouse-phone")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self.assertEqual(store_sql.activate_catalog_compat(path=self.path), "activated")
+        with self.sessions() as session:
+            self.assertEqual(authz.policy_phase(session), authz.POLICY_PHASE_COMPAT)
+        self._assert_blocked()
+
+    def test_reading_the_status_stores_nothing(self):
+        self._reset()
+        for username in ("owner", "spouse"):
+            self.engine.report_presence(f"{username}-phone", username, "away")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at = self.clock()
+
+        def held():
+            with self.sessions() as session:
+                return session.get(db.AlarmHouseholdMember, "spouse").held
+
+        self.assertEqual(self.engine.status_projection()["uncounted_members"],
+                         [{"username": "spouse", "status": "held"}])
+        self.assertFalse(held())
+        self.engine.status()
+        self.assertTrue(held())
+
+    def test_the_table_refuses_a_confirmation_that_is_held_or_incomplete(self):
+        for fields in ({"held": True, "left_out_by": "owner", "left_out_at": 1.0}, {"left_out_by": "owner"},
+                       {"left_out_at": 1.0}, {"left_out_by": "", "left_out_at": 1.0}):
+            with self.subTest(fields), self.assertRaises(IntegrityError), self.sessions.begin() as session:
+                session.add(db.AlarmHouseholdMember(username="owner", **fields))
+
+
+CURRENT = {"X-Hestia-Contract-Version": api_contract.ALARM_MEMBERS_VERSION_LABEL}
+PREVIOUS = {"X-Hestia-Contract-Version": api_contract.ALARM_ACK_ALL_VERSION_LABEL}
+
+
+class MemberApiTests(unittest.IsolatedAsyncioTestCase):
+    # Reuse the alarm API fixture without importing the TestCase (unittest would run it twice).
+    asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp
+    headers = test_alarm_api.AlarmApiTests.headers
+    _hdt1 = test_alarm_api.AlarmApiTests._hdt1
+
+    def _block(self):
+        """The admin is away, and the operator's phone is gone."""
+        device = self._hdt1()
+        engine = self.rt.alarm_engine
+        _live_token(self.sessions, "operator-phone", "admin", web._now(), actor="operator",
+                    issued_permissions=PRESENCE_SCOPE)
+        engine.enroll("operator-phone", "operator")
+        engine.unenroll("operator-phone")
+        engine.report_presence(device["token_id"], "admin", "away")
+        return device
+
+    async def _status(self, extra, user="admin"):
+        response = await self.client.get(alarm.PATH_STATUS, headers={**self.headers(user), **extra})
+        self.assertEqual(response.status, 200, await response.text())
+        payload = await response.json()
+        api_contract.AlarmStatus.model_validate(payload)
+        return payload
+
+    async def _leave_out(self, body, extra=CURRENT, user="admin"):
+        return await self.client.post(alarm.PATH_MEMBERS_LEAVE_OUT, json=body,
+                                      headers={**self.headers(user), **extra})
+
+    def test_paths_and_statuses_match_the_contract(self):
+        self.assertEqual(alarm.PATH_MEMBERS_LEAVE_OUT, api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH)
+        status = api_contract.AlarmUncountedMember.model_json_schema()["properties"]["status"]
+        self.assertEqual(status["enum"], [alarm.MEMBER_MISSING, alarm.MEMBER_HELD, alarm.MEMBER_LEFT_OUT,
+                                          alarm.MEMBER_NEVER_COUNTED])
+
+    async def test_older_versions_read_an_unknown_location(self):
+        self._block()
+        current = await self._status(CURRENT)
+        self.assertEqual((current["household"], current["auto_idle_reason"], current["uncounted_members"]),
+                         ("unknown", "member_not_counted", [{"username": "operator", "status": "missing"}]))
+        previous = await self._status(PREVIOUS)
+        self.assertEqual(previous["auto_idle_reason"], "location_unknown")
+        self.assertEqual(previous.keys(), current.keys() - {"uncounted_members"})
+        oldest = await self._status({})
+        self.assertEqual(oldest.keys(), previous.keys() - {"auto_idle_reason"})
+
+    async def test_a_manager_leaves_a_member_out_and_takes_it_back(self):
+        self._block()
+        self.rt.audit_engine = self.engine_db
+        for left_out, armed, status in ((True, True, "left_out"), (False, True, "held")):
+            response = await self._leave_out({"username": "operator", "left_out": left_out})
+            self.assertEqual(response.status, 200, await response.text())
+            result = api_contract.AlarmMemberLeaveOutResult.model_validate(await response.json())
+            self.assertEqual((result.username, result.left_out, result.effective_armed),
+                             ("operator", left_out, armed))
+            self.assertEqual((await self._status(CURRENT))["uncounted_members"],
+                             [{"username": "operator", "status": status}])
+
+        async def rows(extra):
+            response = await self.client.get("/api/audit", headers={**self.headers("admin"), **extra})
+            return [(row["actor"], row["action"], row["target"]) for row in (await response.json())["events"]
+                    if row["action"].startswith("alarm_member")]
+
+        self.assertEqual(await rows(CURRENT), [("admin", "alarm_member_restored", "operator"),
+                                               ("admin", "alarm_member_left_out", "operator")])
+        for extra in (PREVIOUS, {}):
+            self.assertEqual(await rows(extra), [])
+
+    async def test_refusals(self):
+        self._block()
+        body = {"username": "operator", "left_out": True}
+        for name, response, expected in (
+            ("version", await self._leave_out(body, PREVIOUS), (400, "contract_version_invalid")),
+            ("not a manager", await self._leave_out(body, user="operator"), (403, "auth_forbidden")),
+            ("invalid", await self._leave_out({"username": "operator"}), (400, "alarm_invalid_request")),
+            ("counted", await self._leave_out({**body, "username": "admin"}), (409, "alarm_member_counted")),
+            ("unknown", await self._leave_out({**body, "username": "nobody"}), (404, "alarm_member_missing")),
+        ):
+            with self.subTest(name):
+                self.assertEqual((response.status, (await response.json())["error"]), expected)
+        self.assertEqual((await self._status(CURRENT))["auto_idle_reason"], "member_not_counted")
+        for _ in range(20):
+            response = await self._leave_out(body)
+        self.assertEqual((response.status, (await response.json())["error"]), (429, "alarm_rate_limited"))
+        self.assertIn("Retry-After", response.headers)
+
+    async def test_a_token_rotation_is_not_a_drop(self):
+        device = self._hdt1()
+        engine = self.rt.alarm_engine
+        self.assertTrue(engine.report_presence(device["token_id"], "admin", "away")["effective_armed"])
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=test_alarm_api.SECRET)
+        rotated = store.exchange("admin", "Vesta", device["token"], generation=0, presence_opt_in=True)
+        self.assertEqual(rotated["token_id"], device["token_id"])
+        status = await self._status(CURRENT)
+        self.assertTrue(status["effective_armed"])
+        self.assertEqual(status["uncounted_members"], [{"username": "operator", "status": "never_counted"}])
+
+
+if __name__ == "__main__":
+    unittest.main()
