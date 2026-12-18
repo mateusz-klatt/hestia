@@ -217,9 +217,10 @@ describe("renderRuleForm — structure", () => {
     expect(box.querySelector("datalist")).toBe(nodes);
     renderRuleForm(box, out, ruleVocab(), {}, lamp); // both became inactive
     expect(box.querySelectorAll("datalist option")).toHaveLength(1);
-    handle.reset();
     expect(presets()).toBe(0);
+    box.querySelector("input")?.dispatchEvent(new Event("input", { bubbles: true }));
     renderRuleForm(box, out, ruleVocab(), klima, lamp);
+    expect(presets()).toBe(0); // a form in use isn't rebuilt
     handle.reset();
     expect(presets()).toBe(1);
   });

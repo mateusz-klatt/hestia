@@ -23146,7 +23146,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked. */
+            /** @description registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked; a device made active is active until a restart. */
             500: {
                 headers: {
                     [name: string]: unknown;

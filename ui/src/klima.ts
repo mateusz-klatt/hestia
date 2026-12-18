@@ -47,13 +47,17 @@ export function applyKlimaState(boxes: Iterable<HTMLElement>, state: KlimaState 
 }
 
 /**
- * Build the configured one-tap IR buttons into `box` (static config → built
- * once, guarded by `dataset.built`). Each button transmits its saved signal and
+ * Build the configured one-tap IR buttons into `box`, once per set of buttons:
+ * those of an inactive air conditioner come and go. Each button transmits its saved signal and
  * shows a shared ✓/✗ status. No buttons when none are configured.
  */
 export function renderIrButtons(box: HTMLElement, buttons: IrButton[], postIr: PostIr): void {
-  if (buttons.length === 0 || box.dataset.built !== undefined) return;
-  box.dataset.built = "1";
+  const built = buttons.length === 0 ? undefined : JSON.stringify(buttons);
+  if (box.dataset.built === built) return;
+  box.replaceChildren();
+  delete box.dataset.built;
+  if (built === undefined) return;
+  box.dataset.built = built;
   const status = document.createElement("span");
   status.className = "status";
   status.style.marginLeft = "0.5rem";

@@ -89,7 +89,9 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     return used.length === 0 ? "" : t("inactive.rules", { rules: used.map(isolated).join(", ") });
   };
 
-  function drawChoice(): void {
+  /** Replacing the options would close an open list, so a background update leaves a focused one alone. */
+  function drawChoice(background: boolean): void {
+    if (background && document.activeElement === select) return;
     const chosen = select.value;
     const options = labelsOf(devices);
     options.sort((a, b) => a[1].localeCompare(b[1]));
@@ -119,8 +121,14 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     return item;
   }
 
-  function draw(): void {
-    drawChoice();
+  function draw(background = false): void {
+    const inList = list.contains(document.activeElement);
+    drawChoice(background);
+    drawList();
+    if (inList && background) select.focus(); // the focused button was replaced
+  }
+
+  function drawList(): void {
     if (hidden === null) {
       list.replaceChildren();
       return;
@@ -149,7 +157,8 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       hidden = nextHidden ?? hidden;
       rules = nextRules ?? rules;
       if (complete) newest = mine;
-      draw();
+      else shown = null; // the next snapshot tries again
+      draw(!busy);
     }
     return complete;
   }
@@ -204,8 +213,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       const now = [...Object.keys(next), klimaActive].join();
       if (now !== shown && !busy) void refresh();
       shown = now;
-      // Not while the list is open: replacing the options would close it.
-      if (document.activeElement !== select) drawChoice();
+      drawChoice(true);
     },
     hiddenDevices: () => hidden?.devices ?? {},
     refresh,

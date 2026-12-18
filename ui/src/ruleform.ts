@@ -640,6 +640,8 @@ export function renderRuleForm(
   box.appendChild(actBox);
   const acts: { read: () => ReadObj }[] = [];
   let currentKlima = klima;
+  let touched = false;
+  for (const event of ["input", "change", "click"]) box.addEventListener(event, () => { touched = true; });
   // `seed` (a saved action) pre-fills the row when reconstructing. A saved `ir` action reconstructs as
   // the generic `ir` editor (lossless), never as the `klima` preset — that preset is authoring-only.
   const addAction = (seed?: RuleAction): void => {
@@ -834,9 +836,16 @@ export function renderRuleForm(
     addAction();
     buildBtn.disabled = false;
     setStatus("", false);
+    touched = false;
   };
 
   const loadRule = (rule: Rule): RuleFormLoadReport => {
+    const report = fillFrom(rule);
+    touched = true;
+    return report;
+  };
+
+  const fillFrom = (rule: Rule): RuleFormLoadReport => {
     const reason = reconstructionBlocker(rule, vocab);
     if (reason !== null) {
       // raw-only: clear the wizard so it can't misrepresent the saved rule, and disable Build JSON so a
@@ -874,7 +883,9 @@ export function renderRuleForm(
 
   const handle: RuleFormHandle = { loadRule, reset };
   FORM_UPDATES.set(box, (nextKlima, nextDevices) => {
+    const klimaChanged = nextKlima.file !== currentKlima.file;
     currentKlima = nextKlima;
+    if (klimaChanged && !touched) reset(); // its first action row offers the air conditioning
     const next = nodeDatalist(nextDevices);
     if (next.isEqualNode(nodes)) return; // an open suggestion list stays open
     nodes.replaceWith(next);

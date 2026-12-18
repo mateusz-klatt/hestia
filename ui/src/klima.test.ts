@@ -53,6 +53,17 @@ describe("renderIrButtons", () => {
     expect(el.querySelectorAll("button")).toHaveLength(2);
   });
 
+  it("follows the buttons that are left", () => {
+    const el = box();
+    renderIrButtons(el, BUTTONS, okIr);
+    renderIrButtons(el, BUTTONS.slice(1), okIr);
+    expect(labels(el)).toEqual(["TV off"]);
+    renderIrButtons(el, [], okIr);
+    expect(el.childElementCount).toBe(0);
+    renderIrButtons(el, BUTTONS, okIr);
+    expect(labels(el)).toEqual(["TV on", "TV off"]);
+  });
+
   it("surfaces the error on a failed transmit", async () => {
     const el = box();
     renderIrButtons(el, BUTTONS, () => Promise.resolve({ ok: false, error: "flipper IR is disabled" }));

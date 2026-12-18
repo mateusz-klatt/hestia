@@ -902,7 +902,8 @@ class AutomationEngine:
             op = action.get("op")
             target = action.get("node", action.get("file"))
             target = str(target) if target is not None else None
-            action = active_part(rt, action)
+            whole, action = action, active_part(rt, action)
+            fired = "fired" if action is whole else "fired: inactive left out"
             if action is None:
                 log.info("automation %r: %s on %s skipped, the device is inactive", rule.id, op, target)
                 _audit(rt, actor, op, target=target, result="skipped: inactive")
@@ -915,7 +916,7 @@ class AutomationEngine:
                 # A cover action is emitted COVER_REPEAT× (idempotent redundancy); one audit row per action.
                 for _ in range(_cover_reps(rt, op)):
                     frames.append(build_command(rt, action))
-                _audit(rt, actor, op, target=target, result="fired")
+                _audit(rt, actor, op, target=target, result=fired)
             except (ValueError, KeyError, TypeError, OverflowError):
                 log.exception("automation %r: action %r failed — skipping", rule.id, action)
                 _audit(rt, actor, op, target=target, result="error")

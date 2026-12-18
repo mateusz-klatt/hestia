@@ -180,7 +180,7 @@ const live = new LiveController(
     // Role-gated panels: the 🔧 Advanced IR/klima/rule-form (only an admin opens that view) and the
     // rooms-view IR/klima (only a controller may transmit — a viewer's rooms screen is read-only).
     if (isAdmin) {
-      renderIrButtons(irBox, data.ir_buttons, postIr); // built once from the static config
+      renderIrButtons(irBox, data.ir_buttons, postIr);
       renderKlima(klimaBox, data.klima, postIr);
       // guided form → fills #rule-json (node combo over device names); handle drives the Edit round-trip
       ruleFormHandle = renderRuleForm(ruleForm, ruleJson, data.rule_vocab, data.klima, data.devices);

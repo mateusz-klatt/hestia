@@ -137,10 +137,15 @@ class InactiveOpTests(_RuntimeTestBase):
 
     async def test_a_device_stays_active_when_only_the_save_failed(self):
         await self.mark(5)
+        self.events.clear()
         with mock.patch.object(self.rt.registry, "write_payload", side_effect=OSError("disk")):
             self.assertFalse((await self.mark(5, False))["ok"])
         self.assertFalse(is_inactive(self.rt.registry, 5))
         self.assertTrue(self.rt.registry.dirty)
+        self.assertEqual(self.events, [{"type": "discovery_changed"}])
+        # Trying again stores it.
+        self.assertEqual(await self.mark(5, False), {"ok": True})
+        self.assertFalse(is_inactive(Registry.load(self.tmp / "r.json"), 5))
 
     async def test_a_blind_is_not_sent_its_command_again(self):
         self.rt.cover_confirm = {5: {}, 7: {}}
@@ -166,7 +171,8 @@ class InactiveOpTests(_RuntimeTestBase):
                 await proxy.process_control_op(self.rt, op)
         self.assertTrue(self.rt.ir_queue.empty())
         # Other devices and remotes work as before.
-        for op in ({"op": "switch", "node": 7}, {"op": "switch", "node": "x"}, {"op": "raw"},
+        for op in ({"op": "switch", "node": 7}, {"op": "switch", "node": "x"},
+                   {"op": "switch", "node": float("inf")}, {"op": "raw"},
                    {"op": "lights", "channels": [[7, 99]]}, {"op": "lights", "channels": [[]]}, {"op": "lights"},
                    {"op": "ir", "file": "/ext/infrared/tv.ir"}, {"op": "ir"}):
             with self.subTest(op=op):
@@ -217,18 +223,19 @@ class InactiveOpTests(_RuntimeTestBase):
         engine.set_rule(Rule.from_dict({
             "id": "evening", "trigger": {"type": "time", "at": "07:30"},
             "actions": [{"op": "switch", "node": 5, "on": True}, {"op": "switch", "node": 9, "on": True},
-                        {"op": "ir", "file": KLIMA["file"], "button": "off"}],
+                        {"op": "ir", "file": KLIMA["file"], "button": "off"},
+                        {"op": "lights", "channels": [[5, 99], [9, 99]]}],
         }))
         rule = engine.store.rules["evening"]
-        self.assertEqual(len(engine._fire(self.rt, rule)), 2)
+        self.assertEqual(len(engine._fire(self.rt, rule)), 3)
         self.assertEqual(self.rt.ir_queue.qsize(), 1)
         await self.mark(5)
         await self.mark(KLIMA_KEY)
         with mock.patch.object(proxy, "_audit") as audit:
-            self.assertEqual(len(engine._fire(self.rt, rule)), 1)
+            self.assertEqual(len(engine._fire(self.rt, rule)), 2)
         self.assertEqual(self.rt.ir_queue.qsize(), 1)
         self.assertEqual([call.kwargs["result"] for call in audit.call_args_list],
-                         ["skipped: inactive", "fired", "skipped: inactive"])
+                         ["skipped: inactive", "fired", "skipped: inactive", "fired: inactive left out"])
 
 
 class AlarmSensorTests(unittest.TestCase):

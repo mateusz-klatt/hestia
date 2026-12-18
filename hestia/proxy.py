@@ -1925,7 +1925,7 @@ def active_part(rt, op) -> "dict | None":
         if len(channels) == len(op["channels"]):
             return op
         return {**op, "channels": channels} if channels else None
-    except (IndexError, KeyError, TypeError, ValueError):
+    except (IndexError, KeyError, OverflowError, TypeError, ValueError):
         return op
 
 
@@ -1963,18 +1963,20 @@ async def _control_inactive_set(rt, op):
     if not _known_target(rt, target):
         raise ValueError("unknown device")
     async with rt.inactive_lock:                 # one at a time, so none sees or undoes the half-done change of another
-        if is_inactive(rt.registry, target) is inactive:
-            return {"ok": True}
-        if inactive:
+        before = is_inactive(rt.registry, target)
+        if before is inactive:
+            error = await _saved(rt) if rt.registry.dirty else None   # an earlier save may have failed
+        elif inactive:
             error = await _mark_inactive(rt, target)
         else:
             rt.registry.set_inactive(target, False)   # stays active when the save fails; the autosave repeats it
             error = await _saved(rt)
+        if is_inactive(rt.registry, target) is not before:
+            rt.event_bus.publish({"type": "discovery_changed"})
     if error == ALARM_SENSOR_IN_USE:
         raise ValueError(error)
     if error is not None:
         return {"ok": False, "error": error}
-    rt.event_bus.publish({"type": "discovery_changed"})
     return {"ok": True}
 
 
