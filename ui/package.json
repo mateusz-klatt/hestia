@@ -14,7 +14,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:bridge-coverage": "vitest run --config vitest.bridge-coverage.config.ts",
-    "gen:types": "npx --yes openapi-typescript@7 ../docs/api/openapi.json -o src/api/openapi.ts"
+    "gen:types": "npx --yes openapi-typescript@7.13.0 ../docs/api/openapi.json -o src/api/openapi.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

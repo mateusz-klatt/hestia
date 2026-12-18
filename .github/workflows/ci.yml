@@ -30,6 +30,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The generator is pinned in package.json, so a new release can't fail unrelated pull requests.
+      - name: API types match docs/api/openapi.json
+        run: |
+          npm run gen:types
+          git diff --exit-code -- src/api/openapi.ts
+
       - name: Typecheck
         run: npm run typecheck
 
