@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Non pris en compte en mode Auto",
   "alarm.uncounted.missing": "Le téléphone de cette personne n’indique plus si elle est chez elle. Le mode Auto n’armera pas l’alarme tant qu’il ne le fera pas de nouveau ou qu’un gestionnaire n’aura pas exclu cette personne.",
   "alarm.uncounted.held": "Le téléphone de cette personne a cessé d’envoyer des informations alors que l’alarme était armée. Le mode Auto peut encore armer l’alarme sans cette personne jusqu’au retour d’une personne prise en compte ou jusqu’au changement de mode.",
+  "alarm.uncounted.startAfresh": "Pour repartir de zéro, passez à {disarmed}, puis revenez à {auto}. Auto attend alors que ces personnes soient de nouveau prises en compte ou exclues.",
   "alarm.uncounted.leftOut": "Personne exclue par un gestionnaire. Le mode Auto peut armer l’alarme même si elle est à la maison.",
   "alarm.uncounted.neverCounted": "Cette personne n’a jamais eu de téléphone pris en compte. Le mode Auto peut armer l’alarme même si elle est à la maison.",
   "alarm.uncounted.other": "Le mode Auto ne vérifie pas si cette personne est à la maison.",

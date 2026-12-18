@@ -121,7 +121,11 @@ Auto mode waits for a household member who was counted once and no longer is, wh
 removed, signed out or silent for too long. It does not arm until the member is counted again or an alarm manager
 leaves them out on the alarm screen; being counted again ends that confirmation, and taking it back can disarm the
 alarm. If Auto had armed the alarm before the member dropped out, it can stay armed, or arm again after a gap in
-reports, until a counted member is home or somebody sets the mode. A member who never had a reporting phone is
+reports, until a counted member is home or somebody changes the mode. Choosing Auto while it is on changes nothing;
+switching to disarmed and back to Auto starts afresh. A phone that ends its own reporting (turned off in the app,
+signed out, or given a new credential without presence) while the alarm is not armed makes its member block Auto, since
+they may be at home. Disabling an account or taking away its presence permission stops the waiting; with the right
+back, Auto waits again until the member is counted or left out. A member who never had a reporting phone is
 listed but does not keep Auto from arming. The upgrade to contract 0.104.0 (migration 0055) treats an eligible
 member with any trace of a reporting phone as counted once, so Auto may stop arming until that member is counted or
 left out.

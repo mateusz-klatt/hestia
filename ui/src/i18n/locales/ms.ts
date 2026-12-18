@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Tidak dikira dalam mod Auto",
   "alarm.uncounted.missing": "Telefon orang ini tidak lagi melaporkan sama ada dia di rumah. Mod Auto tidak akan mengaktifkan penggera sehingga telefon itu melapor semula atau pengurus mengecualikan orang ini.",
   "alarm.uncounted.held": "Telefon orang ini berhenti melapor semasa penggera aktif. Auto masih boleh mengaktifkan penggera tanpa orang ini sehingga seseorang yang dikira pulang atau mod ditukar.",
+  "alarm.uncounted.startAfresh": "Untuk bermula semula, tukar kepada {disarmed} dan kembali kepada {auto}. Auto kemudian menunggu sehingga mereka ini dikira semula atau dikecualikan.",
   "alarm.uncounted.leftOut": "Dikecualikan oleh pengurus. Mod Auto boleh mengaktifkan penggera walaupun orang ini di rumah.",
   "alarm.uncounted.neverCounted": "Orang ini tidak pernah mempunyai telefon yang dikira. Mod Auto boleh mengaktifkan penggera walaupun dia di rumah.",
   "alarm.uncounted.other": "Mod Auto tidak menyemak sama ada orang ini di rumah.",

@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Auto 모드에서 집계되지 않음",
   "alarm.uncounted.missing": "이 사람의 휴대전화가 더 이상 재실 여부를 알리지 않습니다. 휴대전화가 다시 알리거나 관리자가 이 사람을 제외할 때까지 Auto 모드는 알람 경비를 설정하지 않습니다.",
   "alarm.uncounted.held": "알람 경비 중에 이 사람의 휴대전화가 보고를 멈췄습니다. 집계되는 사람이 귀가하거나 모드를 변경할 때까지 Auto 모드는 이 사람 없이도 알람을 경비 상태로 설정할 수 있습니다.",
+  "alarm.uncounted.startAfresh": "새로 시작하려면 {disarmed}(으)로 바꿨다가 {auto}(으)로 돌아오세요. 그러면 Auto는 이 사람들이 다시 집계되거나 제외될 때까지 기다립니다.",
   "alarm.uncounted.leftOut": "관리자가 제외했습니다. 이 사람이 집에 있어도 Auto 모드가 알람 경비를 설정할 수 있습니다.",
   "alarm.uncounted.neverCounted": "이 사람에게는 집계되는 휴대전화가 한 번도 없었습니다. 집에 있어도 Auto 모드가 알람 경비를 설정할 수 있습니다.",
   "alarm.uncounted.other": "Auto 모드는 이 사람이 집에 있는지 확인하지 않습니다.",

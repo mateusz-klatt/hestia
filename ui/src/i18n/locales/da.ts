@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Tælles ikke med i Auto",
   "alarm.uncounted.missing": "Personens telefon melder ikke længere, om vedkommende er hjemme. Auto slår ikke alarmen til, før telefonen gør det igen, eller en administrator udelader personen.",
   "alarm.uncounted.held": "Personens telefon holdt op med at melde, mens alarmen var slået til. Auto kan stadig slå alarmen til uden vedkommende, indtil en person, der tælles med, kommer hjem, eller tilstanden ændres.",
+  "alarm.uncounted.startAfresh": "Skift til {disarmed} og tilbage til {auto} for at begynde forfra. Auto venter derefter, til disse personer igen tælles med eller udelades.",
   "alarm.uncounted.leftOut": "Udeladt af en administrator. Auto kan slå alarmen til, selvom personen er hjemme.",
   "alarm.uncounted.neverCounted": "Personen har aldrig haft en telefon, der tælles med. Auto kan slå alarmen til, selvom personen er hjemme.",
   "alarm.uncounted.other": "Auto kontrollerer ikke, om personen er hjemme.",

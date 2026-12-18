@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Ekki talin með í Auto-stillingu",
   "alarm.uncounted.missing": "Sími viðkomandi lætur ekki lengur vita hvort hann er heima. Auto-stilling setur viðvörunarkerfið ekki á vörð fyrr en síminn gerir það aftur eða stjórnandi undanskilur viðkomandi.",
   "alarm.uncounted.held": "Sími viðkomandi hætti að láta vita á meðan viðvörunarkerfið var á verði. Auto-stilling getur áfram sett kerfið á vörð án viðkomandi þar til einhver sem er talinn með kemur heim eða stillingunni er breytt.",
+  "alarm.uncounted.startAfresh": "Til að byrja upp á nýtt skaltu skipta yfir í {disarmed} og aftur í {auto}. Auto bíður þá þar til þetta fólk er aftur talið með eða undanskilið.",
   "alarm.uncounted.leftOut": "Stjórnandi hefur undanskilið viðkomandi. Auto-stilling getur sett viðvörunarkerfið á vörð þótt viðkomandi sé heima.",
   "alarm.uncounted.neverCounted": "Viðkomandi hefur aldrei átt síma sem er talinn með. Auto-stilling getur sett viðvörunarkerfið á vörð þótt viðkomandi sé heima.",
   "alarm.uncounted.other": "Auto-stilling athugar ekki hvort viðkomandi er heima.",

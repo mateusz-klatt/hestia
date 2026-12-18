@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Regnes ikke med i Auto-modus",
   "alarm.uncounted.missing": "Telefonen til denne personen melder ikke lenger om vedkommende er hjemme. Auto-modus slår ikke på alarmen før telefonen gjør det igjen, eller en administrator utelater personen.",
   "alarm.uncounted.held": "Telefonen til denne personen sluttet å melde mens alarmen var på. Auto kan fortsatt slå på alarmen uten personen til en person som regnes med, kommer hjem, eller modusen endres.",
+  "alarm.uncounted.startAfresh": "Bytt til {disarmed} og tilbake til {auto} for å begynne på nytt. Auto venter da til disse personene regnes med igjen eller utelates.",
   "alarm.uncounted.leftOut": "Utelatt av en administrator. Auto-modus kan slå på alarmen selv om personen er hjemme.",
   "alarm.uncounted.neverCounted": "Denne personen har aldri hatt en telefon som regnes med. Auto-modus kan slå på alarmen selv om personen er hjemme.",
   "alarm.uncounted.other": "Auto-modus sjekker ikke om denne personen er hjemme.",

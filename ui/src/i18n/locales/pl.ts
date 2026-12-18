@@ -186,6 +186,7 @@ const pl: Partial<Messages> = {
   "alarm.uncounted.title": "Nieuwzględniani w trybie Auto",
   "alarm.uncounted.missing": "Telefon tej osoby nie informuje już, czy jest ona w domu. Tryb Auto nie uzbroi alarmu, dopóki telefon znów nie zacznie tego robić albo menedżer nie pominie tej osoby.",
   "alarm.uncounted.held": "Telefon tej osoby przestał wysyłać informacje, gdy alarm był uzbrojony. Tryb Auto może nadal uzbrajać alarm bez tej osoby, dopóki ktoś z uwzględnianych osób nie wróci do domu albo tryb nie zostanie zmieniony.",
+  "alarm.uncounted.startAfresh": "Aby zacząć od nowa, przełącz na {disarmed} i z powrotem na {auto}. Tryb Auto zaczeka wtedy, aż te osoby znów będą uwzględniane albo zostaną pominięte.",
   "alarm.uncounted.leftOut": "Osoba pominięta przez menedżera. Tryb Auto może uzbroić alarm, nawet gdy jest ona w domu.",
   "alarm.uncounted.neverCounted": "Ta osoba nigdy nie miała uwzględnianego telefonu. Tryb Auto może uzbroić alarm, nawet gdy jest ona w domu.",
   "alarm.uncounted.other": "Tryb Auto nie sprawdza, czy ta osoba jest w domu.",

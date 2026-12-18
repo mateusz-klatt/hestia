@@ -376,7 +376,12 @@ export function mountAlarm(
   uncountedTitle.textContent = t("alarm.uncounted.title");
   const uncountedList = el("ul", "alarm-device-list");
   const uncountedStatus = statusRegion();
-  uncounted.append(uncountedTitle, uncountedList);
+  // Choosing Auto while it is on ends no hold, so say what does.
+  const startAfresh = el("p", "alarm-device-meta");
+  startAfresh.textContent = t("alarm.uncounted.startAfresh", {
+    disarmed: t("alarm.mode.disarmed"), auto: t("alarm.mode.auto"),
+  });
+  uncounted.append(uncountedTitle, uncountedList, startAfresh);
   let uncountedPaintKey = "";
   let nobodyCounted = false;
   let leavingOut = false;
@@ -659,6 +664,7 @@ export function mountAlarm(
   function paintUncounted(shown: AlarmUncountedMember[], nobody = false): void {
     nobodyCounted = nobody;
     uncounted.hidden = shown.length === 0;
+    startAfresh.hidden = nobody || !shown.some((member) => member.status === "held");
     // Keep unchanged rows, so clicks and focus survive the next poll.
     const key = JSON.stringify([nobody, shown]);
     if (key === uncountedPaintKey) return;

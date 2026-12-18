@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Nezapočítává se v režimu Auto",
   "alarm.uncounted.missing": "Telefon této osoby už nehlásí, zda je doma. Režim Auto alarm nezapne, dokud to telefon nezačne znovu hlásit nebo dokud správce tuto osobu nevynechá.",
   "alarm.uncounted.held": "Telefon této osoby přestal hlásit, když byl alarm zapnutý. Režim Auto může alarm zapnout i bez ní, dokud se někdo ze započítávaných nevrátí domů nebo dokud se nezmění režim.",
+  "alarm.uncounted.startAfresh": "Chcete-li začít znovu, přepněte na {disarmed} a zpět na {auto}. Auto pak čeká, dokud tyto osoby nebudou znovu započítány nebo vynechány.",
   "alarm.uncounted.leftOut": "Osobu vynechal správce. Režim Auto může alarm zapnout, i když je doma.",
   "alarm.uncounted.neverCounted": "Tato osoba nikdy neměla telefon, který se započítává. Režim Auto může alarm zapnout, i když je doma.",
   "alarm.uncounted.other": "Režim Auto nekontroluje, zda je tato osoba doma.",

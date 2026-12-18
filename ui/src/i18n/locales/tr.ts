@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Auto modunda sayılmayanlar",
   "alarm.uncounted.missing": "Bu kişinin telefonu artık evde olup olmadığını bildirmiyor. Telefon yeniden bildirene veya bir yönetici bu kişiyi hariç tutana kadar Auto modu alarmı devreye almaz.",
   "alarm.uncounted.held": "Alarm devredeyken bu kişinin telefonu bildirim göndermeyi bıraktı. Sayılan biri eve dönene veya mod değiştirilene kadar Auto modu bu kişi olmadan da alarmı devreye alabilir.",
+  "alarm.uncounted.startAfresh": "Baştan başlamak için {disarmed} seçeneğine geçip {auto} seçeneğine dönün. Auto bundan sonra bu kişiler yeniden sayılana veya hariç tutulana kadar bekler.",
   "alarm.uncounted.leftOut": "Bir yönetici tarafından hariç tutuldu. Auto modu, bu kişi evdeyken bile alarmı devreye alabilir.",
   "alarm.uncounted.neverCounted": "Bu kişinin hiçbir zaman sayılan bir telefonu olmadı. Auto modu, bu kişi evdeyken bile alarmı devreye alabilir.",
   "alarm.uncounted.other": "Auto modu bu kişinin evde olup olmadığını kontrol etmez.",

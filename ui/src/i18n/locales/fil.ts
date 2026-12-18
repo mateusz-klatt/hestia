@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Hindi ibinibilang sa Auto mode",
   "alarm.uncounted.missing": "Hindi na iniuulat ng telepono ng taong ito kung nasa bahay siya. Hindi ia-activate ng Auto mode ang alarma hangga’t hindi ito muling nag-uulat o hangga’t hindi siya inaalis sa bilang ng isang manager.",
   "alarm.uncounted.held": "Tumigil sa pag-uulat ang telepono ng taong ito habang naka-activate ang alarma. Maaari pa rin itong i-activate ng Auto nang wala ang taong ito hanggang may umuwing taong ibinibilang o hanggang palitan ang mode.",
+  "alarm.uncounted.startAfresh": "Para magsimulang muli, lumipat sa {disarmed} at bumalik sa {auto}. Maghihintay ang Auto hanggang ibilang muli ang mga taong ito o alisin sila sa bilang.",
   "alarm.uncounted.leftOut": "Inalis sa bilang ng isang manager. Maaaring i-activate ng Auto mode ang alarma kahit nasa bahay siya.",
   "alarm.uncounted.neverCounted": "Hindi pa nagkaroon ang taong ito ng teleponong ibinibilang. Maaaring i-activate ng Auto mode ang alarma kahit nasa bahay siya.",
   "alarm.uncounted.other": "Hindi tinitingnan ng Auto mode kung nasa bahay ang taong ito.",

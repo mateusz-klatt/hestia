@@ -97,7 +97,7 @@ class MemberRuleTests(unittest.TestCase):
         return (
             ("withdrawn by the phone", lambda: self.engine.withdraw_presence("spouse-phone", "spouse")),
             ("removed by a manager", lambda: self.engine.remove_device("spouse-phone", "owner")),
-            ("signed out", lambda: self.engine.unenroll("spouse-phone")),
+            ("unenrolled", lambda: self.engine.unenroll("spouse-phone")),
             ("revoked by another process", revoked_by_another_process),
             ("password reset by another process", password_reset),
             ("password reset", password_reset_seen_by_the_engine),
@@ -197,10 +197,10 @@ class MemberRuleTests(unittest.TestCase):
         self._the_dead_phone_goes_silent()
         self._assert_blocked()
 
-    def test_setting_auto_again_while_the_dead_phone_is_stale_keeps_auto_from_arming(self):
+    def test_switching_to_disarmed_and_back_while_the_dead_phone_is_stale_keeps_auto_from_arming(self):
         self._everyone_leaves_and_one_phone_dies()
         self._only_the_owner_reports(1, 3)
-        self.engine.set_mode("auto", "owner")
+        self._start_afresh()
         self._only_the_owner_reports(4, 6)
         self._the_dead_phone_goes_silent()
         self._assert_blocked()
@@ -262,7 +262,7 @@ class MemberRuleTests(unittest.TestCase):
         self._assert_blocked()
 
     def test_a_drop_while_the_report_is_stale_is_held(self):
-        for name, drop in self._drops()[:3]:
+        for name, drop in self._drops()[1:]:  # not by the phone itself
             with self.subTest(name):
                 self._reset()
                 self.engine.report_presence("spouse-phone", "spouse", "away")
@@ -273,10 +273,30 @@ class MemberRuleTests(unittest.TestCase):
                 drop()
                 self._assert_held()
 
+    def test_a_phone_that_withdraws_itself_while_the_alarm_is_idle_makes_its_member_missing(self):
+        """Everyone left and one report went stale. That person came home unseen and turned reporting off."""
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1)
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self._assert_blocked()
+        self._restart()
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_blocked()
+
+    def test_a_silent_phone_that_comes_back_to_withdraw_itself_makes_a_held_member_missing(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._the_dead_phone_goes_silent()
+        self._assert_held()
+        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+        self._assert_state(False, {"spouse": "held"}, household="unknown", reason="location_unknown")
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_blocked()
+
     def test_another_phone_of_the_same_member_keeps_them_counted(self):
         self._reset()
         self._count("spouse", "home", "spouse-tablet")
-        self.engine.unenroll("spouse-phone")
+        self.engine.withdraw_presence("spouse-phone", "spouse")
         self._assert_state(False, {}, household="occupied")
 
     # -- how a hold ends --------------------------------------------------------------------------
@@ -288,8 +308,31 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.unenroll("spouse-phone")
         self._assert_held()
 
-    def test_a_person_who_sets_the_mode_ends_the_hold(self):
-        for modes in (("auto",), ("disarmed", "auto"), ("armed", "auto")):
+    def _start_afresh(self):
+        for mode in ("disarmed", "auto"):
+            self.engine.set_mode(mode, "owner")
+
+    def test_choosing_auto_while_auto_is_on_keeps_an_empty_home_armed(self):
+        self._hold()
+        with self.sessions() as session:
+            before = session.get(db.AppMeta, alarm._ARMING_ORDER_KEY).value
+        self.assertTrue(self.engine.set_mode("auto", "owner")["effective_armed"])
+        self._assert_held()
+        with self.sessions() as session:  # the same arming, not a new one
+            self.assertEqual(session.get(db.AppMeta, alarm._ARMING_ORDER_KEY).value, before)
+        self._restart()
+        self._door_fires()
+
+    def test_choosing_auto_while_auto_is_on_keeps_the_memory_of_an_arming(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1, 3)
+        self.engine.set_mode("auto", "owner")
+        self._only_the_owner_reports(4, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_held()
+
+    def test_disarming_and_choosing_auto_again_ends_the_hold(self):
+        for modes in (("disarmed", "auto"), ("armed", "auto")):
             with self.subTest(modes=modes):
                 self._hold()
                 for mode in modes:
@@ -378,7 +421,7 @@ class MemberRuleTests(unittest.TestCase):
         self._hold()
         self.clock.advance(-3600)
         self._assert_held()
-        self.engine.set_mode("auto", "owner")
+        self._start_afresh()
         self.clock.advance(-3600)
         self._assert_blocked()
         self.engine.leave_member_out("spouse", True, "owner")
@@ -487,10 +530,7 @@ class MemberRuleTests(unittest.TestCase):
         def comes_home():
             self.engine.report_presence("owner-phone", "owner", "home")
 
-        def sets_auto_again():
-            self.engine.set_mode("auto", "owner")
-
-        for end in (comes_home, sets_auto_again):
+        for end in (comes_home, self._start_afresh):
             for restart in (False, True):
                 with self.subTest(end=end.__name__, restart=restart):
                     self._hold()
@@ -555,33 +595,70 @@ class MemberRuleTests(unittest.TestCase):
         self._count("owner", "away")
         self._assert_state(True, {"spouse": "never_counted"}, household="empty")
 
-    def test_losing_eligibility_ends_the_block_and_forgets_the_member(self):
-        def custom_grant_lost():
-            store_sql.activate_catalog_compat(path=self.path)
-            for grants in ([alarm.PERMISSION_REPORT, "calendar.view"], ["calendar.view"]):
-                store_sql.replace_user_grants("spouse", [
-                    {"permission_id": permission, "target_owner": None} for permission in grants
-                ], actor="owner", path=self.path)
+    def test_an_account_that_loses_eligibility_and_gets_it_back_blocks_until_counted_or_left_out(self):
+        """Disabling an account, or changing its role or permission, must not let Auto forget who was counted."""
+        def grant(*permissions):
+            store_sql.replace_user_grants("spouse", [
+                {"permission_id": permission, "target_owner": None} for permission in (*permissions, "calendar.view")
+            ], actor="owner", path=self.path)
 
-        for name, lose, after in (
-            ("disabled", lambda: store_sql.set_user_disabled("spouse", True, path=self.path), {}),
-            ("enabled", lambda: store_sql.set_user_disabled("spouse", False, path=self.path),
-             {"spouse": "never_counted"}),
-            ("role", lambda: store_sql.set_user_role("spouse", "viewer", path=self.path), {}),
-            ("role back", lambda: store_sql.set_user_role("spouse", "admin", path=self.path),
-             {"spouse": "never_counted"}),
-            ("permission", custom_grant_lost, {}),
-        ):
-            with self.subTest(name):
-                if after == {}:
+        cases = (
+            ("disabled", lambda: store_sql.set_user_disabled("spouse", True, path=self.path),
+             lambda: store_sql.set_user_disabled("spouse", False, path=self.path)),
+            ("role", lambda: store_sql.set_user_role("spouse", "viewer", path=self.path),
+             lambda: store_sql.set_user_role("spouse", "admin", path=self.path)),
+            ("permission", grant, lambda: grant(alarm.PERMISSION_REPORT)),
+        )
+        for name, lose, regain in cases:
+            if name == "permission":  # the custom policy has no way back, so this case is the last one
+                store_sql.activate_catalog_compat(path=self.path)
+            for counted, restart in ((True, False), (True, True), (False, False)):
+                with self.subTest(name, counted=counted, restart=restart):
                     self._reset()
-                    self.engine.unenroll("spouse-phone")
+                    for username in ("owner", "spouse"):
+                        self.engine.report_presence(f"{username}-phone", username, "away")
+                    if not counted:  # already held when the account loses eligibility
+                        self.engine.unenroll("spouse-phone")
+                        self._assert_held()
+                    lose()
+                    self._assert_state(True, {}, household="empty")  # ignored meanwhile
+                    with self.sessions() as session:
+                        self.assertIs(session.get(db.AlarmHouseholdMember, "spouse").held, False)
+                    if restart:
+                        self._restart()
+                    regain()
+                    self._assert_blocked()
+                    if restart:
+                        self._restart()
                     self.engine.report_presence("owner-phone", "owner", "away")
                     self._assert_blocked()
-                lose()
-                self._assert_state(True, after, household="empty")
-                with self.sessions() as session:
-                    self.assertEqual(session.scalars(select(db.AlarmHouseholdMember.username)).all(), ["owner"])
+                    if restart:
+                        self._count("spouse", "away")
+                        self._assert_state(True, {}, household="empty")
+                    else:
+                        self.assertTrue(self.engine.leave_member_out("spouse", True, "owner")["effective_armed"])
+
+    def test_losing_eligibility_ends_a_confirmation_too(self):
+        self._left_out_while_missing()
+        store_sql.set_user_disabled("spouse", True, path=self.path)
+        store_sql.set_user_disabled("spouse", False, path=self.path)
+        self._assert_blocked()
+
+    def test_an_account_deleted_and_created_again_under_the_same_name_was_never_counted(self):
+        self._reset()
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.engine.report_presence("owner-phone", "owner", "away")
+        self._assert_blocked()
+        with self.sessions.begin() as session:  # accounts are deleted only before the database owns them
+            session.delete(session.get(db.AppMeta, "users_authoritative"))
+            session.delete(session.get(db.BudgetReceiptDeviceToken, "spouse-phone"))
+        store_sql.cutover_users(self.engine_db, {"owner": "h"})
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.User, "spouse"))
+            self.assertIsNone(session.get(db.AlarmHouseholdMember, "spouse"))
+        self._assert_state(True, {}, household="empty")
+        self.assertEqual(store_sql.add_user("spouse", "h", "admin", path=self.path), "ok")
+        self._assert_state(True, {"spouse": "never_counted"}, household="empty")
 
     def test_entering_the_catalog_phase_keeps_who_dropped_out(self):
         self._reset()
@@ -705,6 +782,57 @@ class MemberApiTests(unittest.IsolatedAsyncioTestCase):
             response = await self._leave_out(body)
         self.assertEqual((response.status, (await response.json())["error"]), (429, "alarm_rate_limited"))
         self.assertIn("Retry-After", response.headers)
+
+    async def test_a_drop_the_phone_causes_itself_is_held_only_while_the_alarm_is_armed(self):
+        engine = None
+        store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=test_alarm_api.SECRET)
+
+        async def withdraws(device):
+            response = await self.client.delete(alarm.PATH_PRESENCE, headers={
+                "Authorization": "Bearer " + device["token"],
+                "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
+            self.assertEqual(response.status, 200, await response.text())
+
+        async def rotates_without_presence(device):
+            rotated = store.exchange("admin", "Vesta", device["token"], generation=0)
+            self.assertEqual(rotated["token_id"], device["token_id"])
+            self.assertNotIn(alarm.PERMISSION_REPORT, rotated["issued_permissions"])
+
+        async def signs_out(device):
+            store.revoke("admin", device["token_id"], actor_token_id=device["token_id"])
+
+        async def removed_by_a_manager(device):
+            engine.remove_device(device["token_id"], "admin")
+
+        async def revoked_from_the_browser(device):
+            store.revoke("admin", device["token_id"])
+
+        for drop, by_phone in ((withdraws, True), (rotates_without_presence, True), (signs_out, True),
+                               (removed_by_a_manager, False), (revoked_from_the_browser, False)):
+            for armed in (True, False):
+                with self.subTest(drop.__name__, armed=armed):
+                    device = self._hdt1()
+                    engine = self.rt.alarm_engine
+                    _live_token(self.sessions, "operator-phone", "admin", web._now(), actor="operator",
+                                issued_permissions=PRESENCE_SCOPE)
+                    engine.enroll("operator-phone", "operator")
+                    for state in ("home", "away"):
+                        engine.report_presence(device["token_id"], "admin", state)
+                        engine.report_presence("operator-phone", "operator", state)
+                    self.assertTrue(engine.status()["effective_armed"])
+                    if not armed:  # the report went stale, so Auto is idle but the arming is remembered
+                        with self.sessions.begin() as session:
+                            session.get(db.AlarmPresence, device["token_id"]).reported_at -= alarm.DEFAULT_STALE_S + 60
+                        self.assertFalse(engine.status()["effective_armed"])
+                    await drop(device)
+                    projected = engine.status_projection()
+                    self.assertEqual(engine.status(), projected)
+                    held = armed or not by_phone
+                    self.assertEqual((projected["effective_armed"], projected["uncounted_members"]),
+                                     (held, [{"username": "admin", "status": "held" if held else "missing"}]))
+                    with self.sessions.begin() as session:  # make room, and don't bar the next sign-in
+                        token = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+                        token.revoked_at, token.owner_revoked_at = web._now(), None
 
     async def test_a_token_rotation_is_not_a_drop(self):
         device = self._hdt1()

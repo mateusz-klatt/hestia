@@ -242,6 +242,8 @@ describe("mountAlarm", () => {
     const section = (home: HTMLElement): HTMLElement | null => home.querySelector<HTMLElement>(".alarm-uncounted");
     const row = (home: HTMLElement, user: string): HTMLElement | null =>
       home.querySelector<HTMLElement>(`.alarm-uncounted li[data-username="${user}"]`);
+    const startAfresh = (home: HTMLElement): HTMLElement | null =>
+      home.querySelector<HTMLElement>(".alarm-uncounted > p");
     const button = (home: HTMLElement, user: string): HTMLButtonElement | null | undefined =>
       row(home, user)?.querySelector("button");
 
@@ -280,6 +282,21 @@ describe("mountAlarm", () => {
       }
     });
 
+    it("says how to start afresh only while somebody is held", async () => {
+      const els = harness();
+      const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve(everyStatus));
+      const handle = mounted(els, api({ fetchStatus }));
+      await flush();
+      expect(startAfresh(els.home)?.hidden).toBe(false);
+      expect(startAfresh(els.home)?.textContent).toBe(
+        "To start afresh, switch to Disarmed and back to Auto. Auto then waits until these people are counted again "
+        + "or left out.");
+      fetchStatus.mockResolvedValue(status({ uncounted_members: [{ username: "partner", status: "missing" }] }));
+      await handle.refresh();
+      expect(section(els.home)?.hidden).toBe(false);
+      expect(startAfresh(els.home)?.hidden).toBe(true);
+    });
+
     it("promises nothing about Auto while nobody is counted", async () => {
       const els = harness();
       const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve({
@@ -294,6 +311,7 @@ describe("mountAlarm", () => {
       expect(button(els.home, "partner")).toBeNull();
       expect(button(els.home, "guest")).toBeNull();
       expect(button(els.home, "lodger")?.textContent).toBe("Don’t leave out");
+      expect(startAfresh(els.home)?.hidden).toBe(true);
 
       fetchStatus.mockResolvedValue(everyStatus); // somebody is counted again, and the list is the same
       await handle.refresh();

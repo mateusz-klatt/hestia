@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "לא נספרים במצב Auto",
   "alarm.uncounted.missing": "הטלפון של אדם זה כבר לא מדווח אם הוא בבית. מצב Auto לא ידרוך את האזעקה עד שהטלפון ידווח שוב או עד שמנהל יחריג את האדם.",
   "alarm.uncounted.held": "הטלפון של אדם זה הפסיק לדווח בזמן שהאזעקה הייתה דרוכה. מצב Auto עדיין יכול לדרוך את האזעקה בלי האדם הזה עד שמישהו שנספר יחזור הביתה או עד שהמצב ישתנה.",
+  "alarm.uncounted.startAfresh": "כדי להתחיל מחדש, עברו אל {disarmed} וחזרו אל {auto}. לאחר מכן Auto ימתין עד שאנשים אלה ייספרו שוב או יוחרגו.",
   "alarm.uncounted.leftOut": "אדם זה הוחרג על ידי מנהל. מצב Auto יכול לדרוך את האזעקה גם כשהוא בבית.",
   "alarm.uncounted.neverCounted": "לאדם זה מעולם לא היה טלפון שנספר. מצב Auto יכול לדרוך את האזעקה גם כשהוא בבית.",
   "alarm.uncounted.other": "מצב Auto אינו בודק אם אדם זה בבית.",

@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Räknas inte med i läget Auto",
   "alarm.uncounted.missing": "Personens telefon meddelar inte längre om personen är hemma. Läget Auto slår inte på larmet förrän telefonen gör det igen eller en administratör utelämnar personen.",
   "alarm.uncounted.held": "Personens telefon slutade rapportera medan larmet var på. Auto kan fortfarande slå på larmet utan personen tills någon som räknas med kommer hem eller läget ändras.",
+  "alarm.uncounted.startAfresh": "Växla till {disarmed} och tillbaka till {auto} för att börja om. Auto väntar sedan tills dessa personer räknas med igen eller utelämnas.",
   "alarm.uncounted.leftOut": "Utelämnad av en administratör. Läget Auto kan slå på larmet även när personen är hemma.",
   "alarm.uncounted.neverCounted": "Personen har aldrig haft en telefon som räknas med. Läget Auto kan slå på larmet även när personen är hemma.",
   "alarm.uncounted.other": "Läget Auto kontrollerar inte om personen är hemma.",

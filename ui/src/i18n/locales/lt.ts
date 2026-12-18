@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Neįskaičiuojami režime Auto",
   "alarm.uncounted.missing": "Šio žmogaus telefonas nebepraneša, ar jis namuose. Režimas Auto neįjungs signalizacijos, kol telefonas vėl nepraneš arba kol valdytojas nepraleis šio žmogaus.",
   "alarm.uncounted.held": "Šio žmogaus telefonas nustojo pranešti, kai signalizacija buvo įjungta. Režimas Auto vis dar gali ją įjungti be šio žmogaus, kol kas nors iš įskaičiuojamų žmonių grįš namo arba bus pakeistas režimas.",
+  "alarm.uncounted.startAfresh": "Norėdami pradėti iš naujo, perjunkite į {disarmed} ir vėl į {auto}. Tada Auto lauks, kol šie žmonės vėl bus įskaičiuojami arba praleisti.",
   "alarm.uncounted.leftOut": "Praleido valdytojas. Režimas Auto gali įjungti signalizaciją, net kai šis žmogus namuose.",
   "alarm.uncounted.neverCounted": "Šis žmogus niekada neturėjo įskaičiuojamo telefono. Režimas Auto gali įjungti signalizaciją, net kai jis namuose.",
   "alarm.uncounted.other": "Režimas Auto netikrina, ar šis žmogus namuose.",

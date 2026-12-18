@@ -4,7 +4,8 @@ Adds ``alarm_household_members``. Auto waits for a member who has a row here and
 everybody who may have dropped out before the upgrade gets one: a member enrolled now, one with a device
 credential that was issued presence.report, and one named by an ``alarm_device_unenrolled`` audit entry. Only
 members eligible for the household at the upgrade are added, all as missing (``held`` = 0); the first evaluation
-clears that for everybody who is counted. Nobody is seeded as held or left out.
+clears that for everybody who is counted. Nobody is seeded as held or left out. Afterwards a row outlasts a loss
+of eligibility and goes only with the account, by the cascading foreign key.
 
 The upgrade doesn't assume that Auto has had the alarm armed; the running service remembers that from its first
 evaluation on. The downgrade drops the table, with the managers' confirmations, and that memory.
@@ -58,7 +59,8 @@ def upgrade() -> None:
             "AND typeof(left_out_at) = 'real' AND left_out_at >= 0)",
             name="ck_alarm_household_members_left_out",
         ),
-        sa.ForeignKeyConstraint(["username"], ["users.username"], name="fk_alarm_household_members_username"),
+        sa.ForeignKeyConstraint(["username"], ["users.username"], name="fk_alarm_household_members_username",
+                                ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("username"),
     )
     op.execute(_SEED)

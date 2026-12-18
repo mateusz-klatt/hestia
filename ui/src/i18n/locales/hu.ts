@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Auto módban nem számítanak bele",
   "alarm.uncounted.missing": "Ennek a személynek a telefonja már nem jelzi, hogy otthon van-e. Az Auto mód addig nem élesíti a riasztót, amíg a telefon újra nem jelez, vagy egy kezelő ki nem hagyja ezt a személyt.",
   "alarm.uncounted.held": "Ennek a személynek a telefonja élesített riasztó mellett hagyta abba a jelzést. Az Auto mód nélküle is élesítheti a riasztót, amíg egy beszámított személy haza nem ér, vagy meg nem változtatják a módot.",
+  "alarm.uncounted.startAfresh": "Az újrakezdéshez váltson erre: {disarmed}, majd vissza erre: {auto}. Az Auto ezután megvárja, amíg ezek a személyek újra beszámítanak vagy kihagyják őket.",
   "alarm.uncounted.leftOut": "Egy kezelő kihagyta. Az Auto mód akkor is élesítheti a riasztót, ha ez a személy otthon van.",
   "alarm.uncounted.neverCounted": "Ennek a személynek sosem volt beszámított telefonja. Az Auto mód akkor is élesítheti a riasztót, ha otthon van.",
   "alarm.uncounted.other": "Az Auto mód nem ellenőrzi, hogy ez a személy otthon van-e.",

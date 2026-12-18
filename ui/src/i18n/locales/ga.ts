@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Gan a bheith san áireamh sa mhód Auto",
   "alarm.uncounted.missing": "Ní thuairiscíonn fón an duine seo a thuilleadh an bhfuil siad sa bhaile. Ní chuirfidh an mód Auto an t-aláram ar siúl go dtí go dtuairisceoidh sé arís nó go bhfágfaidh bainisteoir an duine ar lár.",
   "alarm.uncounted.held": "Stop fón an duine seo de thuairisciú agus an t-aláram ar siúl. Is féidir le Auto an t-aláram a chur ar siúl gan an duine sin go dtí go dtiocfaidh duine atá san áireamh abhaile nó go n-athrófar an mód.",
+  "alarm.uncounted.startAfresh": "Chun tosú as an nua, athraigh go {disarmed} agus ar ais go {auto}. Fanfaidh Auto ansin go dtí go mbeidh na daoine seo san áireamh arís nó fágtha ar lár.",
   "alarm.uncounted.leftOut": "D’fhág bainisteoir an duine seo ar lár. Is féidir leis an mód Auto an t-aláram a chur ar siúl fiú má tá siad sa bhaile.",
   "alarm.uncounted.neverCounted": "Ní raibh fón san áireamh ag an duine seo riamh. Is féidir leis an mód Auto an t-aláram a chur ar siúl fiú má tá siad sa bhaile.",
   "alarm.uncounted.other": "Ní sheiceálann an mód Auto an bhfuil an duine seo sa bhaile.",

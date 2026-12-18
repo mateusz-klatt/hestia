@@ -71,7 +71,7 @@ _QUORUM_KEY = "alarm_quorum"
 _QUORUM_PRESENT = "present"
 _QUORUM_EMPTY = "empty"
 _NOTICE_KEY = "alarm_idle_notice"
-# ``app_meta``: Auto has had the alarm armed, and since then no counted member was home and nobody set the mode. A
+# ``app_meta``: Auto has had the alarm armed, and since then no counted member was home and nobody changed the mode. A
 # member who drops out meanwhile is held instead of missing. It is a memory, not the current state: it outlasts an
 # unknown household, in which the alarm isn't armed (see :func:`effective_armed`). Migration 0055 names it too.
 _AUTO_WAS_ARMED_KEY = "alarm_auto_was_armed"
@@ -189,10 +189,12 @@ def watching_quorum(engine: "AlarmEngine") -> Iterator[None]:
 
 
 @contextmanager
-def changing_quorum(session, *, clock=None) -> Iterator[None]:
-    """Record an explicit change using the same clock reading on both sides of the mutation."""
+def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
+    """Record an explicit change using the same clock reading on both sides of the mutation.
+
+    Yields whether the alarm was armed before it, or None when that isn't known or an outer change covers it."""
     if session.info.get(_CHANGING_QUORUM):
-        yield
+        yield None
         return
     connection = session.connection()
     if not connection.connection.driver_connection.in_transaction:
@@ -204,7 +206,7 @@ def changing_quorum(session, *, clock=None) -> Iterator[None]:
     before = _settled_arming(session, now)
     session.info[_CHANGING_QUORUM] = True
     try:
-        yield
+        yield before
         armed = _settled_arming(session, now)
         if before is not None and armed is not None:
             _note_armed_at(session, clock, before=before, armed=armed)
@@ -324,8 +326,17 @@ def _armed_at(session, now: float, *, clear_future: bool = False) -> float | Non
 
 def _is_held(row: "AlarmHouseholdMember", *, was_armed: bool, home: bool) -> bool:
     """Whether a member who isn't counted is held, also while left out. It is decided when they drop out, by the
-    memory of an arming in Auto (``was_armed``), and then kept. A counted member at ``home`` ends every hold."""
+    memory of an arming in Auto (``was_armed``) or by :func:`_phone_drops_out`, and then kept. A counted member at
+    ``home`` ends every hold."""
     return (was_armed if row.held is None else row.held) and not home
+
+
+def _phone_drops_out(session, username: str, *, armed: "bool | None") -> None:
+    """A phone is about to end its own reporting. It works, so its person may be at home: unless the alarm is armed
+    right now, they are missing and not held, whatever is remembered. Still counted by another phone, they forget it."""
+    if not armed:
+        session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
+                        .values(held=False))
 
 
 def _uncounted_status(row: "AlarmHouseholdMember | None", *, was_armed: bool, home: bool) -> str:
@@ -341,8 +352,9 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
 
     Once counted, a member who no longer is blocks new arming in Auto, whatever the cause. If Auto has had the
     alarm armed, the member is held instead: losing a phone must not switch the alarm off in an empty home. That
-    memory, and every hold, ends when a counted member is home or a person sets the mode (:func:`_end_holds`),
-    not when a report merely goes stale. Counting again, or losing eligibility, ends the member's own hold.
+    memory, and every hold, ends when a counted member is home or a person changes the mode (:func:`_end_holds`),
+    not when a report merely goes stale. Counting again ends the member's own hold. Somebody who isn't eligible is
+    ignored, and is missing once they are eligible again without a counted phone.
 
     With ``settle`` the answer is also stored, which needs the write lock. Without it nothing is written, and a
     later settling gives the same answer.
@@ -371,7 +383,7 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
             elif username in uncounted:
                 row.held = _is_held(row, was_armed=was_armed, home=home)
             else:
-                session.delete(row)
+                row.held, row.left_out_by, row.left_out_at = False, None, None
         if not was_armed:
             if mode == MODE_AUTO and effective_armed(mode, household):
                 session.add(AppMeta(key=_AUTO_WAS_ARMED_KEY, value="1"))
@@ -385,7 +397,7 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
 
 
 def _end_holds(session) -> None:
-    """A person sets the mode: arming after that is a new arming, which a member who dropped out blocks."""
+    """A person changes the mode: arming after that is a new arming, which a member who dropped out blocks."""
     session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.held.is_(True)).values(held=False))
     session.execute(delete(AppMeta).where(AppMeta.key == _AUTO_WAS_ARMED_KEY))
 
@@ -617,10 +629,13 @@ def _begin_immediate_or_fail(session) -> None:
         session.execute(text(f"PRAGMA busy_timeout={timeout}"))  # the pool reuses this connection
 
 
-def unenroll_device(session, device_id: str, *, clock=None) -> None:
+def unenroll_device(session, device_id: str, *, clock=None, by_phone: bool = False) -> None:
+    """Remove the enrollment. ``by_phone``: the phone itself ends its reporting, see :func:`_phone_drops_out`."""
     row = session.get(AlarmPresence, device_id)
     if row is not None:
-        with changing_quorum(session, clock=clock):
+        with changing_quorum(session, clock=clock) as armed:
+            if by_phone:
+                _phone_drops_out(session, row.username, armed=armed)
             session.delete(row)
 
 
@@ -1088,6 +1103,7 @@ class AlarmEngine:
                     session, actor=username, action="alarm_device_unenrolled", target=device_id, detail=username,
                     ts=now,
                 )
+                _phone_drops_out(session, username, armed=armed_before)
                 # Dropped here, so that the quorum is settled once, below, and not also by its watcher.
                 drop_enrollment(session, device_id)
                 session.flush()
@@ -1169,7 +1185,10 @@ class AlarmEngine:
                 *(member["username"] for member in occ["members"])}
 
     def set_mode(self, mode: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
-        """Set the mode. ``check`` runs first in the write transaction, as in ``remove_device``."""
+        """Set the mode. ``check`` runs first in the write transaction, as in ``remove_device``.
+
+        Only a change ends the holds and the memory of an arming. Choosing Auto while it is on must not switch the
+        alarm off in an empty home."""
         if mode not in MODES:
             raise ValueError("alarm_mode_invalid")
         with self._factory().begin() as session:
@@ -1181,7 +1200,8 @@ class AlarmEngine:
             previous = row.mode
             # A departure under another mode is not news to the manager who picks Auto now.
             self._note_quorum(session, now, occ, auto=previous == mode == MODE_AUTO)
-            _end_holds(session)
+            if mode != previous:
+                _end_holds(session)
             row.mode = mode
             row.set_by = actor
             row.set_at = now

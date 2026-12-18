@@ -1666,6 +1666,7 @@ class AlarmHouseholdMember(Base):
     ``held`` is null while the member is counted. It is decided when they drop out: true if an arming in Auto was
     remembered, so that they don't block it yet, and false if they are missing. ``left_out_by`` and ``left_out_at``
     record a manager's confirmation that Auto may arm without them; ``held`` then says what a take-back restores.
+    The row stays, as missing, while the member isn't eligible for the household, and goes with the account.
     """
 
     __tablename__ = "alarm_household_members"
@@ -1679,7 +1680,7 @@ class AlarmHouseholdMember(Base):
         ),
     )
     username: Mapped[str] = mapped_column(
-        ForeignKey("users.username", name="fk_alarm_household_members_username"), primary_key=True)
+        ForeignKey("users.username", name="fk_alarm_household_members_username", ondelete="CASCADE"), primary_key=True)
     held: Mapped[bool | None]
     left_out_by: Mapped[str | None]
     left_out_at: Mapped[float | None]

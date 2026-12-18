@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Im Modus Auto nicht mitgezählt",
   "alarm.uncounted.missing": "Das Telefon dieser Person meldet nicht mehr, ob sie zu Hause ist. Der Modus Auto schaltet die Alarmanlage erst wieder scharf, wenn es das tut oder ein Verwalter die Person auslässt.",
   "alarm.uncounted.held": "Das Telefon dieser Person hat aufgehört zu melden, während die Alarmanlage scharf war. Auto kann sie auch ohne diese Person scharf schalten, bis eine mitgezählte Person nach Hause kommt oder der Modus geändert wird.",
+  "alarm.uncounted.startAfresh": "Für einen Neuanfang zu {disarmed} und zurück zu {auto} wechseln. Auto wartet dann, bis diese Personen wieder mitgezählt oder ausgelassen werden.",
   "alarm.uncounted.leftOut": "Von einem Verwalter ausgelassen. Der Modus Auto kann die Alarmanlage auch dann scharf schalten, wenn die Person zu Hause ist.",
   "alarm.uncounted.neverCounted": "Diese Person hatte noch nie ein Telefon, das mitgezählt wird. Der Modus Auto kann die Alarmanlage auch dann scharf schalten, wenn sie zu Hause ist.",
   "alarm.uncounted.other": "Der Modus Auto prüft nicht, ob diese Person zu Hause ist.",

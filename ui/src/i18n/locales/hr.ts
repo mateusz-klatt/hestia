@@ -184,6 +184,7 @@ const messages: Partial<Messages> = {
   "alarm.uncounted.title": "Ne računaju se u načinu Auto",
   "alarm.uncounted.missing": "Telefon ove osobe više ne javlja je li ona kod kuće. Način Auto neće uključiti alarm dok telefon to ponovno ne počne javljati ili dok upravitelj ne izostavi ovu osobu.",
   "alarm.uncounted.held": "Telefon ove osobe prestao je javljati dok je alarm bio uključen. Auto i dalje može uključiti alarm bez te osobe dok se netko tko se računa ne vrati kući ili dok se način ne promijeni.",
+  "alarm.uncounted.startAfresh": "Za novi početak prebacite na {disarmed} pa natrag na {auto}. Auto tada čeka dok se te osobe ponovno ne počnu računati ili ne budu izostavljene.",
   "alarm.uncounted.leftOut": "Osobu je izostavio upravitelj. Način Auto može uključiti alarm i dok je ona kod kuće.",
   "alarm.uncounted.neverCounted": "Ova osoba nikada nije imala telefon koji se računa. Način Auto može uključiti alarm i dok je ona kod kuće.",
   "alarm.uncounted.other": "Način Auto ne provjerava je li ova osoba kod kuće.",

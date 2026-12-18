@@ -189,6 +189,7 @@ const en = {
   "alarm.uncounted.title": "Not counted in Auto",
   "alarm.uncounted.missing": "Their phone no longer reports whether they’re home. Auto won’t arm the alarm until it does or a manager leaves them out.",
   "alarm.uncounted.held": "Their phone stopped reporting while the alarm was armed. Auto can still arm the alarm without them until a counted person comes home or the mode is changed.",
+  "alarm.uncounted.startAfresh": "To start afresh, switch to {disarmed} and back to {auto}. Auto then waits until these people are counted again or left out.",
   "alarm.uncounted.leftOut": "Left out by a manager. Auto can arm the alarm even while they’re home.",
   "alarm.uncounted.neverCounted": "They’ve never had a phone that counts. Auto can arm the alarm even while they’re home.",
   "alarm.uncounted.other": "Auto doesn’t check whether they’re home.",
