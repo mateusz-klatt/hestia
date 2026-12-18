@@ -167,9 +167,40 @@ describe("renderInactive", () => {
     const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
     expect(select.selectedIndex).toBe(-1);
     expect(mark.disabled).toBe(true);
+    // It stays so over later redraws, until the person chooses.
+    await panel.refresh();
+    panel.setDevices({ "5": device({ type: "light", name: "Lamp" }) }, true);
+    expect(select.selectedIndex).toBe(-1);
+    expect(mark.disabled).toBe(true);
     select.value = "klima";
     select.dispatchEvent(new Event("change"));
     expect(mark.disabled).toBe(false);
+    panel.setDevices({}, true);
+    expect(select.value).toBe("klima");
+  });
+
+  it("chooses nothing when the chosen device vanishes while the button has the focus", async () => {
+    const { root, panel } = mount();
+    await panel.refresh();
+    const select = q<HTMLSelectElement>(root, "select");
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    select.value = "5";
+    mark.focus();
+    panel.setDevices({ "9": device({ type: "door" }) }, true);
+    expect(select.selectedIndex).toBe(-1);
+    expect(mark.disabled).toBe(true);
+  });
+
+  it("offers the next device after marking one", async () => {
+    const { root, panel } = mount();
+    await panel.refresh();
+    const select = q<HTMLSelectElement>(root, "select");
+    select.value = "5";
+    q<HTMLButtonElement>(root, ".inactive-pick button").click();
+    await vi.waitFor(() => { expect(q(root, ".status").textContent).toContain("Saved"); });
+    panel.setDevices({ "9": device({ type: "door" }) }, true);
+    expect(select.value).toBe("klima");
+    expect(q<HTMLButtonElement>(root, ".inactive-pick button").disabled).toBe(false);
   });
 
   it("has nothing to mark without devices", () => {

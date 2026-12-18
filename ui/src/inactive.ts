@@ -62,6 +62,8 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   let asking = false;
   let shown: string | null = null;
   let choiceSkipped = false;
+  let choiceGone = false; // until the person chooses again
+  let marked = ""; // what this panel marked last: the next entry may take its place
   let started = 0;
   let newest = 0; // the last complete load that is shown
 
@@ -91,7 +93,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   };
 
   /** Replacing the options would close an open list, so a background update leaves a focused one alone. */
-  function drawChoice(background: boolean, late = false): void {
+  function drawChoice(background: boolean): void {
     choiceSkipped = background && document.activeElement === select;
     if (choiceSkipped) return;
     const chosen = select.value;
@@ -100,8 +102,11 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (hidden?.klima.available === true && !hidden.klima.inactive) options.unshift(["klima", t("inactive.klima")]);
     select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
     if (options.some(([value]) => value === chosen)) select.value = chosen;
-    // Gone while the person was choosing: they choose again, rather than confirm another one.
-    else if (late) select.selectedIndex = -1;
+    else {
+      // The chosen one is gone: the person chooses again, rather than confirm another one.
+      choiceGone ||= chosen !== "" && chosen !== marked;
+      if (choiceGone) select.selectedIndex = -1;
+    }
     mark.disabled = busy || select.selectedIndex < 0;
   }
 
@@ -181,7 +186,10 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     draw();
     say("…");
     const outcome = await deps.setInactive(target, inactive);
-    if (outcome === "ok") deps.onChanged();
+    if (outcome === "ok") {
+      marked = inactive ? String(target) : "";
+      deps.onChanged();
+    }
     await load();
     busy = false;
     draw();
@@ -203,8 +211,11 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (deps.confirm(message)) await change(target, true);
   }
 
-  select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false, true); });
-  select.addEventListener("change", () => { mark.disabled = busy; });
+  select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false); });
+  select.addEventListener("change", () => {
+    choiceGone = false;
+    mark.disabled = busy;
+  });
   mark.addEventListener("click", () => {
     if (asking) return;
     asking = true;
