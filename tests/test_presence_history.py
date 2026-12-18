@@ -115,7 +115,8 @@ class RecordingTests(unittest.TestCase):
         self.report("anna-1", "home")
         self.clock.advance(HOUR)
         self.report("anna-1", "away")
-        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 2 * HOUR), ("anna-1", "away", 2 * HOUR, 2 * HOUR + DAY)])
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 2 * HOUR),
+                                        ("anna-1", "away", 2 * HOUR, 2 * HOUR + DAY)])
         self.clock.advance(HOUR)
         self.assertEqual(self.timeline(ANNA, ANNA), [("home", 0.0, 2 * HOUR), ("away", 2 * HOUR, 3 * HOUR)])
 
@@ -226,6 +227,15 @@ class RecordingTests(unittest.TestCase):
             presence_history.record(self.engine._factory, "anna-1", ANNA, "home", self.clock())
         self.assertEqual(self.spans(), [])
 
+    def test_a_report_from_before_a_new_agreement_is_not_added(self):
+        self.accept(ANNA)
+        reported_at = self.clock()
+        self.clock.advance(60)
+        presence_history.withdraw(self.engine._factory, ANNA, lambda _session: None)
+        self.accept(ANNA)
+        presence_history.record(self.engine._factory, "anna-1", ANNA, "home", reported_at)
+        self.assertEqual(self.spans(), [])
+
     def test_history_older_than_the_retention_is_deleted(self):
         self.accept(ANNA)
         self.report("anna-1", "home")
@@ -236,12 +246,23 @@ class RecordingTests(unittest.TestCase):
         presence_history.settle(self.engine._factory, self.clock())
         self.assertEqual(self.spans(), [])
 
+    def test_a_stay_longer_than_the_retention_loses_its_old_start(self):
+        with self.sessions.begin() as session:
+            self.engine.load_settings(session)[0].presence_stale_s = int(7 * DAY)
+        self.accept(ANNA)
+        for _ in range(20):
+            self.report("anna-1", "home")
+            self.clock.advance(5 * DAY)
+        presence_history.settle(self.engine._factory, self.clock())
+        self.assertEqual(self.spans(), [("anna-1", "home", 10 * DAY, 102 * DAY)])
+
     def test_a_clock_that_went_back_never_breaks_a_span(self):
         self.accept(ANNA)
+        self.clock.advance(2 * HOUR)
         self.report("anna-1", "home")
         self.clock.advance(-HOUR)
         self.report("anna-1", "away")
-        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 0.0), ("anna-1", "away", -HOUR, DAY - HOUR)])
+        self.assertEqual(self.spans(), [("anna-1", "home", 2 * HOUR, 2 * HOUR), ("anna-1", "away", HOUR, HOUR + DAY)])
 
     def test_only_somebody_whose_own_history_is_kept_sees_the_others(self):
         self.report("ben-1", "home")

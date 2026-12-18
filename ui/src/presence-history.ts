@@ -211,7 +211,7 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
 
   async function refresh(): Promise<void> {
     const gen = ++generation;
-    let history: AlarmPresenceHistory | null = null;
+    let history: AlarmPresenceHistory | null;
     try {
       history = await api.fetchHistory();
     } catch (err) {

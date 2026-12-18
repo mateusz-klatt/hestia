@@ -32,7 +32,9 @@ def record(factory: _Session, device_id: str, username: str, state: str, at: flo
         if _kept(factory, AlarmPresenceHistoryConsent.username == username):
             with _writing(factory) as session:
                 _tidy(session, at)
-                if session.get(AlarmPresenceHistoryConsent, username) is not None:
+                consent = session.get(AlarmPresenceHistoryConsent, username)
+                # Accepting records what the phones say at that moment, so an earlier report has nothing to add.
+                if consent is not None and at >= consent.accepted_at:
                     _extend(session, device_id, username, state, at)
     except Exception:
         log.exception("a presence report could not be added to the history")
@@ -86,14 +88,18 @@ def _extend(session, device_id: str, username: str, state: str, at: float) -> No
 
 
 def _tidy(session, now: float) -> None:
-    """A removed phone leaves a gap. That isn't taking the agreement back, so what was recorded stays."""
+    """End the spans of removed phones and drop everything older than the retention.
+
+    A removed phone leaves a gap. That isn't taking the agreement back, so what was recorded stays."""
     session.execute(
         update(AlarmPresenceSpan)
         .where(AlarmPresenceSpan.ended_at > now, AlarmPresenceSpan.started_at <= now,
                AlarmPresenceSpan.device_id.not_in(select(AlarmPresence.device_id)))
         .values(ended_at=now)
     )
-    session.execute(delete(AlarmPresenceSpan).where(AlarmPresenceSpan.ended_at < now - RETENTION_S))
+    oldest = now - RETENTION_S
+    session.execute(delete(AlarmPresenceSpan).where(AlarmPresenceSpan.ended_at < oldest))
+    session.execute(update(AlarmPresenceSpan).where(AlarmPresenceSpan.started_at < oldest).values(started_at=oldest))
 
 
 def accept(factory: _Session, username: str, now: float, check: "Callable[[object], None]") -> float:
