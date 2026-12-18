@@ -917,7 +917,7 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(any(action == "alarm_presence" for _, action, _ in self.audit))
 
     def test_proxy_hook_swallows_engine_errors(self):
-        rt = SimpleNamespace(event_bus=proxy.EventBus(), alarm_engine=SimpleNamespace(
+        rt = SimpleNamespace(registry=_Registry({}), event_bus=proxy.EventBus(), alarm_engine=SimpleNamespace(
             handle_state=mock.Mock(side_effect=RuntimeError("db")),
         ))
         with mock.patch.object(proxy, "_feed_discovery", return_value=False):
@@ -928,7 +928,7 @@ class EngineTests(unittest.TestCase):
             proxy.dispatch_alarm_state(rt, None, {"door": "open"})
             proxy.dispatch_alarm_state(rt, b"\x12", {})
         handle = mock.Mock()
-        first = SimpleNamespace(event_bus=proxy.EventBus(), alarm_engine=SimpleNamespace(handle_state=handle))
+        first = SimpleNamespace(registry=_Registry({}), event_bus=proxy.EventBus(), alarm_engine=SimpleNamespace(handle_state=handle))
         with mock.patch.object(proxy, "_feed_discovery", return_value=True), \
              mock.patch.object(server, "_feed_discovery", return_value=True):
             proxy._publish_proxy_events(first, SimpleNamespace(), b"\x12", {"door": "open"}, None)
@@ -936,7 +936,7 @@ class EngineTests(unittest.TestCase):
             server._publish_observed_events(first, SimpleNamespace(), b"\x12", {"door": "open"}, None)
             self.assertEqual(handle.call_count, 2)
         self._arm_sensors()
-        live = SimpleNamespace(event_bus=proxy.EventBus(), alarm_engine=self.engine)
+        live = SimpleNamespace(registry=_Registry({}), event_bus=proxy.EventBus(), alarm_engine=self.engine)
         with mock.patch.object(proxy, "_feed_discovery", return_value=False):
             proxy._publish_proxy_events(live, SimpleNamespace(), b"\x12", {"door": "open"}, None)
 
