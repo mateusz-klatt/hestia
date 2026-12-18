@@ -551,6 +551,7 @@ class ProxyRuntime:
     classifier: Classifier = field(default_factory=Classifier)
     registry: Registry = field(default_factory=lambda: Registry(REGISTRY_PATH))
     save_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    inactive_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     event_bus: EventBus = field(default_factory=EventBus)
     # Which session implementation is running — automations carry a `modes` allow-list so
     # a rule can opt out of one mode (e.g. skip proxy if it duplicates a cloud automation).
@@ -1904,22 +1905,53 @@ async def _control_whole_home(rt, op):
 
 DEVICE_INACTIVE = "device_inactive"
 ALARM_SENSOR_IN_USE = "alarm_sensor_in_use"
+ALARM_UNAVAILABLE = "alarm_unavailable"
 
 
-def action_target_inactive(rt, op) -> bool:
-    """Whether a control op or a rule action would drive a device that is marked as inactive."""
+def active_part(rt, op) -> "dict | None":
+    """What is left of a control op or a rule action without inactive devices: ``op`` itself when none is inactive,
+    ``None`` when nothing is left. A malformed op is returned as it is, for whoever builds its command to report. A
+    ``raw`` frame is a debugging tool and isn't looked into. Neither is a learned scene of a wall button: the person
+    stands at the switch, and in proxy mode the cloud runs it anyway."""
+    registry = getattr(rt, "registry", None)
     if op.get("op") == "ir":
-        return op.get("file") == KLIMA.get("file") and is_inactive(rt.registry, KLIMA_KEY)
+        # The Flipper's SD card ignores the case of a file name.
+        is_klima = str(op.get("file")).casefold() == KLIMA_IR_FILE.casefold()
+        return None if is_klima and is_inactive(registry, KLIMA_KEY) else op
     try:
-        key = _key(op.get("node"))
-    except (TypeError, ValueError):
-        return False   # building the command reports it
-    return is_inactive(getattr(rt, "registry", None), key)
+        if op.get("op") != "lights":
+            return None if is_inactive(registry, _key(op["node"])) else op
+        channels = [channel for channel in op["channels"] if not is_inactive(registry, _key(channel[0]))]
+        if len(channels) == len(op["channels"]):
+            return op
+        return {**op, "channels": channels} if channels else None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return op
 
 
-async def _alarm_uses(rt, node: int) -> bool:
+def _refuse_inactive(rt, op) -> None:
+    if active_part(rt, op) is not op:
+        raise ValueError(DEVICE_INACTIVE)
+
+
+async def _alarm_objection(rt, target) -> "str | None":
+    """Why the alarm forbids marking ``target`` as inactive. When it can't be asked, it does."""
     engine = getattr(rt, "alarm_engine", None)
-    return engine is not None and await asyncio.to_thread(engine.uses_sensor, node)
+    if engine is None or target == KLIMA_KEY:
+        return None
+    try:
+        return ALARM_SENSOR_IN_USE if await asyncio.to_thread(engine.uses_sensor, target) else None
+    except Exception:
+        log.exception("the alarm settings could not be read")
+        return ALARM_UNAVAILABLE
+
+
+def _known_target(rt, target) -> bool:
+    if target == KLIMA_KEY:
+        return bool(KLIMA) or is_inactive(rt.registry, KLIMA_KEY)
+    if not isinstance(target, int) or isinstance(target, bool):
+        raise ValueError(f"inactive_set requires a node id or {KLIMA_KEY!r} as 'target', got {target!r}")
+    return str(target) in _merged_discovery(rt) or is_inactive(rt.registry, target)
 
 
 async def _control_inactive_set(rt, op):
@@ -1928,39 +1960,59 @@ async def _control_inactive_set(rt, op):
     target, inactive = op.get("target"), op.get("inactive")
     if not isinstance(inactive, bool):
         raise ValueError(f"inactive_set requires a boolean 'inactive', got {inactive!r}")
-    if target == KLIMA_KEY:
-        known = bool(KLIMA) or is_inactive(rt.registry, KLIMA_KEY)
-    elif isinstance(target, int) and not isinstance(target, bool):
-        known = str(target) in _merged_discovery(rt) or is_inactive(rt.registry, target)
-    else:
-        raise ValueError(f"inactive_set requires a node id or {KLIMA_KEY!r} as 'target', got {target!r}")
-    if not known:
+    if not _known_target(rt, target):
         raise ValueError("unknown device")
-    before = is_inactive(rt.registry, target)
-    # Set before the alarm is asked, whose settings refuse an inactive sensor: whichever of the two changes comes
-    # second sees the first.
-    rt.registry.set_inactive(target, inactive)
-    kept = False
-    try:
-        if inactive and not before and target != KLIMA_KEY and await _alarm_uses(rt, target):
-            raise ValueError(ALARM_SENSOR_IN_USE)
-        await _persist(rt)
-        kept = True
-    except OSError as exc:
-        return {"ok": False, "error": f"registry save failed: {exc!r}"}
-    finally:
-        if not kept:
-            rt.registry.set_inactive(target, before)
+    async with rt.inactive_lock:                 # one at a time, so none sees or undoes the half-done change of another
+        if is_inactive(rt.registry, target) is inactive:
+            return {"ok": True}
+        if inactive:
+            error = await _mark_inactive(rt, target)
+        else:
+            rt.registry.set_inactive(target, False)   # stays active when the save fails; the autosave repeats it
+            error = await _saved(rt)
+    if error == ALARM_SENSOR_IN_USE:
+        raise ValueError(error)
+    if error is not None:
+        return {"ok": False, "error": error}
     rt.event_bus.publish({"type": "discovery_changed"})
     return {"ok": True}
+
+
+async def _saved(rt) -> "str | None":
+    try:
+        await _persist(rt)
+    except OSError as exc:
+        return f"registry save failed: {exc!r}"
+    return None
+
+
+async def _mark_inactive(rt, target) -> "str | None":
+    """Returns why nothing changed, or None once the mark is stored."""
+    # Asked while the sensor still counts as active: the first question ever stores the alarm's default sensors, and
+    # they leave out inactive ones.
+    error = await _alarm_objection(rt, target)
+    if error is not None:
+        return error
+    # Asked again with the mark set. The alarm's settings refuse an inactive sensor, so whichever of the two changes
+    # comes second sees the first.
+    rt.registry.set_inactive(target, True)
+    marked = False
+    try:
+        error = await _alarm_objection(rt, target) or await _saved(rt)
+        marked = error is None
+        return error
+    finally:
+        if marked:
+            rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
+        else:
+            rt.registry.set_inactive(target, False)
 
 
 async def _control_ir(rt, op):
     ir_file, button = op.get("file"), op.get("button")
     if not (isinstance(ir_file, str) and ir_file and isinstance(button, str) and button):
         return {"ok": False, "error": "ir requires non-empty 'file' and 'button'"}
-    if action_target_inactive(rt, op):
-        raise ValueError(DEVICE_INACTIVE)
+    _refuse_inactive(rt, op)
     if rt.ir_queue is None:
         return {"ok": False, "error": "flipper IR is disabled"}
     future = asyncio.get_running_loop().create_future()
@@ -2019,8 +2071,7 @@ def _publish_command_state(rt, op) -> None:
 
 
 async def _control_device_command(rt, op):
-    if action_target_inactive(rt, op):
-        raise ValueError(DEVICE_INACTIVE)
+    _refuse_inactive(rt, op)
     session = rt.sessions[-1] if rt.sessions else None
     if session is None:
         return {"ok": False, "error": "no device connected"}

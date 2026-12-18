@@ -16,7 +16,10 @@ export interface InactiveDeps {
 }
 
 export interface InactivePanel {
-  setDevices: (devices: Record<string, DeviceInfo>) => void;
+  /** The active devices, and whether the air conditioning is active, from each discovery snapshot. */
+  setDevices: (devices: Record<string, DeviceInfo>, klimaActive: boolean) => void;
+  /** For the activity log, whose older entries name devices that are hidden now. */
+  hiddenDevices: () => Record<string, DeviceInfo>;
   refresh: () => Promise<void>;
 }
 
@@ -26,11 +29,26 @@ function deviceName(node: string, info: DeviceInfo): string {
   return info.room === undefined || info.room === "" ? label : `${label} · ${info.room}`;
 }
 
+/** Names for the devices, with the node number where two would look the same. */
+function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
+  const labels = Object.entries(devices).map(([node, info]): [string, string] => [node, deviceName(node, info)]);
+  const count = (label: string): number => labels.filter(([, other]) => other === label).length;
+  return labels.map(([node, label]) => [node, count(label) > 1 ? `${label} (#${node})` : label]);
+}
+
+/** Text from a person inside a translated sentence: one line, and its direction doesn't affect the rest. */
+const isolated = (text: string): string => `\u2068${text.replace(/\s+/g, " ")}\u2069`;
+
 /** The ids of the rules whose trigger, conditions or actions use the target. */
 export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klimaFile: string | null): string[] {
   const uses = (part: unknown): boolean => {
-    const { node, file } = part as { node?: unknown; file?: unknown };
-    return target === "klima" ? klimaFile !== null && file === klimaFile : node === target;
+    const { node, file, channels } = part as { node?: unknown; file?: unknown; channels?: unknown };
+    if (target !== "klima") {
+      const several = Array.isArray(channels) ? (channels as unknown[]) : [];
+      return node === target || several.some((channel) => Array.isArray(channel) && channel[0] === target);
+    }
+    // The infrared sender's SD card ignores the case of a file name.
+    return klimaFile !== null && typeof file === "string" && file.toLowerCase() === klimaFile.toLowerCase();
   };
   return rules.filter((rule) => [rule.trigger, ...rule.conditions, ...rule.actions].some(uses)).map((rule) => rule.id);
 }
@@ -41,6 +59,10 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   let hidden: InactiveDevices | null = null;
   let rules: Rule[] = [];
   let busy = false;
+  let asking = false;
+  let shown: string | null = null;
+  let started = 0;
+  let newest = 0; // the last complete load that is shown
 
   const heading = document.createElement("h2");
   heading.textContent = t("inactive.title");
@@ -64,12 +86,12 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
 
   const ruleText = (target: InactiveTarget): string => {
     const used = rulesUsing(rules, target, hidden?.klima.file ?? null);
-    return used.length === 0 ? "" : t("inactive.rules", { rules: used.join(", ") });
+    return used.length === 0 ? "" : t("inactive.rules", { rules: used.map(isolated).join(", ") });
   };
 
   function drawChoice(): void {
     const chosen = select.value;
-    const options = Object.entries(devices).map(([node, info]): [string, string] => [node, deviceName(node, info)]);
+    const options = labelsOf(devices);
     options.sort((a, b) => a[1].localeCompare(b[1]));
     if (hidden?.klima.available === true && !hidden.klima.inactive) options.unshift(["klima", t("inactive.klima")]);
     select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
@@ -103,7 +125,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       list.replaceChildren();
       return;
     }
-    const rows = Object.entries(hidden.devices).map(([node, info]) => hiddenRow(Number(node), deviceName(node, info)));
+    const rows = labelsOf(hidden.devices).map(([node, label]) => hiddenRow(Number(node), label));
     if (hidden.klima.inactive) rows.unshift(hiddenRow("klima", t("inactive.klima")));
     if (rows.length === 0) {
       const empty = document.createElement("li");
@@ -113,41 +135,79 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     list.replaceChildren(...rows);
   }
 
-  async function refresh(): Promise<void> {
+  function say(text: string, kind: "ok" | "err" | "" = ""): void {
+    status.className = kind === "" ? "status" : `status ${kind}`;
+    status.textContent = text;
+  }
+
+  /** Returns false when the list or the rules could not be loaded; then the last known ones stay. */
+  async function load(): Promise<boolean> {
+    const mine = ++started;
     const [nextHidden, nextRules] = await Promise.all([deps.fetchInactive(), deps.fetchRules()]);
-    hidden = nextHidden ?? hidden;
-    rules = nextRules ?? rules;
-    draw();
+    const complete = nextHidden !== null && nextRules !== null;
+    if (mine > newest) {
+      hidden = nextHidden ?? hidden;
+      rules = nextRules ?? rules;
+      if (complete) newest = mine;
+      draw();
+    }
+    return complete;
+  }
+
+  async function refresh(): Promise<void> {
+    const failed = t("budget.devices.listError");
+    const loaded = await load();
+    if (busy) return;
+    if (!loaded) say(failed, "err");
+    else if (status.textContent === failed) say("");
   }
 
   async function change(target: InactiveTarget, inactive: boolean): Promise<void> {
+    const focused = container.contains(document.activeElement);
     busy = true;
     draw();
-    status.className = "status";
-    status.textContent = "…";
+    say("…");
     const outcome = await deps.setInactive(target, inactive);
-    busy = false;
     if (outcome === "ok") deps.onChanged();
-    await refresh();
-    status.className = outcome === "ok" ? "status ok" : "status err";
-    if (outcome === "ok") status.textContent = t("wholeHome.saved");
-    else status.textContent = outcome === "alarm" ? t("inactive.alarm") : t("wholeHome.saveError");
+    await load();
+    busy = false;
+    draw();
+    if (outcome === "ok") say(t("wholeHome.saved"), "ok");
+    else say(outcome === "alarm" ? t("inactive.alarm") : t("wholeHome.saveError"), "err");
+    // The button that was used is disabled or gone.
+    if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) select.focus();
+  }
+
+  async function ask(): Promise<void> {
+    const target = select.value === "klima" ? "klima" : Number(select.value);
+    const name = isolated(select.selectedOptions[0]?.textContent ?? "");
+    // The rules may have changed since the panel was drawn, also on this page.
+    if (!await load()) {
+      say(t("budget.devices.listError"), "err");
+      return;
+    }
+    const message = [t("inactive.confirm", { name }), ruleText(target)].filter((part) => part !== "").join("\n\n");
+    if (deps.confirm(message)) await change(target, true);
   }
 
   mark.addEventListener("click", () => {
-    const target = select.value === "klima" ? "klima" : Number(select.value);
-    const name = select.selectedOptions[0]?.textContent ?? "";
-    const message = [t("inactive.confirm", { name }), ruleText(target)].filter((part) => part !== "").join("\n\n");
-    if (deps.confirm(message)) void change(target, true);
+    if (asking) return;
+    asking = true;
+    void ask().finally(() => { asking = false; });
   });
 
   draw();
   return {
-    setDevices: (next) => {
+    setDevices: (next, klimaActive) => {
       devices = next;
+      // Something became inactive or active, maybe in another browser.
+      const now = [...Object.keys(next), klimaActive].join();
+      if (now !== shown && !busy) void refresh();
+      shown = now;
       // Not while the list is open: replacing the options would close it.
       if (document.activeElement !== select) drawChoice();
     },
+    hiddenDevices: () => hidden?.devices ?? {},
     refresh,
   };
 }

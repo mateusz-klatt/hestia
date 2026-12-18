@@ -824,12 +824,12 @@ class Discovery(BaseModel):
 
 
 class InactiveKlima(BaseModel):
-    """``available`` is false when hestia has no klima.ir, and then ``file`` is null."""
+    """``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions."""
 
     model_config = _READ
     available: bool
     inactive: bool
-    file: str | None
+    file: str
 
 
 class InactiveDevices(BaseModel):
@@ -5644,7 +5644,8 @@ def build_openapi() -> dict:
                                 "content": {_APP_JSON: {"schema": _ref("OkResult")}}},
                         "400": {"description": "malformed, an unknown device, or alarm_sensor_in_use: the alarm "
                                                "settings still name this sensor", **err},
-                        "500": {"description": "registry save failed", **err},
+                        "500": {"description": "registry save failed, or alarm_unavailable: the alarm settings could "
+                                               "not be read. Nothing is marked.", **err},
                     },
                 },
             },
@@ -5783,7 +5784,8 @@ def build_openapi() -> dict:
                     "responses": {
                         "200": {"description": "saved",
                                 "content": {_APP_JSON: {"schema": _ref("AlarmSettingsResult")}}},
-                        "400": {"description": "invalid settings", **err},
+                        "400": {"description": "invalid settings, or alarm_sensor_inactive: a sensor to add is marked "
+                                               "as inactive", **err},
                         "503": alarm_unavailable,
                     },
                 },

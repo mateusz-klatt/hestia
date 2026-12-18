@@ -193,7 +193,7 @@ const live = new LiveController(
     }
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
     alarmHandle?.setDevices(data.devices);
-    inactivePanel?.setDevices(data.devices);
+    inactivePanel?.setDevices(data.devices, data.klima.file !== undefined);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
   },
@@ -211,7 +211,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const calendar = mountCalendar(el("calendar-root"), canEditCalendar);
   // Budget visibility follows live own or delegated ledger capability, not the legacy role projection.
   const budget = canViewBudget ? mountBudget(el("budget-root"), currentUsername, onLogout) : null;
-  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => latestDevices);
+  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => ({ ...inactivePanel?.hiddenDevices(), ...latestDevices }));
   const rf433 = renderRf433(el("rf433"), fetchRf433);
   const dbStats = renderDbStats(el("dbstats"), fetchDbStats);
   inactivePanel = isAdmin

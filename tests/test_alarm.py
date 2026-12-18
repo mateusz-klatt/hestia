@@ -928,7 +928,8 @@ class EngineTests(unittest.TestCase):
             proxy.dispatch_alarm_state(rt, None, {"door": "open"})
             proxy.dispatch_alarm_state(rt, b"\x12", {})
         handle = mock.Mock()
-        first = SimpleNamespace(registry=_Registry({}), event_bus=proxy.EventBus(), alarm_engine=SimpleNamespace(handle_state=handle))
+        first = SimpleNamespace(registry=_Registry({}), event_bus=proxy.EventBus(),
+                                alarm_engine=SimpleNamespace(handle_state=handle))
         with mock.patch.object(proxy, "_feed_discovery", return_value=True), \
              mock.patch.object(server, "_feed_discovery", return_value=True):
             proxy._publish_proxy_events(first, SimpleNamespace(), b"\x12", {"door": "open"}, None)

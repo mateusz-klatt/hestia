@@ -30,7 +30,7 @@ function mount(over: Partial<InactiveDeps> = {}): { root: HTMLElement; deps: Ina
     ...over,
   };
   const panel = renderInactive(root, deps);
-  panel.setDevices({ "5": device({ type: "light", name: "Lamp", room: "Hall" }), "9": device({ type: "door" }) });
+  panel.setDevices({ "5": device({ type: "light", name: "Lamp", room: "Hall" }), "9": device({ type: "door" }) }, true);
   return { root, deps, panel };
 }
 
@@ -54,18 +54,68 @@ describe("renderInactive", () => {
     const { root, deps, panel } = mount();
     await panel.refresh();
     q<HTMLSelectElement>(root, "select").value = "5";
-    q<HTMLButtonElement>(root, ".inactive-pick button").click();
-    expect(deps.confirm).toHaveBeenCalledWith(expect.stringMatching(/Lamp · Hall[\s\S]*stays on[\s\S]*evening, guard/));
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    mark.focus();
+    mark.click();
+    mark.click(); // asks once
     await vi.waitFor(() => { expect(q(root, ".status").textContent).toContain("Saved"); });
+    expect(deps.confirm).toHaveBeenCalledOnce();
+    expect(deps.confirm).toHaveBeenCalledWith(
+      expect.stringMatching(/\u2068Lamp · Hall\u2069[\s\S]*stays on[\s\S]*\u2068evening\u2069, \u2068guard\u2069/));
+    expect(document.activeElement).toBe(q(root, "select"));
     expect(deps.setInactive).toHaveBeenCalledWith(5, true);
     expect(deps.onChanged).toHaveBeenCalledOnce();
   });
 
   it("changes nothing without a confirmation", async () => {
-    const { root, deps, panel } = mount({ confirm: () => false });
+    const confirm = vi.fn(() => false);
+    const { root, deps, panel } = mount({ confirm });
     await panel.refresh();
     q<HTMLButtonElement>(root, ".inactive-pick button").click();
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
     expect(deps.setInactive).not.toHaveBeenCalled();
+  });
+
+  it("names a rule added since the panel was drawn, and doesn't ask without the rules", async () => {
+    const fetchRules = vi.fn<InactiveDeps["fetchRules"]>().mockResolvedValue([]);
+    const confirm = vi.fn<InactiveDeps["confirm"]>(() => false);
+    const { root, panel } = mount({ fetchRules, confirm });
+    await panel.refresh();
+    q<HTMLSelectElement>(root, "select").value = "5";
+    fetchRules.mockResolvedValue([rule("new", { actions: [{ op: "lights", channels: [[5, 99]] }] as Rule["actions"] })]);
+    q<HTMLButtonElement>(root, ".inactive-pick button").click();
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(confirm.mock.calls[0]?.[0]).toContain("new");
+    fetchRules.mockResolvedValue(null);
+    q<HTMLButtonElement>(root, ".inactive-pick button").click();
+    await vi.waitFor(() => { expect(q(root, ".status").textContent).toBe("Devices could not be loaded."); });
+    expect(confirm).toHaveBeenCalledOnce();
+    fetchRules.mockResolvedValue([]);
+    await panel.refresh();
+    expect(q(root, ".status").textContent).toBe("");
+  });
+
+  it("follows a change made in another browser", async () => {
+    const fetches = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue(none());
+    const { root, panel } = mount({ fetchInactive: fetches });
+    await panel.refresh();
+    const lamp = device({ type: "light", name: "Lamp" });
+    fetches.mockClear();
+    fetches.mockResolvedValue({ ...none(), devices: { "5": lamp } });
+    panel.setDevices({ "9": device({ type: "door" }) }, true);
+    await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("Lamp"); });
+    expect(panel.hiddenDevices()).toEqual({ "5": lamp });
+    panel.setDevices({ "9": device({ type: "door", name: "Front" }) }, true); // only a new name
+    expect(fetches).toHaveBeenCalledOnce();
+    panel.setDevices({ "9": device({ type: "door" }) }, false); // the air conditioning
+    expect(fetches).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells two devices with the same name apart", () => {
+    const { root, panel } = mount();
+    const lamp = device({ type: "light", name: "Lamp", room: "Hall" });
+    panel.setDevices({ "5": lamp, "6": lamp, "7": device({ type: "light", name: "Desk" }) }, true);
+    expect(labels(root)).toEqual(["Desk", "Lamp · Hall (#5)", "Lamp · Hall (#6)"]);
   });
 
   it.each([["alarm", "The alarm uses this sensor"], ["failed", "Couldn’t save"]] as const)(
@@ -104,16 +154,16 @@ describe("renderInactive", () => {
     expect(q(root, ".inactive-list").textContent).toBe("No inactive devices");
     const select = q<HTMLSelectElement>(root, "select");
     select.value = "9";
-    panel.setDevices({ "9": device({ type: "door" }) });
+    panel.setDevices({ "9": device({ type: "door" }) }, true);
     expect(select.value).toBe("9");
     select.focus();
-    panel.setDevices({});
+    panel.setDevices({}, true);
     expect(select.value).toBe("9");
   });
 
   it("has nothing to mark without devices", () => {
     const { root, panel } = mount({ fetchInactive: () => Promise.resolve(null) });
-    panel.setDevices({});
+    panel.setDevices({}, true);
     expect(q<HTMLButtonElement>(root, ".inactive-pick button").disabled).toBe(true);
   });
 });
@@ -122,6 +172,7 @@ describe("rulesUsing", () => {
   it("does not match the air conditioning without its file", () => {
     expect(rulesUsing(rules, "klima", null)).toEqual([]);
     expect(rulesUsing(rules, "klima", FILE)).toEqual(["cool"]);
+    expect(rulesUsing(rules, "klima", FILE.toUpperCase())).toEqual(["cool"]);
   });
 });
 

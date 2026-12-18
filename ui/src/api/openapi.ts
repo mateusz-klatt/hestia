@@ -9986,13 +9986,13 @@ export interface components {
         };
         /**
          * InactiveKlima
-         * @description ``available`` is false when hestia has no klima.ir, and then ``file`` is null.
+         * @description ``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.
          */
         InactiveKlima: {
             /** Available */
             available: boolean;
             /** File */
-            file: string | null;
+            file: string;
             /** Inactive */
             inactive: boolean;
         };
@@ -11530,7 +11530,7 @@ export interface operations {
                     "application/json": components["schemas"]["AlarmSettingsResult"];
                 };
             };
-            /** @description invalid settings */
+            /** @description invalid settings, or alarm_sensor_inactive: a sensor to add is marked as inactive */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -23146,7 +23146,7 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
-            /** @description registry save failed */
+            /** @description registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked. */
             500: {
                 headers: {
                     [name: string]: unknown;

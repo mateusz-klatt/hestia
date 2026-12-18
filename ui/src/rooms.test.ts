@@ -74,6 +74,17 @@ describe("createRoomsView — landing", () => {
     expect(container.textContent).not.toContain("Attic");
   });
 
+  it("leaves an open room whose last active device is gone", () => {
+    const { container, view } = mk();
+    const hall = { "1": device({ type: "light", room: "Hall" }) };
+    view.update(discovery({ ...hall, "2": device({ type: "thermostat", room: "Attic" }) }));
+    container.querySelector<HTMLButtonElement>(".room-card")?.click(); // Attic comes first
+    expect(container.querySelector(".room-card")).toBeNull();
+    view.update(discovery(hall));
+    expect(container.querySelectorAll(".room-card")).toHaveLength(1);
+    expect(container.textContent).not.toContain("Attic");
+  });
+
   it("renders a card per room (alphabetical, Inne last) with a pluralised count", () => {
     const { container, view } = mk({ Kuchnia: "🍳", Salon: "🛋️" });
     view.update(

@@ -64,6 +64,9 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
         # 0.105.0 (#539): inactive devices have their own path; discovery keeps its shape.
         self.assertEqual(set(paths.pop("/api/inactive-devices")), {"get", "post"})
+        invalid = paths["/api/alarm/settings"]["put"]["responses"]["400"]
+        self.assertIn("alarm_sensor_inactive", invalid["description"])
+        invalid["description"] = "invalid settings"
         del schemas["InactiveRequest"], schemas["InactiveKlima"], schemas["InactiveDevices"]
         # 0.103.0 (#489): acknowledge fired events through a seen event.
         ack_all = paths.pop("/api/alarm/events/ack-all")["post"]

@@ -61,9 +61,9 @@ from .alarm import PATH_STATUS as _PATH_ALARM_STATUS
 from .classifier import DeviceType
 from .db import AppMeta
 from .automations import rule_vocab
-from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, _CLOSED_SENTINEL, _LOOPBACK, _audit,
+from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, KLIMA_IR_FILE, _CLOSED_SENTINEL, _LOOPBACK, _audit,
                     _battery_warn_enabled, _merged_discovery, _num_env, _truthy_env,
-                    globals_snapshot, process_control_op)
+                    active_part, globals_snapshot, process_control_op)
 from .registry import KLIMA_KEY, is_inactive
 
 log = logging.getLogger("hestia.web")
@@ -1630,7 +1630,7 @@ async def _inactive_devices(request):  # NOSONAR S7503: aiohttp route handlers m
     inactive = is_inactive(rt.registry, KLIMA_KEY)
     return _json(HTTPStatus.OK, {
         "devices": _merged_discovery(rt, inactive=True),
-        "klima": {"available": bool(KLIMA), "inactive": inactive, "file": KLIMA.get("file")},
+        "klima": {"available": bool(KLIMA), "inactive": inactive, "file": KLIMA_IR_FILE},
     })
 
 
@@ -2100,6 +2100,8 @@ async def _scene(request):
     for i, op in enumerate(ops):
         if i > 0 and INJECT_GAP_SECS > 0:
             await asyncio.sleep(INJECT_GAP_SECS)   # pace the fan-out so a big sweep doesn't wedge the gateway
+        if active_part(rt, op) is None:
+            continue                               # marked as inactive since the sweep began
         resp = await process_control_op(rt, op)
         if resp.get("ok"):
             sent += 1
@@ -2249,11 +2251,12 @@ async def _discovery(request):  # NOSONAR S7503: aiohttp route handlers must be 
     globs = globals_snapshot(rt.state, include_crib_extras=version >= _CRIB_HUMIDITY_VERSION)
     # Inactive looks like a hestia without a klima.ir, which every client already handles.
     klima, klima_state = ({}, None) if is_inactive(rt.registry, KLIMA_KEY) else (KLIMA, rt.state.klima)
+    ir_buttons = [button for button in IR_BUTTONS if active_part(rt, {**button, "op": "ir"}) is not None]
     # mode = the RUNNING server; target_mode = the PERSISTED registry mode (Phase-3 graduation,
     # applied on next restart); env_override = HESTIA_MODE if it is pinning the mode (else null).
     return _json(HTTPStatus.OK,
                  {"devices": devices, "summary": _summary(devices), "globals": globs,
-                  "ir_buttons": IR_BUTTONS, "klima": klima, "klima_state": klima_state,
+                  "ir_buttons": ir_buttons, "klima": klima, "klima_state": klima_state,
                   "rule_vocab": rule_vocab(),
                   "mode": rt.mode, "target_mode": rt.registry.mode,
                   "env_override": os.environ.get("HESTIA_MODE")})
