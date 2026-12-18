@@ -199,7 +199,7 @@ describe("formatAuditResult", () => {
     expect(formatAuditResult("fired")).toBe("Fired");
     expect(formatAuditResult("armed")).toBe("Armed");
     expect(formatAuditResult("idle")).toBe("Idle");
-    expect(formatAuditResult("withdrawn")).toBe("Turned off on the device");
+    expect(formatAuditResult("withdrawn")).toBe("Turned off or signed out on the device");
     expect(formatAuditResult("removed")).toBe("Removed by a manager");
     expect(formatAuditResult("revoked")).toBe("Sign-in or access ended");
     expect(formatAuditResult("error: serial closed")).toBe("error: serial closed");

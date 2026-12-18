@@ -56,7 +56,7 @@ export interface AlarmApi {
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
   /** Contract 0.104.0: let Auto arm without a member who is no longer counted, or take that back. */
   leaveMemberOut?: (username: string, leftOut: boolean) => Promise<AlarmMemberLeaveOutResult | null>;
-  /** Confirms a bulk acknowledgement, an unenroll or leaving a member out; defaults to `window.confirm`. */
+  /** Confirms a bulk acknowledgement, an unenroll, or leaving a member out and back; defaults to `window.confirm`. */
   confirm?: (message: string) => boolean;
 }
 
@@ -376,8 +376,14 @@ export function mountAlarm(
   uncountedTitle.textContent = t("alarm.uncounted.title");
   const uncountedList = el("ul", "alarm-device-list");
   const uncountedStatus = statusRegion();
-  uncounted.append(uncountedTitle, uncountedList);
+  // Choosing Auto while it is on ends no hold, so say what does.
+  const startAfresh = el("p", "alarm-device-meta");
+  startAfresh.textContent = t("alarm.uncounted.startAfresh", {
+    disarmed: t("alarm.mode.disarmed"), auto: t("alarm.mode.auto"),
+  });
+  uncounted.append(uncountedTitle, uncountedList, startAfresh);
   let uncountedPaintKey = "";
+  let nobodyCounted = false;
   let leavingOut = false;
   const leaveMemberOut = canManage ? api.leaveMemberOut : undefined;
   const modeGroup = el("div", "alarm-mode");
@@ -634,10 +640,11 @@ export function mountAlarm(
     const name = el("bdi", "alarm-device-name");
     name.textContent = member.username;
     const meaning = el("span", "alarm-device-meta");
-    meaning.textContent = uncountedText(member.status);
+    meaning.textContent = nobodyCounted ? t("alarm.uncounted.other") : uncountedText(member.status);
     row.append(name, meaning);
     const leftOut = member.status === "left_out";
-    if (leaveMemberOut !== undefined && (leftOut || member.status === "missing" || member.status === "held")) {
+    const droppedOut = member.status === "missing" || member.status === "held";
+    if (leaveMemberOut !== undefined && (leftOut || (droppedOut && !nobodyCounted))) {
       const toggle = el("button", "alarm-device-remove");
       toggle.type = "button";
       toggle.textContent = t(leftOut ? "alarm.uncounted.restore" : "alarm.uncounted.leaveOut");
@@ -653,11 +660,13 @@ export function mountAlarm(
       .find((button) => button.closest("li")?.dataset.username === username);
   }
 
-  /** Auto's count only matters in Auto. */
-  function paintUncounted(shown: AlarmUncountedMember[]): void {
+  /** Auto's count only matters in Auto, and with nobody counted Auto can't arm whoever is left out. */
+  function paintUncounted(shown: AlarmUncountedMember[], nobody = false): void {
+    nobodyCounted = nobody;
     uncounted.hidden = shown.length === 0;
+    startAfresh.hidden = nobody || !shown.some((member) => member.status === "held");
     // Keep unchanged rows, so clicks and focus survive the next poll.
-    const key = JSON.stringify(shown);
+    const key = JSON.stringify([nobody, shown]);
     if (key === uncountedPaintKey) return;
     uncountedPaintKey = key;
     const active = document.activeElement;
@@ -673,7 +682,8 @@ export function mountAlarm(
 
   async function setLeftOut(username: string, leftOut: boolean): Promise<void> {
     if (leaveMemberOut === undefined || leavingOut) return;
-    if (leftOut && !confirm(t("alarm.uncounted.leaveOutConfirm", { user: username }))) return;
+    const question = leftOut ? "alarm.uncounted.leaveOutConfirm" : "alarm.uncounted.restoreConfirm";
+    if (!confirm(t(question, { user: username }))) return;
     const hadFocus = uncountedButton(username) === document.activeElement;
     uncountedStatus.textContent = "";
     uncountedStatus.className = "status";
@@ -891,7 +901,7 @@ export function mountAlarm(
     if (wasDisarmed !== (status.mode === "disarmed")) armPoll();
     paintChip(status);
     members.textContent = status.members.map(memberLine).join(" · ");
-    paintUncounted(status.mode === "auto" ? status.uncounted_members ?? [] : []);
+    paintUncounted(status.mode === "auto" ? status.uncounted_members ?? [] : [], status.members.length === 0);
     const event = status.last_event;
     if (event !== null && event.acked_at !== null) {
       const previous = eventsById.get(event.id);

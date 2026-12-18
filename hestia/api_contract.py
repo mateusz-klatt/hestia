@@ -1037,7 +1037,7 @@ class AlarmUncountedMember(BaseModel):
     status: Annotated[Literal["missing", "held", "left_out", "never_counted"], Field(
         description="missing: counted before, so Auto mode does not arm until the member is counted again or left "
                     "out. held: dropped out after Auto had armed the alarm, so Auto can stay armed or arm again "
-                    "until a counted member is home or somebody sets the mode. left_out: a manager confirmed that Auto may arm "
+                    "until a counted member is home or somebody changes the mode. left_out: a manager confirmed that Auto may arm "
                     "without the member. never_counted: no phone of theirs has ever counted, which does not keep "
                     "Auto from arming. Treat an unknown value as not counted.",
     )]
@@ -5936,8 +5936,9 @@ def build_openapi() -> dict:
                     "summary": "Let Auto mode arm without a member who is no longer counted, or take that back",
                     "description": "Requires a session with alarm.control and system.manage_users. A cookie session also needs a "
                     "same-origin Origin header. Being counted again clears the confirmation, so a later drop blocks "
-                    "Auto again. Leaving a member out can arm the alarm at once. Taken back while Auto has the alarm "
-                    "armed, the member is held. Repeating a choice changes nothing. Audited as alarm_member_left_out "
+                    "Auto again, and so does losing the right to report presence. Leaving a member out can arm the alarm at once. Taking it back restores held if the "
+                    "member was held and that hold has not ended since, and missing otherwise, which can disarm the "
+                    "alarm at once. Repeating a choice changes nothing. Audited as alarm_member_left_out "
                     f"or alarm_member_restored. Available from {ALARM_MEMBERS_VERSION_LABEL}.",
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": True,

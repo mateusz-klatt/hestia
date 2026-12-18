@@ -36,7 +36,7 @@ AUTO_IDLE = Alert("Alarm: Auto mode cannot arm. There is no active presence devi
                   "auto_idle")
 MEMBER_MISSING = Alert("Alarm: Auto mode will not arm. A household member's phone no longer reports. Reconnect it, or "
                        "leave the member out on Hestia's alarm page.", "hestia-alarm-member-missing", "member_missing")
-AUTO_BLOCKED = Alert("Alarm: Auto mode did not arm. Everyone who is counted has left, but a household member is not "
+AUTO_BLOCKED = Alert("Alarm: Auto mode is not armed. Everyone who is counted has left, but a household member is not "
                      "counted. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-blocked", "auto_blocked")
 AUTO_STALE = Alert("Alarm: Auto mode has stopped arming. There is no recent news from a phone. Arm the alarm by hand "
                    "if nobody is home.", "hestia-alarm-auto-stale", "auto_stale")

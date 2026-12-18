@@ -1663,23 +1663,25 @@ class AlarmPresence(Base):
 class AlarmHouseholdMember(Base):
     """A member whose presence has counted for Auto mode at least once (#525).
 
-    ``held`` marks one who dropped out of the count while Auto had the alarm armed, and so doesn't block it yet.
-    ``left_out_by`` and ``left_out_at`` record a manager's confirmation that Auto may arm without the member.
+    ``held`` is null while the member is counted. It is decided when they drop out: true if an arming in Auto was
+    remembered, so that they don't block it yet, and false if they are missing. ``left_out_by`` and ``left_out_at``
+    record a manager's confirmation that Auto may arm without them; ``held`` then says what a take-back restores.
+    The row stays, as missing, while the member isn't eligible for the household, and goes with the account.
     """
 
     __tablename__ = "alarm_household_members"
     __table_args__ = (
         CheckConstraint("held IN (0, 1)", name="ck_alarm_household_members_held"),
         CheckConstraint(
-            "(left_out_by IS NULL AND left_out_at IS NULL) OR (held = 0 "
+            "(left_out_by IS NULL AND left_out_at IS NULL) OR (held IS NOT NULL "
             "AND typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
             "AND typeof(left_out_at) = 'real' AND left_out_at >= 0)",
             name="ck_alarm_household_members_left_out",
         ),
     )
     username: Mapped[str] = mapped_column(
-        ForeignKey("users.username", name="fk_alarm_household_members_username"), primary_key=True)
-    held: Mapped[bool] = mapped_column(server_default=text("0"))
+        ForeignKey("users.username", name="fk_alarm_household_members_username", ondelete="CASCADE"), primary_key=True)
+    held: Mapped[bool | None]
     left_out_by: Mapped[str | None]
     left_out_at: Mapped[float | None]
 

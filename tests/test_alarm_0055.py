@@ -2,14 +2,18 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import unittest
+from zoneinfo import ZoneInfo
 
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
+from sqlalchemy.orm import sessionmaker
 
-from hestia import alarm, db
+from hestia import alarm, db, store_sql
 from tests.migration_head import HEAD
+from tests.test_alarm import _live_token, _Registry
 
 _TOKEN = (
     "INSERT INTO budget_receipt_device_tokens (id, owner, actor, token_hmac, device_name, issued_permissions, "
@@ -18,6 +22,7 @@ _TOKEN = (
 )
 _REPORT = json.dumps(["presence.report"])
 _BUDGET = json.dumps(["budget.view"])
+SEEDED = ["disabled", "enrolled", "replaced", "revoked", "viewer", "withdrawn"]
 
 
 def _schema(conn):
@@ -32,8 +37,10 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         self.addCleanup(db.reset_engine_cache)
         self.path = Path(directory.name) / "household_members.db"
 
-    def upgrade(self, phase=None, *, granted=()):
-        """Accounts of every kind, each with a trace of presence except ``ledger`` and ``budget-only``."""
+    def upgrade(self):
+        """Accounts of every kind, each with a trace of presence except ``ledger`` and ``budget-only``.
+
+        ``reused`` was added again after the entry about its name, ``gone`` has no account any more."""
         prior = db.make_engine(self.path)
         db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0054"))
         with prior.begin() as conn:
@@ -41,7 +48,7 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
             for username, role, disabled in (
                 ("ledger", "admin", 0), ("budget-only", "admin", 0), ("enrolled", "admin", 0),
                 ("revoked", "operator", 0), ("replaced", "operator", 0), ("withdrawn", "admin", 0),
-                ("disabled", "admin", 1), ("viewer", "viewer", 0),
+                ("disabled", "admin", 1), ("viewer", "viewer", 0), ("reused", "admin", 0),
             ):
                 conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
                                      "VALUES (?, 'unused', ?, ?)", (username, role, disabled))
@@ -55,15 +62,16 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
             for username in ("enrolled", "viewer"):
                 conn.exec_driver_sql("INSERT INTO alarm_presence (device_id, username) VALUES (?, ?)",
                                      (f"{username}-phone", username))
-            for action, username in (("alarm_device_unenrolled", "withdrawn"), ("alarm_device_unenrolled", "gone"),
-                                     ("alarm_device_unenrolled", "disabled"), ("alarm_armed", "budget-only")):
-                conn.exec_driver_sql("INSERT INTO audit (ts, actor, action, detail) VALUES (1.0, ?, ?, ?)",
-                                     (username, action, username))
-            if phase is not None:
-                conn.exec_driver_sql("INSERT INTO app_meta (key, value) VALUES ('authz_policy_phase', ?)", (phase,))
-            for username in granted:
-                conn.exec_driver_sql("INSERT INTO permission_grants (username, permission_id) "
-                                     "VALUES (?, 'presence.report')", (username,))
+            for action, target, detail in (
+                ("user_add", "withdrawn", "role=admin"), ("alarm_device_unenrolled", "old-phone", "withdrawn"),
+                ("user_add", "withdrawn", "{}"),  # not an entry about a new account
+                ("alarm_device_unenrolled", "old-phone", "gone"),
+                ("alarm_device_unenrolled", "old-phone", "disabled"),
+                ("alarm_device_unenrolled", "old-phone", "reused"), ("user_add", "reused", "role=admin"),
+                ("alarm_armed", None, "budget-only"),
+            ):
+                conn.exec_driver_sql("INSERT INTO audit (ts, actor, action, target, detail) "
+                                     "VALUES (1.0, 'ledger', ?, ?, ?)", (action, target, detail))
         prior.dispose()
         engine, _sessions = db.init_db(self.path)
         self.addCleanup(engine.dispose)
@@ -76,21 +84,48 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         self.assertEqual({tuple(row[1:]) for row in rows}, {(0, None, None)})
         return [row[0] for row in rows]
 
-    def test_roles_decide_before_the_catalog(self):
+    def test_every_account_with_a_trace_of_a_reporting_phone_is_seeded(self):
         engine = self.upgrade()
-        self.assertEqual(self.seeded(engine), ["enrolled", "replaced", "revoked", "withdrawn"])
+        self.assertEqual(self.seeded(engine), SEEDED)
         with engine.connect() as conn:
             self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), HEAD)
             self.assertEqual(compare_metadata(MigrationContext.configure(
                 conn, opts={"compare_type": True}), db.metadata), [])
 
-    def test_the_compatible_catalog_needs_the_role_and_the_grant(self):
-        engine = self.upgrade("catalog_compat", granted=("enrolled", "withdrawn", "viewer", "disabled", "budget-only"))
-        self.assertEqual(self.seeded(engine), ["enrolled", "withdrawn"])
+    def test_an_account_gets_no_row_without_a_trace_of_its_own(self):
+        seeded = self.seeded(self.upgrade())
+        for name, username in (("no trace", "ledger"), ("only a budget credential", "budget-only"),
+                               ("deleted account", "gone"), ("entry from before the account", "reused")):
+            with self.subTest(name):
+                self.assertNotIn(username, seeded)
 
-    def test_the_custom_catalog_needs_only_the_grant(self):
-        engine = self.upgrade("catalog_custom", granted=("enrolled", "viewer", "disabled", "budget-only"))
-        self.assertEqual(self.seeded(engine), ["enrolled", "viewer"])
+    def test_an_ineligible_account_blocks_only_once_it_is_eligible(self):
+        engine = self.upgrade()
+        sessions = sessionmaker(engine)
+        alarm_engine = alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), zone=ZoneInfo("UTC"))
+
+        def assert_state(armed, missing):
+            status = alarm_engine.status()
+            self.assertEqual({row["username"] for row in status["uncounted_members"] if row["status"] == "missing"},
+                             missing)
+            self.assertEqual({row["username"] for row in status["uncounted_members"]
+                              if row["status"] == "never_counted"}, {"budget-only", "ledger", "reused"})
+            self.assertEqual(status["effective_armed"], armed)
+            self.assertEqual(status["auto_idle_reason"], None if armed else "member_not_counted")
+
+        _live_token(sessions, "new-phone", "enrolled", time.time(), issued_permissions=_REPORT)
+        alarm_engine.enroll("new-phone", "enrolled")
+        alarm_engine.report_presence("new-phone", "enrolled", "away")
+        assert_state(False, {"replaced", "revoked", "withdrawn"})
+        for username in ("replaced", "revoked", "withdrawn"):
+            alarm_engine.leave_member_out(username, True, "ledger")
+        assert_state(True, set())
+        self.assertEqual(store_sql.set_user_disabled("disabled", False, path=self.path), "ok")
+        assert_state(False, {"disabled"})
+        alarm_engine.leave_member_out("disabled", True, "ledger")
+        assert_state(True, set())
+        self.assertEqual(store_sql.set_user_role("viewer", "operator", path=self.path), "ok")
+        assert_state(False, {"viewer"})
 
     def test_downgrade_restores_0054_and_a_second_upgrade_seeds_again(self):
         dropped = {alarm._AUTO_WAS_ARMED_KEY, alarm._UNCOUNTED_KEY, alarm._BLOCKED_NOTED_KEY, alarm._STALE_NOTED_KEY,
@@ -118,7 +153,7 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         older.dispose()
         again, _sessions = db.init_db(self.path)
         self.addCleanup(again.dispose)
-        self.assertEqual(self.seeded(again), ["enrolled", "replaced", "revoked", "withdrawn"])
+        self.assertEqual(self.seeded(again), SEEDED)
 
 
 if __name__ == "__main__":

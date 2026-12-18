@@ -2,7 +2,6 @@
 Synthetic data only."""
 from __future__ import annotations
 
-import json
 import unittest
 from unittest import mock
 
@@ -68,6 +67,7 @@ class NoticeTests(unittest.TestCase):
     def _both_home(self):
         """Both members counted and at home, with nothing sent or pending from before."""
         self.notifier.offline = False
+        self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S)
         self.engine.set_mode("auto", "owner")
         for username in ("owner", "spouse"):
             self._count(username, "home")
@@ -125,6 +125,7 @@ class NoticeTests(unittest.TestCase):
             ("system", "alarm_member_uncounted", "spouse", None, None),
         ])
         # The next departure is another one.
+        self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S)
         self._report("home", "owner")
         self._report("away", "owner")
         self._assert_sent(MISSING, BLOCKED, BLOCKED)
@@ -154,9 +155,23 @@ class NoticeTests(unittest.TestCase):
         self._assert_sent(MISSING)
         self.assertEqual(len(self._journal("alarm_member_uncounted")), 1)
 
-    def test_ending_a_hold_by_setting_auto_again_tells_that_the_alarm_is_off(self):
+    def test_choosing_the_mode_that_is_on_neither_tells_nor_drops_anything(self):
         self._everyone_leaves()
         self.engine.unenroll("spouse-phone")
+        self.assertTrue(self.engine.set_mode("auto", "owner")["effective_armed"])
+        self._assert_sent()
+        for prepare in (self._missing_unsent, self._blocked_unsent, self._stale_unsent):
+            with self.subTest(prepare.__name__):
+                prepare()
+                before = [self.engine.idle_notice(alert.kind) for alert in push_providers.NOTICES]
+                self.engine.set_mode("auto", "owner")
+                self.assertEqual([self.engine.idle_notice(alert.kind) for alert in push_providers.NOTICES], before)
+
+    def test_ending_a_hold_by_changing_the_mode_tells_that_the_alarm_is_off(self):
+        self._everyone_leaves()
+        self.engine.unenroll("spouse-phone")
+        self.engine.set_mode("disarmed", "owner")
+        self._assert_sent()
         self.assertFalse(self.engine.set_mode("auto", "owner")["effective_armed"])
         self._assert_sent(BLOCKED)
 
@@ -187,7 +202,109 @@ class NoticeTests(unittest.TestCase):
         self.engine.leave_member_out("spouse", False, "owner")
         self._assert_sent(MISSING, MISSING)
 
-    # -- Auto stayed off --------------------------------------------------------------------------
+    # -- Auto isn't armed in an empty home --------------------------------------------------------
+
+    def _armed_without_the_lodger(self, lose):
+        """The lodger was counted, then lost their place, and everybody else has left."""
+        self._both_home()
+        self._count("lodger", "home")
+        lose()
+        self._report("away", "spouse", "owner")
+        self.assertTrue(self.engine.status()["effective_armed"])
+        self.assertEqual(self.notifier.sent, [])
+
+    def test_a_member_who_is_eligible_again_and_disarms_an_empty_home_is_one_notice(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+
+        def disabled(value):
+            return lambda: self.assertEqual(store_sql.set_user_disabled("lodger", value, path=self.path), "ok")
+
+        def role(value):
+            return lambda: self.assertEqual(store_sql.set_user_role("lodger", value, path=self.path), "ok")
+
+        def granted(*permissions):
+            return lambda: store_sql.replace_user_grants(
+                "lodger", [{"permission_id": permission, "target_owner": None} for permission in permissions],
+                actor="owner", path=self.path)
+
+        for name, lose, regain in (
+            ("account", disabled(True), disabled(False)),
+            ("role", role("viewer"), role("operator")),
+            ("permission", granted("calendar.view"), granted("calendar.view", alarm.PERMISSION_REPORT)),
+        ):
+            with self.subTest(name):
+                if name == "permission":
+                    store_sql.activate_catalog_compat(path=self.path)
+                self._armed_without_the_lodger(lose)
+                before = len(self._journal("alarm_member_uncounted"))
+                regain()
+                self.assertFalse(self.engine.status()["effective_armed"])
+                self._assert_sent(BLOCKED)
+                self.assertEqual(self._journal("alarm_member_uncounted")[before:],
+                                 [("system", "alarm_member_uncounted", "lodger", None, None)])
+
+    def test_an_arming_between_two_blocks_of_one_departure_makes_the_second_one_news(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._both_home()
+        self._count("lodger", "home")
+        store_sql.set_user_disabled("lodger", True, path=self.path)
+        self.engine.unenroll("spouse-phone")
+        self._report("away", "owner")
+        self.assertEqual(self.notifier.sent, [MISSING, BLOCKED])
+        self.assertTrue(self.engine.leave_member_out("spouse", True, "owner")["effective_armed"])
+        store_sql.set_user_disabled("lodger", False, path=self.path)
+        self._assert_sent(MISSING, BLOCKED, BLOCKED)
+
+    def test_an_ineligible_member_is_neither_told_of_nor_journalled(self):
+        self._both_home()
+        before = len(self._journal("alarm_member_uncounted"))
+        store_sql.set_user_disabled("spouse", True, path=self.path)
+        self._report("away", "owner")
+        self.assertTrue(self.engine.status()["effective_armed"])
+        self._assert_sent()
+        self.assertEqual(len(self._journal("alarm_member_uncounted")), before)
+
+    def test_taking_back_leave_out_in_an_empty_home_is_one_notice(self):
+        self._both_home()
+        self.engine.unenroll("spouse-phone")
+        self.engine.leave_member_out("spouse", True, "owner")
+        self._report("away", "owner")
+        self._assert_sent(MISSING)
+        self.assertFalse(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"])
+        self._assert_sent(MISSING, BLOCKED)
+
+    def test_going_back_from_armed_by_hand_to_a_blocked_auto_is_told(self):
+        self._both_home()
+        self.engine.unenroll("spouse-phone")
+        self._report("away", "owner")
+        self.engine.set_mode("armed", "owner")
+        self._assert_sent(MISSING, BLOCKED)
+        self.engine.set_mode("auto", "owner")
+        self._assert_sent(MISSING, BLOCKED, BLOCKED)
+
+    def test_reports_that_flip_soon_after_the_notice_do_not_repeat_it(self):
+        self._both_home()
+        self.engine.unenroll("spouse-phone")
+        self._report("away", "owner")
+        for _ in range(5):
+            for state in ("home", "away"):
+                self.clock.advance(5)
+                self._report(state, "owner")
+                self.engine.status()
+        self._assert_sent(MISSING, BLOCKED)
+        self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S)
+        self._assert_sent(MISSING, BLOCKED)  # time alone is no news either
+        for state in ("home", "away"):
+            self._report(state, "owner")
+        self._assert_sent(MISSING, BLOCKED, BLOCKED)
+
+    def test_a_report_that_goes_stale_during_a_block_is_not_the_cause(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._armed_without_the_lodger(lambda: store_sql.set_user_disabled("lodger", True, path=self.path))
+        store_sql.set_user_disabled("lodger", False, path=self.path)
+        self.clock.advance(DAY + 1)
+        self.assertEqual(self.engine.status()["household"], "unknown")
+        self._assert_sent(BLOCKED)
 
     def test_one_departure_is_told_once_whatever_happens_until_somebody_is_home(self):
         self._both_home()
@@ -273,7 +390,7 @@ class NoticeTests(unittest.TestCase):
             (self._missing_unsent, (counted, leave_out, mode("armed"), mode("disarmed"))),
             (self._blocked_unsent, (counted, leave_out, mode("armed"), mode("disarmed"),
                                     lambda: self._report("home", "owner"))),
-            (self._stale_unsent, (counted, mode("armed"), mode("disarmed"), mode("auto"),
+            (self._stale_unsent, (counted, mode("armed"), mode("disarmed"),
                                   lambda: self._report("home", "owner"))),
         ):
             for number, change in enumerate(changes):
@@ -401,6 +518,10 @@ class NoticeTests(unittest.TestCase):
     # -- why a device left ------------------------------------------------------------------------
 
     def test_every_way_out_is_journalled_with_its_cause(self):
+        def ended_by_the_phone():
+            with self.sessions.begin() as session:
+                alarm.unenroll_device(session, "spouse-phone", by_phone=True)
+
         def found_revoked():
             with self.sessions.begin() as session:
                 session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at = self.clock()
@@ -418,6 +539,7 @@ class NoticeTests(unittest.TestCase):
 
         for name, leave, actor, cause in (
             ("phone", lambda: self.engine.withdraw_presence("spouse-phone", "spouse"), "spouse", "withdrawn"),
+            ("sign-out on the phone", ended_by_the_phone, "spouse", "withdrawn"),
             ("manager", lambda: self.engine.remove_device("spouse-phone", "owner"), "owner", "removed"),
             ("credential", lambda: self.engine.unenroll("spouse-phone"), "system", "revoked"),
             ("found by an evaluation", found_revoked, "system", "revoked"),
@@ -492,12 +614,10 @@ class NoticeApiTests(unittest.IsolatedAsyncioTestCase):
         store.exchange("admin", "Vesta", device["token"], generation=0, presence_opt_in=True)
         self.rt.alarm_engine.status()
         self.assertEqual(await self._rows(api_contract.ALARM_MEMBERS_VERSION_LABEL), [])
-        # One that gives up presence is a drop.
-        with self.sessions.begin() as session:
-            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
-            device_token.update_issued_permissions(
-                session, row, frozenset(json.loads(row.issued_permissions)) - {alarm.PERMISSION_REPORT})
-        self.assertIn(("alarm_device_unenrolled", device["token_id"], "revoked"),
+        # One that comes back without presence is a drop by the phone.
+        device = self._hdt1()
+        store.exchange("admin", "Vesta", device["token"], generation=0)
+        self.assertIn(("alarm_device_unenrolled", device["token_id"], "withdrawn"),
                       await self._rows(api_contract.ALARM_MEMBERS_VERSION_LABEL))
 
 
