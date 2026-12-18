@@ -170,7 +170,7 @@ const pl: Partial<Messages> = {
   "audit.result.cancelled": "Anulowano",
   "audit.result.withdrawn": "Wyłączone lub wylogowane na urządzeniu",
   "audit.result.removed": "Usunięte przez zarządzającego",
-  "audit.result.revoked": "Logowanie lub dostęp wygasły",
+  "audit.result.revoked": "Zakończono logowanie lub dostęp",
   "alarm.banner.title": "Alarm — aktywność w domu",
   "alarm.banner.pending": "Alarm — opóźnienie wejścia",
   "alarm.banner.ack": "Potwierdź",
