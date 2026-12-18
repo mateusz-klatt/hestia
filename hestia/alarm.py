@@ -363,7 +363,8 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
             if username in counted:
                 row.held, row.left_out_by, row.left_out_at = False, None, None
             elif username in uncounted:
-                row.held = uncounted[username] == MEMBER_HELD
+                # One who is left out keeps the mark for a take-back, until whatever ends every hold ends it too.
+                row.held = not home and (row.held or uncounted[username] == MEMBER_HELD)
             else:
                 session.delete(row)
         if was_armed is None:
@@ -381,6 +382,10 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
 def _end_holds(session) -> None:
     """A person sets the mode: arming after that is a new arming, which a member who dropped out blocks."""
     session.execute(update(AlarmHouseholdMember).values(held=False))
+    _forget_arming(session)
+
+
+def _forget_arming(session) -> None:
     session.execute(delete(AppMeta).where(AppMeta.key == _AUTO_WAS_ARMED_KEY))
 
 
@@ -1027,7 +1032,8 @@ class AlarmEngine:
     ) -> dict:
         """A manager confirms that Auto may arm without a member who dropped out of the count, or takes that back.
 
-        Taken back, the member is held or missing as if they had dropped out just then.
+        Taken back, a member who was held is held again if that arming is still remembered. Anyone else is missing
+        and blocks at once: a missing member rules out an arming, so one remembered now was made without them.
         Repeating a choice changes nothing. ``check`` runs first in the write transaction, as in ``remove_device``.
         """
         with self._factory().begin() as session:
@@ -1045,7 +1051,8 @@ class AlarmEngine:
                 raise ValueError("alarm_member_never_counted")
             if left_out != (status == MEMBER_LEFT_OUT):
                 row = session.get(AlarmHouseholdMember, username)
-                row.held = False
+                if not left_out and not row.held:
+                    _forget_arming(session)
                 row.left_out_by, row.left_out_at = (actor, now) if left_out else (None, None)
                 store_sql.append_audit_in_session(
                     session, actor=actor, action=AUDIT_MEMBER_LEFT_OUT if left_out else AUDIT_MEMBER_RESTORED,

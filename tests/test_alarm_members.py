@@ -416,7 +416,7 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.unenroll("spouse-phone")
         self._assert_blocked()
 
-    def test_taking_it_back_blocks_unless_auto_is_armed(self):
+    def test_taking_it_back_at_home_is_audited_once_and_the_member_is_missing_again(self):
         self._reset()
         self.engine.unenroll("spouse-phone")
         self.engine.leave_member_out("spouse", True, "owner")
@@ -425,10 +425,99 @@ class MemberRuleTests(unittest.TestCase):
         self._assert_state(False, {"spouse": "missing"}, household="occupied")
         self.assertEqual(self._journal(), [("owner", "alarm_member_restored", "spouse"),
                                            ("owner", "alarm_member_left_out", "spouse")])
-        self.engine.leave_member_out("spouse", True, "owner")
+
+    def _restart(self):
+        before = self.engine.status()
+        self.engine = self._engine()
+        self.engine.recover()
+        self.assertEqual(self.engine.status(), before)
+
+    def _take_back(self, armed):
+        self._assert_state(True, {"spouse": "left_out"}, household="empty")
+        self.assertEqual(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"], armed)
+
+    def _left_out_while_missing(self):
+        self._reset()
+        self.engine.unenroll("spouse-phone")
         self.engine.report_presence("owner-phone", "owner", "away")
-        self.assertTrue(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"])
-        self._assert_held()
+        self._assert_blocked()
+        self.assertTrue(self.engine.leave_member_out("spouse", True, "owner")["effective_armed"])
+
+    def test_taking_back_a_member_who_was_missing_disarms_auto(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self._left_out_while_missing()
+                if restart:
+                    self._restart()
+                self._take_back(False)
+                self._assert_blocked()
+                self._restart()
+                self.engine.report_presence("owner-phone", "owner", "away")
+                self._assert_blocked()
+
+    def test_taking_back_a_missing_member_after_a_return_and_a_new_departure_blocks(self):
+        self._left_out_while_missing()
+        self.engine.report_presence("owner-phone", "owner", "home")
+        self.assertTrue(self.engine.report_presence("owner-phone", "owner", "away")["effective_armed"])
+        self._take_back(False)
+        self._assert_blocked()
+
+    def test_taking_back_a_held_member_during_the_same_arming_keeps_the_alarm_armed(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self._hold()
+                self.engine.leave_member_out("spouse", True, "owner")
+                if restart:
+                    self._restart()
+                self._take_back(True)
+                self._assert_held()
+                self._door_fires()
+
+    def test_taking_back_a_held_member_after_that_arming_ended_blocks_despite_a_newer_one(self):
+        def comes_home():
+            self.engine.report_presence("owner-phone", "owner", "home")
+
+        def sets_auto_again():
+            self.engine.set_mode("auto", "owner")
+
+        for end in (comes_home, sets_auto_again):
+            for restart in (False, True):
+                with self.subTest(end=end.__name__, restart=restart):
+                    self._hold()
+                    self.engine.leave_member_out("spouse", True, "owner")
+                    end()
+                    with self.sessions() as session:
+                        self.assertFalse(session.get(db.AlarmHouseholdMember, "spouse").held)
+                    self.engine.report_presence("owner-phone", "owner", "away")  # the newer arming
+                    if restart:
+                        self._restart()
+                    self._take_back(False)
+                    self._assert_blocked()
+
+    def test_a_member_enrolled_again_while_left_out_counts_by_their_own_reports(self):
+        for prepare in (self._hold, self._left_out_while_missing):
+            with self.subTest(prepare.__name__):
+                prepare()
+                self.engine.leave_member_out("spouse", True, "owner")
+                self._count("spouse", "home")
+                for state, armed, household in (("home", False, "occupied"), ("away", True, "empty")):
+                    self.engine.report_presence("spouse-phone", "spouse", state)
+                    with self.assertRaises(ValueError) as caught:
+                        self.engine.leave_member_out("spouse", False, "owner")
+                    self.assertEqual(caught.exception.args, ("alarm_member_counted",))
+                    self._assert_state(armed, {}, household=household)
+
+    def test_removing_the_dead_phone_of_somebody_who_came_home_can_arm_at_once(self):
+        """What the removal warning says: ``alarm.devices.unenrollArmWarning`` in the web UI."""
+        self._reset()
+        for username in ("owner", "spouse"):
+            self.engine.report_presence(f"{username}-phone", username, "away")
+        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+        self.engine.report_presence("spouse-phone", "spouse", "away")
+        self._assert_state(False, {}, household="unknown", reason="location_unknown")
+        self.assertTrue(self.engine.remove_device("owner-phone", "spouse")["effective_armed"])
+        self._assert_state(True, {"owner": "held"}, household="empty")
+        self._door_fires()
 
     def test_a_held_member_can_be_left_out(self):
         self._hold()
@@ -510,9 +599,8 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.status()
         self.assertTrue(held())
 
-    def test_the_table_refuses_a_confirmation_that_is_held_or_incomplete(self):
-        for fields in ({"held": True, "left_out_by": "owner", "left_out_at": 1.0}, {"left_out_by": "owner"},
-                       {"left_out_at": 1.0}, {"left_out_by": "", "left_out_at": 1.0}):
+    def test_the_table_refuses_an_incomplete_confirmation(self):
+        for fields in ({"left_out_by": "owner"}, {"left_out_at": 1.0}, {"left_out_by": "", "left_out_at": 1.0}):
             with self.subTest(fields), self.assertRaises(IntegrityError), self.sessions.begin() as session:
                 session.add(db.AlarmHouseholdMember(username="owner", **fields))
 
@@ -569,7 +657,7 @@ class MemberApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_manager_leaves_a_member_out_and_takes_it_back(self):
         self._block()
         self.rt.audit_engine = self.engine_db
-        for left_out, armed, status in ((True, True, "left_out"), (False, True, "held")):
+        for left_out, armed, status in ((True, True, "left_out"), (False, False, "missing")):
             response = await self._leave_out({"username": "operator", "left_out": left_out})
             self.assertEqual(response.status, 200, await response.text())
             result = api_contract.AlarmMemberLeaveOutResult.model_validate(await response.json())

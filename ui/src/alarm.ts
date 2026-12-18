@@ -56,7 +56,7 @@ export interface AlarmApi {
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
   /** Contract 0.104.0: let Auto arm without a member who is no longer counted, or take that back. */
   leaveMemberOut?: (username: string, leftOut: boolean) => Promise<AlarmMemberLeaveOutResult | null>;
-  /** Confirms a bulk acknowledgement, an unenroll or leaving a member out; defaults to `window.confirm`. */
+  /** Confirms a bulk acknowledgement, an unenroll, or leaving a member out and back; defaults to `window.confirm`. */
   confirm?: (message: string) => boolean;
 }
 
@@ -673,7 +673,8 @@ export function mountAlarm(
 
   async function setLeftOut(username: string, leftOut: boolean): Promise<void> {
     if (leaveMemberOut === undefined || leavingOut) return;
-    if (leftOut && !confirm(t("alarm.uncounted.leaveOutConfirm", { user: username }))) return;
+    const question = leftOut ? "alarm.uncounted.leaveOutConfirm" : "alarm.uncounted.restoreConfirm";
+    if (!confirm(t(question, { user: username }))) return;
     const hadFocus = uncountedButton(username) === document.activeElement;
     uncountedStatus.textContent = "";
     uncountedStatus.className = "status";

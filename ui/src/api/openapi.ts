@@ -115,7 +115,7 @@ export interface paths {
         put?: never;
         /**
          * Let Auto mode arm without a member who is no longer counted, or take that back
-         * @description Requires a session with alarm.control and system.manage_users. A cookie session also needs a same-origin Origin header. Being counted again clears the confirmation, so a later drop blocks Auto again. Leaving a member out can arm the alarm at once. Taken back while Auto has the alarm armed, the member is held. Repeating a choice changes nothing. Audited as alarm_member_left_out or alarm_member_restored. Available from 0.104.0.
+         * @description Requires a session with alarm.control and system.manage_users. A cookie session also needs a same-origin Origin header. Being counted again clears the confirmation, so a later drop blocks Auto again. Leaving a member out can arm the alarm at once. Taking it back restores held if the member was held and that hold has not ended since, and missing otherwise, which can disarm the alarm at once. Repeating a choice changes nothing. Audited as alarm_member_left_out or alarm_member_restored. Available from 0.104.0.
          */
         post: operations["leaveAlarmMemberOut"];
         delete?: never;

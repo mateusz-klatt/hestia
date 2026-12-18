@@ -289,7 +289,7 @@ describe("mountAlarm", () => {
       expect(section(els.home)?.querySelector("button")).toBeNull();
     });
 
-    it("leaves a member out after a confirmation and takes it back without one", async () => {
+    it("leaves a member out and takes it back, each after a confirmation", async () => {
       const els = harness();
       let state: AlarmUncountedMember["status"] = "missing";
       const fetchStatus = vi.fn(() => Promise.resolve(status({
@@ -323,10 +323,15 @@ describe("mountAlarm", () => {
       expect(button(els.home, "partner")?.disabled).toBe(false);
       expect(document.activeElement).toBe(button(els.home, "partner"));
 
-      confirm.mockClear();
+      confirm.mockClear().mockReturnValueOnce(false);
       button(els.home, "partner")?.click();
       await flush();
-      expect(confirm).not.toHaveBeenCalled();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        "Stop leaving partner out? If the alarm is armed, this can turn it off, and Auto may not arm it again until "
+        + "their phone is counted.");
+      expect(leaveMemberOut).toHaveBeenCalledOnce();
+      button(els.home, "partner")?.click();
+      await flush();
       expect(leaveMemberOut).toHaveBeenLastCalledWith("partner", false);
       expect(button(els.home, "partner")?.textContent).toBe("Leave out");
     });
@@ -613,7 +618,7 @@ describe("mountAlarm", () => {
     const remove = els.panel.querySelector<HTMLButtonElement>('[data-id="test-phone"] .alarm-device-remove');
     remove?.click();
     expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining("In Auto mode, removing a person’s last phone can turn the alarm off"),
+      expect.stringContaining("In Auto mode, removing a person’s last phone can arm the alarm immediately, turn it off, or keep it from arming"),
     );
     await flush();
     expect(unenrollDevice).not.toHaveBeenCalled();

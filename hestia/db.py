@@ -1663,16 +1663,17 @@ class AlarmPresence(Base):
 class AlarmHouseholdMember(Base):
     """A member whose presence has counted for Auto mode at least once (#525).
 
-    ``held`` marks one who dropped out of the count while Auto had the alarm armed, and so doesn't block it yet.
-    ``left_out_by`` and ``left_out_at`` record a manager's confirmation that Auto may arm without the member.
+    ``held`` marks one who dropped out of the count while an arming in Auto was remembered, and so doesn't block it
+    yet. ``left_out_by`` and ``left_out_at`` record a manager's confirmation that Auto may arm without the member;
+    ``held`` then says which status taking it back restores.
     """
 
     __tablename__ = "alarm_household_members"
     __table_args__ = (
         CheckConstraint("held IN (0, 1)", name="ck_alarm_household_members_held"),
         CheckConstraint(
-            "(left_out_by IS NULL AND left_out_at IS NULL) OR (held = 0 "
-            "AND typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
+            "(left_out_by IS NULL AND left_out_at IS NULL) OR ("
+            "typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
             "AND typeof(left_out_at) = 'real' AND left_out_at >= 0)",
             name="ck_alarm_household_members_left_out",
         ),

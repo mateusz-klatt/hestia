@@ -52,8 +52,8 @@ def upgrade() -> None:
         sa.Column("left_out_at", sa.Float(), nullable=True),
         sa.CheckConstraint("held IN (0, 1)", name="ck_alarm_household_members_held"),
         sa.CheckConstraint(
-            "(left_out_by IS NULL AND left_out_at IS NULL) OR (held = 0 "
-            "AND typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
+            "(left_out_by IS NULL AND left_out_at IS NULL) OR ("
+            "typeof(left_out_by) = 'text' AND length(left_out_by) > 0 AND instr(left_out_by, char(0)) = 0 "
             "AND typeof(left_out_at) = 'real' AND left_out_at >= 0)",
             name="ck_alarm_household_members_left_out",
         ),
