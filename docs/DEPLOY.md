@@ -130,7 +130,11 @@ alarm. If Auto had armed the alarm before the member dropped out, it can stay ar
 reports, until a counted member is home or somebody changes the mode. Choosing Auto while it is on changes nothing;
 switching to disarmed and back to Auto starts afresh. A phone that ends its own reporting (turned off in the app,
 signed out, or given a new credential without presence) while the alarm is not armed makes its member block Auto, since
-they may be at home. Disabling an account or taking away its presence permission stops the waiting; with the right
+they may be at home. This is remembered until one of their phones reports again, also while another phone of theirs
+still counts: if that one then falls silent, they block Auto as well, even if Auto armed in the meantime, and
+`auto_blocked` is sent. The same goes for a member who blocked Auto or was left out, and signs in again without
+reporting. But if their other phone is withdrawn, removed or signed out while the alarm is armed, the alarm stays armed.
+Disabling an account or taking away its presence permission stops the waiting; with the right
 back, Auto waits again until the member is counted or left out. A member who never had a reporting phone is
 listed but does not keep Auto from arming. The upgrade to contract 0.104.0 (migration 0055) treats every existing
 account with any trace of a reporting phone as counted once, so Auto may stop arming until that member is counted
@@ -147,9 +151,9 @@ The same managers get three more notices, also without names, sent and retried l
   member returns and leaves again within ten minutes of the notice, the next one waits until those ten minutes are over,
   and is sent only if the alarm is still kept unarmed then. It replaces `member_missing` when both have the same cause.
 - `auto_stale`, when a counted member's phone went quiet and so keeps Auto mode from being armed: it has sent nothing for
-  longer than `presence_stale_s`, or its sign-in has expired. It is sent while nobody counted is known to be home and
-  another counted member is known to be away. If Auto mode had the alarm armed, it is also sent when every counted
-  phone went quiet. One for each silence, until that phone reports again; phones that go quiet one after the other are
+  longer than `presence_stale_s`, or its sign-in has expired. A new sign-in that never reports counts as quiet once it
+  is `presence_stale_s` old. It is sent while nobody counted is known to be home and another
+  counted member is known to be away. If Auto mode had the alarm armed, it is also sent when every counted phone went quiet. One for each silence, until that phone reports again; phones that go quiet one after the other are
   told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
   so arm it by hand if nobody is home.
 

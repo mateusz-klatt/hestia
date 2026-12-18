@@ -1663,9 +1663,11 @@ class AlarmPresence(Base):
 class AlarmHouseholdMember(Base):
     """A member whose presence has counted for Auto mode at least once (#525).
 
-    ``held`` is null while the member is counted. It is decided when they drop out: true if an arming in Auto was
-    remembered, so that they don't block it yet, and false if they are missing. ``left_out_by`` and ``left_out_at``
-    record a manager's confirmation that Auto may arm without them; ``held`` then says what a take-back restores.
+    ``held`` is decided when the member drops out: true if an arming in Auto was remembered, so that they don't block
+    it yet, and false if they are missing. While they are counted it is null, or false until a phone of theirs reports
+    if they were missing or ended a phone's reporting themselves: then they will be missing again.
+    ``left_out_by`` and ``left_out_at`` record a manager's confirmation that Auto may arm without them; ``held`` then
+    says what a take-back restores.
     The row stays, as missing, while the member isn't eligible for the household, and goes with the account.
     """
 
