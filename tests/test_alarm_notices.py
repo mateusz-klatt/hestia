@@ -443,6 +443,15 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(self._journal("alarm_device_unenrolled"),
                          [("spouse", "alarm_device_unenrolled", "old-phone", "spouse", "withdrawn")])
 
+    def test_a_phone_that_lost_its_enrollment_can_still_withdraw(self):
+        self._both_home()
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AlarmPresence, "spouse-phone"))
+        self.assertTrue(self.engine.withdraw_presence("spouse-phone", "spouse")["withdrawn"])
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at)
+        self._assert_sent(MISSING)
+
     def test_a_journal_failure_does_not_undo_a_revocation(self):
         self._both_home()
         with mock.patch.object(store_sql, "append_audit_in_session", side_effect=RuntimeError("synthetic")), \
