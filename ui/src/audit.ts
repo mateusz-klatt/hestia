@@ -88,6 +88,7 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   alarm_effective: "audit.action.alarm_effective",
   alarm_device_unenrolled: "audit.action.alarm_device_unenrolled",
   alarm_auto_idle: "audit.action.alarm_auto_idle",
+  alarm_member_uncounted: "audit.action.alarm_member_uncounted",
   alarm_member_left_out: "audit.action.alarm_member_left_out",
   alarm_member_restored: "audit.action.alarm_member_restored",
   inactive_set: "inactive.title",
@@ -110,10 +111,18 @@ const RESULT_KEYS: Record<string, MessageKey> = {
   cancelled: "audit.result.cancelled",
 };
 
+/** Why a presence device left. Other actions use the same words with another meaning (a revoked connector grant). */
+const UNENROLLED_KEYS: Record<string, MessageKey> = {
+  withdrawn: "audit.result.withdrawn",
+  removed: "audit.result.removed",
+  revoked: "audit.result.revoked",
+};
+
 /** Localise the fixed result enums; `error: <msg>` and `<sent>/<total>` (technical) stay raw. */
-export function formatAuditResult(result: string | null): string | null {
+export function formatAuditResult(result: string | null, action: string): string | null {
   if (result === null) return result;
-  const key = RESULT_KEYS[result];
+  const cause = action === "alarm_device_unenrolled" ? UNENROLLED_KEYS[result] : undefined;
+  const key = cause ?? RESULT_KEYS[result];
   return key !== undefined ? t(key) : result;
 }
 
@@ -322,7 +331,7 @@ function eventRow(event: AuditEvent, devices: Record<string, DeviceInfo>): HTMLL
   );
   appendOptional(row, "audit-target", formatAuditTarget(event.target, action, devices));
   appendOptional(row, "audit-detail", formatAuditDetail(event.detail, action, event.target, devices));
-  appendOptional(row, "audit-result", formatAuditResult(event.result));
+  appendOptional(row, "audit-result", formatAuditResult(event.result, action));
   return row;
 }
 

@@ -144,7 +144,7 @@ class IdleEngineTests(unittest.TestCase):
         self._enroll("phone")
         self.engine.remove_device("phone", "manager")
         self.assertEqual([row["action"] for row in store_sql.recent_audit(self.engine_db)],
-                         ["alarm_auto_idle", "alarm_device_unenrolled"])
+                         ["alarm_member_uncounted", "alarm_auto_idle", "alarm_device_unenrolled"])
 
     def test_no_notice_outside_auto_mode_or_for_a_departure_noted_there(self):
         for mode in ("armed", "disarmed"):
@@ -298,7 +298,7 @@ class IdleEngineTests(unittest.TestCase):
         self.assert_notices("no_device")
 
     def test_the_push_waits_for_the_outermost_commit(self):
-        for device_id in ("phone", "tablet"):
+        for device_id in ("phone", "tablet"):  # of one member
             self._enroll(device_id)
         self.notifier.woken = 0
         with self.sessions.begin() as session:
@@ -479,7 +479,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
     _lose_the_notice = IdleEngineTests._lose_the_notice
     _watch_the_lock = IdleEngineTests._watch_the_lock
 
-    async def test_the_daily_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
+    async def test_the_regular_evaluation_finds_an_expired_credential_in_a_quiet_house(self):
         with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self._enroll("phone", expires_at=self.clock() + 10)
             self.engine.recover()
@@ -493,7 +493,7 @@ class IdlePruneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assert_notices("no_device")
         self.assertNotIn(False, held)
 
-    async def test_the_daily_evaluation_sends_an_unsent_notice_again(self):
+    async def test_the_regular_evaluation_sends_an_unsent_notice_again(self):
         self._lose_the_notice()
         with mock.patch.object(alarm, "NOTICE_RETRY_INTERVAL_S", 0.01):
             self.engine._ensure_evaluations()
@@ -696,7 +696,7 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await actions("admin", CURRENT), ["alarm_auto_idle"] * store_sql.AUDIT_FEED_ROWS)
         for extra in ({}, PREVIOUS, {"X-Hestia-Contract-Version": "nope"}):
             with self.subTest(header=extra):
-                self.assertEqual(await actions("admin", extra), ["alarm_push"] * 2)
+                self.assertEqual(await actions("admin", extra), ["alarm_push"] * 2 + ["alarm_device_unenrolled"])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,8 @@ earlier account and is ignored. That record can be missing (pruned, not written,
 app). Then a new account that reuses an old name may start as missing, and a manager can leave the person out.
 
 The upgrade doesn't assume that Auto has had the alarm armed; the running service remembers that from its first
-evaluation on. The downgrade drops the table, with the managers' confirmations, and that memory.
+evaluation on. The downgrade drops the table, with the managers' confirmations, that memory, and the state of the
+notices about members who aren't counted and about stale reports.
 
 Revision ID: 0055
 Revises: 0054
@@ -65,5 +66,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM app_meta WHERE key = 'alarm_auto_was_armed'")
+    op.execute("""
+        DELETE FROM app_meta WHERE key IN (
+            'alarm_auto_was_armed', 'alarm_uncounted_noted', 'alarm_auto_blocked_noted', 'alarm_auto_stale_noted',
+            'alarm_notice:member_missing', 'alarm_notice:auto_blocked', 'alarm_notice:auto_stale',
+            'alarm_notice_progress:auto_idle', 'alarm_notice_progress:member_missing',
+            'alarm_notice_progress:auto_blocked', 'alarm_notice_progress:auto_stale')
+    """)
     op.drop_table("alarm_household_members")

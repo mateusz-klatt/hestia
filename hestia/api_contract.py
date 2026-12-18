@@ -191,7 +191,9 @@ from .db import PAYSLIP_COMPONENT_CODES
 #          include fire_at. No migration.
 # 0.104.0: a member who dropped out of the presence count keeps Auto mode from arming (#525): uncounted_members and
 #          the member_not_counted idle reason on the alarm status, POST /api/alarm/members/leave-out, and the
-#          alarm_member_left_out and alarm_member_restored audit actions (negotiated; migration 0055).
+#          alarm_member_left_out and alarm_member_restored audit actions (negotiated; migration 0055). Also the
+#          alarm_member_uncounted action, the delivery rows of three new push notices (negotiated), and the cause
+#          of each alarm_device_unenrolled row in its result.
 # 0.105.0: GET/POST /api/inactive-devices (#539): a device or the air conditioning marked as inactive is left out of
 #          /api/discovery, whose shape stays. No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
@@ -219,7 +221,10 @@ _ALARM_MEMBERS_NOTE = (
     "are negotiated the same way; an older version reads location_unknown instead."
 )
 _AUDIT_MEMBERS_NOTE = (
-    f" The alarm_member_left_out and alarm_member_restored actions are sent only from {ALARM_MEMBERS_VERSION_LABEL}."
+    " The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action "
+    "with the target member_missing, auto_blocked or auto_stale, are sent only from "
+    f"{ALARM_MEMBERS_VERSION_LABEL}. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed "
+    "(by a manager) or revoked (its credential or its member's access ended); it is null in older rows."
 )
 _DEVICE_LIST_NOTE = " Another member's device that has only presence.report is not listed."
 _DEVICE_REVOKE_NOTE = (

@@ -21,11 +21,13 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Alert:
-    """Generic text only: no member, device or sensor name. ``collapse_id`` keeps the two kinds apart."""
+    """Generic text only: no member, device or sensor name. ``collapse_id`` keeps the kinds apart."""
 
     body: str
     collapse_id: str
     kind: str  # how the Android app tells them apart
+    # FCM keeps messages with at most four collapse keys for an offline phone. A fifth could displace a fired alarm.
+    fcm_collapses: bool = True
 
     def text(self) -> dict:
         return {"title": "Hestia", "body": self.body}
@@ -34,6 +36,15 @@ class Alert:
 ACTIVITY = Alert("Alarm: activity at home", "hestia-alarm", "fired")
 AUTO_IDLE = Alert("Alarm: Auto mode cannot arm. There is no active presence device.", "hestia-alarm-auto-idle",
                   "auto_idle")
+MEMBER_MISSING = Alert("Alarm: Auto mode will not arm. A household member's phone no longer reports. Reconnect it, or "
+                       "leave the member out on Hestia's alarm page.", "hestia-alarm-member-missing", "member_missing",
+                       fcm_collapses=False)
+AUTO_BLOCKED = Alert("Alarm: Auto mode is not armed. Everyone who is counted has left, but a household member is not "
+                     "counted. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-blocked", "auto_blocked")
+AUTO_STALE = Alert("Alarm: Auto mode is not armed. A household member's phone has stopped reporting, or its sign-in "
+                   "has expired. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-stale", "auto_stale")
+# For the alarm managers only, most urgent first. Each ``kind`` is the notice's name in the engine.
+NOTICES = (AUTO_BLOCKED, AUTO_STALE, MEMBER_MISSING, AUTO_IDLE)
 _APNS_HOST = {"production": "api.push.apple.com", "sandbox": "api.sandbox.push.apple.com"}
 _DEFAULT_TOPIC = "ie.klatt.vesta"
 _OAUTH_URL = "https://oauth2.googleapis.com/token"
@@ -227,10 +238,12 @@ class FCM:
         if isinstance(authorization, ProviderResponse):
             return authorization
         url = f"https://fcm.googleapis.com/v1/projects/{self.config.project}/messages:send"
+        # A phone that was offline gets the latest alert of each kind, if it is less than a day old. A kind that
+        # doesn't collapse arrives each time.
+        collapse = {"collapse_key": alert.collapse_id} if alert.fcm_collapses else {}
         # No "notification": Android would show that itself, even to an account that has since left the phone.
         message = {"token": destination.token, "data": {**alert.text(), "kind": alert.kind, **_registration(destination)},
-                   # A phone that was offline gets the latest alert of each kind, if it is less than a day old.
-                   "android": {"priority": "HIGH", "collapse_key": alert.collapse_id, "ttl": "86400s"}}
+                   "android": {"priority": "HIGH", **collapse, "ttl": "86400s"}}
         async with self.session.post(url, allow_redirects=False, headers={"Authorization": "Bearer " + authorization},
                                      json={"message": message}) as response:
             status = response.status
