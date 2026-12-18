@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import case, delete, event as orm_event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
-from . import authz, store_sql
+from . import authz, presence_history, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmHouseholdMember, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit,
@@ -139,6 +139,7 @@ WRITE_RETRY_S = 1.0
 # Presence reports retry for at most three seconds of backoff on the event loop.
 _PRESENCE_WRITE_RETRIES = 12
 _PRESENCE_WRITE_RETRY_S = 0.25
+_WITHDRAW_RETRIES = 4
 _monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
@@ -155,6 +156,8 @@ PATH_ACK_ALL = "/api/alarm/events/ack-all"
 PATH_DEVICES = "/api/alarm/devices"
 PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 PATH_MEMBERS_LEAVE_OUT = "/api/alarm/members/leave-out"
+PATH_PRESENCE_HISTORY = "/api/alarm/presence/history"
+PATH_PRESENCE_HISTORY_CONSENT = "/api/alarm/presence/history/consent"
 DEVICE_TOKEN_ROUTES = frozenset({
     ("POST", PATH_PRESENCE),
 })
@@ -867,6 +870,14 @@ class AlarmEngine:
     def _start_workers(self) -> None:
         self._trigger_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hestia-alarm-trigger")
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
+        self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
+
+    def _keep_history(self) -> None:
+        """The alarm has committed something. It neither waits for the history nor fails with it."""
+        try:
+            self._history_worker.submit(presence_history.settle, self._factory, self._clock)
+        except Exception:
+            log.exception("the presence history was not told")
 
     def _factory(self):
         if self._sessions is not None:
@@ -1239,6 +1250,12 @@ class AlarmEngine:
         with _optional_step(session, "alarm quorum check failed"):
             self._settle(session, now)
 
+        def committed(session) -> None:
+            if not session.in_nested_transaction():
+                self._keep_history()
+
+        orm_event.listen(session, "after_commit", committed)
+
     def enroll(self, device_id: str, username: str) -> None:
         with self._factory().begin() as session:
             enroll_device(session, username, device_id, clock=self._clock)
@@ -1316,6 +1333,7 @@ class AlarmEngine:
             _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
+        self._keep_history()
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
     def leave_member_out(
@@ -1353,6 +1371,17 @@ class AlarmEngine:
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"username": username, "left_out": left_out, "effective_armed": armed}
+
+    async def withdraw_presence_async(self, device_id: str, username: str) -> dict:
+        """:meth:`withdraw_presence`, tried again for a moment while another short write holds the lock."""
+        for _ in range(_WITHDRAW_RETRIES):
+            try:
+                return self.withdraw_presence(device_id, username)
+            except OperationalError as error:
+                if not _is_sqlite_contention(error):
+                    raise
+            await asyncio.sleep(_PRESENCE_WRITE_RETRY_S)
+        return self.withdraw_presence(device_id, username)
 
     def withdraw_presence(self, device_id: str, username: str) -> dict:
         """A device gives up its own presence reporting (#483). It keeps its token while any budget scope is left.
@@ -1393,6 +1422,7 @@ class AlarmEngine:
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if withdrawn:
             self._finish_arming_change(armed_before, armed, cancelled, username)
+            self._keep_history()
         return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
@@ -1563,6 +1593,7 @@ class AlarmEngine:
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
         self._finish_arming_change(armed_before, armed, cancelled, username)
+        self._keep_history()
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
     def get_settings(self) -> dict:
@@ -2081,6 +2112,8 @@ class AlarmEngine:
             await self._note_worker_effective(revision, armed)
             if retell:
                 self._tell_auto_idle()  # a notice that could not be sent
+            else:
+                self._keep_history()
         except Exception:
             log.exception("alarm evaluation failed")
 
@@ -2102,6 +2135,7 @@ class AlarmEngine:
         self._pending.clear()
         self._trigger_workers.shutdown()
         self._completion_worker.shutdown()
+        self._history_worker.shutdown()
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:

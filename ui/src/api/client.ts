@@ -6,6 +6,8 @@ import type {
   AlarmDeviceUnenrollResult,
   AlarmEventsPage,
   AlarmMemberLeaveOutResult,
+  AlarmPresenceHistory,
+  AlarmPresenceHistoryConsent,
   AlarmModeResult,
   AlarmSettings,
   AlarmSettingsRequest,
@@ -56,6 +58,7 @@ export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
 const ALARM_ACK_ALL_CONTRACT_VERSION = "0.103.0";
 /** Why Auto mode is idle and whom it doesn't count (alarm status, audit feed), and leaving a member out. */
 export const ALARM_MEMBERS_CONTRACT_VERSION = "0.104.0";
+const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -571,6 +574,24 @@ export function leaveAlarmMemberOut(username: string, leftOut: boolean): Promise
   return alarmMutate<AlarmMemberLeaveOutResult>(
     "alarm/members/leave-out", "POST", { username, left_out: leftOut }, ALARM_MEMBERS_CONTRACT_VERSION,
   );
+}
+
+/** GET `/api/alarm/presence/history` — the last 7 days, for those who agreed to it. */
+export function fetchPresenceHistory(): Promise<AlarmPresenceHistory | null> {
+  return alarmGet<AlarmPresenceHistory>("alarm/presence/history", PRESENCE_HISTORY_CONTRACT_VERSION);
+}
+
+/** PUT or DELETE `/api/alarm/presence/history/consent` — the signed-in person agrees, or deletes their history. */
+export async function setPresenceHistoryConsent(accepted: boolean): Promise<AlarmPresenceHistoryConsent | null> {
+  try {
+    const response = await fetch(apiUrl("alarm/presence/history/consent"), {
+      method: accepted ? "PUT" : "DELETE",
+      headers: { [CONTRACT_HEADER]: PRESENCE_HISTORY_CONTRACT_VERSION },
+    });
+    return response.ok ? ((await response.json()) as AlarmPresenceHistoryConsent) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** GET `/api/alarm/events` — newest-first page. */
