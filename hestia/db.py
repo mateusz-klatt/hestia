@@ -1693,11 +1693,15 @@ class AlarmPresenceHistoryConsent(Base):
     __table_args__ = (
         CheckConstraint("typeof(accepted_at) = 'real' AND accepted_at >= 0",
                         name="ck_alarm_presence_history_consents_accepted_at"),
+        CheckConstraint("kept_since IS NULL OR (typeof(kept_since) = 'real' AND kept_since >= 0)",
+                        name="ck_alarm_presence_history_consents_kept_since"),
     )
     username: Mapped[str] = mapped_column(
         ForeignKey("users.username", name="fk_alarm_presence_history_consents_username", ondelete="CASCADE"),
         primary_key=True)
     accepted_at: Mapped[float]
+    # Nothing from before this is added. Null while the others can't see the person: then nothing is recorded.
+    kept_since: Mapped[float | None]
 
 
 class AlarmPresenceSpan(Base):
@@ -1961,7 +1965,8 @@ def make_engine(path) -> Engine:
     # check_same_thread=False: writes run in run_in_executor worker threads (the cancel-safe write
     # path), so the connection must be usable off the creating thread. Explicit, not relying on the
     # dialect default. Single-writer serialisation is handled by the caller's save_lock + WAL.
-    engine = create_engine(URL.create("sqlite", database=str(p)),
+    # hide_parameters: an error that is logged must not carry what was to be stored.
+    engine = create_engine(URL.create("sqlite", database=str(p)), hide_parameters=True,
                            connect_args={"check_same_thread": False})
     event.listen(engine, "connect", lambda dbapi_conn, _record: _apply_pragmas(dbapi_conn))
     return engine

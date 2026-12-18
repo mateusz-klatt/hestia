@@ -495,7 +495,7 @@ def register(app, read_json_body) -> None:
     @_device_route
     async def history_accept(request):
         return await history_consent(request, lambda factory, actor, check: presence_history.accept(
-            factory, actor, time.time(), check))
+            factory, actor, time.time, check))
 
     @_device_route
     async def history_withdraw(request):

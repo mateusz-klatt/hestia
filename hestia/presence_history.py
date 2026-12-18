@@ -25,21 +25,22 @@ _TRIM_S = 3600.0  # a stay longer than the retention is cut once an hour, not at
 _Session = Callable[[], object]
 
 
-def settle(factory: _Session, now: float) -> None:
+def settle(factory: _Session, clock: "Callable[[], float]") -> None:
     """Bring the history in line with what the alarm has committed. Never raises: the alarm doesn't depend on it.
 
-    It works from the alarm's own rows and not from a single report, so whatever a failure or a stop left out is made
-    up for the next time. The write lock, which the alarm needs too, is taken only when there is something to change."""
+    It works from the alarm's own rows and not from a single report, so after a failure or a stop the next time makes up
+    for the last report of each phone. The write lock, which the alarm needs too, is taken only when there is something
+    to change, and the clock is read under it, so that a change which waited doesn't look like the past."""
     try:
         with factory()() as session, session.no_autoflush:
             changed = False
             if session.scalar(select(AlarmPresenceHistoryConsent.username).limit(1)) is not None:
-                _reconcile(session, now)
+                _reconcile(session, clock())
                 changed = bool(session.new or session.deleted or any(map(session.is_modified, session.dirty)))
             session.rollback()
         if changed:
             with _writing(factory) as session:
-                _reconcile(session, now)
+                _reconcile(session, clock())
     except Exception as error:
         # Not the whole error: it can name the person and the times, which a withdrawal couldn't delete from a log.
         log.error("the presence history could not be written: %s", type(error).__name__)
@@ -57,17 +58,22 @@ def _members(session) -> set[str]:
         alarm.household_member_clause(authz.require_supported_policy_phase(session)))))
 
 
-def _kept(session) -> dict[str, float]:
-    """Whose history is kept, and since when: those who agreed and whom the others can see, as they see the others."""
+def _kept(session) -> dict[str, AlarmPresenceHistoryConsent]:
+    """Whose history is kept: those who agreed and whom the others can see, as they see the others."""
     members = _members(session)
     return {
-        row.username: row.accepted_at for row in session.scalars(select(AlarmPresenceHistoryConsent))
+        row.username: row for row in session.scalars(select(AlarmPresenceHistoryConsent))
         if row.username in members and alarm.permitted(session, row.username, alarm.PERMISSION_VIEW)
     }
 
 
 def _reconcile(session, now: float) -> None:
     kept = _kept(session)
+    for consent in session.scalars(select(AlarmPresenceHistoryConsent)):
+        if consent.username not in kept:
+            consent.kept_since = None
+        elif consent.kept_since is None or consent.kept_since > now:  # seen again, or the clock went back
+            consent.kept_since = now
     settings = session.get(AlarmSettings, 1)
     if settings is None:
         counted_s = min(alarm.DEFAULT_STALE_S, alarm.DEFAULT_SILENT_DEVICE_S)
@@ -83,7 +89,7 @@ def _reconcile(session, now: float) -> None:
             until = phone.reported_at + counted_s
             if phone.state == alarm.STATE_AWAY:  # counts only while the phone can report back
                 until = min(until, token.expires_at, token.hard_expires_at)
-            _follow(session, phone, max(phone.reported_at, kept[phone.username]), until, now)
+            _follow(session, phone, max(phone.reported_at, kept[phone.username].kept_since), until, now)
     # A removed phone leaves a gap. That isn't taking the agreement back, so what was recorded stays.
     for span in session.scalars(select(AlarmPresenceSpan).where(AlarmPresenceSpan.ended_at > now)).all():
         if (span.device_id, span.username) in phones:
@@ -132,7 +138,9 @@ def _follow(session, phone, at: float, until: float, now: float) -> None:
         last.ended_at = max(until, now)
 
 
-def accept(factory: _Session, username: str, now: float, check: "Callable[[object], None]") -> float:
+def accept(
+    factory: _Session, username: str, clock: "Callable[[], float]", check: "Callable[[object], None]",
+) -> float:
     """Start the history of ``username`` with what their phones say now. Returns since when it is kept.
 
     ``check`` verifies the session again under the write lock. Accepting twice changes nothing. Raises
@@ -143,7 +151,8 @@ def accept(factory: _Session, username: str, now: float, check: "Callable[[objec
         if consent is None:
             if username not in _members(session):
                 raise PermissionError(username)
-            consent = AlarmPresenceHistoryConsent(username=username, accepted_at=now)
+            now = clock()
+            consent = AlarmPresenceHistoryConsent(username=username, accepted_at=now, kept_since=now)
             session.add(consent)
             session.flush()
             _reconcile(session, now)
@@ -174,7 +183,7 @@ def read(factory: _Session, viewer: str, now: float, days: int) -> dict:
             with_phone = set(session.scalars(select(AlarmPresence.username))) & members
             people = [{
                 "username": username,
-                "recorded_since": kept.get(username),
+                "recorded_since": kept[username].accepted_at if username in kept else None,
                 "spans": merge(spans.get(username, ())),
             } for username in sorted(set(kept) | (with_phone - agreed))]
         return {

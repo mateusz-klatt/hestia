@@ -790,10 +790,10 @@ class AlarmEngine:
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
         self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
 
-    def _keep_history(self, now: float) -> None:
+    def _keep_history(self) -> None:
         """The alarm has committed something. It neither waits for the history nor fails with it."""
         try:
-            self._history_worker.submit(presence_history.settle, self._factory, now)
+            self._history_worker.submit(presence_history.settle, self._factory, self._clock)
         except Exception:
             log.exception("the presence history was not told")
 
@@ -980,7 +980,7 @@ class AlarmEngine:
 
         def committed(session) -> None:
             if not session.in_nested_transaction():
-                self._keep_history(now)
+                self._keep_history()
 
         orm_event.listen(session, "after_commit", committed)
 
@@ -1058,7 +1058,7 @@ class AlarmEngine:
             _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
-        self._keep_history(now)
+        self._keep_history()
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
     def leave_member_out(
@@ -1146,7 +1146,7 @@ class AlarmEngine:
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if withdrawn:
             self._finish_arming_change(armed_before, armed, cancelled, username)
-            self._keep_history(now)
+            self._keep_history()
         return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
@@ -1312,7 +1312,7 @@ class AlarmEngine:
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
         self._finish_arming_change(armed_before, armed, cancelled, username)
-        self._keep_history(now)
+        self._keep_history()
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
     def get_settings(self) -> dict:
@@ -1822,7 +1822,7 @@ class AlarmEngine:
             if retell:
                 self._tell_auto_idle()  # a notice that could not be sent
             else:
-                self._keep_history(self._clock())
+                self._keep_history()
         except Exception:
             log.exception("alarm evaluation failed")
 

@@ -59,6 +59,16 @@ describe("days and pieces", () => {
     expect(historyDays(at(4, 6), at(4, 9))).toHaveLength(1); // nothing but a part of a day
   });
 
+  it("starts the day after one without a midnight at its midnight", () => {
+    vi.stubEnv("TZ", "America/Santiago"); // summer time starts at midnight on 6 September 2026
+    try {
+      const days = historyDays(Date.UTC(2026, 8, 5, 12) / 1000, Date.UTC(2026, 8, 8, 12) / 1000);
+      expect(days.map((day) => new Date(day.start).getHours())).toEqual([0, 0, 1]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("cuts a span at midnight and leaves out an unknown state", () => {
     const spans = [
       { state: "home", start: at(5, 18), end: at(6, 8) },
