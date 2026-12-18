@@ -85,6 +85,8 @@ DEFAULT_QUIET_START_MIN = 23 * 60
 DEFAULT_QUIET_END_MIN = 6 * 60
 DEBOUNCE_S = 60.0
 TRIGGER_MAX_AGE_S = 5 * 60.0
+# A larger difference between elapsed wall and monotonic time means the wall clock was corrected.
+CLOCK_STEP_S = 1.0
 EVENT_RETENTION_S = 90 * 86400.0
 EVALUATION_INTERVAL_S = 60.0
 NOTICE_RETRY_INTERVAL_S = 86400.0
@@ -643,6 +645,7 @@ class _Observation(NamedTuple):
     wall_time: float
     monotonic_time: float
     order: int
+    disarmed: bool = False  # certainly disarmed when observed; False also means unknown
 
 
 class AlarmEngine:
@@ -1296,9 +1299,23 @@ class AlarmEngine:
         kind = self._trigger_kind(fields)
         return None if kind is None else self.consider_trigger(node, kind)
 
-    def _observe_trigger(self) -> _Observation:
+    def _read_observation(self) -> _Observation:
         order = _next_order()
         return _Observation(self._clock(), _monotonic(), order)
+
+    def _observe_trigger(self) -> _Observation:
+        """Stamp an observation, marking it ``disarmed`` only if the committed state proves it (#497)."""
+        if self._last_effective is False:
+            try:
+                with self._factory()() as session:
+                    session.execute(text("BEGIN"))
+                    session.get(AlarmMode, 1)  # the snapshot starts here, before the observation
+                    observation = self._read_observation()
+                    armed, _occ, _mode = self._arming_projection(session, observation.wall_time)
+                    return observation._replace(disarmed=not armed)
+            except Exception as exc:
+                log.warning("alarm state unknown for an observation (%s)", type(exc).__name__)
+        return self._read_observation()
 
     def queue_state(self, node: int, fields: Mapping[str, object]) -> "asyncio.Task | None":
         kind = self._trigger_kind(fields)
@@ -1403,6 +1420,7 @@ class AlarmEngine:
         with self._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             now = self._clock()
+            clock_offset = now - _monotonic()
             armed, _occ, _settings, _mode = self._settle(session, now)
             cancelled = self._cancel_pending_locked(session, armed=armed)
             settings, sensors = self.load_settings(session)
@@ -1411,6 +1429,7 @@ class AlarmEngine:
                 return recorded, armed, cancelled
             armed_at = _armed_at(session, now, clear_future=True)
             epoch = session.scalar(select(AppMeta.value).where(AppMeta.key == _ARMING_ORDER_KEY))
+            armed_by_time = epoch is None  # an explicit arming stores its order
             order = _arming_order(epoch)
             if order is None:
                 epoch = None
@@ -1426,8 +1445,12 @@ class AlarmEngine:
                 AlarmEventRow.node == node, AlarmEventRow.kind == kind,
                 AlarmEventRow.state.in_((EVENT_PENDING, EVENT_FIRED)),
             ).limit(1)
-            for observed_at, observed_mono, observed_order in sorted(observations, key=lambda item: item.order):
+            for observation in sorted(observations, key=lambda item: item.order):
+                observed_at, observed_mono, observed_order, disarmed = observation
                 if arming_order is not None and observed_order < arming_order:
+                    continue
+                if (disarmed and armed_by_time
+                        and abs(clock_offset - (observed_at - observed_mono)) <= CLOCK_STEP_S):
                     continue
                 if kind == KIND_MOTION and in_quiet_hours(
                     observed_at, settings.quiet_start, settings.quiet_end, zone=self._zone_info(),

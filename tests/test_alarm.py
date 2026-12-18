@@ -975,7 +975,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         os.environ["HESTIA_DB"] = str(self.path)
         self.addCleanup(lambda: os.environ.pop("HESTIA_DB", None))
         self.engine_db, self.sessions = db.init_db(self.path)
-        store_sql.cutover_users(self.engine_db, {"owner": "h"})
+        store_sql.cutover_users(self.engine_db, {"owner": "h", "spouse": "h"})
         self.hold = asyncio.Event()
         self.engine = AlarmEngine(
             sessions=self.sessions, event_bus=proxy.EventBus(),
@@ -1451,6 +1451,126 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
             barrier.release.set()
             await asyncio.wait_for(task, 10)
         self.assertEqual(self._event_rows(), [])
+
+    def _two_seconds_before_arming_by_time(self):
+        """Auto mode, disarmed: the spouse is away and the owner's phone is about to count as silent."""
+        clock = self.engine._clock
+        self.engine.set_mode("armed", "owner")
+        for device_id, username in (("home-phone", "owner"), ("away-phone", "spouse")):
+            _live_token(self.sessions, device_id, username, clock())
+            self.engine.enroll(device_id, username)
+        self.engine.report_presence("home-phone", "owner", "home")
+        clock.advance(alarm.DEFAULT_SILENT_DEVICE_S - 2)
+        self.engine.report_presence("away-phone", "spouse", "away")
+        self.engine.set_mode("auto", "owner")
+        self.assertIs(self.engine._last_effective, False)
+
+    def _store_arming_order(self, value):
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._ARMING_ORDER_KEY, value=value))
+
+    async def test_concurrency_an_opening_before_arming_by_time_is_not_recorded_after_it(self):
+        db_event.listen(self.engine_db, "checkout",
+                        lambda connection, *_: connection.execute("PRAGMA busy_timeout=30"))
+        clock = self.engine._clock
+        self._two_seconds_before_arming_by_time()
+        self.hold.set()
+        retry = asyncio.Event()
+        with (self.sessions() as writer, mock.patch.object(alarm, "WRITE_RETRY_S", 0.01),
+              mock.patch.object(alarm.log, "warning", side_effect=lambda *_: retry.set())):
+            writer.execute(text("BEGIN IMMEDIATE"))
+            task = self.engine.queue_state(18, {"door": "open"})
+            await asyncio.wait_for(retry.wait(), 10)
+            clock.advance(3)
+            self.assertIs(self.engine.queue_state(18, {"door": "open"}), task)
+            writer.rollback()
+            await asyncio.wait_for(task, 10)
+        await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
+        self.assertTrue(self.engine._last_effective)
+        self.assertEqual(self._event_rows(), [(clock(), clock(), "fired")])
+
+    async def test_an_opening_not_certainly_before_arming_by_time_still_fires(self):
+        clock = self.engine._clock
+        self.hold.set()
+
+        def arm_by_time():
+            clock.advance(3)
+
+        def announce_arming_then_step_back():
+            clock.advance(3)
+            self.assertTrue(self.engine.status()["effective_armed"])
+            clock.advance(-3)
+
+        def correct_the_clock_forward():
+            clock.value += 3
+
+        def switch_to_auto():
+            self.engine.set_mode("auto", "owner")
+            clock.advance(3)
+
+        def armed_mode_not_noted_yet():
+            self.engine.set_mode("armed", "owner")
+            self.engine._last_effective = False
+
+        def store(value):
+            def arm():
+                clock.advance(3)
+                self._store_arming_order(value)
+            return arm
+
+        def nothing():
+            """The case needs no step here."""
+
+        unreadable = mock.patch.object(AlarmEngine, "_arming_projection", side_effect=ValueError("synthetic"))
+        for name, before, after, observing in (
+            ("armed by time but not noted yet", arm_by_time, nothing, None),
+            ("state never noted", lambda: setattr(self.engine, "_last_effective", None), arm_by_time, None),
+            ("clock stepped back after arming", announce_arming_then_step_back, arm_by_time, None),
+            ("clock corrected while waiting", nothing, correct_the_clock_forward, None),
+            ("armed mode changed to auto while waiting", armed_mode_not_noted_yet, switch_to_auto, None),
+            ("corrupt arming order", nothing, store("broken"), None),
+            ("arming order of another process", nothing, store(json.dumps(["restarted", 1])), None),
+            ("state unreadable", nothing, arm_by_time, unreadable),
+        ):
+            with self.subTest(name):
+                self._two_seconds_before_arming_by_time()
+                with self.sessions.begin() as session:
+                    session.execute(delete(db.AlarmEventRow))
+                before()
+                opened = clock()
+                barrier, record = self._barrier(), self.engine._record_triggers
+
+                def write(*args):
+                    barrier.pause()
+                    return record(*args)
+
+                with mock.patch.object(self.engine, "_record_triggers", side_effect=write):
+                    if observing is None:
+                        task = self.engine.queue_state(18, {"door": "open"})
+                    else:
+                        with observing, self.assertLogs(alarm.log, "WARNING") as logs:
+                            task = self.engine.queue_state(18, {"door": "open"})
+                        self.assertIn("alarm state unknown for an observation (ValueError)", logs.output[0])
+                    await barrier.wait()
+                    after()
+                    barrier.release.set()
+                    await asyncio.wait_for(task, 10)
+                await asyncio.wait_for(asyncio.gather(*self.engine._pending.values()), 10)
+                self.assertEqual(self._event_rows(), [(opened, clock(), "fired")])
+
+    async def test_a_disarm_during_an_observation_does_not_prove_it_was_disarmed(self):
+        self._two_seconds_before_arming_by_time()
+        self.assertTrue(self.engine._observe_trigger().disarmed)
+        self.engine._clock.advance(3)
+        read = self.engine._read_observation
+
+        def disarm_first():
+            self.engine.set_mode("disarmed", "owner")
+            return read()
+
+        with mock.patch.object(self.engine, "_read_observation", side_effect=disarm_first):
+            self.assertFalse(self.engine._observe_trigger().disarmed)
+        self.assertTrue(self.engine._observe_trigger().disarmed)
 
     async def test_armed_timestamp_missing_or_invalid_keeps_observations(self):
         clock = self.engine._clock
