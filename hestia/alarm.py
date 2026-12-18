@@ -1186,7 +1186,8 @@ class AlarmEngine:
             if check is not None:
                 check(session)
             now = self._clock()
-            armed_before, occ, _settings, _mode = self._arming(session, now)
+            # Settled, so that a drop nobody noted yet is journalled before the choice about it.
+            armed_before, occ, _settings, _mode = self._settle(session, now)
             if any(member["username"] == username for member in occ["members"]):
                 raise ValueError("alarm_member_counted")
             status = next((item["status"] for item in occ["uncounted_members"] if item["username"] == username), None)

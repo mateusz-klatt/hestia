@@ -696,7 +696,7 @@ class IdleApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await actions("admin", CURRENT), ["alarm_auto_idle"] * store_sql.AUDIT_FEED_ROWS)
         for extra in ({}, PREVIOUS, {"X-Hestia-Contract-Version": "nope"}):
             with self.subTest(header=extra):
-                self.assertEqual(await actions("admin", extra), ["alarm_push"] * 2)
+                self.assertEqual(await actions("admin", extra), ["alarm_push"] * 2 + ["alarm_device_unenrolled"])
 
 
 if __name__ == "__main__":

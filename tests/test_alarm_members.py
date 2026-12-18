@@ -404,7 +404,8 @@ class MemberRuleTests(unittest.TestCase):
             self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), self.clock() - 2)
             row = session.get(db.AlarmHouseholdMember, "spouse")
             self.assertEqual((row.held, row.left_out_by, row.left_out_at), (False, "owner", self.clock() - 2))
-        self.assertEqual(self._journal(), [("owner", "alarm_member_left_out", "spouse")])
+        self.assertEqual(self._journal(), [("owner", "alarm_member_left_out", "spouse"),
+                                           ("system", "alarm_member_uncounted", "spouse")])
         self._assert_state(True, {"spouse": "left_out"}, household="empty")
         self._door_fires()
         # A return and the next departure, and setting the mode, keep the confirmation.
@@ -424,7 +425,8 @@ class MemberRuleTests(unittest.TestCase):
             self.assertFalse(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"])
         self._assert_state(False, {"spouse": "missing"}, household="occupied")
         self.assertEqual(self._journal(), [("owner", "alarm_member_restored", "spouse"),
-                                           ("owner", "alarm_member_left_out", "spouse")])
+                                           ("owner", "alarm_member_left_out", "spouse"),
+                                           ("system", "alarm_member_uncounted", "spouse")])
         self.engine.leave_member_out("spouse", True, "owner")
         self.engine.report_presence("owner-phone", "owner", "away")
         self.assertTrue(self.engine.leave_member_out("spouse", False, "owner")["effective_armed"])
@@ -584,7 +586,8 @@ class MemberApiTests(unittest.IsolatedAsyncioTestCase):
                     if row["action"].startswith("alarm_member")]
 
         self.assertEqual(await rows(CURRENT), [("admin", "alarm_member_restored", "operator"),
-                                               ("admin", "alarm_member_left_out", "operator")])
+                                               ("admin", "alarm_member_left_out", "operator"),
+                                               ("system", "alarm_member_uncounted", "operator")])
         for extra in (PREVIOUS, {}):
             self.assertEqual(await rows(extra), [])
 
