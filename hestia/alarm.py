@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import case, delete, event as orm_event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
-from . import authz, store_sql
+from . import authz, presence_history, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmHouseholdMember, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit,
@@ -122,6 +122,8 @@ PATH_ACK_ALL = "/api/alarm/events/ack-all"
 PATH_DEVICES = "/api/alarm/devices"
 PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 PATH_MEMBERS_LEAVE_OUT = "/api/alarm/members/leave-out"
+PATH_PRESENCE_HISTORY = "/api/alarm/presence/history"
+PATH_PRESENCE_HISTORY_CONSENT = "/api/alarm/presence/history/consent"
 DEVICE_TOKEN_ROUTES = frozenset({
     ("POST", PATH_PRESENCE),
 })
@@ -785,6 +787,14 @@ class AlarmEngine:
     def _start_workers(self) -> None:
         self._trigger_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hestia-alarm-trigger")
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
+        self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
+
+    def _keep_history(self, step: Callable[..., None], *args) -> None:
+        """Pass on what the alarm has already committed. The alarm neither waits for the history nor fails with it."""
+        try:
+            self._history_worker.submit(step, self._factory, *args)
+        except Exception:
+            log.exception("the presence history was not told")
 
     def _factory(self):
         if self._sessions is not None:
@@ -967,6 +977,12 @@ class AlarmEngine:
         with _optional_step(session, "alarm quorum check failed"):
             self._settle(session, now)
 
+        def committed(session) -> None:
+            if not session.in_nested_transaction():
+                self._keep_history(presence_history.settle, now)
+
+        orm_event.listen(session, "after_commit", committed)
+
     def enroll(self, device_id: str, username: str) -> None:
         with self._factory().begin() as session:
             enroll_device(session, username, device_id, clock=self._clock)
@@ -1041,6 +1057,7 @@ class AlarmEngine:
             _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
+        self._keep_history(presence_history.settle, now)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
     def leave_member_out(
@@ -1117,6 +1134,7 @@ class AlarmEngine:
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if withdrawn:
             self._finish_arming_change(armed_before, armed, cancelled, username)
+            self._keep_history(presence_history.settle, now)
         return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
@@ -1282,6 +1300,7 @@ class AlarmEngine:
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
         self._finish_arming_change(armed_before, armed, cancelled, username)
+        self._keep_history(presence_history.record, device_id, username, state, now)
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
     def get_settings(self) -> dict:
@@ -1790,6 +1809,8 @@ class AlarmEngine:
             await self._note_worker_effective(revision, armed)
             if retell:
                 self._tell_auto_idle()  # a notice that could not be sent
+            else:
+                self._keep_history(presence_history.settle, self._clock())
         except Exception:
             log.exception("alarm evaluation failed")
 
@@ -1811,6 +1832,7 @@ class AlarmEngine:
         self._pending.clear()
         self._trigger_workers.shutdown()
         self._completion_worker.shutdown()
+        self._history_worker.shutdown()
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:

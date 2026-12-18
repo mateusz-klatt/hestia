@@ -1631,7 +1631,7 @@ class PushToken(Base):
 
 
 class AlarmPresence(Base):
-    """Enrollment plus optional latest home/away report. No coordinates; no history."""
+    """Enrollment plus optional latest home/away report. No coordinates; for the history see AlarmPresenceSpan."""
 
     __tablename__ = "alarm_presence"
     __table_args__ = (
@@ -1684,6 +1684,43 @@ class AlarmHouseholdMember(Base):
     held: Mapped[bool | None]
     left_out_by: Mapped[str | None]
     left_out_at: Mapped[float | None]
+
+
+class AlarmPresenceHistoryConsent(Base):
+    """A person who accepted that a history of their presence is kept (#543). Only they can accept."""
+
+    __tablename__ = "alarm_presence_history_consents"
+    __table_args__ = (
+        CheckConstraint("typeof(accepted_at) = 'real' AND accepted_at >= 0",
+                        name="ck_alarm_presence_history_consents_accepted_at"),
+    )
+    username: Mapped[str] = mapped_column(
+        ForeignKey("users.username", name="fk_alarm_presence_history_consents_username", ondelete="CASCADE"),
+        primary_key=True)
+    accepted_at: Mapped[float]
+
+
+class AlarmPresenceSpan(Base):
+    """How long one phone's report counted (#543). ``ended_at`` lies ahead while the report is fresh."""
+
+    __tablename__ = "alarm_presence_spans"
+    __table_args__ = (
+        Index("ix_alarm_presence_spans_username_ended_at", "username", "ended_at"),
+        Index("ix_alarm_presence_spans_device_id_ended_at", "device_id", "ended_at"),
+        CheckConstraint("state IN ('home', 'away')", name="ck_alarm_presence_spans_state"),
+        CheckConstraint(
+            "typeof(started_at) = 'real' AND typeof(ended_at) = 'real' AND started_at >= 0 AND ended_at >= started_at",
+            name="ck_alarm_presence_spans_times",
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(
+        ForeignKey("alarm_presence_history_consents.username", name="fk_alarm_presence_spans_username",
+                   ondelete="CASCADE"))
+    device_id: Mapped[str]
+    state: Mapped[str]
+    started_at: Mapped[float]
+    ended_at: Mapped[float]
 
 
 class AlarmMode(Base):

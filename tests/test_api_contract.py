@@ -62,6 +62,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.106.0 (#543): when each person was home or away, for those who accepted it.
+        for path, methods in ((api_contract.PRESENCE_HISTORY_PATH, {"get"}),
+                              (api_contract.PRESENCE_HISTORY_CONSENT_PATH, {"put", "delete"})):
+            added = paths.pop(path)
+            self.assertEqual(set(added), methods)
+            for operation in added.values():
+                self.assertIn(api_contract.PRESENCE_HISTORY_VERSION_LABEL, operation["description"])
+                header = operation["parameters"][0]
+                self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", True))
+        for name in ("AlarmPresenceSpan", "AlarmPresenceHistoryPerson", "AlarmPresenceHistory",
+                     "AlarmPresenceHistoryConsent"):
+            del schemas[name]
         # 0.104.0 (#525): members whom Auto doesn't count, and leaving one out.
         leave_out = paths.pop(api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH)["post"]
         self.assertIn(api_contract.ALARM_MEMBERS_VERSION_LABEL, leave_out["description"])
