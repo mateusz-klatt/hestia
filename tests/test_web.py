@@ -110,7 +110,7 @@ def _start_web(rt, loop_thread, host="127.0.0.1", port=0):
 
 def _client(address) -> http.client.HTTPConnection:
     host, port = address
-    return http.client.HTTPConnection(host, port, timeout=5.0)
+    return http.client.HTTPConnection(host, port, timeout=10.0)  # as in submit(): CI runners can be slow
 
 
 def _get(address, path, headers=None) -> "tuple[int, dict, bytes]":
