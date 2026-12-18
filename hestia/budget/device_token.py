@@ -225,11 +225,13 @@ def live_scope(session, row) -> tuple[frozenset[str], frozenset[str]]:
     )
 
 
-def update_issued_permissions(session, row, permissions: frozenset[str]) -> None:
-    """Persist the scope and remove any enrollment the credential no longer authorizes."""
+def update_issued_permissions(session, row, permissions: frozenset[str], *, by_phone: bool = False) -> None:
+    """Persist the scope and remove any enrollment the credential no longer authorizes.
+
+    ``by_phone``: the phone itself asked for the scope, see :func:`alarm.unenroll_device`."""
     row.issued_permissions = json.dumps(sorted(permissions))
     if alarm.PERMISSION_REPORT not in permissions:
-        alarm.unenroll_device(session, row.id)
+        alarm.unenroll_device(session, row.id, by_phone=by_phone)
 
 
 def _others_presence_only(row, owner):
@@ -767,7 +769,7 @@ class DeviceTokenStore:
                 if len(self._budget_slots(session, owner, self_slot, moment)) >= MAX_ACTIVE_TOKENS:
                     raise DeviceTokenError(409, "device_token_limit_reached")
             else:
-                alarm.unenroll_device(session, replacing.id)
+                alarm.unenroll_device(session, replacing.id, by_phone=True)  # it signs in again without presence
                 replacing.revoked_at = moment
         for row in self._budget_slots(session, owner, self_slot, moment)[MAX_ACTIVE_TOKENS - 1:]:
             alarm.unenroll_device(session, row.id)
@@ -913,7 +915,7 @@ class DeviceTokenStore:
                 previous.actor = actor
                 previous.device_name = name
                 previous.token_hmac = digest
-                update_issued_permissions(session, previous, issued)
+                update_issued_permissions(session, previous, issued, by_phone=True)
                 previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
                 previous.sliding_written_at = moment
                 previous.last_used_at = None
@@ -1096,7 +1098,7 @@ class DeviceTokenStore:
                 if kept:
                     update_issued_permissions(session, row, frozenset({alarm.PERMISSION_REPORT}))
                 else:
-                    alarm.unenroll_device(session, token_id)
+                    alarm.unenroll_device(session, token_id, by_phone=actor_token_id is not None)
                     row.revoked_at = moment
             if actor_token_id is None:
                 # An app that drops its own token may come back; a device its owner removed may not.

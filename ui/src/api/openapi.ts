@@ -104,6 +104,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alarm/members/leave-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Let Auto mode arm without a member who is no longer counted, or take that back
+         * @description Requires a session with alarm.control and system.manage_users. A cookie session also needs a same-origin Origin header. Being counted again clears the confirmation, so a later drop blocks Auto again, and so does losing the right to report presence. Leaving a member out can arm the alarm at once. Taking it back restores held if the member was held and that hold has not ended since, and missing otherwise, which can disarm the alarm at once. Repeating a choice changes nothing. Audited as alarm_member_left_out or alarm_member_restored. Available from 0.104.0.
+         */
+        post: operations["leaveAlarmMemberOut"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/mode": {
         parameters: {
             query?: never;
@@ -205,7 +225,7 @@ export interface paths {
         };
         /**
          * Arming mode, occupancy, and last event
-         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0. From 0.96.0, auto_idle_reason is negotiated with X-Hestia-Contract-Version.
+         * @description Requires alarm.view. Usernames only; no coordinates. Available from 0.90.0. From 0.96.0, auto_idle_reason is negotiated with X-Hestia-Contract-Version. From 0.104.0, uncounted_members and the member_not_counted value of auto_idle_reason are negotiated the same way; an older version reads location_unknown instead.
          */
         get: operations["getAlarmStatus"];
         put?: never;
@@ -225,7 +245,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later.
+         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_left_out and alarm_member_restored actions are sent only from 0.104.0.
          */
         get: operations["audit"];
         put?: never;
@@ -3316,6 +3336,30 @@ export interface components {
              */
             type: "alarm";
         };
+        /** AlarmMemberLeaveOutRequest */
+        AlarmMemberLeaveOutRequest: {
+            /**
+             * Left Out
+             * @description True to let Auto mode arm without the member, false to take it back.
+             */
+            left_out: boolean;
+            /** Username */
+            username: string;
+        };
+        /** AlarmMemberLeaveOutResult */
+        AlarmMemberLeaveOutResult: {
+            /** Effective Armed */
+            effective_armed: boolean;
+            /** Left Out */
+            left_out: boolean;
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /** Username */
+            username: string;
+        };
         /** AlarmMemberPresence */
         AlarmMemberPresence: {
             /**
@@ -3547,9 +3591,9 @@ export interface components {
         AlarmStatus: {
             /**
              * Auto Idle Reason
-             * @description Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device that could has been silent too long (silent_devices), or the location of at least one member is unknown (location_unknown). Null in another mode and while the household is empty or occupied. Treat an unknown value as a generic reason. Omitted before 0.96.0.
+             * @description Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device that could has been silent too long (silent_devices), the location of at least one member is unknown (location_unknown), or every counted member is away but somebody who was counted before no longer is (member_not_counted, from 0.104.0). Null in another mode and while the household is empty or occupied. Treat an unknown value as a generic reason. Omitted before 0.96.0.
              */
-            auto_idle_reason?: ("no_device" | "silent_devices" | "location_unknown") | null;
+            auto_idle_reason?: ("no_device" | "silent_devices" | "location_unknown" | "member_not_counted") | null;
             /** Effective Armed */
             effective_armed: boolean;
             /**
@@ -3569,6 +3613,22 @@ export interface components {
             mode_set_at: number;
             /** Mode Set By */
             mode_set_by: string | null;
+            /**
+             * Uncounted Members
+             * @description Members who may report presence but are not counted in Auto mode, sorted by username. Omitted before 0.104.0.
+             */
+            uncounted_members?: components["schemas"]["AlarmUncountedMember"][];
+        };
+        /** AlarmUncountedMember */
+        AlarmUncountedMember: {
+            /**
+             * Status
+             * @description missing: counted before, so Auto mode does not arm until the member is counted again or left out. held: dropped out after Auto had armed the alarm, so Auto can stay armed or arm again until a counted member is home or somebody changes the mode. left_out: a manager confirmed that Auto may arm without the member. never_counted: no phone of theirs has ever counted, which does not keep Auto from arming. Treat an unknown value as not counted.
+             * @enum {string}
+             */
+            status: "missing" | "held" | "left_out" | "never_counted";
+            /** Username */
+            username: string;
         };
         /**
          * AuditEvent
@@ -11058,6 +11118,98 @@ export interface operations {
             429: {
                 headers: {
                     /** @description Seconds until another bulk acknowledgement is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    leaveAlarmMemberOut: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.104.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AlarmMemberLeaveOutRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmMemberLeaveOutResult"];
+                };
+            };
+            /** @description invalid request or contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm_member_missing: no such household member */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm_member_counted: the member is counted. alarm_member_never_counted: the member never was, so there is nothing to confirm */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };

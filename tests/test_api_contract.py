@@ -62,6 +62,30 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.104.0 (#525): members whom Auto doesn't count, and leaving one out.
+        leave_out = paths.pop(api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH)["post"]
+        self.assertIn(api_contract.ALARM_MEMBERS_VERSION_LABEL, leave_out["description"])
+        header, = leave_out["parameters"]
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", True))
+        self.assertEqual(set(leave_out["responses"]), {"200", "400", "401", "403", "404", "409", "429", "503"})
+        status = schemas["AlarmStatus"]
+        self.assertNotIn("uncounted_members", status["required"])
+        uncounted = status["properties"].pop("uncounted_members")
+        self.assertIn(api_contract.ALARM_MEMBERS_VERSION_LABEL, uncounted["description"])
+        self.assertNotIn("default", uncounted)
+        reason = status["properties"]["auto_idle_reason"]
+        self.assertEqual(reason["anyOf"][0]["enum"].pop(), "member_not_counted")
+        reason["description"] = (
+            "Why Auto mode cannot arm: no enrolled device can report presence (no_device), every device that could has "
+            "been silent too long (silent_devices), or the location of at least one member is unknown "
+            "(location_unknown). Null in another mode and while the household is empty or occupied. Treat an unknown "
+            "value as a generic reason. Omitted before 0.96.0.")
+        for name in ("AlarmUncountedMember", "AlarmMemberLeaveOutRequest", "AlarmMemberLeaveOutResult"):
+            del schemas[name]
+        for path, note in (("/api/alarm/status", api_contract._ALARM_MEMBERS_NOTE),
+                           ("/api/audit", api_contract._AUDIT_MEMBERS_NOTE)):
+            self.assertIn(note, paths[path]["get"]["description"])
+            paths[path]["get"]["description"] = paths[path]["get"]["description"].removesuffix(note)
         # 0.103.0 (#489): acknowledge fired events through a seen event.
         ack_all = paths.pop("/api/alarm/events/ack-all")["post"]
         self.assertIn(api_contract.ALARM_ACK_ALL_VERSION_LABEL, ack_all["description"])
@@ -1774,7 +1798,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest", "AlarmAckAllRequest",
         "McpConsentDecisionRequest", "McpClientCreateRequest", "McpClientRevokeRequest", "McpGrantRevokeRequest",
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
-        "AlarmDeviceUnenrollRequest",
+        "AlarmDeviceUnenrollRequest", "AlarmMemberLeaveOutRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
         "BudgetConnectionStateRequest",
         "BudgetBackgroundSelectionRequest", "BudgetRefreshRequest", "BudgetConsentStartRequest", "BudgetConsentFlowRequest",

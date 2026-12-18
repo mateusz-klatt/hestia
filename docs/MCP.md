@@ -257,7 +257,7 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | `budget_recurring` | `currency` | Recurring payments and income with cadence |
 | `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
-| `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm |
+| `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 
 `currency` must be three uppercase ASCII letters; only the format is checked. Unknown arguments are rejected.
 Amounts are decimal strings. Results are sanitized: control characters are stripped (tab and newline

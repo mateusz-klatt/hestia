@@ -183,7 +183,8 @@ TOOLS = {tool.name: tool for tool in (
                                          "description": "Horizon in months (default 3)."},
                               "currency": _CURRENCY}, integers=("months",)),
     Tool(name="alarm_status", title="Away-alarm status",
-         description="The away-alarm mode, whether it is effectively armed, household presence and the last event.",
+         description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
+                      "does not count and the last event."),
          scope=mcp_oauth.SCOPE_HOME, permission=ALARM_VIEW, properties={}),
     Tool(name="receipt_add", title="Add a receipt",
          description=("Save a receipt or invoice you have read, as a draft the user then confirms in Hestia. Copy "

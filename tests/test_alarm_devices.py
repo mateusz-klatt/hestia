@@ -80,16 +80,17 @@ class DeviceEngineTests(unittest.TestCase):
         self.engine.report_presence("lost-phone", "owner", "away")
         reported = self.clock()
         self.clock.advance(2 * DAY - 1)
-        for offset, silent, household in ((-1, False, "unknown"), (0, True, "empty"), (1, True, "empty")):
+        for offset, silent, reason in ((-1, False, "location_unknown"), (0, True, "member_not_counted"),
+                                       (1, True, "member_not_counted")):
             with self.subTest(seconds_from_cutoff=offset):
                 self.engine.report_presence("spouse-phone", "spouse", "away")
                 devices = self._devices()
                 self.assertEqual(devices["lost-phone"]["silent"], silent)
                 self.assertEqual(devices["lost-phone"]["last_seen_at"], reported)
                 self.assertFalse(devices["spouse-phone"]["silent"])
-                self.assertEqual(self.engine.status_projection()["household"], household)
+                self.assertEqual(self.engine.status_projection()["auto_idle_reason"], reason)
                 status = self.engine.status()
-                self.assertEqual(status["household"], household)
+                self.assertEqual((status["household"], status["auto_idle_reason"]), ("unknown", reason))
                 self.clock.advance(1)
         # Raising the threshold brings the device back into the quorum without a report.
         self.engine.put_settings({"silent_device_threshold_s": 3 * DAY}, "owner")
@@ -226,13 +227,14 @@ class DeviceEngineTests(unittest.TestCase):
         self.assertIn("alarm_cancelled", actions)
         self.assertEqual(actions[-1], "alarm_effective")
 
-    def test_removing_a_home_device_can_auto_arm(self):
+    def test_removing_a_home_device_arms_auto_only_once_the_member_is_left_out(self):
         self._enroll("owner-phone")
         self._enroll("spouse-phone", "spouse")
         self.engine.report_presence("owner-phone", "owner", "home")
         self.engine.report_presence("spouse-phone", "spouse", "away")
         self.assertFalse(self.engine.status()["effective_armed"])
-        self.assertTrue(self.engine.remove_device("owner-phone", "manager")["effective_armed"])
+        self.assertFalse(self.engine.remove_device("owner-phone", "manager")["effective_armed"])
+        self.assertTrue(self.engine.leave_member_out("owner", True, "manager")["effective_armed"])
 
     def test_removing_the_last_device_never_auto_arms(self):
         for state in ("home", "away"):
@@ -289,6 +291,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 1}, manager, 200),
             ("GET", alarm.PATH_DEVICES, None, manager, 200),
             ("POST", alarm.PATH_DEVICES_UNENROLL, {"device_id": "missing"}, manager, 404),
+            ("POST", alarm.PATH_MEMBERS_LEAVE_OUT, {"username": "missing", "left_out": True}, manager, 404),
         )
         with self.sessions.begin() as session:
             session.add(db.AlarmEventRow(id="synthetic-fired", node=18, kind="door", occurred_at=web._now(),
@@ -336,6 +339,8 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             ("POST", alarm.PATH_ACK, {"id": "synthetic-unacked"}, (control,), (view,)),
             ("POST", alarm.PATH_ACK_ALL, {"through": "synthetic-unacked"}, (control,), (view,)),
             ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 99}, (control, manager), (control,)),
+            ("POST", alarm.PATH_MEMBERS_LEAVE_OUT, {"username": "admin", "left_out": True}, (control, manager),
+             (control,)),
         ):
             with self.subTest(path=path):
                 grant(*before)

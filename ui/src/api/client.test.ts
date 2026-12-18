@@ -20,6 +20,7 @@ import {
   fetchSettings,
   fetchUserGrants,
   fetchUsers,
+  leaveAlarmMemberOut,
   login,
   logout,
   postIr,
@@ -242,7 +243,7 @@ describe("fetchAudit", () => {
       Promise.resolve(new Response(JSON.stringify({ events: [event] }))));
     vi.stubGlobal("fetch", fetchMock);
     expect(await fetchAudit()).toEqual([event]);
-    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.96.0" });
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.104.0" });
   });
 
   it("returns [] when the events key is absent", async () => {
@@ -652,8 +653,9 @@ describe("alarm API", () => {
     expect(await ackAlarmEvent("e1")).not.toBeNull();
     expect(await fetchAlarmDevices()).not.toBeNull();
     expect(await unenrollAlarmDevice("test-phone")).not.toBeNull();
+    expect(await leaveAlarmMemberOut("partner", true)).not.toBeNull();
     expect(calls.map((call) => call.version)).toEqual([
-      "0.96.0", "0.90.0", "0.94.0", "0.94.0", "0.103.0", "0.90.0", "0.94.0", "0.94.0",
+      "0.104.0", "0.90.0", "0.94.0", "0.94.0", "0.103.0", "0.90.0", "0.94.0", "0.94.0", "0.104.0",
     ]);
     expect(calls[4]?.url).toContain("limit=2");
     expect(calls[4]?.url).toContain("cursor=1.5");
@@ -662,6 +664,8 @@ describe("alarm API", () => {
     expect(calls[6]?.url).toMatch(/\/alarm\/devices$/);
     expect(calls[7]).toMatchObject({ method: "POST", body: JSON.stringify({ device_id: "test-phone" }) });
     expect(calls[7]?.url).toMatch(/\/alarm\/devices\/unenroll$/);
+    expect(calls[8]).toMatchObject({ method: "POST", body: JSON.stringify({ username: "partner", left_out: true }) });
+    expect(calls[8]?.url).toMatch(/\/alarm\/members\/leave-out$/);
   });
 
   it("returns null when an alarm request fails", async () => {

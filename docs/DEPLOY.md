@@ -117,6 +117,22 @@ next alarm evaluation, within about a minute. The journal records the notice and
 A notice that could not be sent is tried again at the next start or a day later, if it is still true. A crash
 while it is being sent can repeat it.
 
+Auto mode waits for a household member who was counted once and no longer is, whether the phone was withdrawn,
+removed, signed out or silent for too long. It does not arm until the member is counted again or an alarm manager
+leaves them out on the alarm screen; being counted again ends that confirmation, and taking it back can disarm the
+alarm. If Auto had armed the alarm before the member dropped out, it can stay armed, or arm again after a gap in
+reports, until a counted member is home or somebody changes the mode. Choosing Auto while it is on changes nothing;
+switching to disarmed and back to Auto starts afresh. A phone that ends its own reporting (turned off in the app,
+signed out, or given a new credential without presence) while the alarm is not armed makes its member block Auto, since
+they may be at home. Disabling an account or taking away its presence permission stops the waiting; with the right
+back, Auto waits again until the member is counted or left out. A member who never had a reporting phone is
+listed but does not keep Auto from arming. The upgrade to contract 0.104.0 (migration 0055) treats every existing
+account with any trace of a reporting phone as counted once, so Auto may stop arming until that member is counted
+or left out. An account that can't report presence at the upgrade, such as a disabled one, doesn't block until it
+can. Accounts have no creation time of their own: audit entries from before the account was added are ignored only
+if the audit log still shows when that was. Otherwise a new account that reuses an old name can start as missing; a
+manager can then leave the person out.
+
 Only an alarm manager withdraws another member's presence. When a budget owner without those rights revokes a
 member's device, the device loses all budget access for good but keeps reporting presence; an alarm manager can
 remove it under the presence devices.

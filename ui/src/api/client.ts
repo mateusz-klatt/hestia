@@ -5,6 +5,7 @@ import type {
   AlarmDevicesPage,
   AlarmDeviceUnenrollResult,
   AlarmEventsPage,
+  AlarmMemberLeaveOutResult,
   AlarmModeResult,
   AlarmSettings,
   AlarmSettingsRequest,
@@ -50,9 +51,9 @@ export const DISCOVERY_CONTRACT_VERSION = "0.62.0";
 export const ALARM_CONTRACT_VERSION = "0.90.0";
 /** Alarm settings with silent_device_threshold_s, plus the presence-device list and unenroll. */
 export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
-/** Why Auto mode is idle: on the alarm status and as a row of the audit feed. */
-export const ALARM_IDLE_CONTRACT_VERSION = "0.96.0";
 const ALARM_ACK_ALL_CONTRACT_VERSION = "0.103.0";
+/** Why Auto mode is idle and whom it doesn't count (alarm status, audit feed), and leaving a member out. */
+export const ALARM_MEMBERS_CONTRACT_VERSION = "0.104.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -169,7 +170,7 @@ export async function fetchAutomations(): Promise<Rule[] | null> {
 /** GET `/api/audit`; the audit event list, or `null` on any load failure. */
 export async function fetchAudit(): Promise<AuditEvent[] | null> {
   try {
-    const response = await fetch(apiUrl("audit"), { headers: { [CONTRACT_HEADER]: ALARM_IDLE_CONTRACT_VERSION } });
+    const response = await fetch(apiUrl("audit"), { headers: { [CONTRACT_HEADER]: ALARM_MEMBERS_CONTRACT_VERSION } });
     if (!response.ok) return null;
     const data = (await response.json()) as { events?: AuditEvent[] };
     return data.events ?? [];
@@ -507,7 +508,7 @@ async function alarmMutate<T>(
 
 /** GET `/api/alarm/status` — occupancy, mode, last event. */
 export function fetchAlarmStatus(): Promise<AlarmStatus | null> {
-  return alarmGet<AlarmStatus>("alarm/status", ALARM_IDLE_CONTRACT_VERSION);
+  return alarmGet<AlarmStatus>("alarm/status", ALARM_MEMBERS_CONTRACT_VERSION);
 }
 
 /** PUT `/api/alarm/mode` — auto / armed / disarmed. */
@@ -534,6 +535,13 @@ export function fetchAlarmDevices(): Promise<AlarmDevicesPage | null> {
 export function unenrollAlarmDevice(deviceId: string): Promise<AlarmDeviceUnenrollResult | null> {
   return alarmMutate<AlarmDeviceUnenrollResult>(
     "alarm/devices/unenroll", "POST", { device_id: deviceId }, ALARM_DEVICES_CONTRACT_VERSION,
+  );
+}
+
+/** POST `/api/alarm/members/leave-out` — let Auto arm without a member, or take that back. */
+export function leaveAlarmMemberOut(username: string, leftOut: boolean): Promise<AlarmMemberLeaveOutResult | null> {
+  return alarmMutate<AlarmMemberLeaveOutResult>(
+    "alarm/members/leave-out", "POST", { username, left_out: leftOut }, ALARM_MEMBERS_CONTRACT_VERSION,
   );
 }
 

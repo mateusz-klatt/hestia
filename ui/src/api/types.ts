@@ -66,6 +66,8 @@ export type AlarmMemberPresence = Schemas["AlarmMemberPresence"];
 export type AlarmPresenceDevice = Schemas["AlarmPresenceDevice"];
 export type AlarmDevicesPage = Schemas["AlarmDevicesPage"];
 export type AlarmDeviceUnenrollResult = Schemas["AlarmDeviceUnenrollResult"];
+export type AlarmUncountedMember = Schemas["AlarmUncountedMember"];
+export type AlarmMemberLeaveOutResult = Schemas["AlarmMemberLeaveOutResult"];
 
 // ---- Control / scenes / registry mutations --------------------------------
 export type ControlOp = Schemas["ControlRequest"];

@@ -354,6 +354,7 @@ _ROUTE_MIN_ROLE = {
     ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH): _ADMIN,
+    ("POST", api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH): _ADMIN,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -514,7 +515,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return alarm.PERMISSION_VIEW
     if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, _PATH_ALARM_ACK_ALL):
         return alarm.PERMISSION_CONTROL
-    if path in (api_contract.ALARM_DEVICES_PATH, api_contract.ALARM_DEVICES_UNENROLL_PATH) or (
+    if path in (api_contract.ALARM_DEVICES_PATH, api_contract.ALARM_DEVICES_UNENROLL_PATH,
+                api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "PUT"
     ):
         return _ALARM_MANAGER_CONTROL
@@ -570,6 +572,7 @@ _NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", api_contract.ALARM_PUSH_PATH),
     ("DELETE", api_contract.ALARM_PUSH_PATH),
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
+    ("POST", api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),
@@ -1514,8 +1517,12 @@ async def _audit_feed(request):
         version = _contract_version(request)
     except ValueError:
         version = (0, 0, 0)
-    # A client from before the idle notice would show its rows as raw codes.
-    known = () if version >= api_contract.ALARM_IDLE_VERSION else (alarm.auto_idle_audit().is_not(True),)
+    # An older client would show the rows it doesn't know as raw codes.
+    known = []
+    if version < api_contract.ALARM_IDLE_VERSION:
+        known.append(alarm.auto_idle_audit().is_not(True))
+    if version < api_contract.ALARM_MEMBERS_VERSION:
+        known.append(alarm.member_audit().is_not(True))
     events = await asyncio.get_running_loop().run_in_executor(
         None, lambda: store_sql.recent_audit(rt.audit_engine, where=known))
     actor = request.get(_USER_KEY)
