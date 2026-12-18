@@ -46,8 +46,10 @@ class NoticeTests(unittest.TestCase):
 
     def setUp(self):
         self.notifier = Notifier()
+        self.notifier.offline = True  # there is no engine to ask yet
         self._base.setUp(self)
         self.notifier.engine = self.engine
+        self.notifier.offline = False
         watched = alarm.watching_quorum(self.engine)
         watched.__enter__()
         self.addCleanup(watched.__exit__, None, None, None)
