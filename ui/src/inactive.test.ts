@@ -10,7 +10,7 @@ const FILE = "/ext/infrared/klima.ir";
 const rule = (id: string, over: Partial<Rule>): Rule => ({
   id, enabled: true, trigger: { type: "time", at: "07:30", days: null }, conditions: [], actions: [],
   debounce: 0, modes: ["proxy"], ...over,
-} as Rule);
+});
 const rules = [
   rule("evening", { actions: [{ op: "switch", node: 5, on: true }] as Rule["actions"] }),
   rule("cool", { actions: [{ op: "ir", file: FILE, button: "off" }] as Rule["actions"] }),

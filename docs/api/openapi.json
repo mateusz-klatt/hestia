@@ -19956,6 +19956,89 @@
         "title": "GrantSelection",
         "type": "object"
       },
+      "InactiveDevices": {
+        "description": "GET /api/inactive-devices \u2014 what /api/discovery leaves out because an admin marked it as inactive.",
+        "properties": {
+          "devices": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeviceInfo"
+            },
+            "title": "Devices",
+            "type": "object"
+          },
+          "klima": {
+            "$ref": "#/components/schemas/InactiveKlima"
+          }
+        },
+        "required": [
+          "devices",
+          "klima"
+        ],
+        "title": "InactiveDevices",
+        "type": "object"
+      },
+      "InactiveKlima": {
+        "description": "``available`` is false when hestia has no klima.ir, and then ``file`` is null.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "inactive": {
+            "title": "Inactive",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available",
+          "inactive",
+          "file"
+        ],
+        "title": "InactiveKlima",
+        "type": "object"
+      },
+      "InactiveRequest": {
+        "additionalProperties": false,
+        "description": "POST /api/inactive-devices \u2014 mark a device (a node id) or the air conditioning (``klima``) as inactive, or\nactive again.",
+        "properties": {
+          "inactive": {
+            "title": "Inactive",
+            "type": "boolean"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "description": "device node id",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "const": "klima",
+                "type": "string"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target",
+          "inactive"
+        ],
+        "title": "InactiveRequest",
+        "type": "object"
+      },
       "IrButton": {
         "description": "A configured one-tap IR button (``HESTIA_IR_BUTTONS``) \u2192 transmits a saved Flipper signal.",
         "properties": {
@@ -22136,7 +22219,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.103.0"
+    "version": "0.105.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -37439,6 +37522,76 @@
         "summary": "Live updates (Server-Sent Events)",
         "x-required-permission": "ioc.view or alarm.view",
         "x-required-role": "viewer"
+      }
+    },
+    "/api/inactive-devices": {
+      "get": {
+        "description": "Requires the admin role. Available from 0.105.0.",
+        "operationId": "getInactiveDevices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InactiveDevices"
+                }
+              }
+            },
+            "description": "the inactive devices and the air conditioning"
+          }
+        },
+        "summary": "The devices that discovery leaves out because they are marked as inactive",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
+      },
+      "post": {
+        "description": "Requires the admin role. It never switches the device itself. Available from 0.105.0.",
+        "operationId": "setInactiveDevice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InactiveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResult"
+                }
+              }
+            },
+            "description": "saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "malformed, an unknown device, or alarm_sensor_in_use: the alarm settings still name this sensor"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "registry save failed"
+          }
+        },
+        "summary": "Mark a device or the air conditioning as inactive, or active again",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
       }
     },
     "/api/ir": {

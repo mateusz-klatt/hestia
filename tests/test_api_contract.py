@@ -1743,6 +1743,7 @@ class TolerantResponseContractTests(unittest.TestCase):
     the emitted artifact ONLY on request-side schemas, never on anything a client decodes."""
 
     REQUEST_ONLY = {
+        "InactiveRequest",
         "BudgetAnalyticsCategoryCreateRequest", "BudgetAnalyticsCategoryUpdateRequest",
         "BudgetCategoryTranslationSetRequest", "BudgetCategoryTranslationDeleteRequest",
         "BudgetLabelTranslationSetRequest", "BudgetLabelTranslationDeleteRequest",
