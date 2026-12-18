@@ -670,6 +670,122 @@
         "title": "AlarmPresenceDevice",
         "type": "object"
       },
+      "AlarmPresenceHistory": {
+        "properties": {
+          "can_accept": {
+            "description": "Whether the signed-in person belongs to the alarm's household. Only then can they accept, and only while they do are they and the others shown to each other.",
+            "title": "Can Accept",
+            "type": "boolean"
+          },
+          "end": {
+            "description": "Epoch seconds: the end of the period, which is now.",
+            "title": "End",
+            "type": "number"
+          },
+          "people": {
+            "description": "Sorted by username.",
+            "items": {
+              "$ref": "#/components/schemas/AlarmPresenceHistoryPerson"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "recorded_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Epoch seconds when the signed-in person accepted; null when no history of them is kept, and then people is empty.",
+            "title": "Recorded Since"
+          },
+          "retention_days": {
+            "description": "Older history is deleted.",
+            "title": "Retention Days",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Epoch seconds: the start of the period.",
+            "title": "Start",
+            "type": "number"
+          }
+        },
+        "required": [
+          "recorded_since",
+          "can_accept",
+          "retention_days",
+          "start",
+          "end",
+          "people"
+        ],
+        "title": "AlarmPresenceHistory",
+        "type": "object"
+      },
+      "AlarmPresenceHistoryConsent": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "recorded_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Epoch seconds when the person accepted; null after DELETE.",
+            "title": "Recorded Since"
+          }
+        },
+        "required": [
+          "ok",
+          "recorded_since"
+        ],
+        "title": "AlarmPresenceHistoryConsent",
+        "type": "object"
+      },
+      "AlarmPresenceHistoryPerson": {
+        "properties": {
+          "recorded_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Epoch seconds when the person accepted; null when no history of them is kept.",
+            "title": "Recorded Since"
+          },
+          "spans": {
+            "description": "In order, not overlapping. A gap means that hestia didn't know, not that the person was home.",
+            "items": {
+              "$ref": "#/components/schemas/AlarmPresenceSpan"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "recorded_since",
+          "spans"
+        ],
+        "title": "AlarmPresenceHistoryPerson",
+        "type": "object"
+      },
       "AlarmPresenceRequest": {
         "additionalProperties": false,
         "description": "POST /api/alarm/presence. Coordinates are forbidden.",
@@ -725,6 +841,36 @@
           "effective_armed"
         ],
         "title": "AlarmPresenceResult",
+        "type": "object"
+      },
+      "AlarmPresenceSpan": {
+        "properties": {
+          "end": {
+            "description": "Epoch seconds when that ended, or the end of the period.",
+            "title": "End",
+            "type": "number"
+          },
+          "start": {
+            "description": "Epoch seconds when hestia heard of it, or the start of the period.",
+            "title": "Start",
+            "type": "number"
+          },
+          "state": {
+            "description": "By the alarm's rule: away while any of the person's phones says away. Treat an unknown value as a gap.",
+            "enum": [
+              "home",
+              "away"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "start",
+          "end"
+        ],
+        "title": "AlarmPresenceSpan",
         "type": "object"
       },
       "AlarmPresenceWithdrawal": {
@@ -23125,6 +23271,278 @@
         "summary": "Report this device home or away",
         "x-required-permission": "presence.report",
         "x-required-role": "viewer"
+      }
+    },
+    "/api/alarm/presence/history": {
+      "get": {
+        "description": "Requires a session with alarm.view, not a device token. Shows the others only to somebody whose own history is kept; for anybody else people is empty. A person whose phone is counted but who hasn't accepted has a row without spans. Times are when hestia heard of a change. Available from 0.106.0.",
+        "operationId": "getAlarmPresenceHistory",
+        "parameters": [
+          {
+            "description": "At least 0.106.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many times 24 hours to go back from now.",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 7,
+              "maximum": 90,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmPresenceHistory"
+                }
+              }
+            },
+            "description": "the history, for at most the last 90 days",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm_history_invalid: days out of range, or an invalid contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "permission denied"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
+          }
+        },
+        "summary": "When each household member was home or away",
+        "x-required-permission": "alarm.view",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/alarm/presence/history/consent": {
+      "delete": {
+        "description": "Any signed-in person, for themselves only, also after losing alarm.view. A cookie session also needs a same-origin Origin header. Deletes the whole history of that person at once. Their phones keep counting for the alarm. Available from 0.106.0.",
+        "operationId": "withdrawAlarmPresenceHistory",
+        "parameters": [
+          {
+            "description": "At least 0.106.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmPresenceHistoryConsent"
+                }
+              }
+            },
+            "description": "no history is kept"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "permission or origin denied"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another password attempt is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
+          }
+        },
+        "summary": "Keep no history of one's own presence any more, and delete it",
+        "x-required-permission": "authenticated",
+        "x-required-role": "viewer"
+      },
+      "put": {
+        "description": "Requires a session with alarm.view and acts on the signed-in person only: nobody can accept for somebody else. A cookie session also needs a same-origin Origin header. The history starts now, with what the person's phones say at this moment. Repeating it changes nothing. Available from 0.106.0.",
+        "operationId": "acceptAlarmPresenceHistory",
+        "parameters": [
+          {
+            "description": "At least 0.106.0.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlarmPresenceHistoryConsent"
+                }
+              }
+            },
+            "description": "the history is kept"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid contract version"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "authentication required"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "permission or origin denied"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "rate limited",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until another password attempt is allowed.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "alarm database or authorization unavailable"
+          }
+        },
+        "summary": "Accept that a history of one's own presence is kept",
+        "x-required-permission": "alarm.view",
+        "x-required-role": "admin"
       }
     },
     "/api/alarm/push-token": {

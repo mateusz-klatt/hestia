@@ -20,6 +20,7 @@ import {
   fetchDbStats,
   fetchDiscovery,
   fetchInactive,
+  fetchPresenceHistory,
   fetchRf433,
   fetchRoomIcons,
   fetchSettings,
@@ -39,6 +40,7 @@ import {
   saveUserGrants,
   setAlarmMode,
   setInactive,
+  setPresenceHistoryConsent,
   setUserDisabled,
   setUserRole,
   setWholeHomeExclude,
@@ -47,6 +49,7 @@ import {
 } from "./api/client";
 import type { DeviceInfo } from "./api/types";
 import { canControlAlarmUi, canShowAlarmUi, mountAlarm, type AlarmHandle } from "./alarm";
+import { mountPresenceHistory } from "./presence-history";
 import { renderAuditFeed } from "./audit";
 import { renderAutomations } from "./automations";
 import { renderActions } from "./controls";
@@ -257,6 +260,12 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
     )
     : null;
 
+  const presenceHistory = canViewAlarm
+    ? mountPresenceHistory(el("alarm-history"), {
+      fetchHistory: fetchPresenceHistory, setConsent: setPresenceHistoryConsent,
+    })
+    : null;
+
   if (canViewIoc) {
     el("refresh").addEventListener("click", () => { void live.refresh(); });
   } else {
@@ -289,6 +298,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         void audit.refresh(); // 📜 the event log is its own top-level view now
       } else if (view === "alarm") {
         void alarmHandle?.refresh();
+        void presenceHistory?.refresh();
       } else if (view === "admin") {
         if (isAdmin) {
           void rf433.refresh();

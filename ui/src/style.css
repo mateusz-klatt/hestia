@@ -443,6 +443,92 @@ td.sub-label {
   margin-inline-start: auto;
 }
 
+.history-day {
+  margin-block: 0 0.9rem;
+}
+
+.history-day h4 {
+  margin-block: 0 0.35rem;
+}
+
+.history-row,
+.history-axis {
+  display: grid;
+  grid-template-columns: 6rem 1fr;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.history-user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-track {
+  position: relative;
+  block-size: 1.5rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.history-bar {
+  position: absolute;
+  inset-block: 0.3rem;
+  min-inline-size: 2px;
+  border-inline-end: 2px solid var(--bg); /* keeps two neighbours apart */
+}
+
+.history-bar[data-state="home"],
+.history-swatch[data-state="home"] {
+  background: #1b7fa6;
+}
+
+.history-bar[data-state="away"],
+.history-swatch[data-state="away"] {
+  background: var(--accent);
+}
+
+.history-bar:hover {
+  inset-block: 0.1rem;
+}
+
+.history-axis {
+  display: block;
+  position: relative;
+  margin-inline-start: 6.5rem;
+  block-size: 1.2rem;
+  color: var(--muted);
+}
+
+.history-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.history-axis span:dir(rtl) {
+  transform: translateX(50%);
+}
+
+.history-legend {
+  display: flex;
+  gap: 1rem;
+}
+
+.history-swatch {
+  display: inline-block;
+  inline-size: 0.8rem;
+  block-size: 0.8rem;
+  margin-inline-end: 0.4rem;
+}
+
+.history-readout {
+  min-block-size: 1.3em; /* pointing at a line doesn't move the page */
+}
+
+.history-note {
+  color: var(--fg-soft);
+}
+
 .panel {
   margin: 0 0 0.9rem;
 }

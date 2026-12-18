@@ -357,6 +357,9 @@ _ROUTE_MIN_ROLE = {
     ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH): _ADMIN,
     ("POST", api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH): _ADMIN,
+    ("GET", api_contract.PRESENCE_HISTORY_PATH): _ADMIN,
+    ("PUT", api_contract.PRESENCE_HISTORY_CONSENT_PATH): _ADMIN,
+    ("DELETE", api_contract.PRESENCE_HISTORY_CONSENT_PATH): _VIEWER,
     # reads every signed-in user (incl. a read-only viewer) needs — the room / event-log / temps / own-prefs surface
     ("GET", "/api/discovery"): _VIEWER,
     ("GET", "/api/events"): _VIEWER,
@@ -435,6 +438,8 @@ _AUTHENTICATED_ROUTES = frozenset({
     ("POST", auth_qr.CODE_PATH),
     ("POST", device_token.EXCHANGE_PATH),
     ("DELETE", _PATH_ALARM_PRESENCE),  # a device token only: the handler refuses any session
+    # A person can always take back their own agreement and delete their history, whatever they may still see.
+    ("DELETE", api_contract.PRESENCE_HISTORY_CONSENT_PATH),
     ("GET", _PATH_SETTINGS),
     ("POST", _PATH_SETTINGS),
     ("POST", "/api/me/password"),
@@ -513,7 +518,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "calendar.edit"
     if path == _PATH_ALARM_PRESENCE:
         return alarm.PERMISSION_REPORT
-    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS, api_contract.ALARM_PUSH_PATH) or (
+    if path in (_PATH_ALARM_STATUS, _PATH_ALARM_EVENTS, api_contract.ALARM_PUSH_PATH,
+                api_contract.PRESENCE_HISTORY_PATH, api_contract.PRESENCE_HISTORY_CONSENT_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "GET"
     ):
         return alarm.PERMISSION_VIEW
@@ -578,6 +584,8 @@ _NATIVE_OR_BROWSER_MUTATION_ROUTES = frozenset({
     ("DELETE", api_contract.ALARM_PUSH_PATH),
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH),
     ("POST", api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH),
+    ("PUT", api_contract.PRESENCE_HISTORY_CONSENT_PATH),
+    ("DELETE", api_contract.PRESENCE_HISTORY_CONSENT_PATH),
 })
 _CORE_BROWSER_ROUTES = _CORE_BROWSER_READ_ROUTES | _CORE_BROWSER_MUTATION_ROUTES | {
     ("POST", auth_qr.CODE_PATH),

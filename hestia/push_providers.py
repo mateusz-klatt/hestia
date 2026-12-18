@@ -41,7 +41,7 @@ MEMBER_MISSING = Alert("Alarm: Auto mode will not arm. A household member's phon
                        fcm_collapses=False)
 AUTO_BLOCKED = Alert("Alarm: Auto mode is not armed. Everyone who is counted has left, but a household member is not "
                      "counted. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-blocked", "auto_blocked")
-AUTO_STALE = Alert("Alarm: Auto mode is not armed. A household member's phone has stopped reporting, or its sign-in "
+AUTO_STALE = Alert("Alarm: Auto mode is not armed. A household member's phone is not reporting, or its sign-in "
                    "has expired. Arm the alarm by hand if nobody is home.", "hestia-alarm-auto-stale", "auto_stale")
 # For the alarm managers only, most urgent first. Each ``kind`` is the notice's name in the engine.
 NOTICES = (AUTO_BLOCKED, AUTO_STALE, MEMBER_MISSING, AUTO_IDLE)

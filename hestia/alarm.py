@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import case, delete, event as orm_event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
-from . import authz, store_sql
+from . import authz, presence_history, store_sql
 from .budget.ingress_credential import verify_bound_credential, verify_request_binding
 from .db import (
     AlarmEventRow, AlarmHouseholdMember, AlarmMode, AlarmPresence, AlarmSettings, AppMeta, Audit,
@@ -142,6 +142,7 @@ WRITE_RETRY_S = 1.0
 # Presence reports retry for at most three seconds of backoff on the event loop.
 _PRESENCE_WRITE_RETRIES = 12
 _PRESENCE_WRITE_RETRY_S = 0.25
+_WITHDRAW_RETRIES = 4
 _monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
@@ -158,6 +159,8 @@ PATH_ACK_ALL = "/api/alarm/events/ack-all"
 PATH_DEVICES = "/api/alarm/devices"
 PATH_DEVICES_UNENROLL = "/api/alarm/devices/unenroll"
 PATH_MEMBERS_LEAVE_OUT = "/api/alarm/members/leave-out"
+PATH_PRESENCE_HISTORY = "/api/alarm/presence/history"
+PATH_PRESENCE_HISTORY_CONSENT = "/api/alarm/presence/history/consent"
 DEVICE_TOKEN_ROUTES = frozenset({
     ("POST", PATH_PRESENCE),
 })
@@ -239,9 +242,10 @@ def _quorum_clock(clock: "Callable[[], float] | None") -> Callable[[], float]:
 def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
     """Record an explicit change using the same clock reading on both sides of the mutation.
 
-    Yields whether the alarm was armed before it, or None when that isn't known or an outer change covers it."""
-    if session.info.get(_CHANGING_QUORUM):
-        yield None
+    Yields whether the alarm was armed before it, or before the outer change that covers it. None if that isn't known.
+    """
+    if _CHANGING_QUORUM in session.info:
+        yield session.info[_CHANGING_QUORUM]
         return
     connection = session.connection()
     if not connection.connection.driver_connection.in_transaction:
@@ -250,7 +254,7 @@ def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
     clock = _quorum_clock(clock)
     now = clock()
     before = _settled_arming(session, now)
-    session.info[_CHANGING_QUORUM] = True
+    session.info[_CHANGING_QUORUM] = before
     try:
         yield before
         armed = _settled_arming(session, now)
@@ -377,12 +381,29 @@ def _is_held(row: "AlarmHouseholdMember", *, was_armed: bool, home: bool) -> boo
     return (was_armed if row.held is None else row.held) and not home
 
 
-def _phone_drops_out(session, username: str, *, armed: "bool | None") -> None:
-    """A phone is about to end its own reporting. It works, so its person may be at home: unless the alarm is armed
-    right now, they are missing and not held, whatever is remembered. Still counted by another phone, they forget it."""
-    if not armed:
+def _phone_drops_out(session, username: str, *, armed: "bool | None", by_phone: bool) -> None:
+    """An enrollment is about to end. Call this before settling.
+
+    ``by_phone``: the phone ends its own reporting. It works, so its person may be at home: unless the alarm is armed
+    right now, they are missing and not held, whatever is remembered. If another phone still counts, that is kept for
+    when it drops out too, until :func:`_phone_reports` (#544).
+
+    While the alarm is armed, losing a phone must not switch it off, whoever ends the enrollment. So an earlier
+    withdrawal is forgotten, and the member is held. Somebody left out keeps what a take-back restores."""
+    if armed:
+        session.execute(update(AlarmHouseholdMember).where(
+            AlarmHouseholdMember.username == username, AlarmHouseholdMember.held.is_(False),
+            AlarmHouseholdMember.left_out_by.is_(None),
+        ).values(held=None))
+    elif by_phone:
         session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
                         .values(held=False))
+
+
+def _phone_reports(session, username: str) -> None:
+    """A phone of this member has reported, so a later drop is decided afresh."""
+    session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
+                    .values(held=None, left_out_by=None, left_out_at=None))
 
 
 def _uncounted_status(row: "AlarmHouseholdMember | None", *, was_armed: bool, home: bool) -> str:
@@ -399,8 +420,10 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
     Once counted, a member who no longer is blocks new arming in Auto, whatever the cause. If Auto has had the
     alarm armed, the member is held instead: losing a phone must not switch the alarm off in an empty home. That
     memory, and every hold, ends when a counted member is home or a person changes the mode (:func:`_end_holds`),
-    not when a report merely goes stale. Counting again ends the member's own hold. Somebody who isn't eligible is
-    ignored, and is missing once they are eligible again without a counted phone.
+    not when a report merely goes stale. Counting again ends the member's own hold. A member who was missing, or who
+    ended a phone's reporting themselves, is missing again if they drop out before any phone of theirs has reported,
+    unless the alarm is armed at that moment (:func:`_phone_drops_out`).
+    Somebody who isn't eligible is ignored, and is missing once they are eligible again without a counted phone.
 
     With ``settle`` the answer is also stored, which needs the write lock. Without it nothing is written, and a
     later settling gives the same answer.
@@ -425,7 +448,9 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
             session.add(AlarmHouseholdMember(username=username))
         for username, row in rows.items():
             if username in counted:
-                row.held = row.left_out_by = row.left_out_at = None
+                row.left_out_by = row.left_out_at = None
+                if row.held:
+                    row.held = None
             elif username in uncounted:
                 row.held = _is_held(row, was_armed=was_armed, home=home)
             else:
@@ -699,13 +724,11 @@ def _begin_immediate_or_fail(session) -> None:
 
 
 def unenroll_device(session, device_id: str, *, clock=None, by_phone: bool = False) -> None:
-    """End an enrollment along with its credential or scope. ``by_phone``: the phone itself ends its reporting, see
-    :func:`_phone_drops_out`."""
+    """End an enrollment along with its credential or scope, see :func:`_phone_drops_out`."""
     row = session.get(AlarmPresence, device_id)
     if row is not None:
         with changing_quorum(session, clock=clock) as armed:
-            if by_phone:
-                _phone_drops_out(session, row.username, armed=armed)
+            _phone_drops_out(session, row.username, armed=armed, by_phone=by_phone)
             _drop_and_journal(session, row, _quorum_clock(clock)(), by_phone=by_phone)
 
 
@@ -857,6 +880,14 @@ class AlarmEngine:
     def _start_workers(self) -> None:
         self._trigger_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hestia-alarm-trigger")
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
+        self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
+
+    def _keep_history(self) -> None:
+        """The alarm has committed something. It neither waits for the history nor fails with it."""
+        try:
+            self._history_worker.submit(presence_history.settle, self._factory, self._clock)
+        except Exception:
+            log.exception("the presence history was not told")
 
     def _factory(self):
         if self._sessions is not None:
@@ -930,6 +961,7 @@ class AlarmEngine:
             stale_s, silent_s = settings.presence_stale_s, settings.silent_device_threshold_s
         phase = authz.require_supported_policy_phase(session)
         enrollments = []
+        unheard = set()
         for row, eligible, token in session.execute(
             select(AlarmPresence, household_member_clause(phase), BudgetReceiptDeviceToken)
             .join(User, User.username == AlarmPresence.username)
@@ -938,8 +970,10 @@ class AlarmEngine:
             if not eligible or device_token_withdrawn(token):
                 withdraw(row)
             else:
-                silent = device_inactive(row, token, now, silent_s)
-                enrollments.append((row, device_token_live(token, now), silent))
+                live, silent = device_token_live(token, now), device_inactive(row, token, now, silent_s)
+                enrollments.append((row, live, silent))
+                if not silent and (not live or device_inactive(row, token, now, stale_s)):
+                    unheard.add(row.username)
         # A live, non-dormant device supersedes its member's expired enrollments.
         live_users = {row.username for row, live, dormant in enrollments if live and not dormant}
         if live_users:
@@ -957,12 +991,10 @@ class AlarmEngine:
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
         occ = occupancy_from_reports(reports, now=now, stale_s=stale_s)
-        # Members whose phone went quiet: their report is stale, or their credential has expired. A phone that can
-        # report and never did has not gone quiet.
-        spoke = {row.username for row, live, dormant in enrollments
-                 if not dormant and (not live or row.reported_at is not None)}
+        # Members whose phone went quiet, only for the notice: their report is stale, their credential has expired, or
+        # it was issued ``presence_stale_s`` ago and they have never reported (#546).
         quiet = [member["username"] for member in occ["members"]
-                 if member["presence"] == PERSON_UNKNOWN and member["username"] in spoke]
+                 if member["presence"] == PERSON_UNKNOWN and member["username"] in unheard]
         return {**occ, "unknown_reason": reason, "quiet_members": quiet}
 
     @staticmethod
@@ -1234,6 +1266,12 @@ class AlarmEngine:
         with _optional_step(session, "alarm quorum check failed"):
             self._settle(session, now)
 
+        def committed(session) -> None:
+            if not session.in_nested_transaction():
+                self._keep_history()
+
+        orm_event.listen(session, "after_commit", committed)
+
     def enroll(self, device_id: str, username: str) -> None:
         with self._factory().begin() as session:
             enroll_device(session, username, device_id, clock=self._clock)
@@ -1294,6 +1332,7 @@ class AlarmEngine:
             # Read without dropping anything, so that this device leaves once, with its own cause.
             armed_before, _occ, _mode = self._arming_projection(session, now, settle=True)
             username = row.username
+            _phone_drops_out(session, username, armed=armed_before, by_phone=False)
             store_sql.append_audit_in_session(
                 session, actor=actor, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
                 result=UNENROLLED_REMOVED, ts=now,
@@ -1310,6 +1349,7 @@ class AlarmEngine:
             _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
+        self._keep_history()
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
     def leave_member_out(
@@ -1348,6 +1388,17 @@ class AlarmEngine:
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"username": username, "left_out": left_out, "effective_armed": armed}
 
+    async def withdraw_presence_async(self, device_id: str, username: str) -> dict:
+        """:meth:`withdraw_presence`, tried again for a moment while another short write holds the lock."""
+        for _ in range(_WITHDRAW_RETRIES):
+            try:
+                return self.withdraw_presence(device_id, username)
+            except OperationalError as error:
+                if not _is_sqlite_contention(error):
+                    raise
+            await asyncio.sleep(_PRESENCE_WRITE_RETRY_S)
+        return self.withdraw_presence(device_id, username)
+
     def withdraw_presence(self, device_id: str, username: str) -> dict:
         """A device gives up its own presence reporting (#483). It keeps its token while any budget scope is left.
 
@@ -1373,7 +1424,7 @@ class AlarmEngine:
                     session, actor=username, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
                     result=UNENROLLED_WITHDRAWN, ts=now,
                 )
-                _phone_drops_out(session, username, armed=armed_before)
+                _phone_drops_out(session, username, armed=armed_before, by_phone=True)
                 # Dropped here, so that the quorum is settled once, below, and not also by its watcher.
                 drop_enrollment(session, device_id)
                 session.flush()
@@ -1387,6 +1438,7 @@ class AlarmEngine:
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if withdrawn:
             self._finish_arming_change(armed_before, armed, cancelled, username)
+            self._keep_history()
         return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
@@ -1547,6 +1599,7 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
+                _phone_reports(session, username)
             # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
             # The daily evaluation notes one that lasts.
             armed, _occ, _settings, _mode = self._settle(session, now)
@@ -1556,6 +1609,7 @@ class AlarmEngine:
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
         self._finish_arming_change(armed_before, armed, cancelled, username)
+        self._keep_history()
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
     def get_settings(self) -> dict:
@@ -2074,6 +2128,8 @@ class AlarmEngine:
             await self._note_worker_effective(revision, armed)
             if retell:
                 self._tell_auto_idle()  # a notice that could not be sent
+            else:
+                self._keep_history()
         except Exception:
             log.exception("alarm evaluation failed")
 
@@ -2095,6 +2151,7 @@ class AlarmEngine:
         self._pending.clear()
         self._trigger_workers.shutdown()
         self._completion_worker.shutdown()
+        self._history_worker.shutdown()
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:

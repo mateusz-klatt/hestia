@@ -72,6 +72,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         audit = paths["/api/audit"]["get"]
         self.assertTrue(audit["description"].endswith(api_contract._AUDIT_CREDENTIAL_NOTE))
         audit["description"] = audit["description"].removesuffix(api_contract._AUDIT_CREDENTIAL_NOTE)
+        # 0.106.0 (#543): when each person was home or away, for those who accepted it.
+        for path, methods in ((api_contract.PRESENCE_HISTORY_PATH, {"get"}),
+                              (api_contract.PRESENCE_HISTORY_CONSENT_PATH, {"put", "delete"})):
+            added = paths.pop(path)
+            self.assertEqual(set(added), methods)
+            for operation in added.values():
+                self.assertIn(api_contract.PRESENCE_HISTORY_VERSION_LABEL, operation["description"])
+                header = operation["parameters"][0]
+                self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", True))
+        for name in ("AlarmPresenceSpan", "AlarmPresenceHistoryPerson", "AlarmPresenceHistory",
+                     "AlarmPresenceHistoryConsent"):
+            del schemas[name]
         # 0.105.0 (#539): inactive devices have their own path; discovery keeps its shape.
         self.assertEqual(set(paths.pop("/api/inactive-devices")), {"get", "post"})
         invalid = paths["/api/alarm/settings"]["put"]["responses"]["400"]

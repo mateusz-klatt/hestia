@@ -5,6 +5,7 @@ import asyncio
 import functools
 import logging
 import os
+import re
 import time
 from http import HTTPStatus
 
@@ -14,7 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import alarm as alarm_mod
-from . import api_contract, auth, authz, store_sql
+from . import api_contract, auth, authz, presence_history, store_sql
 from .budget import device_token, ingress_credential
 from .budget.views import BudgetAccessDenied
 from .proxy import _audit
@@ -31,7 +32,9 @@ _RATE_ACK_ALL = 5
 _RATE_UNENROLL = 20
 _RATE_WITHDRAW = 20
 _RATE_LEAVE_OUT = 20
+_RATE_HISTORY_CONSENT = 20
 _RATE_WINDOW = 60.0
+_HISTORY_DAYS = 7
 
 
 def _rt(request):
@@ -177,6 +180,12 @@ def _require_devices_contract(request) -> "web.Response | None":
     return None
 
 
+def _require_history_contract(request) -> "web.Response | None":
+    if _version(request) < api_contract.PRESENCE_HISTORY_VERSION:
+        return _fail(HTTPStatus.BAD_REQUEST, "contract_version_invalid")
+    return None
+
+
 def _session_write_check(request):
     """Re-check the session and its route permission after acquiring the write lock."""
     from . import web as webmod
@@ -269,7 +278,7 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).withdraw_presence(device_id, _actor(request))
+            result = await _engine(request).withdraw_presence_async(device_id, _actor(request))
         except device_token.DeviceTokenError as exc:
             return _fail(exc.status, exc.code)
         except BudgetAccessDenied:  # the account was disabled meanwhile; the next request revokes the token
@@ -458,6 +467,50 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.CONFLICT, str(exc))
         return _json(HTTPStatus.OK, {"ok": True, **result})
 
+    @_device_route
+    async def history(request):
+        denied = _require_permission(request) or _require_history_contract(request)
+        if denied is not None:
+            return denied
+        days = request.query.get("days", str(_HISTORY_DAYS))
+        if re.fullmatch(r"[1-9][0-9]?", days) is None or int(days) > presence_history.RETENTION_DAYS:
+            return _fail(HTTPStatus.BAD_REQUEST, "alarm_history_invalid")
+        result = await asyncio.to_thread(
+            presence_history.read, _engine(request)._factory, _actor(request), time.time(), int(days))
+        response = _json(HTTPStatus.OK, result)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    async def history_consent(request, change):
+        denied = _require_permission(request) or _require_history_contract(request)
+        if denied is not None:
+            return denied
+        actor = _actor(request)
+        wait = alarm_mod.take_quota(("history-consent", actor), _RATE_HISTORY_CONSENT, _RATE_WINDOW, time.time())
+        if wait is not None:
+            return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
+        try:
+            # The write may wait for the lock, which must not hold up the loop's alarm timers.
+            since = await asyncio.to_thread(
+                change, _engine(request)._factory, actor, _session_write_check(request))
+        except BudgetAccessDenied as exc:
+            return _access_withdrawn(exc)
+        except PermissionError:  # not in the household
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
+        return _json(HTTPStatus.OK, {"ok": True, "recorded_since": since})
+
+    @_device_route
+    async def history_accept(request):
+        return await history_consent(request, lambda factory, actor, check: presence_history.accept(
+            factory, actor, time.time, check))
+
+    @_device_route
+    async def history_withdraw(request):
+        return await history_consent(request, presence_history.withdraw)
+
+    app.router.add_get(alarm_mod.PATH_PRESENCE_HISTORY, history, allow_head=False)
+    app.router.add_put(alarm_mod.PATH_PRESENCE_HISTORY_CONSENT, history_accept)
+    app.router.add_delete(alarm_mod.PATH_PRESENCE_HISTORY_CONSENT, history_withdraw)
     app.router.add_post(alarm_mod.PATH_PRESENCE, presence)
     app.router.add_delete(alarm_mod.PATH_PRESENCE, withdraw)
     app.router.add_get(alarm_mod.PATH_STATUS, status, allow_head=False)

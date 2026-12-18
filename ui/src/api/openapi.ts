@@ -168,6 +168,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/alarm/presence/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * When each household member was home or away
+         * @description Requires a session with alarm.view, not a device token. Shows the others only to somebody whose own history is kept; for anybody else people is empty. A person whose phone is counted but who hasn't accepted has a row without spans. Times are when hestia heard of a change. Available from 0.106.0.
+         */
+        get: operations["getAlarmPresenceHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/alarm/presence/history/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Accept that a history of one's own presence is kept
+         * @description Requires a session with alarm.view and acts on the signed-in person only: nobody can accept for somebody else. A cookie session also needs a same-origin Origin header. The history starts now, with what the person's phones say at this moment. Repeating it changes nothing. Available from 0.106.0.
+         */
+        put: operations["acceptAlarmPresenceHistory"];
+        post?: never;
+        /**
+         * Keep no history of one's own presence any more, and delete it
+         * @description Any signed-in person, for themselves only, also after losing alarm.view. A cookie session also needs a same-origin Origin header. Deletes the whole history of that person at once. Their phones keep counting for the alarm. Available from 0.106.0.
+         */
+        delete: operations["withdrawAlarmPresenceHistory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/alarm/push-token": {
         parameters: {
             query?: never;
@@ -3483,6 +3527,67 @@ export interface components {
              */
             username: string;
         };
+        /** AlarmPresenceHistory */
+        AlarmPresenceHistory: {
+            /**
+             * Can Accept
+             * @description Whether the signed-in person belongs to the alarm's household. Only then can they accept, and only while they do are they and the others shown to each other.
+             */
+            can_accept: boolean;
+            /**
+             * End
+             * @description Epoch seconds: the end of the period, which is now.
+             */
+            end: number;
+            /**
+             * People
+             * @description Sorted by username.
+             */
+            people: components["schemas"]["AlarmPresenceHistoryPerson"][];
+            /**
+             * Recorded Since
+             * @description Epoch seconds when the signed-in person accepted; null when no history of them is kept, and then people is empty.
+             */
+            recorded_since: number | null;
+            /**
+             * Retention Days
+             * @description Older history is deleted.
+             */
+            retention_days: number;
+            /**
+             * Start
+             * @description Epoch seconds: the start of the period.
+             */
+            start: number;
+        };
+        /** AlarmPresenceHistoryConsent */
+        AlarmPresenceHistoryConsent: {
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /**
+             * Recorded Since
+             * @description Epoch seconds when the person accepted; null after DELETE.
+             */
+            recorded_since: number | null;
+        };
+        /** AlarmPresenceHistoryPerson */
+        AlarmPresenceHistoryPerson: {
+            /**
+             * Recorded Since
+             * @description Epoch seconds when the person accepted; null when no history of them is kept.
+             */
+            recorded_since: number | null;
+            /**
+             * Spans
+             * @description In order, not overlapping. A gap means that hestia didn't know, not that the person was home.
+             */
+            spans: components["schemas"]["AlarmPresenceSpan"][];
+            /** Username */
+            username: string;
+        };
         /**
          * AlarmPresenceRequest
          * @description POST /api/alarm/presence. Coordinates are forbidden.
@@ -3509,6 +3614,25 @@ export interface components {
             reported_at: number;
             /**
              * State
+             * @enum {string}
+             */
+            state: "home" | "away";
+        };
+        /** AlarmPresenceSpan */
+        AlarmPresenceSpan: {
+            /**
+             * End
+             * @description Epoch seconds when that ended, or the end of the period.
+             */
+            end: number;
+            /**
+             * Start
+             * @description Epoch seconds when hestia heard of it, or the start of the period.
+             */
+            start: number;
+            /**
+             * State
+             * @description By the alarm's rule: away while any of the person's phones says away. Treat an unknown value as a gap.
              * @enum {string}
              */
             state: "home" | "away";
@@ -11474,6 +11598,209 @@ export interface operations {
                 };
             };
             /** @description unavailable, or the database was busy: nothing changed, so try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    getAlarmPresenceHistory: {
+        parameters: {
+            query?: {
+                /** @description How many times 24 hours to go back from now. */
+                days?: number;
+            };
+            header: {
+                /** @description At least 0.106.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the history, for at most the last 90 days */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmPresenceHistory"];
+                };
+            };
+            /** @description alarm_history_invalid: days out of range, or an invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    acceptAlarmPresenceHistory: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.106.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the history is kept */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmPresenceHistoryConsent"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    withdrawAlarmPresenceHistory: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description At least 0.106.0. */
+                "X-Hestia-Contract-Version": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description no history is kept */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlarmPresenceHistoryConsent"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description permission or origin denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    /** @description Seconds until another password attempt is allowed. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description alarm database or authorization unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

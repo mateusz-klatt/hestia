@@ -81,7 +81,7 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         with engine.connect() as conn:
             rows = conn.exec_driver_sql("SELECT username, held, left_out_by, left_out_at "
                                         "FROM alarm_household_members ORDER BY username").all()
-        self.assertEqual({tuple(row[1:]) for row in rows}, {(0, None, None)})
+        self.assertEqual({tuple(row[1:]) for row in rows}, {(None, None, None)})
         return [row[0] for row in rows]
 
     def test_every_account_with_a_trace_of_a_reporting_phone_is_seeded(self):
@@ -127,6 +127,32 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         self.assertEqual(store_sql.set_user_role("viewer", "operator", path=self.path), "ok")
         assert_state(False, {"viewer"})
 
+    def test_an_upgrade_while_everyone_is_away_keeps_the_alarm_armed_if_a_phone_is_lost_before_it_reports(self):
+        prior = db.make_engine(self.path)
+        db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0054"))
+        with prior.begin() as conn:
+            for number, (username, disabled) in enumerate((("ledger", 0), ("spouse", 0), ("disabled", 1))):
+                conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
+                                     "VALUES (?, 'unused', 'admin', ?)", (username, disabled))
+                conn.exec_driver_sql(_TOKEN, (f"{username}-phone", username, f"{number:064x}", _REPORT,
+                                              2.0 if disabled else None, None))
+                if not disabled:
+                    conn.exec_driver_sql("INSERT INTO alarm_presence (device_id, username, state, reported_at) "
+                                         "VALUES (?, ?, 'away', ?)", (f"{username}-phone", username, time.time()))
+        prior.dispose()
+        engine, sessions = db.init_db(self.path)
+        self.addCleanup(engine.dispose)
+        self.assertEqual(self.seeded(engine), ["disabled", "ledger", "spouse"])
+        alarm_engine = alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), zone=ZoneInfo("UTC"))
+        self.assertTrue(alarm_engine.status()["effective_armed"])
+        with sessions.begin() as session:
+            self.assertIs(session.get(db.AlarmHouseholdMember, "disabled").held, False)
+            # Seen only by the next evaluation, so nothing but the seed decides.
+            session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at = time.time()
+        status = alarm_engine.status()
+        self.assertEqual((status["effective_armed"], status["uncounted_members"]),
+                         (True, [{"username": "spouse", "status": "held"}]))
+
     def test_downgrade_restores_0054_and_a_second_upgrade_seeds_again(self):
         dropped = {alarm._AUTO_WAS_ARMED_KEY, alarm._UNCOUNTED_KEY, alarm._BLOCKED_NOTED_KEY, alarm._STALE_NOTED_KEY,
                    *alarm._NOTICE_KEYS.values(), *alarm._PROGRESS_KEYS.values()} - {"alarm_idle_notice"}  # which 0054 has too
@@ -136,7 +162,7 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
                 "SELECT value FROM app_meta WHERE key = 'alarm_auto_was_armed'").scalar_one_or_none())
             for key in (*dropped, "alarm_idle_notice", "kept"):
                 conn.exec_driver_sql("INSERT INTO app_meta (key, value) VALUES (?, '1')", (key,))
-            conn.exec_driver_sql("UPDATE alarm_household_members SET left_out_by = 'ledger', left_out_at = 1.0 "
+            conn.exec_driver_sql("UPDATE alarm_household_members SET held = 0, left_out_by = 'ledger', left_out_at = 1.0 "
                                  "WHERE username = 'revoked'")
         engine.dispose()
         db.reset_engine_cache()

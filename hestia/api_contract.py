@@ -196,8 +196,6 @@ from .db import PAYSLIP_COMPONENT_CODES
 #          of each alarm_device_unenrolled row in its result.
 # 0.105.0: GET/POST /api/inactive-devices (#539): a device or the air conditioning marked as inactive is left out of
 #          /api/discovery, whose shape stays. No migration.
-# 0.107.0: credential_ends_at and credential_ending on the presence devices (#541), and the alarm_push delivery row of
-#          the warning that a phone must be paired again (negotiated). No migration.
 ALARM_SSE_VERSION = (0, 90, 0)
 ALARM_PRESENCE_VERSION = (0, 90, 0)
 ALARM_PUSH_VERSION = (0, 91, 0)
@@ -282,6 +280,12 @@ PUSH_REGISTRATION_VERSION = tuple(int(part) for part in PUSH_REGISTRATION_VERSIO
 ALARM_ACK_ALL_VERSION_LABEL = "0.103.0"
 ALARM_ACK_ALL_VERSION = tuple(int(part) for part in ALARM_ACK_ALL_VERSION_LABEL.split("."))
 INACTIVE_DEVICES_VERSION_LABEL = "0.105.0"
+# 0.106.0: presence history (#543): GET /api/alarm/presence/history, and PUT and DELETE on its /consent
+#          (migration 0056).
+PRESENCE_HISTORY_VERSION_LABEL = "0.106.0"
+PRESENCE_HISTORY_VERSION = tuple(int(part) for part in PRESENCE_HISTORY_VERSION_LABEL.split("."))
+# 0.107.0: credential_ends_at and credential_ending on the presence devices (#541), and the alarm_push delivery row of
+#          the warning that a phone must be paired again (negotiated). No migration.
 CONTRACT_VERSION = ALARM_CREDENTIAL_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
@@ -309,6 +313,8 @@ ALARM_PUSH_PATH = "/api/alarm/push-token"
 ALARM_DEVICES_PATH = "/api/alarm/devices"
 ALARM_DEVICES_UNENROLL_PATH = "/api/alarm/devices/unenroll"
 ALARM_MEMBERS_LEAVE_OUT_PATH = "/api/alarm/members/leave-out"
+PRESENCE_HISTORY_PATH = "/api/alarm/presence/history"
+PRESENCE_HISTORY_CONSENT_PATH = "/api/alarm/presence/history/consent"
 _P_BUDGET = "/api/budget/"
 _P_RECEIPT_BULK_PREVIEW = _P_BUDGET + "receipts/bulk-preview"
 _P_BUDGET_CONNECTIONS = _P_BUDGET + "connections"
@@ -1249,6 +1255,43 @@ class AlarmPresenceWithdrawal(BaseModel):
         description="Everything the same token may still do, sorted. Empty when token_revoked is true.")]
 
 
+class AlarmPresenceSpan(BaseModel):
+    model_config = _READ
+    state: Annotated[Literal["home", "away"], Field(
+        description="By the alarm's rule: away while any of the person's phones says away. Treat an unknown value as a gap.")]
+    start: Annotated[float, Field(description="Epoch seconds when hestia heard of it, or the start of the period.")]
+    end: Annotated[float, Field(description="Epoch seconds when that ended, or the end of the period.")]
+
+
+class AlarmPresenceHistoryPerson(BaseModel):
+    model_config = _READ
+    username: str
+    recorded_since: Annotated[float | None, Field(
+        description="Epoch seconds when the person accepted; null when no history of them is kept.")]
+    spans: Annotated[list[AlarmPresenceSpan], Field(
+        description="In order, not overlapping. A gap means that hestia didn't know, not that the person was home.")]
+
+
+class AlarmPresenceHistory(BaseModel):
+    model_config = _READ
+    recorded_since: Annotated[float | None, Field(
+        description="Epoch seconds when the signed-in person accepted; null when no history of them is kept, "
+                    "and then people is empty.")]
+    can_accept: Annotated[bool, Field(
+        description="Whether the signed-in person belongs to the alarm's household. Only then can they accept, and "
+                    "only while they do are they and the others shown to each other.")]
+    retention_days: Annotated[int, Field(description="Older history is deleted.")]
+    start: Annotated[float, Field(description="Epoch seconds: the start of the period.")]
+    end: Annotated[float, Field(description="Epoch seconds: the end of the period, which is now.")]
+    people: Annotated[list[AlarmPresenceHistoryPerson], Field(description="Sorted by username.")]
+
+
+class AlarmPresenceHistoryConsent(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    recorded_since: Annotated[float | None, Field(description="Epoch seconds when the person accepted; null after DELETE.")]
+
+
 _PUSH_UUID = r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
 
 
@@ -1288,6 +1331,7 @@ _ALARM_MODELS = (
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
     AlarmPresenceDevice, AlarmDevicesPage, AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
     AlarmPresenceWithdrawal, AlarmUncountedMember, AlarmMemberLeaveOutRequest, AlarmMemberLeaveOutResult,
+    AlarmPresenceSpan, AlarmPresenceHistoryPerson, AlarmPresenceHistory, AlarmPresenceHistoryConsent,
 )
 
 class McpConsentDecisionRequest(BaseModel):
@@ -5450,6 +5494,9 @@ _PATH_ROLES = {
     ("GET", ALARM_DEVICES_PATH): "admin",
     ("POST", ALARM_DEVICES_UNENROLL_PATH): "admin",
     ("POST", ALARM_MEMBERS_LEAVE_OUT_PATH): "admin",
+    ("GET", PRESENCE_HISTORY_PATH): "admin",
+    ("PUT", PRESENCE_HISTORY_CONSENT_PATH): "admin",
+    ("DELETE", PRESENCE_HISTORY_CONSENT_PATH): "viewer",
     ("GET", _P_BUDGET_CONNECTIONS): "admin",
     ("GET", _P_BUDGET_ACCOUNTS): "admin",
     ("GET", _P_BUDGET_STATUS): "admin",
@@ -6034,6 +6081,77 @@ def build_openapi() -> dict:
                         "404": {"description": "alarm_member_missing: no such household member", **err},
                         "409": {"description": "alarm_member_counted: the member is counted. "
                                 "alarm_member_never_counted: the member never was, so there is nothing to confirm", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            PRESENCE_HISTORY_PATH: {
+                "get": {
+                    "operationId": "getAlarmPresenceHistory",
+                    "summary": "When each household member was home or away",
+                    "description": "Requires a session with alarm.view, not a device token. Shows the others only to "
+                    "somebody whose own history is kept; for anybody else people is empty. A person whose phone is "
+                    "counted but who hasn't accepted has a row without spans. Times are when hestia heard of a "
+                    f"change. Available from {PRESENCE_HISTORY_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {PRESENCE_HISTORY_VERSION_LABEL}.",
+                    }, {
+                        "name": "days", "in": "query", "required": False,
+                        "schema": {"type": "integer", "minimum": 1, "maximum": 90, "default": 7},
+                        "description": "How many times 24 hours to go back from now.",
+                    }],
+                    "responses": {
+                        "200": {"description": "the history, for at most the last 90 days",
+                                "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+                                "content": {_APP_JSON: {"schema": _ref("AlarmPresenceHistory")}}},
+                        "400": {"description": "alarm_history_invalid: days out of range, or an invalid contract version",
+                                **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission denied", **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+            },
+            PRESENCE_HISTORY_CONSENT_PATH: {
+                "put": {
+                    "operationId": "acceptAlarmPresenceHistory",
+                    "summary": "Accept that a history of one's own presence is kept",
+                    "description": "Requires a session with alarm.view and acts on the signed-in person only: nobody "
+                    "can accept for somebody else. A cookie session also needs a same-origin Origin header. "
+                    "The history starts now, with what the person's phones say at this moment. Repeating it changes "
+                    f"nothing. Available from {PRESENCE_HISTORY_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {PRESENCE_HISTORY_VERSION_LABEL}.",
+                    }],
+                    "responses": {
+                        "200": {"description": "the history is kept",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmPresenceHistoryConsent")}}},
+                        "400": {"description": "invalid contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission or origin denied", **err},
+                        "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
+                        "503": alarm_unavailable,
+                    },
+                },
+                "delete": {
+                    "operationId": "withdrawAlarmPresenceHistory",
+                    "summary": "Keep no history of one's own presence any more, and delete it",
+                    "description": "Any signed-in person, for themselves only, also after losing alarm.view. A cookie "
+                    "session also needs a same-origin Origin header. Deletes the whole history of that person at once. Their phones keep "
+                    f"counting for the alarm. Available from {PRESENCE_HISTORY_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
+                        "schema": {"type": "string"}, "description": f"At least {PRESENCE_HISTORY_VERSION_LABEL}.",
+                    }],
+                    "responses": {
+                        "200": {"description": "no history is kept",
+                                "content": {_APP_JSON: {"schema": _ref("AlarmPresenceHistoryConsent")}}},
+                        "400": {"description": "invalid contract version", **err},
+                        "401": {"description": "authentication required", **err},
+                        "403": {"description": "permission or origin denied", **err},
                         "429": {"description": "rate limited", "headers": _LOGIN_RETRY_HEADERS, **err},
                         "503": alarm_unavailable,
                     },
