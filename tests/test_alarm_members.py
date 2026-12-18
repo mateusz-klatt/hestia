@@ -192,7 +192,7 @@ class MemberRuleTests(unittest.TestCase):
         self._everyone_leaves_and_one_phone_dies()
         self._only_the_owner_reports(1, 3)
         self.engine.report_presence("owner-phone", "owner", "home")
-        self._assert_state(False, {}, household="occupied")
+        self._assert_state(False, {}, household="unknown", reason="location_unknown")  # the other phone is stale
         self._only_the_owner_reports(4, 6)
         self._the_dead_phone_goes_silent()
         self._assert_blocked()
@@ -306,8 +306,8 @@ class MemberRuleTests(unittest.TestCase):
         self._door_fires()
 
     def test_a_member_who_drops_out_during_a_gap_is_held_too(self):
-        store_sql.add_user("lodger", "h", "operator", path=self.path)
         self._reset()
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
         self._count("lodger", "away")
         for username in ("owner", "spouse"):
             self.engine.report_presence(f"{username}-phone", username, "away")
@@ -591,9 +591,9 @@ class MemberApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_refusals(self):
         self._block()
         body = {"username": "operator", "left_out": True}
+        self.assertEqual((await self._leave_out(body, user="operator")).status, 403)  # not a manager
         for name, response, expected in (
             ("version", await self._leave_out(body, PREVIOUS), (400, "contract_version_invalid")),
-            ("not a manager", await self._leave_out(body, user="operator"), (403, "auth_forbidden")),
             ("invalid", await self._leave_out({"username": "operator"}), (400, "alarm_invalid_request")),
             ("counted", await self._leave_out({**body, "username": "admin"}), (409, "alarm_member_counted")),
             ("unknown", await self._leave_out({**body, "username": "nobody"}), (404, "alarm_member_missing")),

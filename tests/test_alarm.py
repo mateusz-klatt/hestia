@@ -1222,12 +1222,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_concurrency_revocation_arms_auto_even_while_the_cache_is_disarmed(self):
         clock = self.engine._clock
-        store_sql.add_user("neighbor", "h", "operator", path=self.path)
-        blocked = "00000000-0000-4000-8000-000000000001"
-        for token_id, username, state in (("phone", "owner", "away"), (blocked, "neighbor", "home")):
-            _live_token(self.sessions, token_id, username, clock(), owner="owner", actor=username)
-            self.engine.enroll(token_id, username)
-            self.engine.report_presence(token_id, username, state)
+        blocked = "00000000-0000-4000-8000-000000000001"  # the owner's second phone, left at home
+        for token_id, state in (("phone", "away"), (blocked, "home")):
+            _live_token(self.sessions, token_id, "owner", clock(), actor="owner")
+            self.engine.enroll(token_id, "owner")
+            self.engine.report_presence(token_id, "owner", state)
         self.engine.set_mode("auto", "owner")
         self.engine.recover()
         self.assertFalse(self.engine._last_effective)

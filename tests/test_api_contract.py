@@ -1798,7 +1798,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "AlarmPresenceRequest", "AlarmModeRequest", "AlarmSettingsRequest", "AlarmAckRequest", "AlarmAckAllRequest",
         "McpConsentDecisionRequest", "McpClientCreateRequest", "McpClientRevokeRequest", "McpGrantRevokeRequest",
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
-        "AlarmDeviceUnenrollRequest",
+        "AlarmDeviceUnenrollRequest", "AlarmMemberLeaveOutRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
         "BudgetConnectionStateRequest",
         "BudgetBackgroundSelectionRequest", "BudgetRefreshRequest", "BudgetConsentStartRequest", "BudgetConsentFlowRequest",
