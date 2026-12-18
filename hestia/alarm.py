@@ -61,16 +61,40 @@ MEMBER_HELD = "held"
 MEMBER_LEFT_OUT = "left_out"
 MEMBER_NEVER_COUNTED = "never_counted"
 AUDIT_AUTO_IDLE = "alarm_auto_idle"
+AUDIT_MEMBER_UNCOUNTED = "alarm_member_uncounted"
 AUDIT_MEMBER_LEFT_OUT = "alarm_member_left_out"
 AUDIT_MEMBER_RESTORED = "alarm_member_restored"
+AUDIT_DEVICE_UNENROLLED = "alarm_device_unenrolled"
+# Its result: the phone itself gave up reporting, a manager removed it, or the enrollment ended with its
+# credential or its member's eligibility.
+UNENROLLED_WITHDRAWN = "withdrawn"
+UNENROLLED_REMOVED = "removed"
+UNENROLLED_REVOKED = "revoked"
 PRESENCE_REPLACED = "alarm_presence_replaced"
-PUSH_AUTO_IDLE = "auto_idle"  # the target of the idle notice's delivery row in the journal
+# The notices to the alarm managers. Each name is also the target of the delivery row in the journal.
+PUSH_AUTO_IDLE = "auto_idle"  # the last device that could report has left
+PUSH_MEMBER_MISSING = "member_missing"  # a member started to keep Auto from arming (#525)
+PUSH_AUTO_BLOCKED = "auto_blocked"  # everyone counted has left, and a missing member kept Auto from arming (#525)
+PUSH_AUTO_STALE = "auto_stale"  # Auto was armed and went idle over a stale report (#530)
 # ``app_meta``: whether a device could report presence when the quorum was last noted, and the id of the idle
 # notice still to be sent.
 _QUORUM_KEY = "alarm_quorum"
 _QUORUM_PRESENT = "present"
 _QUORUM_EMPTY = "empty"
 _NOTICE_KEY = "alarm_idle_notice"
+# ``app_meta``: the id of each notice still to be sent.
+_NOTICE_KEYS = {
+    PUSH_AUTO_IDLE: _NOTICE_KEY,
+    PUSH_MEMBER_MISSING: "alarm_notice:member_missing",
+    PUSH_AUTO_BLOCKED: "alarm_notice:auto_blocked",
+    PUSH_AUTO_STALE: "alarm_notice:auto_stale",
+}
+# ``app_meta``: who was last noted as dropped out of the count, each with the id of the notice that tells of it, ""
+# if none is due, or null while they don't block.
+_UNCOUNTED_KEY = "alarm_uncounted_noted"
+# ``app_meta``: the current departure, or the current arming, has had its notice.
+_BLOCKED_NOTED_KEY = "alarm_auto_blocked_noted"
+_STALE_NOTED_KEY = "alarm_auto_stale_noted"
 # ``app_meta``: Auto has had the alarm armed, and since then no counted member was home and nobody set the mode. A
 # member who drops out meanwhile is held instead of missing. It is a memory, not the current state: it outlasts an
 # unknown household, in which the alarm isn't armed (see :func:`effective_armed`). Migration 0055 names it too.
@@ -141,7 +165,7 @@ class AlarmNotifier(Protocol):
         ...
 
     def notify_auto_idle(self) -> None:  # pragma: no cover
-        """Send :meth:`AlarmEngine.idle_notice`, if there is one."""
+        """Send every notice that :meth:`AlarmEngine.idle_notice` still has."""
 
 
 class NoOpAlarmNotifier:
@@ -188,6 +212,12 @@ def watching_quorum(engine: "AlarmEngine") -> Iterator[None]:
         _watching.remove(engine)
 
 
+def _quorum_clock(clock: "Callable[[], float] | None") -> Callable[[], float]:
+    if clock is not None:
+        return clock
+    return _watching[0]._clock if _watching else time.time
+
+
 @contextmanager
 def changing_quorum(session, *, clock=None) -> Iterator[None]:
     """Record an explicit change using the same clock reading on both sides of the mutation."""
@@ -198,8 +228,7 @@ def changing_quorum(session, *, clock=None) -> Iterator[None]:
     if not connection.connection.driver_connection.in_transaction:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     watchers = tuple(_watching)
-    if clock is None:
-        clock = watchers[0]._clock if watchers else time.time
+    clock = _quorum_clock(clock)
     now = clock()
     before = _settled_arming(session, now)
     session.info[_CHANGING_QUORUM] = True
@@ -390,8 +419,11 @@ def auto_idle_audit():
 
 
 def member_audit():
-    """The journal rows about leaving a member out of the count (contract 0.104.0)."""
-    return Audit.action.in_((AUDIT_MEMBER_LEFT_OUT, AUDIT_MEMBER_RESTORED))
+    """The journal rows about members who aren't counted, and the delivery of the notices that came with them
+    (contract 0.104.0)."""
+    return (Audit.action.in_((AUDIT_MEMBER_UNCOUNTED, AUDIT_MEMBER_LEFT_OUT, AUDIT_MEMBER_RESTORED))
+            | ((Audit.action == "alarm_push")
+               & Audit.target.in_((PUSH_MEMBER_MISSING, PUSH_AUTO_BLOCKED, PUSH_AUTO_STALE))))
 
 
 def reset_limits() -> None:
@@ -591,6 +623,21 @@ def drop_enrollment(session, device_id: str) -> bool:
     return row is not None
 
 
+def _drop_revoked(session, device_id: str, now: float) -> None:
+    """Drop an enrollment that nobody withdrew or removed by itself, and journal that. A journal failure doesn't
+    undo the change that ended it."""
+    row = session.get(AlarmPresence, device_id)
+    if row is None:
+        return
+    username = row.username
+    session.delete(row)
+    with _optional_step(session, "alarm device removal not journalled"):
+        store_sql.append_audit_in_session(
+            session, actor="system", action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
+            result=UNENROLLED_REVOKED, ts=now,
+        )
+
+
 def replaced_code_wanted(headers) -> bool:
     """Whether the caller negotiated ``alarm_presence_replaced``; an invalid version reads as unversioned."""
     from .api_contract import CONTRACT_VERSION, PRESENCE_REPLACED_VERSION
@@ -612,10 +659,10 @@ def _begin_immediate_or_fail(session) -> None:
 
 
 def unenroll_device(session, device_id: str, *, clock=None) -> None:
-    row = session.get(AlarmPresence, device_id)
-    if row is not None:
+    """End an enrollment along with its credential or scope."""
+    if is_enrolled(session, device_id):
         with changing_quorum(session, clock=clock):
-            session.delete(row)
+            _drop_revoked(session, device_id, _quorum_clock(clock)())
 
 
 def is_enrolled(session, device_id: str) -> bool:
@@ -819,8 +866,11 @@ class AlarmEngine:
         if settings is None:
             settings, _sensors = self.load_settings(session, seed_registry=False)
         now = self._clock() if now is None else now
-        return self._evaluate_occupancy(
-            session, now, settings, lambda device_id: drop_enrollment(session, device_id))
+        dropped: list[str] = []
+        occ = self._evaluate_occupancy(session, now, settings, dropped.append)
+        for device_id in dropped:
+            _drop_revoked(session, device_id, now)
+        return occ
 
     @staticmethod
     def _evaluate_occupancy(
@@ -860,7 +910,13 @@ class AlarmEngine:
                 # An expired device cannot report a return home. Its last home still ages normally.
                 state = row.state if live or row.state == STATE_HOME else None
                 reports.append((row.username, state, row.reported_at))
-        return {**occupancy_from_reports(reports, now=now, stale_s=stale_s), "unknown_reason": reason}
+        occ = occupancy_from_reports(reports, now=now, stale_s=stale_s)
+        # Members who have reported before, but not lately. A phone that never reported has no report to go stale.
+        unknown = {member["username"] for member in occ["members"] if member["presence"] == PERSON_UNKNOWN}
+        heard = [(username, now - at <= stale_s) for username, _state, at in reports if at is not None]
+        recent = {username for username, fresh in heard if fresh}
+        stale = any(username in unknown - recent for username, _fresh in heard)
+        return {**occ, "unknown_reason": reason, "stale_report": stale}
 
     @staticmethod
     def _arming_projection(session, now: float, *, settle: bool = False):
@@ -879,9 +935,12 @@ class AlarmEngine:
         return effective_armed(mode_row.mode, occ["household"]), occ, settings, mode_row
 
     def _settle(self, session, now: float):
-        """:meth:`_arming` on the state the transaction leaves behind, with :meth:`_note_quorum`."""
+        """:meth:`_arming` on the state the transaction leaves behind, with :meth:`_note_quorum` and
+        :meth:`_note_members`."""
         armed, occ, settings, mode_row = self._arming(session, now)
-        self._note_quorum(session, now, occ, auto=mode_row.mode == MODE_AUTO)
+        auto = mode_row.mode == MODE_AUTO
+        self._note_quorum(session, now, occ, auto=auto)
+        self._note_members(session, now, occ, auto=auto, armed=armed)
         return armed, occ, settings, mode_row
 
     def _note_quorum(self, session, now: float, occ: dict, *, auto: bool) -> None:
@@ -909,13 +968,105 @@ class AlarmEngine:
         store_sql.append_audit_in_session(
             session, actor="system", action=AUDIT_AUTO_IDLE, detail=occ["unknown_reason"], ts=now,
         )
-        session.merge(AppMeta(key=_NOTICE_KEY, value=uuid.uuid4().hex))
+        self._queue_notice(session, PUSH_AUTO_IDLE)
+
+    def _queue_notice(self, session, target: str) -> str:
+        """Store a notice still to be sent, in place of an unsent one of the same kind, and send it after the commit."""
+        notice = uuid.uuid4().hex
+        session.merge(AppMeta(key=_NOTICE_KEYS[target], value=notice))
 
         def committed(session) -> None:
             if not session.in_nested_transaction():  # a savepoint may still be rolled back
                 self._tell_auto_idle()
 
         orm_event.listen(session, "after_commit", committed)
+        return notice
+
+    def _note_members(self, session, now: float, occ: dict, *, auto: bool, armed: bool) -> None:
+        """Tell the managers once when a member starts to block Auto, when that kept Auto from arming, and when
+        Auto went idle over a stale report (#525, #530).
+
+        As in :meth:`_note_quorum`, what was noted is stored with the notices still to be sent, and outside Auto
+        mode it is noted without a notice. Nothing here changes the arming, and a failure is logged and left to
+        the next evaluation.
+        """
+        with _optional_step(session, "alarm member notices not noted"):
+            can_report = occ["unknown_reason"] == IDLE_LOCATION_UNKNOWN
+            blocked, dropped = self._note_blocked_departure(session, occ, auto=auto)
+            self._note_uncounted(session, now, occ, tell=can_report, auto=auto, blocked=blocked, dropped=dropped)
+            self._note_stale_report(session, occ, tell=can_report, idle=auto and not armed)
+
+    def _note_blocked_departure(self, session, occ: dict, *, auto: bool) -> "tuple[str | None, str | None]":
+        """At most one notice from the moment everyone counted has left until one of them is home.
+
+        Return the id of a notice queued now, and of one dropped unsent. A dropped one doesn't count as told.
+        """
+        home = any(member["presence"] == STATE_HOME for member in occ["members"])
+        missing = any(member["status"] == MEMBER_MISSING for member in occ["uncounted_members"])
+        noted = session.get(AppMeta, _BLOCKED_NOTED_KEY)
+        if auto and missing and not home:
+            if noted is not None or not occ["member_blocks"]:
+                return None, None
+            session.add(AppMeta(key=_BLOCKED_NOTED_KEY, value="1"))
+            return self._queue_notice(session, PUSH_AUTO_BLOCKED), None
+        unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_AUTO_BLOCKED])
+        if noted is not None and (home or unsent is not None):
+            session.delete(noted)
+        if unsent is None:
+            return None, None
+        session.delete(unsent)
+        return None, unsent.value
+
+    def _note_uncounted(
+        self, session, now: float, occ: dict, *, tell: bool, auto: bool, blocked: "str | None", dropped: "str | None",
+    ) -> None:
+        """Journal each member who drops out of the count, and note each one who starts to block.
+
+        Two other notices win over this one, as they say more about the same event: ``blocked``, queued just now,
+        and the idle notice, sent when no device can report (``tell`` is false then). If ``blocked`` is dropped
+        unsent, or a device can report again, a member who still blocks gets a notice of their own.
+        """
+        row = session.get(AppMeta, _UNCOUNTED_KEY)
+        before = {} if row is None else json.loads(row.value)
+        noted: dict[str, str | None] = {}
+        new = []
+        for member in occ["uncounted_members"]:
+            username, status = member["username"], member["status"]
+            if status == MEMBER_NEVER_COUNTED:
+                continue
+            if username not in before:
+                store_sql.append_audit_in_session(
+                    session, actor="system", action=AUDIT_MEMBER_UNCOUNTED, target=username, ts=now)
+            notice = before.get(username)
+            noted[username] = None if status != MEMBER_MISSING or notice == dropped else notice
+            if status == MEMBER_MISSING and noted[username] is None:
+                new.append(username)
+        unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_MEMBER_MISSING])
+        if not auto:
+            noted.update(dict.fromkeys(new, ""))
+        elif blocked is not None:
+            noted.update(dict.fromkeys(new, blocked))
+        elif new and tell:
+            # It also tells of those whose notice is still unsent.
+            waiting = [] if unsent is None else [name for name, notice in noted.items() if notice == unsent.value]
+            notice = self._queue_notice(session, PUSH_MEMBER_MISSING)
+            noted.update(dict.fromkeys([*new, *waiting], notice))
+        if unsent is not None and (not auto or unsent.value not in noted.values()):
+            session.delete(unsent)
+        if noted != before:
+            session.merge(AppMeta(key=_UNCOUNTED_KEY, value=json.dumps(noted)))
+
+    def _note_stale_report(self, session, occ: dict, *, tell: bool, idle: bool) -> None:
+        """One notice for each time Auto had the alarm armed. The memory of that arming ends when a counted member
+        is home or a person sets the mode, and so does the notice."""
+        noted = session.get(AppMeta, _STALE_NOTED_KEY)
+        if not idle or session.get(AppMeta, _AUTO_WAS_ARMED_KEY) is None:
+            if noted is not None:
+                session.delete(noted)
+                session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[PUSH_AUTO_STALE]))
+        elif noted is None and tell and occ["stale_report"]:
+            session.add(AppMeta(key=_STALE_NOTED_KEY, value="1"))
+            self._queue_notice(session, PUSH_AUTO_STALE)
 
     def _tell_auto_idle(self) -> None:
         try:
@@ -923,18 +1074,18 @@ class AlarmEngine:
         except Exception:
             log.exception("alarm idle notice failed")
 
-    def idle_notice(self) -> "str | None":
-        """The id of the idle notice still to be sent.
+    def idle_notice(self, target: str = PUSH_AUTO_IDLE) -> "str | None":
+        """The id of the notice of this kind still to be sent.
 
         It is kept until :meth:`idle_notice_sent`. So a crash in between can repeat a notice, rarely, but
         never loses one.
         """
         with self._factory()() as session:
-            return session.scalar(select(AppMeta.value).where(AppMeta.key == _NOTICE_KEY))
+            return session.scalar(select(AppMeta.value).where(AppMeta.key == _NOTICE_KEYS[target]))
 
-    def idle_notice_sent(self, notice: str) -> None:
+    def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE) -> None:
         with self._factory().begin() as session:
-            session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEY, AppMeta.value == notice))
+            session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice))
 
     def note_quorum(self, session, now: float) -> None:
         """Note a device that joined or left in someone else's transaction (a revoked credential, a disabled account).
@@ -1006,7 +1157,8 @@ class AlarmEngine:
             armed_before, _occ, _settings, _mode = self._arming(session, now)
             username = row.username
             store_sql.append_audit_in_session(
-                session, actor=actor, action="alarm_device_unenrolled", target=device_id, detail=username, ts=now,
+                session, actor=actor, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
+                result=UNENROLLED_REMOVED, ts=now,
             )
             remaining = _issued_mask(token) - {PERMISSION_REPORT}
             session.delete(row)
@@ -1079,8 +1231,8 @@ class AlarmEngine:
             if withdrawn:
                 armed_before, _occ, _settings, _mode = self._arming(session, now)
                 store_sql.append_audit_in_session(
-                    session, actor=username, action="alarm_device_unenrolled", target=device_id, detail=username,
-                    ts=now,
+                    session, actor=username, action=AUDIT_DEVICE_UNENROLLED, target=device_id, detail=username,
+                    result=UNENROLLED_WITHDRAWN, ts=now,
                 )
                 # Dropped here, so that the quorum is settled once, below, and not also by its watcher.
                 drop_enrollment(session, device_id)
@@ -1175,11 +1327,15 @@ class AlarmEngine:
             previous = row.mode
             # A departure under another mode is not news to the manager who picks Auto now.
             self._note_quorum(session, now, occ, auto=previous == mode == MODE_AUTO)
+            if previous != MODE_AUTO:  # the same goes for a member who dropped out under it
+                self._note_members(session, now, occ, auto=False, armed=armed_before)
             _end_holds(session)
             row.mode = mode
             row.set_by = actor
             row.set_at = now
             armed, occ, _settings, _mode = self._arming(session, now)
+            # Ending the holds can make a member block, and Auto may have been chosen with everyone away.
+            self._note_members(session, now, occ, auto=mode == MODE_AUTO, armed=armed)
             _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         action = {MODE_ARMED: "alarm_armed", MODE_DISARMED: "alarm_disarmed", MODE_AUTO: "alarm_auto"}[mode]

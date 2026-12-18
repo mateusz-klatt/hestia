@@ -1,4 +1,4 @@
-"""Persist alarm push registrations and deliver fired events and idle notices off the engine's path."""
+"""Persist alarm push registrations and deliver fired events and notices off the engine's path."""
 from __future__ import annotations
 
 import asyncio
@@ -227,10 +227,10 @@ def _event_wanted(event_id, clock, fired_at, session) -> bool:
     return _drop_reason(session.get(AlarmEventRow, event_id), clock, fired_at) is None
 
 
-def _idle_notice_wanted(engine, notice, session) -> bool:
+def _idle_notice_wanted(engine, notice, target, session) -> bool:
     if isinstance(engine, alarm.AlarmEngine):
-        return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEY)) == notice
-    return engine.idle_notice() == notice
+        return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEYS[target])) == notice
+    return engine.idle_notice(target) == notice
 
 
 def _prune_seen(seen: dict[str, float], now: float) -> None:
@@ -578,21 +578,24 @@ class PushAlarmNotifier:
             log.info("Alarm push drain timed out")
 
     async def run_idle(self, engine, providers) -> None:
-        """Send the engine's idle notice. Apart from :meth:`run`, and with other ``providers``, so that a fired
+        """Send the engine's notices. Apart from :meth:`run`, and with other ``providers``, so that a fired
         alarm never waits for one."""
         while True:
             await self._idle.wait()
             self._idle.clear()
-            try:
-                notice = await asyncio.to_thread(engine.idle_notice)
-                if notice is not None and await self._deliver(
-                    alarm.PUSH_AUTO_IDLE, push_providers.AUTO_IDLE, providers,
-                    partial(_idle_notice_wanted, engine, notice),
-                ):
-                    await asyncio.to_thread(engine.idle_notice_sent, notice)
-            except Exception as exc:
-                log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
-                self.audit(alarm.PUSH_AUTO_IDLE, dispatch_errors=1)
+            for alert in push_providers.NOTICES:
+                await self._send_notice(engine, alert, providers)
+
+    async def _send_notice(self, engine, alert, providers) -> None:
+        try:
+            notice = await asyncio.to_thread(engine.idle_notice, alert.kind)
+            if notice is not None and await self._deliver(
+                alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, alert.kind),
+            ):
+                await asyncio.to_thread(engine.idle_notice_sent, notice, alert.kind)
+        except Exception as exc:
+            log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
+            self.audit(alert.kind, dispatch_errors=1)
 
     async def _send(self, provider, destination, alert, wanted=None, *, pending=None) -> tuple[str, Destination]:
         """The outcome, and the registration as it was at the last attempt."""
@@ -600,7 +603,7 @@ class PushAlarmNotifier:
         while True:
             try:
                 current = await self._run(
-                    _refreshed, destination, managers_only=alert == push_providers.AUTO_IDLE, wanted=wanted,
+                    _refreshed, destination, managers_only=alert in push_providers.NOTICES, wanted=wanted,
                 )
                 if current is None or (pending is not None and _destination_key(current) not in pending):
                     return "unwanted", destination
@@ -628,7 +631,7 @@ class PushAlarmNotifier:
         """Send to eligible registrations while the alert is wanted. False if every attempted send failed."""
         if destinations is None:
             destinations = await self._run(_destinations, tuple(providers),
-                                           managers_only=alert == push_providers.AUTO_IDLE)
+                                           managers_only=alert in push_providers.NOTICES)
         sent = failed = 0
         rejected = []
 
