@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { t } from "./i18n";
 import { renderViewSwitch, storedView, type ViewName, type ViewSwitchEls } from "./view";
 
 // jsdom in this runner does not provide a working localStorage, so stub a Map-backed one. (view.ts
@@ -98,6 +99,8 @@ describe("renderViewSwitch", () => {
     const member = { ...els(), alarmEl };
     renderViewSwitch(member, () => undefined);
     expect(alarmEl.hidden).toBe(false);
+    const tabs = [...member.switchBox.querySelectorAll("button")];
+    expect(tabs.some((tab) => tab.textContent === `🛡️ ${t("grants.domain.alarm")}`)).toBe(true);
     expect(member.roomsEl.hidden).toBe(true);
 
     const restricted = els();
