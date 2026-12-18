@@ -159,6 +159,7 @@ const en = {
   "audit.action.alarm_effective": "Alarm arming changed",
   "audit.action.alarm_device_unenrolled": "Alarm presence device removed",
   "audit.action.alarm_auto_idle": "Alarm auto mode idle",
+  "audit.action.alarm_member_uncounted": "Alarm: member no longer counted in Auto",
   "audit.action.alarm_member_left_out": "Alarm: member left out of Auto",
   "audit.action.alarm_member_restored": "Alarm: member no longer left out of Auto",
   // Results (known enums; error:<msg> and <sent>/<total> stay raw) —
@@ -170,6 +171,9 @@ const en = {
   "audit.result.idle": "Idle",
   "audit.result.pending": "Pending",
   "audit.result.cancelled": "Cancelled",
+  "audit.result.withdrawn": "Turned off or signed out on the device",
+  "audit.result.removed": "Removed by a manager",
+  "audit.result.revoked": "Sign-in or access ended",
   "alarm.banner.title": "Alarm — activity at home",
   "alarm.banner.pending": "Alarm — entry delay",
   "alarm.banner.ack": "Ack",

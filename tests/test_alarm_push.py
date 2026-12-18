@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from hestia import alarm, alarm_push as push, api_contract, authz, db, proxy, push_providers, store_sql, web
 from hestia.budget import api as budget_api
 from tests.app_startup import quiet_startup
+from tests.test_alarm import _live_token
 
 INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -41,16 +42,26 @@ class IdleNotices:
 
     def __init__(self):
         self.notice = None
-        self.repeats = False  # whether the quorum empties again during every send
+        self.others = {}  # the notices of the other kinds
+        self.repeats = False  # whether the quorum empties again during every send, which is another notice
         self.sent = []
+        self.progress = {}
 
-    def idle_notice(self):
-        return self.notice
+    def notice_progress(self, target):
+        return self.progress.get(target)
 
-    def idle_notice_sent(self, notice):
+    def store_notice_progress(self, target, notice, since, reached):
+        self.progress[target] = (notice, since, sorted(reached))
+
+    def idle_notice(self, target):
+        return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
+
+    def idle_notice_sent(self, notice, target):
         self.sent.append(notice)
-        if not self.repeats:
-            self.notice = None
+        if target != alarm.PUSH_AUTO_IDLE:
+            del self.others[target]
+        else:
+            self.notice = f"notice-{len(self.sent)}" if self.repeats else None
 
 
 class Minutes:
@@ -94,6 +105,68 @@ class FCMSession:
             await asyncio.Event().wait()
         body = {"access_token": "synthetic-access", "expires_in": 3600}
         yield SimpleNamespace(status=200, headers={}, json=mock.AsyncMock(return_value=body))
+
+
+REJECTED = "rejected"
+
+
+class Household:
+    """The real engine with the real worker for its notices, and a provider that fails for one phone."""
+
+    def __init__(self, sessions, failure):
+        self.sessions = sessions
+        self.now = NOW
+        self.replies = {"first": 200, "second": failure}
+        self.got = []
+        self.hold = None  # the kind whose delivery to the first phone waits for ``release``
+        self.held, self.release = asyncio.Event(), asyncio.Event()
+        self.worker = None
+
+    async def _send(self, destination, alert):
+        reply = self.replies[destination.token]
+        if reply == 200:
+            self.got.append((destination.token, alert.kind))
+            if alert.kind == self.hold:
+                self.held.set()
+                await self.release.wait()
+        if reply == REJECTED:
+            return push_providers.ProviderResponse(404, revoke=True)
+        return push_providers.ProviderResponse(reply)
+
+    async def start(self):
+        self.notifier = push.PushAlarmNotifier({"fcm": SimpleNamespace(send=self._send)}, mock.Mock(),
+                                               clock=lambda: self.now)
+        self.engine = alarm.AlarmEngine(notifier=self.notifier, clock=lambda: self.now)
+        self.passes = 0
+        send_notice = self.notifier._send_notice
+
+        async def counted(engine, alert, providers):
+            await send_notice(engine, alert, providers)
+            self.passes += alert is push_providers.NOTICES[-1]
+
+        self.notifier._send_notice = counted
+        self.worker = asyncio.create_task(self.notifier.run_idle(self.engine, self.notifier.providers))
+
+    async def stop(self):
+        self.worker.cancel()
+        await asyncio.gather(self.worker, return_exceptions=True)
+        await self.engine.shutdown()
+
+    async def restart(self):
+        await self.stop()
+        await self.start()
+        self.engine.status()
+
+    async def settle(self):
+        for _ in range(2):  # a pass that was under way may have missed the last change
+            passes = self.passes
+            self.notifier.notify_auto_idle()
+            await until(lambda passes=passes: self.passes > passes)
+
+    async def report(self, state, *, after=0):
+        self.now += after
+        self.engine.report_presence("manager-phone", "manager", state)
+        await self.settle()
 
 
 async def until(condition):
@@ -519,7 +592,39 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=1, failed=0, revoked=0)] * 2
                          + [mock.call("synthetic-fired", sent=2, failed=0, revoked=0)])
 
-    async def test_auto_idle_notice_is_sent_unless_every_send_fails(self):
+    async def test_every_kind_of_notice_goes_to_alarm_managers_and_one_failure_stops_no_other(self):
+        self.assertEqual({alert.kind for alert in push_providers.NOTICES}, set(alarm._NOTICE_KEYS))
+        self.assertEqual(len({alert.collapse_id for alert in (*push_providers.NOTICES, push_providers.ACTIVITY)}), 5)
+        push.register_token("manager", registration("manager-token"))
+        push.register_token("member", registration("member-token"))
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=authz.POLICY_PHASE_KEY, value=authz.POLICY_PHASE_COMPAT))
+            session.add_all([
+                db.PermissionGrant(username="manager", permission_id=alarm.PERMISSION_VIEW),
+                db.PermissionGrant(username="manager", permission_id="system.manage_users"),
+                db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_VIEW),
+            ])
+
+        async def send(_destination, alert):
+            return push_providers.ProviderResponse(403 if alert is push_providers.AUTO_STALE else 200)
+
+        provider = SimpleNamespace(send=mock.AsyncMock(side_effect=send))
+        audit = mock.Mock()
+        notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
+        engine = IdleNotices()
+        engine.notice = "idle"
+        engine.others = {"member_missing": "missing", "auto_blocked": "blocked", "auto_stale": "stale"}
+        async with self._working(notifier, engine):
+            notifier.notify_auto_idle()
+            await until(lambda: engine.notice is None)
+        self.assertEqual([(call.args[0].token, call.args[1]) for call in provider.send.await_args_list],
+                         [("manager-token", alert) for alert in push_providers.NOTICES])
+        self.assertEqual((engine.sent, engine.others), (["blocked", "missing", "idle"], {"auto_stale": "stale"}))
+        self.assertEqual(audit.call_args_list, [
+            mock.call(kind, sent=sent, failed=1 - sent, revoked=0)
+            for kind, sent in (("auto_blocked", 1), ("auto_stale", 0), ("member_missing", 1), ("auto_idle", 1))])
+
+    async def test_auto_idle_notice_is_kept_until_no_send_fails(self):
         replies = {"good": 200, "bad": 403}
         provider = SimpleNamespace(send=mock.AsyncMock(
             side_effect=lambda destination, _alert: push_providers.ProviderResponse(replies[destination.token])))
@@ -527,22 +632,26 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
         engine = IdleNotices()
         async with self._working(notifier, engine):
-            for token, expected in ((None, True), ("bad", False), ("good", True)):
+            for token, expected in ((None, True), ("bad", False), ("good", False)):
                 with self.subTest(added=token):
                     if token is not None:
                         push.register_token("manager", registration(token, install=OTHER if token == "bad" else INSTALL))
-                    engine.notice, engine.sent = "notice", []
+                    notice = f"notice-{token}"
+                    engine.notice, engine.sent = notice, []
                     audit.reset_mock()
                     notifier.notify_auto_idle()
                     await until(lambda: audit.called)
                     await asyncio.sleep(0.05)
-                    self.assertEqual(engine.sent, ["notice"] * expected)
+                    self.assertEqual(engine.sent, [notice] * expected)
+            push.unregister_install("manager", OTHER)
             engine.notice, engine.sent = "notice", []
             audit.reset_mock()
             with mock.patch.object(push, "_destinations", side_effect=ValueError("synthetic failure")), \
                     self.assertLogs(push.log, "ERROR") as logs:
-                notifier.notify_auto_idle()
-                await until(lambda: audit.called)
+                for count in (1, 2):  # journalled once
+                    notifier.notify_auto_idle()
+                    await until(lambda count=count: len(logs.output) == count)
+                await asyncio.sleep(0.05)
             self.assertNotIn("synthetic failure", logs.output[0])
             audit.assert_called_once_with("auto_idle", dispatch_errors=1)
             self.assertEqual(engine.sent, [])
@@ -581,29 +690,35 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
         self.assertEqual(sent.count(push_providers.AUTO_IDLE), 2)
 
-    async def test_an_idle_notice_that_is_obsolete_after_a_backoff_is_not_sent(self):
+    async def test_a_notice_that_is_obsolete_after_a_backoff_is_not_sent(self):
+        push.register_token("manager", registration("manager-token"))
+        for alert in push_providers.NOTICES:
+            with self.subTest(alert.kind):
+                await self._assert_obsolete_after_a_backoff(alert)
+
+    async def _assert_obsolete_after_a_backoff(self, alert):
         def replace():
             with self.sessions.begin() as session:
-                session.get(db.AppMeta, "alarm_idle_notice").value = "newer"
-
-        changes = iter((replace, lambda: engine.set_mode("armed", "manager")))
+                session.get(db.AppMeta, alarm._NOTICE_KEYS[alert.kind]).value = "newer"
 
         async def backoff(_seconds):
             next(changes)()
 
-        self._leave_an_idle_notice()
-        push.register_token("manager", registration("manager-token"))
         provider = SimpleNamespace(send=mock.AsyncMock(return_value=push_providers.ProviderResponse(429)))
         audit = mock.Mock()
         notifier = push.PushAlarmNotifier({"fcm": provider}, audit, sleep=backoff)
         engine = alarm.AlarmEngine(notifier=notifier)
+        engine.set_mode("auto", "manager")
+        changes = iter((replace, lambda: engine.set_mode("armed", "manager")))
+        self._leave_a_notice(alert.kind)
         async with self._working(notifier, engine):
             for count, left in enumerate(("newer", None), 1):
                 notifier.notify_auto_idle()
                 await until(lambda count=count: audit.call_count == count)
-                self.assertEqual(engine.idle_notice(), left)
+                self.assertEqual(engine.idle_notice(alert.kind), left)
                 self.assertEqual(provider.send.await_count, count)
-        self.assertEqual(audit.call_args_list, [mock.call("auto_idle", sent=0, failed=0, revoked=0)] * 2)
+        self.assertEqual(provider.send.await_args.args[1], alert)
+        self.assertEqual(audit.call_args_list, [mock.call(alert.kind, sent=0, failed=0, revoked=0)] * 2)
 
     @asynccontextmanager
     async def _service(self, *, apns=None, fcm=None):
@@ -662,7 +777,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                          [push_providers.ACTIVITY.collapse_id, push_providers.AUTO_IDLE.collapse_id])
         self.assertEqual(fired.headers["authorization"], idle.headers["authorization"])
 
-    async def test_the_daily_retry_does_not_repeat_a_notice_being_sent(self):
+    async def test_the_regular_retry_does_not_repeat_a_notice_being_sent(self):
         self._leave_an_idle_notice()
         push.register_token("manager", registration("manager-token"))
         held, release = asyncio.Event(), asyncio.Event()
@@ -692,9 +807,212 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         audit.assert_called_once_with("auto_idle", sent=1, failed=0, revoked=0)
 
     def _leave_an_idle_notice(self):
+        self._leave_a_notice("auto_idle")
+
+    def _leave_a_notice(self, kind):
         with self.sessions.begin() as session:
-            session.add_all((db.AppMeta(key="alarm_quorum", value="empty"),
-                             db.AppMeta(key="alarm_idle_notice", value="synthetic-notice")))
+            session.execute(delete(db.AppMeta).where(
+                db.AppMeta.key.in_((*alarm._NOTICE_KEYS.values(), *alarm._PROGRESS_KEYS.values()))))
+            session.merge(db.AppMeta(key="alarm_quorum", value="empty"))
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[kind], value="synthetic-notice"))
+
+    def _two_phones(self):
+        """The manager has two phones. Returns the notifier's ingredients: replies by token, sends and provider."""
+        replies, sent = {"first": 200, "second": 403}, []
+        for token, install in (("first", INSTALL), ("second", OTHER)):
+            push.register_token("manager", registration(token, install=install))
+
+        async def send(destination, _alert):
+            sent.append(destination.token)
+            return push_providers.ProviderResponse(replies[destination.token])
+
+        return replies, sent, {"fcm": SimpleNamespace(send=send)}
+
+    async def _tell(self, notifier, engine):
+        """One pass over all kinds, as the worker makes for a reminder."""
+        for alert in push_providers.NOTICES:
+            await notifier._send_notice(engine, alert, notifier.providers)
+
+    async def test_a_retry_spares_the_phones_already_reached_also_after_a_restart(self):
+        for alert in push_providers.NOTICES:
+            with self.subTest(alert.kind):
+                replies, sent, providers = self._two_phones()
+                self._leave_a_notice(alert.kind)
+                audit, engine = mock.Mock(), alarm.AlarmEngine()
+                notifier = push.PushAlarmNotifier(providers, audit)
+                await self._tell(notifier, engine)
+                self.assertCountEqual(sent, ["first", "second"])
+                # The first phone signs in again, which is no reason to repeat the notice.
+                push.register_token("manager", registration("first", registration_id=OTHER))
+                await self._tell(notifier, engine)
+                notifier = push.PushAlarmNotifier(providers, audit)
+                await self._tell(notifier, engine)
+                self.assertCountEqual(sent, ["first", "second", "second", "second"])
+                self.assertIsNotNone(engine.idle_notice(alert.kind))
+                replies["second"] = 200
+                for _ in range(2):
+                    await self._tell(notifier, engine)
+                self.assertCountEqual(sent, ["first", "second", "second", "second", "second"])
+                self.assertIsNone(engine.idle_notice(alert.kind))
+                self.assertEqual(audit.call_args_list, [  # a retry that changes nothing isn't journalled
+                    mock.call(alert.kind, sent=1, failed=1, revoked=0),
+                    mock.call(alert.kind, sent=1, failed=0, revoked=0)])
+
+    async def test_a_retry_stops_when_the_notice_is_no_longer_true(self):
+        for alert in push_providers.NOTICES:
+            with self.subTest(alert.kind):
+                _replies, sent, providers = self._two_phones()
+                engine = alarm.AlarmEngine()
+                engine.set_mode("auto", "manager")
+                self._leave_a_notice(alert.kind)
+                notifier = push.PushAlarmNotifier(providers, mock.Mock())
+                await self._tell(notifier, engine)
+                self.assertCountEqual(sent, ["first", "second"])
+                engine.set_mode("armed", "manager")
+                await self._tell(notifier, engine)
+                self.assertCountEqual(sent, ["first", "second"])
+
+    async def _household(self, failure=403):
+        """The real engine and worker. The first phone works, and the second one answers with ``failure``. The
+        operator's phone went quiet a day ago, and the manager is at home."""
+        home = Household(self.sessions, failure)
+        self._forget()
+        for token, install in (("first", INSTALL), ("second", OTHER)):
+            push.register_token("manager", registration(token, install=install))
+        await home.start()
+        self.addAsyncCleanup(home.stop)
+        home.engine.set_mode("auto", "manager")
+        for username in ("operator", "manager"):
+            _live_token(self.sessions, f"{username}-phone", username, home.now)
+            home.engine.enroll(f"{username}-phone", username)
+            home.engine.report_presence(f"{username}-phone", username, "home")
+        await home.settle()
+        home.got.clear()
+        return home
+
+    async def test_a_quiet_phone_is_told_once_although_another_manager_is_not_reached(self):
+        for failure in (403, REJECTED):
+            for restart in (False, True):
+                with self.subTest(failure=failure, restart=restart):
+                    home = await self._household(failure)
+                    await home.report("home", after=86401)
+                    for _departure in range(3):
+                        await home.report("away")
+                        if restart:
+                            await home.restart()
+                        await home.report("home", after=60)
+                        if restart:
+                            await home.restart()
+                    self.assertEqual(home.got, [("first", "auto_stale")])
+                    home.replies["second"] = 200
+                    await home.report("away")
+                    self.assertEqual(home.got[1:], [("second", "auto_stale")] * (failure == 403))
+                    self.assertIsNone(home.engine.idle_notice("auto_stale"))
+                    await home.stop()
+
+    async def test_a_blocked_notice_that_reached_one_manager_keeps_the_pause(self):
+        for failure in (403, REJECTED):
+            for restart in (False, True):
+                with self.subTest(failure=failure, restart=restart):
+                    home = await self._household(failure)
+                    home.engine.unenroll("operator-phone")
+                    await home.report("away")
+                    told = [("first", "auto_blocked")]  # the drop itself has the same cause
+                    self.assertEqual(home.got, told)
+                    for state in ("home", "away"):
+                        if restart:
+                            await home.restart()
+                        await home.report(state, after=60)
+                    self.assertEqual(home.got, told)
+                    home.now += 600
+                    home.engine.status()
+                    await home.settle()
+                    self.assertEqual(home.got, [*told, ("first", "auto_blocked")])
+                    await home.stop()
+
+    async def test_the_same_block_is_told_only_to_the_phone_that_missed_it(self):
+        home = await self._household()
+        home.engine.unenroll("operator-phone")
+        await home.report("away")
+        home.engine.set_mode("disarmed", "manager")
+        await home.settle()
+        home.got.clear()
+        home.replies["second"] = 200
+        home.engine.set_mode("auto", "manager")
+        await home.settle()
+        self.assertEqual(home.got, [("second", "auto_blocked")])
+
+    async def test_a_notice_that_reached_nobody_is_sent_at_the_next_departure(self):
+        for kind in ("auto_stale", "auto_blocked"):
+            with self.subTest(kind):
+                home = await self._household()
+                if kind == "auto_stale":
+                    await home.report("home", after=86401)
+                else:
+                    home.engine.unenroll("operator-phone")
+                    await home.settle()
+                home.replies["first"] = 403
+                await home.report("away")
+                await home.report("home", after=60)
+                home.got.clear()
+                home.replies["first"] = 200
+                await home.report("away", after=60)
+                self.assertEqual(home.got.count(("first", kind)), 1)
+                await home.stop()
+
+    async def test_a_notice_whose_situation_ends_during_its_delivery_counts_as_told(self):
+        for kind in ("auto_stale", "auto_blocked"):
+            with self.subTest(kind):
+                home = await self._household()
+                if kind == "auto_stale":
+                    await home.report("home", after=86401)
+                else:
+                    home.engine.unenroll("operator-phone")
+                    await home.settle()
+                home.hold = kind
+                home.engine.report_presence("manager-phone", "manager", "away")
+                async with asyncio.timeout(5):
+                    await home.held.wait()
+                home.engine.report_presence("manager-phone", "manager", "home")
+                home.release.set()
+                await home.settle()
+                await home.report("away", after=60)
+                self.assertEqual(home.got.count(("first", kind)), 1)
+                await home.stop()
+
+    async def test_a_notice_is_retried_often_for_a_day_and_then_daily(self):
+        _replies, sent, providers = self._two_phones()
+        self._leave_an_idle_notice()
+        engine = alarm.AlarmEngine()
+        now = [NOW]
+        notifier = push.PushAlarmNotifier(providers, mock.Mock(), clock=lambda: now[0])
+        with mock.patch.object(push, "_monotonic", lambda: now[0] - NOW):
+            for elapsed, count in ((0, 1), (300, 2), (86399, 3), (86400, 3), (2 * 86400 - 2, 3), (2 * 86400 - 1, 4),
+                                   (2 * 86400 + 300, 4)):
+                with self.subTest(elapsed=elapsed):
+                    now[0] = NOW + elapsed
+                    await self._tell(notifier, engine)
+                    self.assertEqual(sent.count("second"), count)
+            # A restart tries at once.
+            await self._tell(push.PushAlarmNotifier(providers, mock.Mock(), clock=lambda: now[0]), engine)
+        self.assertEqual((sent.count("first"), sent.count("second")), (1, 5))
+
+    async def test_a_failing_database_does_not_repeat_a_notice(self):
+        replies, sent, providers = self._two_phones()
+        self._leave_an_idle_notice()
+        engine = alarm.AlarmEngine()
+        notifier = push.PushAlarmNotifier(providers, mock.Mock())
+        with mock.patch.object(engine, "store_notice_progress", side_effect=OSError("synthetic")), \
+                self.assertLogs(push.log, "WARNING") as logs:
+            await self._tell(notifier, engine)
+        self.assertNotIn("synthetic", logs.output[0])
+        replies["second"] = 200
+        with mock.patch.object(engine, "idle_notice_sent", side_effect=OSError("synthetic")), \
+                self.assertLogs(push.log, "ERROR"):
+            await self._tell(notifier, engine)
+        await self._tell(notifier, engine)
+        self.assertCountEqual(sent, ["first", "second", "second"])
+        self.assertIsNone(engine.idle_notice())
 
     @asynccontextmanager
     async def _working(self, notifier, engine):
