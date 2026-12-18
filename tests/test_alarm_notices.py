@@ -651,6 +651,27 @@ class NoticeTests(unittest.TestCase):
         self._report("away", "owner")  # the household is unknown over the spouse, so auto_blocked isn't due
         self._assert_sent(MISSING, STALE)
 
+    def test_a_quiet_phone_is_told_after_a_block_that_has_ended_or_was_not_told(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._both_home()
+        self._count("lodger", "home")
+        self.engine.unenroll("lodger-phone")
+        self._report("away", "spouse", "owner")
+        self._assert_sent(MISSING, BLOCKED)
+        self._owner_reports_after(DAY + 1, "home")
+        self._report("away", "owner")
+        self._assert_sent(MISSING, BLOCKED, STALE)
+
+        self._both_home()
+        self.notifier.offline = True
+        self._report("away", "spouse", "owner")
+        self.assertEqual(self._pending(), [BLOCKED])
+        self.engine.set_mode("disarmed", "owner")
+        self._owner_reports_after(DAY + 1)
+        self.notifier.offline = False
+        self.engine.set_mode("auto", "owner")
+        self._assert_sent(STALE)
+
     def test_the_only_counted_phone_that_goes_quiet_while_armed_is_told(self):
         self._count("owner", "away")
         self.assertTrue(self.engine.status()["effective_armed"])

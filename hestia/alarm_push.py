@@ -722,8 +722,7 @@ class PushAlarmNotifier:
         """Send to eligible registrations while the alert is wanted. False if a send failed.
 
         Phones in ``reached`` are left out, and those that get the alert are added, with a call of ``note_reached``
-        each time. A ``retry`` is journalled only
-        if it changed something.
+        each time. A ``retry`` is journalled only if it changed something.
         """
         if destinations is None:
             everyone = await self._run(_destinations, tuple(providers),
