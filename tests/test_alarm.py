@@ -21,7 +21,6 @@ from sqlalchemy import delete, event as db_event, exc as db_error, text
 
 from hestia import alarm, alarm_api, authz, db, proxy, server, store_sql, web
 from hestia.alarm import AlarmEngine, NoOpAlarmNotifier
-from hestia.budget.device_token import DeviceTokenStore
 from hestia.protocol import Frame, build_frame, tlv
 
 
@@ -1223,8 +1222,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
     async def test_concurrency_revocation_arms_auto_even_while_the_cache_is_disarmed(self):
         clock = self.engine._clock
         store_sql.add_user("neighbor", "h", "operator", path=self.path)
-        blocked = "00000000-0000-4000-8000-000000000001"
-        for token_id, username, state in (("phone", "owner", "away"), (blocked, "neighbor", "home")):
+        for token_id, username, state in (("phone", "owner", "away"), ("other", "neighbor", "home")):
             _live_token(self.sessions, token_id, username, clock(), owner="owner", actor=username)
             self.engine.enroll(token_id, username)
             self.engine.report_presence(token_id, username, state)
@@ -1234,7 +1232,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
         before = self.engine._observe_trigger()
         clock.advance(1)
         with alarm.watching_quorum(self.engine):
-            DeviceTokenStore(self.sessions, clock=clock).revoke("owner", blocked)
+            store_sql.set_user_disabled("neighbor", True, path=self.path)  # no longer a household member
         with self.sessions() as session:
             self.assertEqual(float(session.get(db.AppMeta, alarm._ARMED_AT_KEY).value), clock())
         self.assertFalse(self.engine._last_effective)
