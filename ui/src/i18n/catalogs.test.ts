@@ -115,6 +115,7 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "rule.addAction": { value: "+ action", locales: ["fr"] },
   "rule.rcCondition": { value: "condition #{n}", locales: ["fr"] },
   "rule.phNode": { value: "node", locales: ["da", "fil", "no"] },
+  "rule.file": { value: "file", locales: ["it"] },
   "rule.errGeneric": { value: "error", locales: ["es", "fil"] },
 
 
