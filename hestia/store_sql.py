@@ -646,7 +646,9 @@ def _invalidate_account_credentials(
         )
         for token_id in extra_ids:
             alarm_mod.unenroll_device(session, token_id)
-    session.execute(delete(AlarmPresence).where(AlarmPresence.username == user_row.username))
+    for device_id in session.scalars(select(AlarmPresence.device_id).where(
+            AlarmPresence.username == user_row.username)).all():
+        alarm_mod.unenroll_device(session, device_id)
 
 
 def set_user_role(username: str, role: str, *, path=None) -> str:

@@ -175,6 +175,14 @@ describe("formatAuditActor", () => {
   });
 });
 
+describe("a device marked as inactive", () => {
+  it("is named in the log", () => {
+    expect(formatAuditTarget("5", "inactive_set", { "5": device({ name: "Lamp", room: "Hall" }) })).toBe("Lamp · Hall");
+    expect(formatAuditTarget("klima", "inactive_set", {})).toBe("Air conditioning");
+    expect(formatAuditAction("inactive_set")).toBe("Inactive devices");
+  });
+});
+
 describe("formatAuditAction", () => {
   it("localizes a known action and passes an unknown one through raw", () => {
     expect(formatAuditAction("switch")).toBe("Switch");
@@ -184,6 +192,7 @@ describe("formatAuditAction", () => {
     expect(formatAuditAction("alarm_triggered")).toBe("Alarm triggered");
     expect(formatAuditAction("alarm_acked")).toBe("Alarm acknowledged");
     expect(formatAuditAction("alarm_auto_idle")).toBe("Alarm auto mode idle");
+    expect(formatAuditAction("alarm_member_uncounted")).toBe("Alarm: member no longer counted in Auto");
     expect(formatAuditAction("alarm_member_left_out")).toBe("Alarm: member left out of Auto");
     expect(formatAuditAction("alarm_member_restored")).toBe("Alarm: member no longer left out of Auto");
     expect(formatAuditAction("mystery")).toBe("mystery");
@@ -192,15 +201,20 @@ describe("formatAuditAction", () => {
 
 describe("formatAuditResult", () => {
   it("localizes the known enums; keeps error/ratio/null raw", () => {
-    expect(formatAuditResult("ok")).toBe("OK");
-    expect(formatAuditResult("invalid")).toBe("Invalid");
-    expect(formatAuditResult("reported")).toBe("Reported");
-    expect(formatAuditResult("fired")).toBe("Fired");
-    expect(formatAuditResult("armed")).toBe("Armed");
-    expect(formatAuditResult("idle")).toBe("Idle");
-    expect(formatAuditResult("error: serial closed")).toBe("error: serial closed");
-    expect(formatAuditResult("2/3")).toBe("2/3");
-    expect(formatAuditResult(null)).toBeNull();
+    expect(formatAuditResult("ok", "switch")).toBe("OK");
+    expect(formatAuditResult("invalid", "switch")).toBe("Invalid");
+    expect(formatAuditResult("reported", "switch")).toBe("Reported");
+    expect(formatAuditResult("fired", "switch")).toBe("Fired");
+    expect(formatAuditResult("armed", "switch")).toBe("Armed");
+    expect(formatAuditResult("idle", "switch")).toBe("Idle");
+    expect(formatAuditResult("withdrawn", "alarm_device_unenrolled")).toBe("Turned off or signed out on the device");
+    expect(formatAuditResult("removed", "alarm_device_unenrolled")).toBe("Removed by a manager");
+    expect(formatAuditResult("revoked", "alarm_device_unenrolled")).toBe("Sign-in or access ended");
+    expect(formatAuditResult("ok", "alarm_device_unenrolled")).toBe("OK");
+    expect(formatAuditResult("revoked", "mcp")).toBe("revoked");
+    expect(formatAuditResult("error: serial closed", "switch")).toBe("error: serial closed");
+    expect(formatAuditResult("2/3", "switch")).toBe("2/3");
+    expect(formatAuditResult(null, "switch")).toBeNull();
   });
 });
 

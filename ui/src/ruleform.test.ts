@@ -204,6 +204,27 @@ describe("renderRuleForm — structure", () => {
     expect(box.dataset.built).toBe("1");
   });
 
+  it("follows the devices and the air conditioning, for new action rows", () => {
+    const box = document.createElement("div");
+    const out = document.createElement("textarea");
+    const klima = { file: "/ext/infrared/klima.ir", power_on: { cool: [22] }, presets: ["off"] };
+    const lamp = { "5": device({ name: "Lamp" }) };
+    const presets = (): number => [...box.querySelectorAll("option")].filter((o) => o.value === "klima").length;
+    const handle = renderRuleForm(box, out, ruleVocab(), klima, { ...lamp, "7": device({ name: "Door" }) });
+    const nodes = box.querySelector("datalist");
+    expect(presets()).toBe(1);
+    renderRuleForm(box, out, ruleVocab(), klima, { ...lamp, "7": device({ name: "Door" }) });
+    expect(box.querySelector("datalist")).toBe(nodes);
+    renderRuleForm(box, out, ruleVocab(), {}, lamp); // both became inactive
+    expect(box.querySelectorAll("datalist option")).toHaveLength(1);
+    expect(presets()).toBe(0);
+    box.querySelector("input")?.dispatchEvent(new Event("input", { bubbles: true }));
+    renderRuleForm(box, out, ruleVocab(), klima, lamp);
+    expect(presets()).toBe(0); // a form in use isn't rebuilt
+    handle.reset();
+    expect(presets()).toBe(1);
+  });
+
   it("the vocab fixture mirrors the real backend grammar (word-token cmp_ops, not symbols)", () => {
     // Guards against the form's whole premise drifting: the live server validates against
     // these exact tokens, so the dropdowns (and the tests) must use them, not "!=" / ">".

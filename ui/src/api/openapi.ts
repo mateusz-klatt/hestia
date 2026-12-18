@@ -289,7 +289,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_left_out and alarm_member_restored actions are sent only from 0.104.0.
+         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows.
          */
         get: operations["audit"];
         put?: never;
@@ -2674,6 +2674,30 @@ export interface paths {
         get: operations["events"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inactive-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The devices that discovery leaves out because they are marked as inactive
+         * @description Requires the admin role. Available from 0.105.0.
+         */
+        get: operations["getInactiveDevices"];
+        put?: never;
+        /**
+         * Mark a device or the air conditioning as inactive, or active again
+         * @description Requires the admin role. It never switches the device itself. Available from 0.105.0.
+         */
+        post: operations["setInactiveDevice"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10134,6 +10158,40 @@ export interface components {
             target_owner: string | null;
         };
         /**
+         * InactiveDevices
+         * @description GET /api/inactive-devices — what /api/discovery leaves out because an admin marked it as inactive.
+         */
+        InactiveDevices: {
+            /** Devices */
+            devices: {
+                [key: string]: components["schemas"]["DeviceInfo"];
+            };
+            klima: components["schemas"]["InactiveKlima"];
+        };
+        /**
+         * InactiveKlima
+         * @description ``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.
+         */
+        InactiveKlima: {
+            /** Available */
+            available: boolean;
+            /** File */
+            file: string;
+            /** Inactive */
+            inactive: boolean;
+        };
+        /**
+         * InactiveRequest
+         * @description POST /api/inactive-devices — mark a device (a node id) or the air conditioning (``klima``) as inactive, or
+         *     active again.
+         */
+        InactiveRequest: {
+            /** Inactive */
+            inactive: boolean;
+            /** Target */
+            target: number | "klima";
+        };
+        /**
          * IrButton
          * @description A configured one-tap IR button (``HESTIA_IR_BUTTONS``) → transmits a saved Flipper signal.
          */
@@ -11951,7 +12009,7 @@ export interface operations {
                     "application/json": components["schemas"]["AlarmSettingsResult"];
                 };
             };
-            /** @description invalid settings */
+            /** @description invalid settings, or alarm_sensor_inactive: a sensor to add is marked as inactive */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -23507,6 +23565,68 @@ export interface operations {
             };
             /** @description invalid contract version */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    getInactiveDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the inactive devices and the air conditioning */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InactiveDevices"];
+                };
+            };
+        };
+    };
+    setInactiveDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InactiveRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResult"];
+                };
+            };
+            /** @description malformed, an unknown device, or alarm_sensor_in_use: the alarm settings still name this sensor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked. A device made active is active, and the save is repeated. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

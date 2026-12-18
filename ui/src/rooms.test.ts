@@ -64,6 +64,27 @@ describe("createRoomsView — landing", () => {
     expect(container.querySelector(".room-placeholder")?.textContent).toBe("No devices");
   });
 
+  it("drops a room once its last active device is gone from discovery", () => {
+    const { container, view } = mk();
+    const hall = { "1": device({ type: "light", room: "Hall" }) };
+    view.update(discovery({ ...hall, "2": device({ type: "thermostat", room: "Attic" }) }));
+    expect(container.querySelectorAll(".room-card")).toHaveLength(2);
+    view.update(discovery(hall)); // the thermostat was marked as inactive
+    expect(container.querySelectorAll(".room-card")).toHaveLength(1);
+    expect(container.textContent).not.toContain("Attic");
+  });
+
+  it("leaves an open room whose last active device is gone", () => {
+    const { container, view } = mk();
+    const hall = { "1": device({ type: "light", room: "Hall" }) };
+    view.update(discovery({ ...hall, "2": device({ type: "thermostat", room: "Attic" }) }));
+    container.querySelector<HTMLButtonElement>(".room-card")?.click(); // Attic comes first
+    expect(container.querySelector(".room-card")).toBeNull();
+    view.update(discovery(hall));
+    expect(container.querySelectorAll(".room-card")).toHaveLength(1);
+    expect(container.textContent).not.toContain("Attic");
+  });
+
   it("renders a card per room (alphabetical, Inne last) with a pluralised count", () => {
     const { container, view } = mk({ Kuchnia: "🍳", Salon: "🛋️" });
     view.update(

@@ -19,6 +19,7 @@ import {
   fetchAutomations,
   fetchDbStats,
   fetchDiscovery,
+  fetchInactive,
   fetchPresenceHistory,
   fetchRf433,
   fetchRoomIcons,
@@ -38,6 +39,7 @@ import {
   saveSettings as saveUserSettings,
   saveUserGrants,
   setAlarmMode,
+  setInactive,
   setPresenceHistoryConsent,
   setUserDisabled,
   setUserRole,
@@ -53,6 +55,7 @@ import { renderAutomations } from "./automations";
 import { renderActions } from "./controls";
 import { renderDbStats } from "./dbstats";
 import { applyStaticI18n, initLocale, t } from "./i18n";
+import { renderInactive, type InactivePanel } from "./inactive";
 import { applyKlimaState, renderIrButtons, renderKlima } from "./klima";
 import { LiveController } from "./live";
 import { renderLogin, renderUser } from "./login";
@@ -104,6 +107,7 @@ let canViewBudget = false;
 let canViewAlarm = false;
 let canControlAlarm = false;
 let alarmHandle: AlarmHandle | null = null;
+let inactivePanel: InactivePanel | null = null;
 let currentUsername: string | null = null; // the signed-in user (null when auth is off); the admin Users panel marks/guards this row
 
 // Audit feed: the live discovery map feeds the display-time humanizers (Codex/Copilot: read-time,
@@ -180,7 +184,7 @@ const live = new LiveController(
     // Role-gated panels: the 🔧 Advanced IR/klima/rule-form (only an admin opens that view) and the
     // rooms-view IR/klima (only a controller may transmit — a viewer's rooms screen is read-only).
     if (isAdmin) {
-      renderIrButtons(irBox, data.ir_buttons, postIr); // built once from the static config
+      renderIrButtons(irBox, data.ir_buttons, postIr);
       renderKlima(klimaBox, data.klima, postIr);
       // guided form → fills #rule-json (node combo over device names); handle drives the Edit round-trip
       ruleFormHandle = renderRuleForm(ruleForm, ruleJson, data.rule_vocab, data.klima, data.devices);
@@ -193,6 +197,7 @@ const live = new LiveController(
     }
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
     alarmHandle?.setDevices(data.devices);
+    inactivePanel?.setDevices(data.devices, data.klima.file !== undefined);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
   },
@@ -210,9 +215,18 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const calendar = mountCalendar(el("calendar-root"), canEditCalendar);
   // Budget visibility follows live own or delegated ledger capability, not the legacy role projection.
   const budget = canViewBudget ? mountBudget(el("budget-root"), currentUsername, onLogout) : null;
-  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => latestDevices);
+  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => ({ ...inactivePanel?.hiddenDevices(), ...latestDevices }));
   const rf433 = renderRf433(el("rf433"), fetchRf433);
   const dbStats = renderDbStats(el("dbstats"), fetchDbStats);
+  inactivePanel = isAdmin
+    ? renderInactive(el("inactive"), {
+        fetchInactive,
+        setInactive,
+        fetchRules: fetchAutomations,
+        confirm: (message) => window.confirm(message),
+        onChanged: () => { void live.refresh(); },
+      })
+    : null;
   // The Users panel follows live account-management capability, independently of the legacy role projection.
   const users = canManageUsers
     ? renderUsersPanel(el("users"), {
@@ -289,6 +303,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         if (isAdmin) {
           void rf433.refresh();
           void dbStats.refresh();
+          void inactivePanel?.refresh();
         }
         void users?.refresh();
         void mcp?.refresh();

@@ -20187,6 +20187,82 @@
         "title": "GrantSelection",
         "type": "object"
       },
+      "InactiveDevices": {
+        "description": "GET /api/inactive-devices \u2014 what /api/discovery leaves out because an admin marked it as inactive.",
+        "properties": {
+          "devices": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeviceInfo"
+            },
+            "title": "Devices",
+            "type": "object"
+          },
+          "klima": {
+            "$ref": "#/components/schemas/InactiveKlima"
+          }
+        },
+        "required": [
+          "devices",
+          "klima"
+        ],
+        "title": "InactiveDevices",
+        "type": "object"
+      },
+      "InactiveKlima": {
+        "description": "``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "inactive": {
+            "title": "Inactive",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "available",
+          "inactive",
+          "file"
+        ],
+        "title": "InactiveKlima",
+        "type": "object"
+      },
+      "InactiveRequest": {
+        "additionalProperties": false,
+        "description": "POST /api/inactive-devices \u2014 mark a device (a node id) or the air conditioning (``klima``) as inactive, or\nactive again.",
+        "properties": {
+          "inactive": {
+            "title": "Inactive",
+            "type": "boolean"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "description": "device node id",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "const": "klima",
+                "type": "string"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target",
+          "inactive"
+        ],
+        "title": "InactiveRequest",
+        "type": "object"
+      },
       "IrButton": {
         "description": "A configured one-tap IR button (``HESTIA_IR_BUTTONS``) \u2192 transmits a saved Flipper signal.",
         "properties": {
@@ -23731,7 +23807,7 @@
                 }
               }
             },
-            "description": "invalid settings"
+            "description": "invalid settings, or alarm_sensor_inactive: a sensor to add is marked as inactive"
           },
           "503": {
             "content": {
@@ -23782,7 +23858,7 @@
     },
     "/api/audit": {
       "get": {
-        "description": "Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_left_out and alarm_member_restored actions are sent only from 0.104.0.",
+        "description": "Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows.",
         "operationId": "audit",
         "responses": {
           "200": {
@@ -38063,6 +38139,76 @@
         "summary": "Live updates (Server-Sent Events)",
         "x-required-permission": "ioc.view or alarm.view",
         "x-required-role": "viewer"
+      }
+    },
+    "/api/inactive-devices": {
+      "get": {
+        "description": "Requires the admin role. Available from 0.105.0.",
+        "operationId": "getInactiveDevices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InactiveDevices"
+                }
+              }
+            },
+            "description": "the inactive devices and the air conditioning"
+          }
+        },
+        "summary": "The devices that discovery leaves out because they are marked as inactive",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
+      },
+      "post": {
+        "description": "Requires the admin role. It never switches the device itself. Available from 0.105.0.",
+        "operationId": "setInactiveDevice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InactiveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResult"
+                }
+              }
+            },
+            "description": "saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "malformed, an unknown device, or alarm_sensor_in_use: the alarm settings still name this sensor"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked. A device made active is active, and the save is repeated."
+          }
+        },
+        "summary": "Mark a device or the air conditioning as inactive, or active again",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
       }
     },
     "/api/ir": {

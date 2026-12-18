@@ -1,4 +1,4 @@
-"""Persist alarm push registrations and deliver fired events and idle notices off the engine's path."""
+"""Persist alarm push registrations and deliver fired events and notices off the engine's path."""
 from __future__ import annotations
 
 import asyncio
@@ -38,6 +38,9 @@ _DRAIN_S = 3
 _DRAIN_RETRY_S = 0.05
 _REPLAY_MAX_AGE_S = 3600
 _RETRY_S = 60
+# A notice that hasn't reached everyone is retried at every reminder of the engine for this long, then once per this
+# time.
+_NOTICE_RETRY_S = 86400
 _OWED_PREFIX = "alarm_push_owed:"
 _FAILED = "failed"
 _DISCOVER_OWED = object()
@@ -190,6 +193,24 @@ def _destination_key(destination) -> str:
                              destination.device_install_id, destination.registration_id)
 
 
+def _phone_key(destination) -> str:
+    """The same person on the same phone. A notice isn't repeated there because they signed in again."""
+    return _registration_key(destination.provider, destination.username, destination.device_install_id, None)
+
+
+@dataclass
+class _NoticeTry:
+    notice: str
+    since: float | None = None  # the first attempt
+    reached: set[str] = field(default_factory=set)
+    tried: float | None = None  # the last attempt of this process, on the monotonic clock
+    storing: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def due(self, now: float) -> bool:
+        return (self.since is None or self.tried is None or now - self.since < _NOTICE_RETRY_S
+                or _monotonic() - self.tried >= _NOTICE_RETRY_S)
+
+
 def _owed_ids(sessions) -> list[str]:
     with sessions() as session:
         keys = session.scalars(select(AppMeta.key).where(AppMeta.key.startswith(_OWED_PREFIX, autoescape=True)))
@@ -227,10 +248,10 @@ def _event_wanted(event_id, clock, fired_at, session) -> bool:
     return _drop_reason(session.get(AlarmEventRow, event_id), clock, fired_at) is None
 
 
-def _idle_notice_wanted(engine, notice, session) -> bool:
+def _idle_notice_wanted(engine, notice, target, session) -> bool:
     if isinstance(engine, alarm.AlarmEngine):
-        return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEY)) == notice
-    return engine.idle_notice() == notice
+        return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEYS[target])) == notice
+    return engine.idle_notice(target) == notice
 
 
 def _prune_seen(seen: dict[str, float], now: float) -> None:
@@ -314,6 +335,8 @@ class PushAlarmNotifier:
         self._progress_retry: dict[str, None] = {}
         self._pending_moves: dict[str, Counter[str]] = {}
         self._idle = asyncio.Event()
+        self._notice_tries: dict[str, _NoticeTry] = {}
+        self._notice_errors: set[str] = set()  # the kinds whose last attempt ended in a journalled error
         self._draining = asyncio.Event()
         self._drain_deadline: float | None = None
         self._discover_owed = False
@@ -595,21 +618,74 @@ class PushAlarmNotifier:
             log.info("Alarm push drain timed out")
 
     async def run_idle(self, engine, providers) -> None:
-        """Send the engine's idle notice. Apart from :meth:`run`, and with other ``providers``, so that a fired
+        """Send the engine's notices. Apart from :meth:`run`, and with other ``providers``, so that a fired
         alarm never waits for one."""
         while True:
             await self._idle.wait()
             self._idle.clear()
-            try:
-                notice = await asyncio.to_thread(engine.idle_notice)
-                if notice is not None and await self._deliver(
-                    alarm.PUSH_AUTO_IDLE, push_providers.AUTO_IDLE, providers,
-                    partial(_idle_notice_wanted, engine, notice),
-                ):
-                    await asyncio.to_thread(engine.idle_notice_sent, notice)
-            except Exception as exc:
-                log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
-                self.audit(alarm.PUSH_AUTO_IDLE, dispatch_errors=1)
+            for alert in push_providers.NOTICES:
+                await self._send_notice(engine, alert, providers)
+
+    async def _send_notice(self, engine, alert, providers) -> None:
+        try:
+            notice = await asyncio.to_thread(engine.idle_notice, alert.kind)
+            if notice is not None:
+                await self._try_notice(engine, alert, providers, notice)
+        except Exception as exc:
+            log.error("Alarm push dispatch failed (%s)", type(exc).__name__)
+            if alert.kind not in self._notice_errors:
+                self._notice_errors.add(alert.kind)
+                self.audit(alert.kind, dispatch_errors=1)
+        else:
+            self._notice_errors.discard(alert.kind)
+
+    async def _try_notice(self, engine, alert, providers, notice) -> None:
+        """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
+        state = self._notice_tries.get(alert.kind)
+        if state is None or state.notice != notice:
+            state = await self._load_notice_progress(engine, alert.kind, notice)
+            self._notice_tries[alert.kind] = state
+        now = self._clock()
+        if not state.due(now):
+            return
+        retry = state.since is not None
+        if not retry:
+            state.since = now
+        state.tried = _monotonic()
+        delivered = False
+        try:
+            delivered = await self._deliver(
+                alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, alert.kind),
+                reached=state.reached, retry=retry,
+                note_reached=partial(self._store_notice_progress, engine, alert.kind, state),
+            )
+        finally:
+            if not delivered:
+                await self._store_notice_progress(engine, alert.kind, state)
+        if delivered:
+            await asyncio.to_thread(engine.idle_notice_sent, notice, alert.kind)
+            del self._notice_tries[alert.kind]
+
+    async def _load_notice_progress(self, engine, kind, notice) -> _NoticeTry:
+        """A dropped notice that is stored again starts anew, but spares the phones that have it."""
+        state = _NoticeTry(notice)
+        earlier = self._notice_tries.get(kind)
+        stored = await asyncio.to_thread(engine.notice_progress, kind)
+        if earlier is not None and alarm.notice_base(earlier.notice) == alarm.notice_base(notice):
+            state.reached = earlier.reached
+        elif stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
+            state.reached = set(stored[2])
+        if stored is not None and stored[0] == notice:
+            state.since = stored[1]
+        return state
+
+    async def _store_notice_progress(self, engine, kind, state) -> None:
+        try:
+            async with state.storing:  # the newest set last
+                await asyncio.to_thread(engine.store_notice_progress, kind, state.notice, state.since,
+                                        tuple(state.reached))
+        except Exception as exc:  # this process still knows it
+            log.warning("Alarm notice progress not stored (%s)", type(exc).__name__)
 
     async def _send(self, provider, destination, alert, wanted=None, *, pending=None) -> tuple[str, Destination]:
         """The outcome, and the registration as it was at the last attempt."""
@@ -617,7 +693,7 @@ class PushAlarmNotifier:
         while True:
             try:
                 current = await self._run(
-                    _refreshed, destination, managers_only=alert == push_providers.AUTO_IDLE, wanted=wanted,
+                    _refreshed, destination, managers_only=alert in push_providers.NOTICES, wanted=wanted,
                 )
                 if current is None or (pending is not None and _destination_key(current) not in pending):
                     return "unwanted", destination
@@ -640,18 +716,27 @@ class PushAlarmNotifier:
 
     async def _deliver(
         self, event_id, alert, providers, wanted=None, *,
-        destinations=None, pending=None, unsent=None, record_progress=False,
+        destinations=None, pending=None, unsent=None, record_progress=False, reached=None, retry=False,
+        note_reached=None,
     ) -> bool:
-        """Send to eligible registrations while the alert is wanted. False if every attempted send failed."""
+        """Send to eligible registrations while the alert is wanted. False if a send failed.
+
+        Phones in ``reached`` are left out, and those that get the alert are added, with a call of ``note_reached``
+        each time. A ``retry`` is journalled only if it changed something.
+        """
         if destinations is None:
-            destinations = await self._run(_destinations, tuple(providers),
-                                           managers_only=alert == push_providers.AUTO_IDLE)
+            everyone = await self._run(_destinations, tuple(providers),
+                                       managers_only=alert in push_providers.NOTICES)
+            destinations = [destination for destination in everyone if _phone_key(destination) not in (reached or ())]
         sent = failed = 0
         rejected = []
 
         async def send(destination):
             outcome, current = await self._send(providers[destination.provider], destination, alert, wanted,
                                                 pending=pending)
+            if reached is not None and outcome == "sent":
+                reached.add(_phone_key(destination))
+                await note_reached()
             if unsent is not None:
                 key = _destination_key(destination)
                 current_key = _destination_key(current)
@@ -672,8 +757,9 @@ class PushAlarmNotifier:
             failed += len(outcomes) - outcomes.count("sent") - outcomes.count("unwanted")
             rejected.extend(destination for outcome, destination in results if outcome == "rejected")
         revoked = await self._run(_revoke_rejected, rejected) if rejected else 0
-        self.audit(event_id, sent=sent, failed=failed, revoked=revoked)
-        return sent > 0 or failed == 0
+        if sent or revoked or not retry:
+            self.audit(event_id, sent=sent, failed=failed, revoked=revoked)
+        return failed == 0
 
 
 async def push_context(rt, engine):
