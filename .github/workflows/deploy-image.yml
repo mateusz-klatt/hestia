@@ -1,12 +1,12 @@
 name: Deploy image
 
-# Builds the hestia image of one commit on GitHub, so that the production host doesn't have to.
-# The result is a workflow artifact for `docker load`. Nothing is pushed to a registry.
+# Builds the hestia and receipt-parser images of one commit on GitHub, so that the production host
+# doesn't have to. Both are in one workflow artifact for `docker load`. Nothing is pushed to a registry.
 #
 # On the host, after checking the SHA-256 and loading the file:
 #   docker tag hestia-hestia:<sha> hestia-hestia:latest
-#   docker compose up -d --no-build hestia
-# The receipt-parser image isn't included; build it separately when its files change.
+#   docker tag hestia-receipt-parser:<sha> hestia-receipt-parser:latest
+#   docker compose --profile receipt-parser up -d --no-build
 on:
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   image:
-    name: build the image for docker load
+    name: build the images for docker load
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -38,7 +38,8 @@ jobs:
         shell: bash # With pipefail, so a failed docker save can't leave a valid-looking file.
         run: |
           docker build --label "org.opencontainers.image.revision=$SHA" -t "hestia-hestia:$SHA" .
-          docker save "hestia-hestia:$SHA" | zstd -T0 -3 -o hestia-image.tar.zst
+          docker build --label "org.opencontainers.image.revision=$SHA" --target receipt-parser -t "hestia-receipt-parser:$SHA" .
+          docker save "hestia-hestia:$SHA" "hestia-receipt-parser:$SHA" | zstd -T0 -3 -o hestia-image.tar.zst
           sha256sum hestia-image.tar.zst | tee hestia-image.tar.zst.sha256 >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
