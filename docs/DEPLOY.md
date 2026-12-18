@@ -126,9 +126,12 @@ switching to disarmed and back to Auto starts afresh. A phone that ends its own 
 signed out, or given a new credential without presence) while the alarm is not armed makes its member block Auto, since
 they may be at home. Disabling an account or taking away its presence permission stops the waiting; with the right
 back, Auto waits again until the member is counted or left out. A member who never had a reporting phone is
-listed but does not keep Auto from arming. The upgrade to contract 0.104.0 (migration 0055) treats an eligible
-member with any trace of a reporting phone as counted once, so Auto may stop arming until that member is counted or
-left out.
+listed but does not keep Auto from arming. The upgrade to contract 0.104.0 (migration 0055) treats every existing
+account with any trace of a reporting phone as counted once, so Auto may stop arming until that member is counted
+or left out. An account that can't report presence at the upgrade, such as a disabled one, doesn't block until it
+can. Accounts have no creation time of their own: audit entries from before the account was added are ignored only
+if the audit log still shows when that was. Otherwise a new account that reuses an old name can start as missing; a
+manager can then leave the person out.
 
 Only an alarm manager withdraws another member's presence. When a budget owner without those rights revokes a
 member's device, the device loses all budget access for good but keeps reporting presence; an alarm manager can
