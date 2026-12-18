@@ -137,9 +137,9 @@ The same managers get three more notices, also without names, sent and retried l
 - `member_missing`, when a member starts to keep Auto mode from arming.
 - `auto_blocked`, when everyone counted is away and a missing member keeps Auto mode from being armed. That includes
   an armed alarm that goes idle because an account was enabled again, a role or permission was given back, or leaving
-  a member out was taken back. One each time, until the alarm is armed again or a counted member is home. A phone
-  that flips between home and away within ten minutes of the notice doesn't repeat it. It replaces `member_missing`
-  when both have the same cause.
+  a member out was taken back. One each time, until the alarm is armed again or a counted member is home. If a counted
+  member returns and leaves again within ten minutes of the notice, the next one waits until those ten minutes are over,
+  and is sent only if the alarm is still kept unarmed then. It replaces `member_missing` when both have the same cause.
 - `auto_stale`, when Auto mode had the alarm armed and goes idle because a phone has sent nothing for longer than
   `presence_stale_s`. One each time Auto mode had armed. The alarm stays idle, so arm it by hand if nobody is home.
 

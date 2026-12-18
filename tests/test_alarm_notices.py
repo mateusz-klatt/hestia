@@ -282,20 +282,55 @@ class NoticeTests(unittest.TestCase):
         self.engine.set_mode("auto", "owner")
         self._assert_sent(MISSING, BLOCKED, BLOCKED)
 
-    def test_reports_that_flip_soon_after_the_notice_do_not_repeat_it(self):
+    def _second_departure(self, *, returns=1):
+        """Blocked and told, then home and away again five minutes later, still unarmed."""
         self._both_home()
         self.engine.unenroll("spouse-phone")
         self._report("away", "owner")
-        for _ in range(5):
+        self.assertEqual(self.notifier.sent, [MISSING, BLOCKED])
+        self.clock.advance(300)
+        for _ in range(returns):
             for state in ("home", "away"):
                 self.clock.advance(5)
                 self._report(state, "owner")
                 self.engine.status()
-        self._assert_sent(MISSING, BLOCKED)
-        self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S)
-        self._assert_sent(MISSING, BLOCKED)  # time alone is no news either
-        for state in ("home", "away"):
-            self._report(state, "owner")
+        self.assertFalse(self.engine.status()["effective_armed"])
+        self.assertEqual(self.notifier.sent, [MISSING, BLOCKED])
+
+    def test_a_second_departure_soon_after_the_notice_is_told_when_the_pause_ends(self):
+        for returns in (1, 5):
+            for restart in (False, True):
+                with self.subTest(returns=returns, restart=restart):
+                    self._second_departure(returns=returns)
+                    if restart:
+                        self._restart()
+                    self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S - 300 - 10 * returns - 1)
+                    self.engine.status()
+                    self.assertEqual(self.notifier.sent, [MISSING, BLOCKED])
+                    self.clock.advance(1)
+                    self.engine.status()
+                    self._assert_sent(MISSING, BLOCKED, BLOCKED)
+                    self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S)
+                    self._assert_sent(MISSING, BLOCKED, BLOCKED)  # time alone is no news
+
+    def test_a_second_block_that_ends_during_the_pause_is_not_told(self):
+        for name, end in (
+            ("home", lambda: self._report("home", "owner")),
+            ("armed", lambda: self.engine.set_mode("armed", "owner")),
+            ("nobody missing", lambda: self.engine.leave_member_out("spouse", True, "owner")),
+        ):
+            with self.subTest(name):
+                self._second_departure()
+                end()
+                self.clock.advance(alarm.BLOCKED_NOTICE_GAP_S)
+                self._assert_sent(MISSING, BLOCKED)
+
+    def test_a_clock_that_steps_back_does_not_extend_the_pause(self):
+        self._second_departure()
+        self.clock.advance(-DAY)
+        self.engine.status()
+        self._assert_sent(MISSING, BLOCKED, BLOCKED)
+        self.clock.advance(DAY)
         self._assert_sent(MISSING, BLOCKED, BLOCKED)
 
     def test_a_member_who_was_counted_again_in_between_makes_the_next_block_news(self):

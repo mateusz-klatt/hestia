@@ -92,7 +92,8 @@ _NOTICE_KEYS = {
 # ``app_meta``: who was last noted as dropped out of the count, each with the id of the notice that tells of it, ""
 # if none is due, or null while they don't block.
 _UNCOUNTED_KEY = "alarm_uncounted_noted"
-# ``app_meta``: when the last notice that a missing member blocks Auto was noted, and whether that block still lasts.
+# ``app_meta``: when the last notice that a missing member blocks Auto was noted, and whether the current block has
+# been told.
 _BLOCKED_NOTED_KEY = "alarm_auto_blocked_noted"
 # ``app_meta``: the current arming has had its notice about a stale report.
 _STALE_NOTED_KEY = "alarm_auto_stale_noted"
@@ -125,8 +126,8 @@ TRIGGER_MAX_AGE_S = 5 * 60.0
 EVENT_RETENTION_S = 90 * 86400.0
 EVALUATION_INTERVAL_S = 60.0
 NOTICE_RETRY_INTERVAL_S = 86400.0
-# While a member stays missing, a phone whose reports flip between home and away this soon after the notice
-# doesn't cause another one.
+# While a member stays missing, a new block this soon after the last notice waits before it is told, and is told only if
+# it lasts. So a phone whose reports flip between home and away doesn't cause a burst.
 BLOCKED_NOTICE_GAP_S = 600.0
 # An alarm event must outlast a busy database. Each attempt already waits for the lock (busy_timeout).
 WRITE_ATTEMPTS = 60
@@ -1026,20 +1027,22 @@ class AlarmEngine:
         self, session, now: float, occ: dict, *, auto: bool, armed: bool,
     ) -> "tuple[str | None, str | None]":
         """One notice each time a missing member leaves an empty home unarmed, whether Auto didn't arm or was armed
-        until then. The block lasts until the alarm is armed again or a counted member is home.
+        until then. The block lasts until the alarm is armed again or a counted member is home. One that starts within
+        BLOCKED_NOTICE_GAP_S of the last notice is told by the first evaluation after that time, if it still lasts. A
+        clock that steps back to before the last notice ends the wait.
 
         Return the id of a notice queued now, and of one dropped unsent. A dropped one doesn't count as told.
         """
         home = any(member["presence"] == STATE_HOME for member in occ["members"])
         row = session.get(AppMeta, _BLOCKED_NOTED_KEY)
-        noted_at, lasts = (None, False) if row is None else json.loads(row.value)
+        noted_at, told = (None, False) if row is None else json.loads(row.value)
         missing = _somebody_missing(occ)
         if auto and missing and not home:
-            if lasts or not occ["member_blocks"]:
-                return None, None
             recent = noted_at is not None and 0 <= now - noted_at < BLOCKED_NOTICE_GAP_S
-            session.merge(AppMeta(key=_BLOCKED_NOTED_KEY, value=json.dumps([noted_at if recent else now, True])))
-            return None if recent else self._queue_notice(session, PUSH_AUTO_BLOCKED), None
+            if told or recent or not occ["member_blocks"]:
+                return None, None
+            session.merge(AppMeta(key=_BLOCKED_NOTED_KEY, value=json.dumps([now, True])))
+            return self._queue_notice(session, PUSH_AUTO_BLOCKED), None
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_AUTO_BLOCKED])
         if row is not None:
             if armed or not missing or unsent is not None:
