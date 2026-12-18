@@ -2462,10 +2462,13 @@ asyncio.run(crash_after_fire())
                 # Replay first with the move retained, then while it is back in the writer.
                 notifier._replays.put_nowait((event_id, {replacement_key}))
                 await self._join_push(engine)
+                self.assertIn(event_id, notifier._retry)
                 hold_move = True
                 try:
-                    await minutes.advance()
+                    notifier._requeue_progress()
                     await asyncio.wait_for(move_entered.wait(), 3)
+                    await minutes.advance()  # enqueues the replay
+                    self.assertNotIn(event_id, notifier._retry)
                     await asyncio.wait_for(notifier._replays.join(), 3)
                 finally:
                     release_move.set()
@@ -2482,15 +2485,6 @@ asyncio.run(crash_after_fire())
         self.assertEqual(self._owed(), {})
 
     async def test_retained_progress_replays_in_insertion_order(self):
-        # Fixed hashes make the former set replay the settle before its move on every hash seed.
-        class Move(tuple):
-            def __hash__(self):
-                return 7
-
-        class Settle(str):
-            def __hash__(self):
-                return 0
-
         event_id = "ordered-progress"
         push.register_token("manager", registration("device-a", install=INSTALL, registration_id=INSTALL))
         push.register_token("manager", registration("device-b", install=OTHER, registration_id=INSTALL))
@@ -2512,11 +2506,17 @@ asyncio.run(crash_after_fire())
 
                 notifier = engine.notifier
                 new_a_key = push._destination_key(new_a)
-                notifier._queue_delivery_progress(event_id, Move((push._destination_key(old_a), new_a_key)))
-                notifier._queue_delivery_progress(event_id, Settle(new_a_key))
-                notifier._queue_delivery_progress(event_id, (push._destination_key(old_b), push._destination_key(new_b)))
+                writes = [
+                    (push._destination_key(old_a), new_a_key),
+                    new_a_key,
+                    (push._destination_key(old_b), push._destination_key(new_b)),
+                ]
+                for progress in writes:
+                    notifier._queue_delivery_progress(event_id, progress)
                 await notifier._progress.join()
                 write.side_effect = None
+        # Both busy attempts are for the first move. The drain then replays everything in order.
+        self.assertEqual([call.args[2] for call in write.call_args_list], [writes[0], writes[0], *writes])
 
         restarted = self._provider()
         async with self._push_web(fcm=restarted) as (engine, _audit):
@@ -2644,30 +2644,149 @@ asyncio.run(crash_after_fire())
                 ])
                 self.assertEqual(self._owed()[event_id][1], {last_move[1]: 1, other_key: 1})
 
+    @asynccontextmanager
+    async def _progress_writer(self, side_effect):
+        """A notifier whose progress writes are mocked, with only its progress worker running."""
+        notifier = push.PushAlarmNotifier({}, mock.Mock(), sessions=self.sessions)
+        with mock.patch.object(push, "_write_progress", side_effect=side_effect) as write:
+            progress = asyncio.create_task(notifier.run_progress())
+            try:
+                yield notifier, write
+            finally:
+                progress.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await progress
+
     async def test_delete_supersedes_retained_move_only_when_written(self):
         event_id = "delete-after-move"
         source, replacement = "a" * 64, "b" * 64
         move = (source, replacement)
-        notifier = push.PushAlarmNotifier({}, mock.Mock(), sessions=self.sessions)
-        progress = asyncio.create_task(notifier.run_progress())
-        try:
-            with (mock.patch.object(push, "_write_progress", side_effect=SQLAlchemyError("synthetic failure")) as write,
-                  self.assertLogs(push.log, "WARNING")):
+        with self.assertLogs(push.log, "WARNING"):
+            async with self._progress_writer(SQLAlchemyError("synthetic failure")) as (notifier, write):
                 notifier._queue_delivery_progress(event_id, move)
                 await notifier._progress.join()
                 notifier._queue_delivery_progress(event_id, None)
                 await notifier._progress.join()
-                self.assertEqual([call.args[2] for call in write.call_args_list], [move, move, None])
-                write.side_effect = [SQLAlchemyError("synthetic move failure"), None]
+                self.assertEqual([call.args[2] for call in write.call_args_list], [move, None, move])
+                self.assertEqual(list(notifier._progress_pending[event_id]), [move, None])
+                self.assertEqual(notifier._pending_moves, {event_id: {source: 1}})
+                self.assertIn(event_id, notifier._progress_retry)
+                write.side_effect = None
                 notifier._requeue_progress()
                 await notifier._progress.join()
-                self.assertEqual([call.args[2] for call in write.call_args_list], [move, move, None, move, None])
-                self.assertNotIn(event_id, notifier._pending_moves)
-                self.assertNotIn(event_id, notifier._progress_retry)
-        finally:
-            progress.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await progress
+                self.assertEqual([call.args[2] for call in write.call_args_list], [move, None, move, None])
+                self.assertEqual(notifier._progress_pending, {})
+                self.assertEqual(notifier._pending_moves, {})
+                self.assertEqual(notifier._progress_retry, {})
+
+    async def test_pending_delete_is_written_before_earlier_progress(self):
+        event_id = "delete-first"
+        settled, move = "a" * 64, ("b" * 64, "c" * 64)
+        async with self._progress_writer(None) as (notifier, write):
+            for progress in (settled, move, None):
+                notifier._queue_delivery_progress(event_id, progress)
+            await notifier._progress.join()
+            self.assertEqual([call.args[2] for call in write.call_args_list], [None])
+            self.assertEqual(notifier._progress_pending, {})
+            self.assertEqual(notifier._pending_moves, {})
+
+    async def test_earlier_progress_still_lands_while_the_delete_fails(self):
+        event_id = "delete-fails"
+        settled, move = "a" * 64, ("b" * 64, "c" * 64)
+
+        def write_progress(_sessions, _event_id, progress):
+            if progress is None:
+                raise SQLAlchemyError("synthetic delete failure")
+
+        with self.assertLogs(push.log, "WARNING"):
+            async with self._progress_writer(write_progress) as (notifier, write):
+                for progress in (settled, move, None):
+                    notifier._queue_delivery_progress(event_id, progress)
+                await notifier._progress.join()
+                self.assertEqual([call.args[2] for call in write.call_args_list], [None, settled, None, move, None])
+                self.assertEqual(list(notifier._progress_pending[event_id]), [None])
+                self.assertEqual(notifier._pending_moves, {})
+                self.assertIn(event_id, notifier._progress_retry)
+
+    async def test_delete_queued_during_a_failing_write_follows_it_unless_the_drain_is_over(self):
+        event_id = "delete-in-flight"
+        settled = "a" * 64
+        loop = asyncio.get_running_loop()
+        for drain_over in (False, True):
+            with self.subTest(drain_over=drain_over), self.assertLogs(push.log, "WARNING"):
+                entered = asyncio.Event()
+                release = threading.Event()
+                self.addCleanup(release.set)
+
+                def write_progress(_sessions, _event_id, progress):
+                    if progress is not None:
+                        loop.call_soon_threadsafe(entered.set)
+                        if not release.wait(3):
+                            raise AssertionError("write was not released")
+                        raise SQLAlchemyError("synthetic progress failure")
+
+                async with self._progress_writer(write_progress) as (notifier, write):
+                    notifier._queue_delivery_progress(event_id, settled)
+                    await asyncio.wait_for(entered.wait(), 3)
+                    notifier._queue_delivery_progress(event_id, None)
+                    if drain_over:
+                        notifier._drain_deadline = push._monotonic()
+                    release.set()
+                    await notifier._progress.join()
+                    written = [call.args[2] for call in write.call_args_list]
+                    if drain_over:
+                        self.assertEqual(written, [settled])
+                        self.assertEqual(list(notifier._progress_pending[event_id]), [settled, None])
+                        self.assertIn(event_id, notifier._progress_retry)
+                    else:
+                        self.assertEqual(written, [settled, None])
+                        self.assertEqual(notifier._progress_pending, {})
+
+    async def test_failed_delete_does_not_start_earlier_progress_after_the_drain(self):
+        event_id = "delete-after-drain"
+        move = ("a" * 64, "b" * 64)
+        with self.assertLogs(push.log, "WARNING"):
+            async with self._progress_writer(SQLAlchemyError("synthetic failure")) as (notifier, write):
+                notifier._drain_deadline = push._monotonic()
+                notifier._queue_delivery_progress(event_id, move)
+                notifier._queue_delivery_progress(event_id, None)
+                await notifier._progress.join()
+                self.assertEqual([call.args[2] for call in write.call_args_list], [None])
+                self.assertEqual(list(notifier._progress_pending[event_id]), [move, None])
+                self.assertEqual(notifier._pending_moves, {event_id: {move[0]: 1}})
+
+    async def test_repeated_removals_and_deletes_are_queued_once(self):
+        event_id = "repeated-removal"
+        key, other = "a" * 64, "b" * 64
+        recreate = (other, key)
+        with self.assertLogs(push.log, "WARNING"):
+            async with self._progress_writer(SQLAlchemyError("synthetic failure")) as (notifier, write):
+                def queue(*writes):
+                    for progress in writes:
+                        notifier._queue_delivery_progress(event_id, progress)
+                    return list(notifier._progress_pending[event_id])
+
+                # One pending removal, first queued and then retained, absorbs its repeats.
+                self.assertEqual(queue(key, key), [key])
+                self.assertEqual(notifier._progress.qsize(), 1)
+                await notifier._progress.join()
+                self.assertEqual(queue(key, other, key), [key, other])
+                self.assertEqual(notifier._progress.qsize(), 0)
+                # A move that recreates the key needs another removal after it. Moves are never skipped.
+                backlog = [key, other, recreate, key, recreate]
+                self.assertEqual(queue(recreate, key, key, recreate), backlog)
+                self.assertEqual(notifier._pending_moves, {event_id: {other: 2}})
+                backlog += [key, None]
+                self.assertEqual(queue(key, None, None), backlog)
+                self.assertEqual(notifier._progress.qsize(), 1)
+                await notifier._progress.join()
+                # A repeated delete still wakes the retained backlog, as a first one does.
+                write.side_effect = None
+                self.assertEqual(queue(None), backlog)
+                await notifier._progress.join()
+                self.assertEqual(write.call_args.args[2], None)
+                self.assertEqual(notifier._progress_pending, {})
+                self.assertEqual(notifier._pending_moves, {})
 
     async def test_exhausted_progress_retries_are_kept_and_persisted_on_retry_tick_and_drain(self):
         busy_orig = sqlite3.OperationalError("database is locked")

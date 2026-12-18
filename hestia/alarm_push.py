@@ -287,6 +287,16 @@ def _write_progress(sessions, event_id, registration) -> None:
             connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
 
 
+def _write_repeated(pending, registration) -> bool:
+    """Whether a pending write already has the effect of this row delete or key removal."""
+    for write in reversed(pending):
+        if write == registration:
+            return True
+        if isinstance(write, tuple) and write[1] == registration:
+            return False  # The move recreates the key, so it must be removed again.
+    return False
+
+
 class PushAlarmNotifier:
     def __init__(self, providers, audit, *, sleep=asyncio.sleep, clock=time.time, sessions=None):
         self.providers = providers
@@ -483,8 +493,12 @@ class PushAlarmNotifier:
         if isinstance(registration, tuple):
             self._pending_moves.setdefault(event_id, Counter())[registration[0]] += 1
         pending = self._progress_pending.setdefault(event_id, deque())
-        pending.append(registration)
-        if len(pending) == 1 or (registration is None and event_id in self._progress_retry):
+        # A non-empty backlog means the event is already queued, in flight or retained.
+        first = not pending
+        # Every move is counted above, so only deletes and removals can be skipped.
+        if isinstance(registration, tuple) or not _write_repeated(pending, registration):
+            pending.append(registration)
+        if first or (registration is None and event_id in self._progress_retry):
             self._progress_retry.pop(event_id, None)
             self._progress.put_nowait(event_id)
 
@@ -534,11 +548,14 @@ class PushAlarmNotifier:
                 try:
                     pending = self._progress_pending[event_id]
                     # Keep the head in place while SQLite retries so new writes can only follow it.
-                    registration = pending[0]
+                    head = pending[0]
+                    # A delete supersedes the whole backlog once it succeeds, so it goes first.
+                    registration = None if None in pending else head
                     stored = await self._store_progress(executor, event_id, registration)
-                    if not stored and registration is not None and None in pending:
-                        # A delete can supersede earlier writes once it succeeds.
-                        registration = None
+                    if (not stored and head is not None and None in pending
+                            and (self._drain_deadline is None or self._drain_deadline > _monotonic())):
+                        # Try the other one: the head if the delete failed, or a delete queued during the head write.
+                        registration = head if registration is None else None
                         stored = await self._store_progress(executor, event_id, registration)
                     if not stored:
                         self._progress_retry[event_id] = None
