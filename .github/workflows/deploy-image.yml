@@ -2,6 +2,11 @@ name: Deploy image
 
 # Builds the hestia image of one commit on GitHub, so that the production host doesn't have to.
 # The result is a workflow artifact for `docker load`. Nothing is pushed to a registry.
+#
+# On the host, after checking the SHA-256 and loading the file:
+#   docker tag hestia-hestia:<sha> hestia-hestia:latest
+#   docker compose up -d --no-build hestia
+# The receipt-parser image isn't included; build it separately when its files change.
 on:
   workflow_dispatch:
     inputs:
@@ -30,6 +35,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA"
           git merge-base --is-ancestor "$SHA" origin/master
       - name: Build and save
+        shell: bash # With pipefail, so a failed docker save can't leave a valid-looking file.
         run: |
           docker build --label "org.opencontainers.image.revision=$SHA" -t "hestia-hestia:$SHA" .
           docker save "hestia-hestia:$SHA" | zstd -T0 -3 -o hestia-image.tar.zst
