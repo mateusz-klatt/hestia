@@ -284,11 +284,13 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual([person["username"] for person in self.seen(ANNA)["people"]], [ANNA])
 
     def test_a_deleted_account_takes_its_history_with_it(self):
-        self.accept(ANNA)
-        self.report("anna-1", "home")
         with self.sessions.begin() as session:
-            session.execute(delete(db.AlarmPresence).where(db.AlarmPresence.username == ANNA))
-            session.execute(delete(db.User).where(db.User.username == ANNA))
+            session.add(db.User(username="cara", password_hash="unused", role="viewer", disabled=False))
+        self.accept("cara")
+        presence_history.record(self.engine._factory, "cara-1", "cara", "home", self.clock())
+        self.assertEqual([row[0] for row in self.spans()], ["cara-1"])
+        with self.sessions.begin() as session:
+            session.execute(delete(db.User).where(db.User.username == "cara"))
         self.assertEqual(self.spans(), [])
 
     def test_the_period_cuts_longer_spans(self):
@@ -350,7 +352,8 @@ class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def call(self, method, path, user="admin", version=NEW, headers=None):
         response = await self.client.request(method, path, headers={**(headers or self.headers(user)), **version})
-        return response.status, await response.json(), response.headers
+        text = await response.text()  # the sign-in check refuses without a body
+        return response.status, json.loads(text) if text.startswith("{") else text, response.headers
 
     async def test_accept_read_and_withdraw(self):
         status, body, headers = await self.call("GET", alarm.PATH_PRESENCE_HISTORY)
