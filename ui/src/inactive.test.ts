@@ -62,7 +62,9 @@ describe("renderInactive", () => {
     expect(deps.confirm).toHaveBeenCalledOnce();
     expect(deps.confirm).toHaveBeenCalledWith(
       expect.stringMatching(/\u2068Lamp · Hall\u2069[\s\S]*stays on[\s\S]*\u2068evening\u2069, \u2068guard\u2069/));
-    expect(document.activeElement).toBe(q(root, "select"));
+    expect(document.activeElement).toBe(mark);
+    panel.setDevices({ "9": device({ type: "door" }) }, true); // the answer comes after "Saved"
+    expect(labels(root)).not.toContain("Lamp · Hall");
     expect(deps.setInactive).toHaveBeenCalledWith(5, true);
     expect(deps.onChanged).toHaveBeenCalledOnce();
   });
@@ -159,6 +161,8 @@ describe("renderInactive", () => {
     select.focus();
     panel.setDevices({}, true);
     expect(select.value).toBe("9");
+    select.blur();
+    expect(labels(root)).toEqual(["Air conditioning"]);
   });
 
   it("has nothing to mark without devices", () => {

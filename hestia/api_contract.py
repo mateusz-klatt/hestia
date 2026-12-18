@@ -5645,7 +5645,7 @@ def build_openapi() -> dict:
                         "400": {"description": "malformed, an unknown device, or alarm_sensor_in_use: the alarm "
                                                "settings still name this sensor", **err},
                         "500": {"description": "registry save failed, or alarm_unavailable: the alarm settings could "
-                                               "not be read. Nothing is marked; a device made active is active until a restart.", **err},
+                                               "not be read. Nothing is marked. A device made active is active, and the save is repeated.", **err},
                     },
                 },
             },

@@ -37579,7 +37579,7 @@
                 }
               }
             },
-            "description": "registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked; a device made active is active until a restart."
+            "description": "registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is marked. A device made active is active, and the save is repeated."
           }
         },
         "summary": "Mark a device or the air conditioning as inactive, or active again",

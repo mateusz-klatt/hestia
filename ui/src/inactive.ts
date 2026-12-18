@@ -61,6 +61,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   let busy = false;
   let asking = false;
   let shown: string | null = null;
+  let choiceSkipped = false;
   let started = 0;
   let newest = 0; // the last complete load that is shown
 
@@ -91,7 +92,8 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
 
   /** Replacing the options would close an open list, so a background update leaves a focused one alone. */
   function drawChoice(background: boolean): void {
-    if (background && document.activeElement === select) return;
+    choiceSkipped = background && document.activeElement === select;
+    if (choiceSkipped) return;
     const chosen = select.value;
     const options = labelsOf(devices);
     options.sort((a, b) => a[1].localeCompare(b[1]));
@@ -125,7 +127,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     const inList = list.contains(document.activeElement);
     drawChoice(background);
     drawList();
-    if (inList && background) select.focus(); // the focused button was replaced
+    if (inList && background) mark.focus(); // the focused button was replaced
   }
 
   function drawList(): void {
@@ -184,7 +186,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (outcome === "ok") say(t("wholeHome.saved"), "ok");
     else say(outcome === "alarm" ? t("inactive.alarm") : t("wholeHome.saveError"), "err");
     // The button that was used is disabled or gone.
-    if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) select.focus();
+    if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) mark.focus();
   }
 
   async function ask(): Promise<void> {
@@ -199,6 +201,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (deps.confirm(message)) await change(target, true);
   }
 
+  select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false); });
   mark.addEventListener("click", () => {
     if (asking) return;
     asking = true;

@@ -157,7 +157,7 @@ class InactiveOpTests(_RuntimeTestBase):
             response = await self.mark(5)
         self.assertIn("registry save failed", response["error"])
         self.assertFalse(is_inactive(self.rt.registry, 5))
-        self.assertEqual(self.events, [])
+        self.assertEqual(self.events, [{"type": "discovery_changed"}])   # a client may have seen the mark
 
     async def test_control_is_refused_without_sending_anything(self):
         self.rt.ir_queue = asyncio.Queue()

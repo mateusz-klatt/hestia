@@ -1963,16 +1963,14 @@ async def _control_inactive_set(rt, op):
     if not _known_target(rt, target):
         raise ValueError("unknown device")
     async with rt.inactive_lock:                 # one at a time, so none sees or undoes the half-done change of another
-        before = is_inactive(rt.registry, target)
-        if before is inactive:
-            error = await _saved(rt) if rt.registry.dirty else None   # an earlier save may have failed
-        elif inactive:
+        if inactive and not is_inactive(rt.registry, target):
             error = await _mark_inactive(rt, target)
         else:
-            rt.registry.set_inactive(target, False)   # stays active when the save fails; the autosave repeats it
-            error = await _saved(rt)
-        if is_inactive(rt.registry, target) is not before:
-            rt.event_bus.publish({"type": "discovery_changed"})
+            if not inactive and is_inactive(rt.registry, target):
+                # Stays active when the save fails; the autosave repeats it.
+                rt.registry.set_inactive(target, False)
+                rt.event_bus.publish({"type": "discovery_changed"})
+            error = await _saved(rt)         # also without a change: an earlier save may have failed
     if error == ALARM_SENSOR_IN_USE:
         raise ValueError(error)
     if error is not None:
@@ -2008,6 +2006,7 @@ async def _mark_inactive(rt, target) -> "str | None":
             rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
         else:
             rt.registry.set_inactive(target, False)
+        rt.event_bus.publish({"type": "discovery_changed"})   # also when undone: a client may have seen the mark
 
 
 async def _control_ir(rt, op):
