@@ -149,16 +149,67 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.report_presence("spouse-phone", "spouse", "away")  # it was only offline
         self._assert_state(True, {}, household="empty")
 
-    def test_a_stale_away_phone_that_goes_silent_is_missing_because_auto_was_already_idle(self):
+    # -- a phone that dies while everyone is away, with the default limits: stale after day 1, silent after day 7
+
+    def _everyone_leaves_and_one_phone_dies(self):
         self._reset()
-        self.engine.report_presence("spouse-phone", "spouse", "away")
-        self.engine.report_presence("owner-phone", "owner", "away")
+        self.died_at = self.clock()
+        for username in ("spouse", "owner"):
+            self.engine.report_presence(f"{username}-phone", username, "away")
         self._assert_state(True, {}, household="empty")
-        self.clock.advance(alarm.DEFAULT_STALE_S + 1)
+
+    def _only_the_owner_reports(self, *days):
+        """Between day 1 and day 7 the household is unknown, so Auto is idle and an opening must not alert."""
+        for day in days:
+            self.clock.value = self.died_at + day * DAY + 1
+            self.engine.report_presence("owner-phone", "owner", "away")
+            self._assert_state(False, {}, household="unknown", reason="location_unknown")
+            self.assertIsNone(self.engine.consider_trigger(18, "door"))
+            self.assertIsNone(self.engine.status()["last_event"])
+
+    def _the_dead_phone_goes_silent(self):
+        self.clock.value = self.died_at + SILENT
         self.engine.report_presence("owner-phone", "owner", "away")
-        self._assert_state(False, {}, household="unknown", reason="location_unknown")
-        self.clock.advance(SILENT)
-        self.engine.report_presence("owner-phone", "owner", "away")
+
+    def test_a_phone_that_dies_while_everyone_is_away_lets_auto_arm_again_once_it_is_silent(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1, 3, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_held()
+        self._door_fires()
+
+    def test_a_restart_while_the_dead_phone_is_stale_still_lets_auto_arm_again(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1, 3)
+        self.engine = self._engine()
+        self.engine.recover()
+        self._only_the_owner_reports(4, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_held()
+        self._door_fires()
+
+    def test_a_counted_member_coming_home_while_the_dead_phone_is_stale_keeps_auto_from_arming(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1, 3)
+        self.engine.report_presence("owner-phone", "owner", "home")
+        self._assert_state(False, {}, household="occupied")
+        self._only_the_owner_reports(4, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_blocked()
+
+    def test_setting_auto_again_while_the_dead_phone_is_stale_keeps_auto_from_arming(self):
+        self._everyone_leaves_and_one_phone_dies()
+        self._only_the_owner_reports(1, 3)
+        self.engine.set_mode("auto", "owner")
+        self._only_the_owner_reports(4, 6)
+        self._the_dead_phone_goes_silent()
+        self._assert_blocked()
+
+    def test_15_december_a_withdrawal_at_home_then_the_other_member_leaving_does_not_arm(self):
+        self._reset()
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.clock.advance(600)
+        self.assertFalse(self.engine.report_presence("owner-phone", "owner", "away")["effective_armed"])
         self._assert_blocked()
 
     def test_issue_497_auto_does_not_arm_when_the_only_phone_at_home_goes_silent(self):
@@ -210,8 +261,7 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.report_presence("owner-phone", "owner", "away")
         self._assert_blocked()
 
-    def test_a_drop_just_after_the_report_went_stale_is_not_held(self):
-        """Nothing has evaluated the alarm since it went idle, so the last settled answer is still armed."""
+    def test_a_drop_while_the_report_is_stale_is_held(self):
         for name, drop in self._drops()[:3]:
             with self.subTest(name):
                 self._reset()
@@ -219,8 +269,9 @@ class MemberRuleTests(unittest.TestCase):
                 self.clock.advance(10)
                 self.engine.report_presence("owner-phone", "owner", "away")
                 self.clock.advance(alarm.DEFAULT_STALE_S - 5)
+                self._assert_state(False, {}, household="unknown", reason="location_unknown")
                 drop()
-                self._assert_blocked()
+                self._assert_held()
 
     def test_another_phone_of_the_same_member_keeps_them_counted(self):
         self._reset()
@@ -254,14 +305,18 @@ class MemberRuleTests(unittest.TestCase):
         self._assert_held()
         self._door_fires()
 
-    def test_a_gap_does_not_hold_a_member_who_drops_out_during_it(self):
+    def test_a_member_who_drops_out_during_a_gap_is_held_too(self):
         store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._reset()
         self._count("lodger", "away")
-        self._hold()
+        for username in ("owner", "spouse"):
+            self.engine.report_presence(f"{username}-phone", username, "away")
+        self.engine.unenroll("spouse-phone")
+        self._assert_held()
         self.clock.advance(alarm.DEFAULT_STALE_S + 1)
         self.engine.unenroll("lodger-phone")
         self.engine.report_presence("owner-phone", "owner", "away")
-        self._assert_state(False, {"spouse": "held", "lodger": "missing"}, reason="member_not_counted")
+        self._assert_state(True, {"spouse": "held", "lodger": "held"}, household="empty")
 
     def test_a_held_member_who_is_counted_again_is_not_held_any_more(self):
         self._hold()

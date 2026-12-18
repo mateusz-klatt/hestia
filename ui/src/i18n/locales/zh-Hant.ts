@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Auto 模式目前無法佈防警報。",
   "alarm.uncounted.title": "Auto 模式未計入的成員",
   "alarm.uncounted.missing": "此人的手機不再回報是否在家。在手機恢復回報或管理員排除此人之前，Auto 模式不會佈防警報。",
-  "alarm.uncounted.held": "警報佈防期間，此人的手機停止回報。在計入的成員回家或模式變更之前，警報會維持佈防。",
+  "alarm.uncounted.held": "警報佈防期間，此人的手機停止回報。在計入的成員回家或模式變更之前，Auto 模式仍可在不計入此人的情況下佈防。",
   "alarm.uncounted.leftOut": "已由管理員排除。即使此人在家，Auto 模式也可能佈防警報。",
   "alarm.uncounted.neverCounted": "此人從未有過計入的手機。即使此人在家，Auto 模式也可能佈防警報。",
   "alarm.uncounted.other": "Auto 模式不會檢查此人是否在家。",

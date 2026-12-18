@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Režīms Auto pašlaik nevar ieslēgt signalizāciju.",
   "alarm.uncounted.title": "Netiek ņemti vērā režīmā Auto",
   "alarm.uncounted.missing": "Šīs personas tālrunis vairs neziņo, vai tā ir mājās. Režīms Auto neieslēgs signalizāciju, kamēr tālrunis atkal nesāks ziņot vai pārvaldnieks neizlaidīs šo personu.",
-  "alarm.uncounted.held": "Šīs personas tālrunis pārstāja ziņot, kamēr signalizācija bija ieslēgta. Tā paliks ieslēgta, līdz mājās atgriezīsies kāds, kurš tiek ņemts vērā, vai tiks mainīts režīms.",
+  "alarm.uncounted.held": "Šīs personas tālrunis pārstāja ziņot, kamēr signalizācija bija ieslēgta. Režīms Auto joprojām var to ieslēgt bez šīs personas, līdz mājās atgriezīsies kāds, kurš tiek ņemts vērā, vai tiks mainīts režīms.",
   "alarm.uncounted.leftOut": "Izlaidis pārvaldnieks. Režīms Auto var ieslēgt signalizāciju arī tad, ja šī persona ir mājās.",
   "alarm.uncounted.neverCounted": "Šai personai nekad nav bijis tālruņa, kas tiek ņemts vērā. Režīms Auto var ieslēgt signalizāciju arī tad, ja tā ir mājās.",
   "alarm.uncounted.other": "Režīms Auto nepārbauda, vai šī persona ir mājās.",

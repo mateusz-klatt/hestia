@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "De modus Auto kan het alarm nu niet inschakelen.",
   "alarm.uncounted.title": "Niet meegeteld in de modus Auto",
   "alarm.uncounted.missing": "De telefoon van deze persoon meldt niet meer of die thuis is. De modus Auto schakelt het alarm pas weer in als de telefoon dat wel doet of als een beheerder deze persoon weglaat.",
-  "alarm.uncounted.held": "De telefoon van deze persoon stopte met melden terwijl het alarm was ingeschakeld. Het alarm blijft ingeschakeld totdat iemand die meetelt thuiskomt of de modus wordt gewijzigd.",
+  "alarm.uncounted.held": "De telefoon van deze persoon stopte met melden terwijl het alarm was ingeschakeld. Auto kan het alarm nog steeds zonder deze persoon inschakelen totdat iemand die meetelt thuiskomt of de modus wordt gewijzigd.",
   "alarm.uncounted.leftOut": "Weggelaten door een beheerder. De modus Auto kan het alarm inschakelen, ook als deze persoon thuis is.",
   "alarm.uncounted.neverCounted": "Deze persoon heeft nooit een telefoon gehad die meetelt. De modus Auto kan het alarm inschakelen, ook als die thuis is.",
   "alarm.uncounted.other": "De modus Auto controleert niet of deze persoon thuis is.",

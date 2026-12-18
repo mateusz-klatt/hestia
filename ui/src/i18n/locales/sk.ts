@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Režim Auto teraz nemôže zapnúť alarm.",
   "alarm.uncounted.title": "Nezapočítavajú sa v režime Auto",
   "alarm.uncounted.missing": "Telefón tejto osoby už nehlási, či je doma. Režim Auto nezapne alarm, kým to telefón nezačne znova hlásiť alebo kým správca túto osobu nevynechá.",
-  "alarm.uncounted.held": "Telefón tejto osoby prestal hlásiť, keď bol alarm zapnutý. Alarm zostane zapnutý, kým sa niekto zo započítavaných nevráti domov alebo kým sa nezmení režim.",
+  "alarm.uncounted.held": "Telefón tejto osoby prestal hlásiť, keď bol alarm zapnutý. Režim Auto môže alarm zapnúť aj bez nej, kým sa niekto zo započítavaných nevráti domov alebo kým sa nezmení režim.",
   "alarm.uncounted.leftOut": "Osobu vynechal správca. Režim Auto môže zapnúť alarm, aj keď je doma.",
   "alarm.uncounted.neverCounted": "Táto osoba nikdy nemala telefón, ktorý sa započítava. Režim Auto môže zapnúť alarm, aj keď je doma.",
   "alarm.uncounted.other": "Režim Auto nekontroluje, či je táto osoba doma.",

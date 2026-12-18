@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Modaliteti Auto nuk mund ta aktivizojë alarmin tani.",
   "alarm.uncounted.title": "Nuk llogariten në modalitetin Auto",
   "alarm.uncounted.missing": "Telefoni i këtij personi nuk njofton më nëse ai është në shtëpi. Modaliteti Auto nuk do ta aktivizojë alarmin derisa telefoni të njoftojë përsëri ose derisa një administrues ta përjashtojë këtë person.",
-  "alarm.uncounted.held": "Telefoni i këtij personi pushoi së njoftuari ndërsa alarmi ishte i aktivizuar. Alarmi mbetet i aktivizuar derisa një person që llogaritet të kthehet në shtëpi ose të ndryshohet modaliteti.",
+  "alarm.uncounted.held": "Telefoni i këtij personi pushoi së njoftuari ndërsa alarmi ishte i aktivizuar. Modaliteti Auto mund ta aktivizojë ende alarmin pa këtë person derisa një person që llogaritet të kthehet në shtëpi ose të ndryshohet modaliteti.",
   "alarm.uncounted.leftOut": "I përjashtuar nga një administrues. Modaliteti Auto mund ta aktivizojë alarmin edhe kur ky person është në shtëpi.",
   "alarm.uncounted.neverCounted": "Ky person nuk ka pasur kurrë një telefon që llogaritet. Modaliteti Auto mund ta aktivizojë alarmin edhe kur ai është në shtëpi.",
   "alarm.uncounted.other": "Modaliteti Auto nuk kontrollon nëse ky person është në shtëpi.",

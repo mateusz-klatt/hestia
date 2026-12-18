@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "現在、Auto モードではアラームの警戒を開始できません。",
   "alarm.uncounted.title": "Auto モードの対象外",
   "alarm.uncounted.missing": "この人のスマートフォンから、在宅かどうかの報告が届かなくなりました。報告が再開されるか、管理者がこの人を除外するまで、Auto モードはアラームの警戒を開始しません。",
-  "alarm.uncounted.held": "アラームの警戒中に、この人のスマートフォンからの報告が止まりました。対象の人が帰宅するか、モードが変更されるまで警戒は続きます。",
+  "alarm.uncounted.held": "アラームの警戒中に、この人のスマートフォンからの報告が止まりました。対象の人が帰宅するか、モードが変更されるまで、Auto モードはこの人を数えずに警戒を開始できます。",
   "alarm.uncounted.leftOut": "管理者が除外しました。この人が在宅中でも、Auto モードはアラームの警戒を開始することがあります。",
   "alarm.uncounted.neverCounted": "この人には対象となるスマートフォンが一度もありません。在宅中でも、Auto モードはアラームの警戒を開始することがあります。",
   "alarm.uncounted.other": "Auto モードは、この人が在宅かどうかを確認しません。",

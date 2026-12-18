@@ -453,15 +453,13 @@ class EngineTests(unittest.TestCase):
         self.engine.report_presence("spouse-phone", "spouse", "away")
         self._enroll("lost-phone")
         self.clock.advance(alarm.DEFAULT_SILENT_DEVICE_S - 1)
-        for offset, members, reason in (
-            (-1, ["owner", "spouse"], "location_unknown"), (0, ["spouse"], "member_not_counted"),
-            (1, ["spouse"], "member_not_counted"),
+        for offset, members, household in (
+            (-1, ["owner", "spouse"], "unknown"), (0, ["spouse"], "empty"), (1, ["spouse"], "empty"),
         ):
             with self.subTest(seconds_from_cutoff=offset):
                 self.engine.report_presence("spouse-phone", "spouse", "away")
                 status = self.engine.status()
-                self.assertEqual((status["household"], status["effective_armed"], status["auto_idle_reason"]),
-                                 ("unknown", False, reason))
+                self.assertEqual((status["household"], status["effective_armed"]), (household, offset >= 0))
                 self.assertEqual([row["username"] for row in status["members"]], members)
                 self.clock.advance(1)
         with self.sessions() as session:
@@ -1344,7 +1342,6 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(self.engine.status_projection()["effective_armed"])
                     clock.advance(31)
                     self.engine.unenroll("new-phone")
-                    self.engine.leave_member_out("neighbor", True, "owner")
                     self.assertTrue(self.engine.status_projection()["effective_armed"])
                     self.hold.set()
                     await asyncio.wait_for(timer, 10)

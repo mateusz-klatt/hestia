@@ -398,7 +398,8 @@ export function mountAlarm(
     modeGroup.appendChild(btn);
   }
   els.home.replaceChildren(
-    chip, idleReason, members, ...(canControl ? [modeGroup, modeStatus] : []), uncounted, uncountedStatus,
+    chip, idleReason, members, ...(canControl ? [modeGroup, modeStatus] : []), uncounted,
+    ...(leaveMemberOut === undefined ? [] : [uncountedStatus]),
   );
 
   const panelTitle = el("h2");

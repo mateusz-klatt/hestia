@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Auto-stilling getur ekki sett viðvörunarkerfið á vörð núna.",
   "alarm.uncounted.title": "Ekki talin með í Auto-stillingu",
   "alarm.uncounted.missing": "Sími viðkomandi lætur ekki lengur vita hvort hann er heima. Auto-stilling setur viðvörunarkerfið ekki á vörð fyrr en síminn gerir það aftur eða stjórnandi undanskilur viðkomandi.",
-  "alarm.uncounted.held": "Sími viðkomandi hætti að láta vita á meðan viðvörunarkerfið var á verði. Kerfið er áfram á verði þar til einhver sem er talinn með kemur heim eða stillingunni er breytt.",
+  "alarm.uncounted.held": "Sími viðkomandi hætti að láta vita á meðan viðvörunarkerfið var á verði. Auto-stilling getur áfram sett kerfið á vörð án viðkomandi þar til einhver sem er talinn með kemur heim eða stillingunni er breytt.",
   "alarm.uncounted.leftOut": "Stjórnandi hefur undanskilið viðkomandi. Auto-stilling getur sett viðvörunarkerfið á vörð þótt viðkomandi sé heima.",
   "alarm.uncounted.neverCounted": "Viðkomandi hefur aldrei átt síma sem er talinn með. Auto-stilling getur sett viðvörunarkerfið á vörð þótt viðkomandi sé heima.",
   "alarm.uncounted.other": "Auto-stilling athugar ekki hvort viðkomandi er heima.",

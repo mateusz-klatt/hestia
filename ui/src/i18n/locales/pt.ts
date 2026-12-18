@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "O modo Auto não consegue armar o alarme neste momento.",
   "alarm.uncounted.title": "Não contabilizados no modo Auto",
   "alarm.uncounted.missing": "O telefone desta pessoa já não indica se ela está em casa. O modo Auto não arma o alarme até que volte a fazê-lo ou um gestor exclua esta pessoa.",
-  "alarm.uncounted.held": "O telefone desta pessoa deixou de comunicar enquanto o alarme estava armado. O alarme continua armado até que uma pessoa contabilizada chegue a casa ou o modo seja alterado.",
+  "alarm.uncounted.held": "O telefone desta pessoa deixou de comunicar enquanto o alarme estava armado. O modo Auto ainda pode armar o alarme sem esta pessoa até que uma pessoa contabilizada chegue a casa ou o modo seja alterado.",
   "alarm.uncounted.leftOut": "Pessoa excluída por um gestor. O modo Auto pode armar o alarme mesmo que ela esteja em casa.",
   "alarm.uncounted.neverCounted": "Esta pessoa nunca teve um telefone contabilizado. O modo Auto pode armar o alarme mesmo que ela esteja em casa.",
   "alarm.uncounted.other": "O modo Auto não verifica se esta pessoa está em casa.",

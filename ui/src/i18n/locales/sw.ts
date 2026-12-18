@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Hali ya Auto haiwezi kuwasha kengele kwa sasa.",
   "alarm.uncounted.title": "Hawahesabiwi katika hali ya Auto",
   "alarm.uncounted.missing": "Simu ya mtu huyu haitoi tena taarifa kama yuko nyumbani. Hali ya Auto haitawasha kengele hadi simu itoe taarifa tena au msimamizi amwache nje mtu huyu.",
-  "alarm.uncounted.held": "Simu ya mtu huyu iliacha kutoa taarifa wakati kengele ilikuwa imewashwa. Kengele itabaki imewashwa hadi mtu anayehesabiwa arudi nyumbani au hali ibadilishwe.",
+  "alarm.uncounted.held": "Simu ya mtu huyu iliacha kutoa taarifa wakati kengele ilikuwa imewashwa. Hali ya Auto bado inaweza kuwasha kengele bila mtu huyo hadi mtu anayehesabiwa arudi nyumbani au hali ibadilishwe.",
   "alarm.uncounted.leftOut": "Ameachwa nje na msimamizi. Hali ya Auto inaweza kuwasha kengele hata mtu huyu akiwa nyumbani.",
   "alarm.uncounted.neverCounted": "Mtu huyu hajawahi kuwa na simu inayohesabiwa. Hali ya Auto inaweza kuwasha kengele hata akiwa nyumbani.",
   "alarm.uncounted.other": "Hali ya Auto haikagui kama mtu huyu yuko nyumbani.",

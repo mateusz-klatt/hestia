@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Hiện chế độ Auto không thể bật hệ thống báo động.",
   "alarm.uncounted.title": "Không được tính trong chế độ Auto",
   "alarm.uncounted.missing": "Điện thoại của người này không còn báo họ có ở nhà hay không. Chế độ Auto sẽ không bật hệ thống báo động cho đến khi điện thoại báo lại hoặc người quản lý loại trừ người này.",
-  "alarm.uncounted.held": "Điện thoại của người này ngừng báo khi hệ thống báo động đang bật. Hệ thống vẫn bật cho đến khi một người được tính về nhà hoặc chế độ được thay đổi.",
+  "alarm.uncounted.held": "Điện thoại của người này ngừng báo khi hệ thống báo động đang bật. Chế độ Auto vẫn có thể bật hệ thống mà không cần người này cho đến khi một người được tính về nhà hoặc chế độ được thay đổi.",
   "alarm.uncounted.leftOut": "Đã được người quản lý loại trừ. Chế độ Auto có thể bật hệ thống báo động ngay cả khi người này ở nhà.",
   "alarm.uncounted.neverCounted": "Người này chưa từng có điện thoại nào được tính. Chế độ Auto có thể bật hệ thống báo động ngay cả khi họ ở nhà.",
   "alarm.uncounted.other": "Chế độ Auto không kiểm tra người này có ở nhà hay không.",

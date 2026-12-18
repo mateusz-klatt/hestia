@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Modul Auto nu poate arma alarma în acest moment.",
   "alarm.uncounted.title": "Neluați în calcul în modul Auto",
   "alarm.uncounted.missing": "Telefonul acestei persoane nu mai anunță dacă este acasă. Modul Auto nu va arma alarma până când telefonul nu anunță din nou sau un administrator nu exclude persoana.",
-  "alarm.uncounted.held": "Telefonul acestei persoane a încetat să anunțe în timp ce alarma era armată. Alarma rămâne armată până când o persoană luată în calcul ajunge acasă sau se schimbă modul.",
+  "alarm.uncounted.held": "Telefonul acestei persoane a încetat să anunțe în timp ce alarma era armată. Modul Auto poate arma în continuare alarma fără această persoană până când o persoană luată în calcul ajunge acasă sau se schimbă modul.",
   "alarm.uncounted.leftOut": "Persoană exclusă de un administrator. Modul Auto poate arma alarma chiar dacă este acasă.",
   "alarm.uncounted.neverCounted": "Această persoană nu a avut niciodată un telefon luat în calcul. Modul Auto poate arma alarma chiar dacă este acasă.",
   "alarm.uncounted.other": "Modul Auto nu verifică dacă această persoană este acasă.",

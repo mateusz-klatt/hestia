@@ -1031,8 +1031,8 @@ class AlarmUncountedMember(BaseModel):
     username: str
     status: Annotated[Literal["missing", "held", "left_out", "never_counted"], Field(
         description="missing: counted before, so Auto mode does not arm until the member is counted again or left "
-                    "out. held: dropped out while Auto had the alarm armed, so that arming stays until a counted "
-                    "member is home or somebody sets the mode. left_out: a manager confirmed that Auto may arm "
+                    "out. held: dropped out after Auto had armed the alarm, so Auto can stay armed or arm again "
+                    "until a counted member is home or somebody sets the mode. left_out: a manager confirmed that Auto may arm "
                     "without the member. never_counted: no phone of theirs has ever counted, which does not keep "
                     "Auto from arming. Treat an unknown value as not counted.",
     )]

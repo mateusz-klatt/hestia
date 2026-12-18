@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Auto-tila ei voi juuri nyt kytkeä hälytystä päälle.",
   "alarm.uncounted.title": "Ei lasketa mukaan Auto-tilassa",
   "alarm.uncounted.missing": "Henkilön puhelin ei enää ilmoita, onko hän kotona. Auto-tila ei kytke hälytystä päälle, ennen kuin puhelin taas ilmoittaa sen tai ylläpitäjä jättää henkilön pois.",
-  "alarm.uncounted.held": "Henkilön puhelin lakkasi ilmoittamasta hälytyksen ollessa päällä. Hälytys pysyy päällä, kunnes joku mukaan laskettu palaa kotiin tai tilaa vaihdetaan.",
+  "alarm.uncounted.held": "Henkilön puhelin lakkasi ilmoittamasta hälytyksen ollessa päällä. Auto-tila voi yhä kytkeä hälytyksen päälle ilman häntä, kunnes joku mukaan laskettu palaa kotiin tai tilaa vaihdetaan.",
   "alarm.uncounted.leftOut": "Ylläpitäjä on jättänyt henkilön pois. Auto-tila voi kytkeä hälytyksen päälle, vaikka hän olisi kotona.",
   "alarm.uncounted.neverCounted": "Henkilöllä ei ole koskaan ollut mukaan laskettavaa puhelinta. Auto-tila voi kytkeä hälytyksen päälle, vaikka hän olisi kotona.",
   "alarm.uncounted.other": "Auto-tila ei tarkista, onko henkilö kotona.",

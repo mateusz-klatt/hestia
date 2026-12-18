@@ -183,7 +183,7 @@ const messages: Partial<Messages> = {
   "alarm.idle.other": "Mode Auto saat ini tidak dapat mengaktifkan alarm.",
   "alarm.uncounted.title": "Tidak dihitung dalam mode Auto",
   "alarm.uncounted.missing": "Ponsel orang ini tidak lagi melaporkan apakah ia ada di rumah. Mode Auto tidak akan mengaktifkan alarm sampai ponsel itu melapor lagi atau pengelola mengecualikan orang ini.",
-  "alarm.uncounted.held": "Ponsel orang ini berhenti melapor saat alarm aktif. Alarm tetap aktif sampai seseorang yang dihitung pulang atau mode diubah.",
+  "alarm.uncounted.held": "Ponsel orang ini berhenti melapor saat alarm aktif. Mode Auto masih dapat mengaktifkan alarm tanpa orang ini sampai seseorang yang dihitung pulang atau mode diubah.",
   "alarm.uncounted.leftOut": "Dikecualikan oleh pengelola. Mode Auto dapat mengaktifkan alarm meskipun orang ini ada di rumah.",
   "alarm.uncounted.neverCounted": "Orang ini belum pernah memiliki ponsel yang dihitung. Mode Auto dapat mengaktifkan alarm meskipun ia ada di rumah.",
   "alarm.uncounted.other": "Mode Auto tidak memeriksa apakah orang ini ada di rumah.",

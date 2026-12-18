@@ -71,9 +71,10 @@ _QUORUM_KEY = "alarm_quorum"
 _QUORUM_PRESENT = "present"
 _QUORUM_EMPTY = "empty"
 _NOTICE_KEY = "alarm_idle_notice"
-# ``app_meta``: present while the last settled evaluation had Auto armed, so that a member who has dropped out
-# since then, whatever the cause or the process, is held instead of missing. Migration 0055 names it too.
-_AUTO_ARMED_KEY = "alarm_auto_armed"
+# ``app_meta``: Auto has had the alarm armed, and since then no counted member was home and nobody set the mode. A
+# member who drops out meanwhile is held instead of missing. It is a memory, not the current state: it outlasts an
+# unknown household, in which the alarm isn't armed (see :func:`effective_armed`). Migration 0055 names it too.
+_AUTO_WAS_ARMED_KEY = "alarm_auto_was_armed"
 _ARMED_AT_KEY = "alarm_armed_at"
 _ARMING_ORDER_KEY = "alarm_arming_order"
 _EVENT_TIMING_PREFIX = "alarm_event_timing:"
@@ -321,36 +322,36 @@ def _armed_at(session, now: float, *, clear_future: bool = False) -> float | Non
     return stamp if 0 <= stamp <= now else None
 
 
-def _uncounted_status(row: "AlarmHouseholdMember | None", *, armed: bool, home: bool) -> str:
-    """``armed``: Auto had the alarm armed until now. ``home``: a counted member is at home, which ends every hold."""
+def _uncounted_status(row: "AlarmHouseholdMember | None", *, was_armed: bool, home: bool) -> str:
+    """``was_armed``: the memory of an arming in Auto. ``home``: a counted member is at home, which ends every hold."""
     if row is None:
         return MEMBER_NEVER_COUNTED
     if row.left_out_by is not None:
         return MEMBER_LEFT_OUT
-    return MEMBER_HELD if (row.held or armed) and not home else MEMBER_MISSING
+    return MEMBER_HELD if (row.held or was_armed) and not home else MEMBER_MISSING
 
 
 def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
     """``occ`` with the members who aren't counted, and unknown instead of empty if Auto must wait for one (#525).
 
-    Once counted, a member who no longer is blocks new arming in Auto, whatever the cause. If Auto had the alarm
-    armed at that moment the member is held instead: losing a phone must not switch the alarm off in an empty
-    home. A hold ends when a counted member is home or a person sets the mode (:func:`_end_holds`), not when a
-    report merely goes stale. Counting again, or losing eligibility, forgets all of it.
+    Once counted, a member who no longer is blocks new arming in Auto, whatever the cause. If Auto has had the
+    alarm armed, the member is held instead: losing a phone must not switch the alarm off in an empty home. That
+    memory, and every hold, ends when a counted member is home or a person sets the mode (:func:`_end_holds`),
+    not when a report merely goes stale. Counting again, or losing eligibility, ends the member's own hold.
 
     With ``settle`` the answer is also stored, which needs the write lock. Without it nothing is written, and a
     later settling gives the same answer.
     """
     counted = {member["username"] for member in occ["members"]}
     home = any(member["presence"] == STATE_HOME for member in occ["members"])
-    was_armed = session.get(AppMeta, _AUTO_ARMED_KEY)
+    was_armed = session.get(AppMeta, _AUTO_WAS_ARMED_KEY)
     rows = {row.username: row for row in session.scalars(select(AlarmHouseholdMember))}
     eligible = session.scalars(
         select(User.username).where(household_member_clause(authz.require_supported_policy_phase(session)))
         .order_by(User.username)
     )
     uncounted = {
-        username: _uncounted_status(rows.get(username), armed=was_armed is not None, home=home)
+        username: _uncounted_status(rows.get(username), was_armed=was_armed is not None, home=home)
         for username in eligible if username not in counted
     }
     blocks = (mode == MODE_AUTO and occ["household"] == HOUSEHOLD_EMPTY and MEMBER_MISSING in uncounted.values())
@@ -365,10 +366,10 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
                 row.held = uncounted[username] == MEMBER_HELD
             else:
                 session.delete(row)
-        armed = mode == MODE_AUTO and effective_armed(mode, household)
-        if armed and was_armed is None:
-            session.add(AppMeta(key=_AUTO_ARMED_KEY, value="1"))
-        elif not armed and was_armed is not None:
+        if was_armed is None:
+            if mode == MODE_AUTO and effective_armed(mode, household):
+                session.add(AppMeta(key=_AUTO_WAS_ARMED_KEY, value="1"))
+        elif home:
             session.delete(was_armed)
         session.flush()
     return {
@@ -380,7 +381,7 @@ def _apply_member_rule(session, mode: str, occ: dict, *, settle: bool) -> dict:
 def _end_holds(session) -> None:
     """A person sets the mode: arming after that is a new arming, which a member who dropped out blocks."""
     session.execute(update(AlarmHouseholdMember).values(held=False))
-    session.execute(delete(AppMeta).where(AppMeta.key == _AUTO_ARMED_KEY))
+    session.execute(delete(AppMeta).where(AppMeta.key == _AUTO_WAS_ARMED_KEY))
 
 
 def auto_idle_audit():
@@ -1026,7 +1027,7 @@ class AlarmEngine:
     ) -> dict:
         """A manager confirms that Auto may arm without a member who dropped out of the count, or takes that back.
 
-        Taken back while Auto has the alarm armed, the member is held, as if they had dropped out just then.
+        Taken back, the member is held or missing as if they had dropped out just then.
         Repeating a choice changes nothing. ``check`` runs first in the write transaction, as in ``remove_device``.
         """
         with self._factory().begin() as session:

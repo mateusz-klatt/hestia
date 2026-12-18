@@ -5,7 +5,8 @@ everybody who may have dropped out before the upgrade gets one: a member enrolle
 credential that was issued presence.report, and one named by an ``alarm_device_unenrolled`` audit entry. Only
 members eligible for the household at the upgrade are added. Nobody is seeded as held or left out.
 
-The downgrade drops the table, with the managers' confirmations, and the note of Auto having the alarm armed.
+The upgrade doesn't assume that Auto has had the alarm armed; the running service remembers that from its first
+evaluation on. The downgrade drops the table, with the managers' confirmations, and that memory.
 
 Revision ID: 0055
 Revises: 0054
@@ -63,5 +64,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM app_meta WHERE key = 'alarm_auto_armed'")
+    op.execute("DELETE FROM app_meta WHERE key = 'alarm_auto_was_armed'")
     op.drop_table("alarm_household_members")

@@ -254,7 +254,7 @@ describe("mountAlarm", () => {
       expect(els.home.querySelector(".alarm-idle")?.textContent)
         .toBe("Auto can’t arm the alarm: someone who used to be counted no longer is.");
       expect(row(els.home, "partner")?.textContent).toContain("Auto won’t arm the alarm until it does");
-      expect(row(els.home, "guest")?.textContent).toContain("The alarm stays armed until a counted person comes home");
+      expect(row(els.home, "guest")?.textContent).toContain("Auto can still arm the alarm without them until");
       expect(row(els.home, "lodger")?.textContent).toContain("Left out by a manager");
       expect(row(els.home, "visitor")?.textContent).toContain("never had a phone that counts");
       expect(row(els.home, "later")?.textContent).toContain("Auto doesn’t check whether they’re home.");
@@ -613,7 +613,7 @@ describe("mountAlarm", () => {
     const remove = els.panel.querySelector<HTMLButtonElement>('[data-id="test-phone"] .alarm-device-remove');
     remove?.click();
     expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining("In Auto mode, removing it can arm the alarm immediately or turn it off."),
+      expect.stringContaining("In Auto mode, removing a person’s last phone can turn the alarm off"),
     );
     await flush();
     expect(unenrollDevice).not.toHaveBeenCalled();
