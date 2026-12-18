@@ -1223,6 +1223,9 @@ class AlarmPresenceHistory(BaseModel):
     recorded_since: Annotated[float | None, Field(
         description="Epoch seconds when the signed-in person accepted; null when no history of them is kept, "
                     "and then people is empty.")]
+    can_accept: Annotated[bool, Field(
+        description="Whether the signed-in person belongs to the alarm's household. Only then can they accept, and "
+                    "only while they do are they and the others shown to each other.")]
     retention_days: Annotated[int, Field(description="Older history is deleted.")]
     start: Annotated[float, Field(description="Epoch seconds: the start of the period.")]
     end: Annotated[float, Field(description="Epoch seconds: the end of the period, which is now.")]

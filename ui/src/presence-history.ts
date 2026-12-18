@@ -29,7 +29,10 @@ export interface Piece {
 
 const TICK_HOURS = [0, 6, 12, 18, 24] as const;
 
-/** The local days between two epoch seconds, newest first. */
+/**
+ * The local days between two epoch seconds, newest first. A first day that began before the period is left out: the
+ * time before the period would look like a gap.
+ */
 export function historyDays(startS: number, endS: number): HistoryDay[] {
   const days: HistoryDay[] = [];
   const day = new Date(startS * 1000);
@@ -37,9 +40,10 @@ export function historyDays(startS: number, endS: number): HistoryDay[] {
   while (day.getTime() < endS * 1000) {
     const start = day.getTime();
     day.setDate(day.getDate() + 1);
+    day.setHours(0, 0, 0, 0); // a day that has no midnight starts later, the one after it doesn't
     days.unshift({ start, end: day.getTime() });
   }
-  return days;
+  return days.length > 1 ? days.filter((each) => each.start >= startS * 1000) : days;
 }
 
 /** What falls into one day, in epoch milliseconds. A state that a newer server may send is a gap. */
@@ -94,6 +98,7 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
   status.setAttribute("role", "status");
   let generation = 0;
   let painted = "";
+  let shown: AlarmPresenceHistory | null = null;
   let saving = false;
   let listOpen = false;
 
@@ -165,8 +170,17 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
   }
 
   function paint(history: AlarmPresenceHistory): void {
-    // The end of the period moves on with every read. Less than a minute of it can't be seen.
-    const key = JSON.stringify({ ...history, start: 0, end: Math.floor(history.end / 60) });
+    shown = history;
+    // The period moves on with every read, and so do the spans that reach its ends. Less than a minute can't be seen.
+    const key = JSON.stringify({
+      ...history, start: 0, end: Math.floor(history.end / 60),
+      people: history.people.map((person) => ({
+        ...person,
+        spans: person.spans.map((span) => [
+          span.state, span.start === history.start ? "start" : span.start, span.end === history.end ? "now" : span.end,
+        ]),
+      })),
+    });
     if (key === painted) return;
     painted = key;
     readout.textContent = "";
@@ -203,6 +217,8 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
     if (result === null) {
       fail(t("alarm.uncounted.error"));
     } else {
+      // The history is gone, also if the next read fails.
+      if (!accepted && shown !== null) paint({ ...shown, recorded_since: null, people: [] });
       await refresh();
     }
     // Disabling or replacing the button drops the focus.
@@ -226,6 +242,8 @@ export function mountPresenceHistory(box: HTMLElement, api: PresenceHistoryApi):
     }
     status.textContent = "";
     status.className = "status";
+    // Somebody outside the alarm's household has nothing to agree to.
+    box.hidden = history.recorded_since === null && !history.can_accept;
     paint(history);
   }
 

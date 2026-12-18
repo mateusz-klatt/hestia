@@ -106,6 +106,7 @@ WRITE_RETRY_S = 1.0
 # Presence reports retry for at most three seconds of backoff on the event loop.
 _PRESENCE_WRITE_RETRIES = 12
 _PRESENCE_WRITE_RETRY_S = 0.25
+_WITHDRAW_RETRIES = 4
 _monotonic = time.monotonic
 PERMISSION_REPORT = "presence.report"
 PERMISSION_VIEW = "alarm.view"
@@ -789,10 +790,10 @@ class AlarmEngine:
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
         self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
 
-    def _keep_history(self, step: Callable[..., None], *args) -> None:
-        """Pass on what the alarm has already committed. The alarm neither waits for the history nor fails with it."""
+    def _keep_history(self, now: float) -> None:
+        """The alarm has committed something. It neither waits for the history nor fails with it."""
         try:
-            self._history_worker.submit(step, self._factory, *args)
+            self._history_worker.submit(presence_history.settle, self._factory, now)
         except Exception:
             log.exception("the presence history was not told")
 
@@ -979,7 +980,7 @@ class AlarmEngine:
 
         def committed(session) -> None:
             if not session.in_nested_transaction():
-                self._keep_history(presence_history.settle, now)
+                self._keep_history(now)
 
         orm_event.listen(session, "after_commit", committed)
 
@@ -1057,7 +1058,7 @@ class AlarmEngine:
             _note_armed_at(session, self._clock, before=armed_before, armed=armed)
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
-        self._keep_history(presence_history.settle, now)
+        self._keep_history(now)
         return {"device_id": device_id, "username": username, "effective_armed": armed}
 
     def leave_member_out(
@@ -1094,6 +1095,17 @@ class AlarmEngine:
             cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         self._finish_arming_change(armed_before, armed, cancelled, actor)
         return {"username": username, "left_out": left_out, "effective_armed": armed}
+
+    async def withdraw_presence_async(self, device_id: str, username: str) -> dict:
+        """:meth:`withdraw_presence`, tried again for a moment while another short write holds the lock."""
+        for _ in range(_WITHDRAW_RETRIES):
+            try:
+                return self.withdraw_presence(device_id, username)
+            except OperationalError as error:
+                if not _is_sqlite_contention(error):
+                    raise
+            await asyncio.sleep(_PRESENCE_WRITE_RETRY_S)
+        return self.withdraw_presence(device_id, username)
 
     def withdraw_presence(self, device_id: str, username: str) -> dict:
         """A device gives up its own presence reporting (#483). It keeps its token while any budget scope is left.
@@ -1134,7 +1146,7 @@ class AlarmEngine:
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)
         if withdrawn:
             self._finish_arming_change(armed_before, armed, cancelled, username)
-            self._keep_history(presence_history.settle, now)
+            self._keep_history(now)
         return {"withdrawn": withdrawn, "token_revoked": not remaining, "issued_permissions": sorted(remaining)}
 
     def status(self) -> dict:
@@ -1300,7 +1312,7 @@ class AlarmEngine:
         if not enrolled:
             raise ValueError("alarm_device_forbidden")
         self._finish_arming_change(armed_before, armed, cancelled, username)
-        self._keep_history(presence_history.record, device_id, username, state, now)
+        self._keep_history(now)
         return {"device_id": device_id, "state": state, "reported_at": now, "effective_armed": armed}
 
     def get_settings(self) -> dict:
@@ -1810,7 +1822,7 @@ class AlarmEngine:
             if retell:
                 self._tell_auto_idle()  # a notice that could not be sent
             else:
-                self._keep_history(presence_history.settle, self._clock())
+                self._keep_history(self._clock())
         except Exception:
             log.exception("alarm evaluation failed")
 

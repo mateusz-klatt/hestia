@@ -11,6 +11,7 @@ const at = (day: number, hour: number, minute = 0): number => new Date(2027, 0, 
 function history(overrides: Partial<AlarmPresenceHistory> = {}): AlarmPresenceHistory {
   return {
     recorded_since: at(1, 0),
+    can_accept: true,
     retention_days: 90,
     start: at(4, 12),
     end: at(6, 12),
@@ -53,8 +54,9 @@ afterEach(() => {
 
 describe("days and pieces", () => {
   it("lists local days, newest first", () => {
-    expect(historyDays(at(4, 12), at(6, 12)).map((day) => day.start / 1000)).toEqual([at(6, 0), at(5, 0), at(4, 0)]);
+    expect(historyDays(at(4, 12), at(6, 12)).map((day) => day.start / 1000)).toEqual([at(6, 0), at(5, 0)]);
     expect(historyDays(at(4, 0), at(5, 0))).toHaveLength(1);
+    expect(historyDays(at(4, 6), at(4, 9))).toHaveLength(1); // nothing but a part of a day
   });
 
   it("cuts a span at midnight and leaves out an unknown state", () => {
@@ -94,13 +96,13 @@ describe("presence history", () => {
 
   it("draws each day, says it as a list, and names who has not agreed", async () => {
     await mounted().refresh();
-    expect(qa(box, ".history-day")).toHaveLength(3);
+    expect(qa(box, ".history-day")).toHaveLength(2);
     const today = nth<HTMLElement>(box, ".history-day", 0);
     const [night, morning] = qa<HTMLElement>(today, ".history-bar");
     expect(night?.dataset.state).toBe("home");
     expect(morning?.dataset.state).toBe("away");
     expect(parseFloat(morning?.style.insetInlineStart ?? "")).toBeCloseTo((8 + 10 / 60) / 24 * 100, 3);
-    expect(qa(box, ".history-user").map((user) => user.textContent)).toEqual(["anna", "anna", "anna"]);
+    expect(qa(box, ".history-user").map((user) => user.textContent)).toEqual(["anna", "anna"]);
     const plain = qa(box, "details li").map((item) => item.textContent.replace(/[\u2066-\u2069]/g, ""));
     expect(plain).toEqual(["anna: home · 00:00–08:10", "anna: away · 08:10–12:00", "anna: home · 18:00–24:00"]);
     expect(box.textContent.replace(/[\u2066-\u2069]/g, "")).toContain("ben hasn’t agreed to a history.");
@@ -115,7 +117,17 @@ describe("presence history", () => {
     const list = q<HTMLDetailsElement>(box, "details");
     list.open = true;
     list.dispatchEvent(new Event("toggle"));
-    page = history({ start: page.start + 5, end: page.end + 5 });
+    // As the server does it: the span that still goes on ends now.
+    const anna = { username: "anna", recorded_since: at(1, 0) };
+    page = history({
+      start: page.start + 5, end: page.end + 5,
+      people: [
+        { ...anna, spans: [
+          { state: "home", start: at(5, 18), end: at(6, 8, 10) }, { state: "away", start: at(6, 8, 10), end: page.end + 5 },
+        ] },
+        { username: "ben", recorded_since: null, spans: [] },
+      ],
+    });
     await handle.refresh();
     expect(q(box, "details")).toBe(list);
     page = history({ end: page.end + 120 });
@@ -157,12 +169,34 @@ describe("presence history", () => {
     fetchHistory.mockResolvedValueOnce(null);
     await handle.refresh();
     expect(q(box, "[role=status]").textContent).toBe("Couldn’t load the history — try again");
-    expect(qa(box, ".history-day")).toHaveLength(3);
+    expect(qa(box, ".history-day")).toHaveLength(2);
     await handle.refresh();
     expect(q(box, "[role=status]").textContent).toBe("");
     fetchHistory.mockRejectedValueOnce(new AlarmAccessError(403));
     await handle.refresh();
     expect(box.hidden).toBe(true);
+  });
+
+  it("shows no deleted history although the next read fails", async () => {
+    const fetchHistory = vi.fn<PresenceHistoryApi["fetchHistory"]>(() => Promise.resolve(history()));
+    await mounted({ fetchHistory }).refresh();
+    fetchHistory.mockResolvedValue(null);
+    q<HTMLButtonElement>(box, "button").click();
+    await settle();
+    expect(qa(box, ".history-day")).toHaveLength(0);
+    expect(q(box, "button").textContent).toBe("Keep my history");
+    expect(q(box, "[role=status]").textContent).toBe("Couldn’t load the history — try again");
+  });
+
+  it("offers nothing to somebody outside the household, except ending an earlier agreement", async () => {
+    let page = { ...none, can_accept: false };
+    const handle = mounted({ fetchHistory: () => Promise.resolve(page) });
+    await handle.refresh();
+    expect(box.hidden).toBe(true);
+    page = { ...page, recorded_since: at(1, 0) };
+    await handle.refresh();
+    expect(box.hidden).toBe(false);
+    expect(q(box, "button").textContent).toBe("Stop and delete my history");
   });
 
   it("ignores an answer that a later read has overtaken", async () => {
@@ -172,7 +206,7 @@ describe("presence history", () => {
     answers[1]?.(history());
     answers[0]?.(none);
     await Promise.all(reads);
-    expect(qa(box, ".history-day")).toHaveLength(3);
+    expect(qa(box, ".history-day")).toHaveLength(2);
   });
 
   it("asks window.confirm by default", async () => {

@@ -3496,6 +3496,11 @@ export interface components {
         /** AlarmPresenceHistory */
         AlarmPresenceHistory: {
             /**
+             * Can Accept
+             * @description Whether the signed-in person belongs to the alarm's household. Only then can they accept, and only while they do are they and the others shown to each other.
+             */
+            can_accept: boolean;
+            /**
              * End
              * @description Epoch seconds: the end of the period, which is now.
              */

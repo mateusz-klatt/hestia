@@ -271,7 +271,7 @@ def register(app, read_json_body) -> None:
         if wait is not None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
-            result = _engine(request).withdraw_presence(device_id, _actor(request))
+            result = await _engine(request).withdraw_presence_async(device_id, _actor(request))
         except device_token.DeviceTokenError as exc:
             return _fail(exc.status, exc.code)
         except BudgetAccessDenied:  # the account was disabled meanwhile; the next request revokes the token
@@ -488,6 +488,8 @@ def register(app, read_json_body) -> None:
                 change, _engine(request)._factory, actor, _session_write_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)
+        except PermissionError:  # not in the household
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
         return _json(HTTPStatus.OK, {"ok": True, "recorded_since": since})
 
     @_device_route

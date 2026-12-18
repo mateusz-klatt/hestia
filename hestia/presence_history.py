@@ -11,49 +11,38 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 import logging
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, select, text
 
 from . import alarm, authz
-from .db import (
-    AlarmPresence, AlarmPresenceHistoryConsent, AlarmPresenceSpan, AlarmSettings, BudgetReceiptDeviceToken, User,
-)
+from .db import AlarmPresence, AlarmPresenceHistoryConsent, AlarmPresenceSpan, AlarmSettings, User
 
 log = logging.getLogger("hestia.presence_history")
 
 RETENTION_DAYS = 90
 RETENTION_S = RETENTION_DAYS * 86400.0
+_TRIM_S = 3600.0  # a stay longer than the retention is cut once an hour, not at every look
 
 _Session = Callable[[], object]
 
 
-def record(factory: _Session, device_id: str, username: str, state: str, at: float) -> None:
-    """Note a report that the alarm has accepted. Never raises: the alarm doesn't depend on the history."""
-    try:
-        if _kept(factory, AlarmPresenceHistoryConsent.username == username):
-            with _writing(factory) as session:
-                _tidy(session, at)
-                consent = session.get(AlarmPresenceHistoryConsent, username)
-                # Accepting records what the phones say at that moment, so an earlier report has nothing to add.
-                if consent is not None and at >= consent.accepted_at:
-                    _extend(session, device_id, username, state, at)
-    except Exception:
-        log.exception("a presence report could not be added to the history")
-
-
 def settle(factory: _Session, now: float) -> None:
-    """End the spans of phones that no longer report for the alarm and delete what is too old. Never raises."""
+    """Bring the history in line with what the alarm has committed. Never raises: the alarm doesn't depend on it.
+
+    It works from the alarm's own rows and not from a single report, so whatever a failure or a stop left out is made
+    up for the next time. The write lock, which the alarm needs too, is taken only when there is something to change."""
     try:
-        if _kept(factory):
+        with factory()() as session, session.no_autoflush:
+            changed = False
+            if session.scalar(select(AlarmPresenceHistoryConsent.username).limit(1)) is not None:
+                _reconcile(session, now)
+                changed = bool(session.new or session.deleted or any(map(session.is_modified, session.dirty)))
+            session.rollback()
+        if changed:
             with _writing(factory) as session:
-                _tidy(session, now)
-    except Exception:
-        log.exception("the presence history could not be settled")
-
-
-def _kept(factory: _Session, *of) -> bool:
-    """Whether anybody's history is kept. Without one the write lock, which the alarm needs too, isn't taken."""
-    with factory()() as session:
-        return session.scalar(select(AlarmPresenceHistoryConsent.username).where(*of).limit(1)) is not None
+                _reconcile(session, now)
+    except Exception as error:
+        # Not the whole error: it can name the person and the times, which a withdrawal couldn't delete from a log.
+        log.error("the presence history could not be written: %s", type(error).__name__)
 
 
 @contextmanager
@@ -63,62 +52,101 @@ def _writing(factory: _Session) -> Iterator:
         yield session
 
 
-def _fresh_until(session, device_id: str, state: str, reported_at: float) -> float:
-    """How long the alarm counts a report: while it is fresh, and an ``away`` only while the phone can report back."""
+def _members(session) -> set[str]:
+    return set(session.scalars(select(User.username).where(
+        alarm.household_member_clause(authz.require_supported_policy_phase(session)))))
+
+
+def _kept(session) -> dict[str, float]:
+    """Whose history is kept, and since when: those who agreed and whom the others can see, as they see the others."""
+    members = _members(session)
+    return {
+        row.username: row.accepted_at for row in session.scalars(select(AlarmPresenceHistoryConsent))
+        if row.username in members and alarm.permitted(session, row.username, alarm.PERMISSION_VIEW)
+    }
+
+
+def _reconcile(session, now: float) -> None:
+    kept = _kept(session)
     settings = session.get(AlarmSettings, 1)
-    until = reported_at + (settings.presence_stale_s if settings is not None else alarm.DEFAULT_STALE_S)
-    token = session.get(BudgetReceiptDeviceToken, device_id)
-    if state == alarm.STATE_AWAY and token is not None:
-        until = min(until, token.expires_at, token.hard_expires_at)
-    return until
-
-
-def _extend(session, device_id: str, username: str, state: str, at: float) -> None:
-    until = max(at, _fresh_until(session, device_id, state, at))
-    last = session.scalars(
-        select(AlarmPresenceSpan).where(AlarmPresenceSpan.device_id == device_id, AlarmPresenceSpan.ended_at >= at)
-        .order_by(AlarmPresenceSpan.ended_at.desc(), AlarmPresenceSpan.id.desc()).limit(1)
-    ).first()
-    if last is not None:
-        if last.state == state:
-            last.ended_at = until
-            return
-        last.ended_at = max(at, last.started_at)  # not before its start, should the clock have gone back
-    session.add(AlarmPresenceSpan(username=username, device_id=device_id, state=state, started_at=at, ended_at=until))
-
-
-def _tidy(session, now: float) -> None:
-    """End the spans of removed phones and drop everything older than the retention.
-
-    A removed phone leaves a gap. That isn't taking the agreement back, so what was recorded stays."""
-    session.execute(
-        update(AlarmPresenceSpan)
-        .where(AlarmPresenceSpan.ended_at > now, AlarmPresenceSpan.started_at <= now,
-               AlarmPresenceSpan.device_id.not_in(select(AlarmPresence.device_id)))
-        .values(ended_at=now)
-    )
+    if settings is None:
+        counted_s = min(alarm.DEFAULT_STALE_S, alarm.DEFAULT_SILENT_DEVICE_S)
+    else:
+        counted_s = min(settings.presence_stale_s, settings.silent_device_threshold_s)
+    phones = set()
+    for phone, token in session.execute(
+            alarm._presence_enrollments(authz.require_supported_policy_phase(session))).all():
+        if phone.username not in kept:
+            continue
+        phones.add((phone.device_id, phone.username))
+        if phone.state is not None:
+            until = phone.reported_at + counted_s
+            if phone.state == alarm.STATE_AWAY:  # counts only while the phone can report back
+                until = min(until, token.expires_at, token.hard_expires_at)
+            _follow(session, phone, max(phone.reported_at, kept[phone.username]), until, now)
+    # A removed phone leaves a gap. That isn't taking the agreement back, so what was recorded stays.
+    for span in session.scalars(select(AlarmPresenceSpan).where(AlarmPresenceSpan.ended_at > now)).all():
+        if (span.device_id, span.username) in phones:
+            continue
+        if span.started_at > now:
+            session.delete(span)
+        else:
+            span.ended_at = now
     oldest = now - RETENTION_S
-    session.execute(delete(AlarmPresenceSpan).where(AlarmPresenceSpan.ended_at < oldest))
-    session.execute(update(AlarmPresenceSpan).where(AlarmPresenceSpan.started_at < oldest).values(started_at=oldest))
+    for span in session.scalars(select(AlarmPresenceSpan).where(
+            (AlarmPresenceSpan.ended_at < oldest) | (AlarmPresenceSpan.started_at < oldest - _TRIM_S))).all():
+        if span.ended_at < oldest:
+            session.delete(span)
+        else:
+            span.started_at = oldest
+
+
+def _follow(session, phone, at: float, until: float, now: float) -> None:
+    """Have the spans of ``phone`` say what its last report says, from ``at`` and for as long as the alarm counts it.
+
+    What lies before ``now`` stays as it was recorded, also when the settings change."""
+    def add(start: float) -> None:
+        if until > max(start, now):
+            session.add(AlarmPresenceSpan(
+                username=phone.username, device_id=phone.device_id, state=phone.state,
+                started_at=start, ended_at=until))
+
+    last = None
+    for span in session.scalars(
+            select(AlarmPresenceSpan).where(
+                AlarmPresenceSpan.device_id == phone.device_id, AlarmPresenceSpan.username == phone.username,
+                AlarmPresenceSpan.ended_at >= at)
+            .order_by(AlarmPresenceSpan.ended_at, AlarmPresenceSpan.id)).all():
+        if span.started_at > max(now, at):
+            session.delete(span)  # from before the clock went back
+        else:
+            last = span
+    if last is None:
+        add(at)
+    elif last.state != phone.state:
+        last.ended_at = max(at, last.started_at)
+        add(at)
+    elif last.ended_at < now:
+        add(now)  # it counts again, because the settings changed
+    else:
+        last.ended_at = max(until, now)
 
 
 def accept(factory: _Session, username: str, now: float, check: "Callable[[object], None]") -> float:
     """Start the history of ``username`` with what their phones say now. Returns since when it is kept.
 
-    ``check`` verifies the session again under the write lock. Accepting twice changes nothing."""
+    ``check`` verifies the session again under the write lock. Accepting twice changes nothing. Raises
+    ``PermissionError`` for somebody outside the household, whom the others could not see."""
     with _writing(factory) as session:
         check(session)
         consent = session.get(AlarmPresenceHistoryConsent, username)
         if consent is None:
+            if username not in _members(session):
+                raise PermissionError(username)
             consent = AlarmPresenceHistoryConsent(username=username, accepted_at=now)
             session.add(consent)
             session.flush()
-            for phone in session.scalars(select(AlarmPresence).where(
-                    AlarmPresence.username == username, AlarmPresence.state.is_not(None))):
-                until = _fresh_until(session, phone.device_id, phone.state, phone.reported_at)
-                if until > now:
-                    session.add(AlarmPresenceSpan(username=username, device_id=phone.device_id, state=phone.state,
-                                                  started_at=now, ended_at=until))
+            _reconcile(session, now)
         return consent.accepted_at
 
 
@@ -130,29 +158,28 @@ def withdraw(factory: _Session, username: str, check: "Callable[[object], None]"
 
 
 def read(factory: _Session, viewer: str, now: float, days: int) -> dict:
-    """What ``viewer`` may see: everybody's history if their own is recorded, and nothing about others if it isn't."""
+    """What ``viewer`` may see: everybody's history if theirs is kept for the others, and otherwise nothing."""
     start = now - days * 86400.0
     with factory()() as session:
-        consents = {row.username: row.accepted_at for row in session.scalars(select(AlarmPresenceHistoryConsent))}
+        consent = session.get(AlarmPresenceHistoryConsent, viewer)
+        members, kept = _members(session), _kept(session)
         people = []
-        if viewer in consents:
-            phase = authz.require_supported_policy_phase(session)
-            members = session.scalars(select(User.username).where(
-                alarm.household_member_clause(phase),
-                User.username.in_(select(AlarmPresence.username)) | User.username.in_(consents),
-            ).order_by(User.username))
-            spans: dict[str, list[tuple[str, float, float]]] = {}
+        if viewer in kept:
+            spans: dict[str, list[tuple[str, float, float]]] = {username: [] for username in kept}
             for row in session.scalars(select(AlarmPresenceSpan).where(
-                    AlarmPresenceSpan.ended_at > start, AlarmPresenceSpan.started_at < now)):
-                spans.setdefault(row.username, []).append(
-                    (row.state, max(row.started_at, start), min(row.ended_at, now)))
+                    AlarmPresenceSpan.username.in_(kept), AlarmPresenceSpan.ended_at > start,
+                    AlarmPresenceSpan.started_at < now)):
+                spans[row.username].append((row.state, max(row.started_at, start), min(row.ended_at, now)))
+            agreed = set(session.scalars(select(AlarmPresenceHistoryConsent.username)))
+            with_phone = set(session.scalars(select(AlarmPresence.username))) & members
             people = [{
                 "username": username,
-                "recorded_since": consents.get(username),
-                "spans": merge(spans.get(username, ())) if username in consents else [],
-            } for username in members]
+                "recorded_since": kept.get(username),
+                "spans": merge(spans.get(username, ())),
+            } for username in sorted(set(kept) | (with_phone - agreed))]
         return {
-            "recorded_since": consents.get(viewer),
+            "recorded_since": None if consent is None else consent.accepted_at,
+            "can_accept": viewer in members,
             "retention_days": RETENTION_DAYS,
             "start": start,
             "end": now,

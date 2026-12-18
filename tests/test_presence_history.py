@@ -1,6 +1,7 @@
 """When each person was home or away, for those who agreed to it (#543). Synthetic data only."""
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -104,7 +105,6 @@ class RecordingTests(unittest.TestCase):
         with self.sessions.begin() as writer:
             writer.execute(text("BEGIN IMMEDIATE"))
             started = time.monotonic()
-            presence_history.record(self.engine._factory, "anna-1", ANNA, "home", self.start)
             presence_history.settle(self.engine._factory, self.start)
             self.assertLess(time.monotonic() - started, 2)
 
@@ -222,19 +222,82 @@ class RecordingTests(unittest.TestCase):
 
     def test_a_report_still_to_be_written_is_dropped_after_a_withdrawal(self):
         self.accept(ANNA)
-        with mock.patch.object(presence_history, "_kept", return_value=True):
+        reconcile = presence_history._reconcile
+
+        def withdrawn_meanwhile(session, now):
+            reconcile(session, now)
+            if not session.in_transaction() or session.autoflush:
+                return
+            session.rollback()
             presence_history.withdraw(self.engine._factory, ANNA, lambda _session: None)
-            presence_history.record(self.engine._factory, "anna-1", ANNA, "home", self.clock())
+            session.add(db.AlarmPresenceSpan(username=ANNA, device_id="anna-1", state="home", started_at=1.0,
+                                             ended_at=2.0))  # what makes it go on to the write
+
+        with mock.patch.object(presence_history, "_reconcile", withdrawn_meanwhile):
+            self.report("anna-1", "home")
         self.assertEqual(self.spans(), [])
 
-    def test_a_report_from_before_a_new_agreement_is_not_added(self):
+    def test_a_new_agreement_brings_nothing_back(self):
         self.accept(ANNA)
-        reported_at = self.clock()
+        self.report("anna-1", "home")
         self.clock.advance(60)
         presence_history.withdraw(self.engine._factory, ANNA, lambda _session: None)
         self.accept(ANNA)
-        presence_history.record(self.engine._factory, "anna-1", ANNA, "home", reported_at)
-        self.assertEqual(self.spans(), [])
+        presence_history.settle(self.engine._factory, self.start)  # still queued from before
+        self.assertEqual(self.spans(), [("anna-1", "home", 60.0, DAY)])
+
+    def test_a_write_that_failed_is_made_up_for(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        self.clock.advance(HOUR)
+        busy = OperationalError("x", {}, Exception("busy"))
+        with mock.patch.object(presence_history, "_writing", side_effect=busy), \
+                self.assertLogs("hestia.presence_history", "ERROR"):
+            self.report("anna-1", "away")
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, DAY)])
+        self.clock.advance(60)
+        presence_history.settle(self.engine._factory, self.clock())
+        expected = [("anna-1", "home", 0.0, HOUR), ("anna-1", "away", HOUR, HOUR + DAY)]
+        self.assertEqual(self.spans(), expected)
+        with mock.patch.object(presence_history, "_writing") as writing:  # and then there is nothing to write
+            presence_history.settle(self.engine._factory, self.clock())
+        writing.assert_not_called()
+
+    def test_the_usual_limits_count_before_any_settings_are_stored(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        with self.sessions.begin() as session:
+            session.execute(delete(db.AlarmSettings))
+        presence_history.settle(self.engine._factory, self.clock())
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, DAY)])
+
+    def test_a_late_change_that_no_longer_counts_still_ends_the_old_state(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        self.clock.advance(HOUR)
+        with mock.patch.object(presence_history, "settle"):
+            self.report("anna-1", "away")
+        self.clock.advance(2 * DAY)
+        presence_history.settle(self.engine._factory, self.clock())
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, HOUR)])
+
+    def test_the_history_follows_the_alarms_settings_and_keeps_the_past(self):
+        def limit(**values):
+            with self.sessions.begin() as session:
+                for name, value in values.items():
+                    setattr(self.engine.load_settings(session)[0], name, value)
+            presence_history.settle(self.engine._factory, self.clock())
+
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        self.clock.advance(5 * HOUR)
+        limit(presence_stale_s=int(HOUR))
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 5 * HOUR)])
+        self.clock.advance(HOUR)
+        limit(presence_stale_s=int(3 * DAY), silent_device_threshold_s=int(2 * DAY))
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 5 * HOUR), ("anna-1", "home", 6 * HOUR, 2 * DAY)])
+        limit(presence_stale_s=int(2 * HOUR))
+        self.assertEqual(self.spans()[1], ("anna-1", "home", 6 * HOUR, 6 * HOUR))
 
     def test_history_older_than_the_retention_is_deleted(self):
         self.accept(ANNA)
@@ -262,7 +325,20 @@ class RecordingTests(unittest.TestCase):
         self.report("anna-1", "home")
         self.clock.advance(-HOUR)
         self.report("anna-1", "away")
-        self.assertEqual(self.spans(), [("anna-1", "home", 2 * HOUR, 2 * HOUR), ("anna-1", "away", HOUR, HOUR + DAY)])
+        self.assertEqual(self.spans(), [("anna-1", "away", HOUR, HOUR + DAY)])
+
+    def test_the_same_state_goes_on_after_the_clock_went_back_by_days(self):
+        self.accept(ANNA)
+        self.clock.advance(3 * DAY)
+        self.report("anna-1", "home")
+        self.clock.advance(-2 * DAY)
+        self.report("anna-1", "home")
+        self.assertEqual(self.spans(), [("anna-1", "home", DAY, 2 * DAY)])
+        self.report("anna-2", "home")
+        self.clock.advance(-HOUR)
+        self.engine.remove_device("anna-2", BEN)  # its span starts later than now
+        self.flush()
+        self.assertEqual([row[0] for row in self.spans()], ["anna-1"])
 
     def test_only_somebody_whose_own_history_is_kept_sees_the_others(self):
         self.report("ben-1", "home")
@@ -283,13 +359,42 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(store_sql.set_user_disabled(BEN, True, path=self.path), "ok")
         self.assertEqual([person["username"] for person in self.seen(ANNA)["people"]], [ANNA])
 
-    def test_a_deleted_account_takes_its_history_with_it(self):
+    def test_somebody_the_others_cannot_see_sees_nobody(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
         with self.sessions.begin() as session:
             session.add(db.User(username="cara", password_hash="unused", role="viewer", disabled=False))
+        with self.assertRaises(PermissionError):
+            self.accept("cara")
+        with self.sessions.begin() as session:  # agreed while still in the household
+            session.add(db.AlarmPresenceHistoryConsent(username="cara", accepted_at=self.start))
+        page = self.seen("cara")
+        self.assertEqual((page["recorded_since"], page["can_accept"], page["people"]), (self.start, False, []))
+        self.assertEqual([person["username"] for person in self.seen(ANNA)["people"]], [ANNA, BEN])
+
+    def test_nothing_is_kept_of_somebody_who_may_no_longer_see_the_alarm(self):
+        self.accept(ANNA)
+        self.accept(BEN)
+        self.report("anna-1", "home")
+        self.clock.advance(60)
+        permitted = alarm.permitted
+        with mock.patch.object(alarm, "permitted", lambda session, actor, permission: (
+                actor != ANNA and permitted(session, actor, permission))):
+            presence_history.settle(self.engine._factory, self.clock())
+            self.assertEqual([person["username"] for person in self.seen(BEN)["people"]], [BEN])
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 60.0)])
+
+    def test_a_deleted_account_takes_its_history_with_it(self):
+        with self.sessions.begin() as session:
+            session.add(db.User(username="cara", password_hash="unused", role="admin", disabled=False))
         self.accept("cara")
-        presence_history.record(self.engine._factory, "cara-1", "cara", "home", self.clock())
+        _live_token(self.sessions, "cara-1", "cara", self.start, issued_permissions=json.dumps(["presence.report"]))
+        self.engine.enroll("cara-1", "cara")
+        self.report("cara-1", "home")
         self.assertEqual([row[0] for row in self.spans()], ["cara-1"])
         with self.sessions.begin() as session:
+            session.execute(delete(db.AlarmPresence).where(db.AlarmPresence.username == "cara"))
+            session.execute(delete(db.BudgetReceiptDeviceToken).where(db.BudgetReceiptDeviceToken.id == "cara-1"))
             session.execute(delete(db.User).where(db.User.username == "cara"))
         self.assertEqual(self.spans(), [])
 
@@ -316,21 +421,15 @@ class RecordingTests(unittest.TestCase):
 
     def test_the_alarm_answers_while_the_history_still_waits_for_the_database(self):
         self.accept(ANNA)
-        waiting, go_on = mock.Mock(), threading.Event()
-
-        def stuck(*_args):
-            waiting()
-            go_on.wait(10)
-
-        with mock.patch.object(presence_history, "record", stuck):
+        go_on, finished = threading.Event(), []
+        with mock.patch.object(presence_history, "settle", lambda *_args: finished.append(go_on.wait(10))):
             try:
                 result = self.engine.report_presence("anna-1", ANNA, "away")
-                self.assertEqual(result["state"], "away")
-                self.assertFalse(go_on.is_set())
+                self.assertEqual((result["state"], finished), ("away", []))
             finally:
                 go_on.set()
                 self.flush()
-        waiting.assert_called_once_with()
+        self.assertEqual(finished, [True])
 
     def test_a_stopped_history_worker_is_logged_and_the_report_counts(self):
         self.engine._history_worker.shutdown()
@@ -338,9 +437,12 @@ class RecordingTests(unittest.TestCase):
             self.assertEqual(self.engine.report_presence("anna-1", ANNA, "home")["state"], "home")
 
     def test_a_failure_while_settling_is_logged(self):
-        with mock.patch.object(presence_history, "_kept", side_effect=OperationalError("x", {}, Exception("busy"))), \
-                self.assertLogs("hestia.presence_history", "ERROR"):
+        failure = OperationalError("INSERT", {"username": ANNA}, Exception("busy"))
+        self.accept(ANNA)
+        with mock.patch.object(presence_history, "_reconcile", side_effect=failure), \
+                self.assertLogs("hestia.presence_history", "ERROR") as logs:
             presence_history.settle(self.engine._factory, self.clock())
+        self.assertNotIn(ANNA, "".join(logs.output))  # a withdrawal couldn't delete it from there
 
 
 class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
@@ -409,6 +511,20 @@ class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, body["error"]), (403, "auth_forbidden"))
         with self.sessions() as session:
             self.assertEqual(session.scalars(select(db.AlarmPresenceHistoryConsent)).all(), [])
+
+    async def test_somebody_outside_the_household_cannot_accept(self):
+        with mock.patch.object(presence_history, "_members", return_value=set()):
+            status, body, _ = await self.call("PUT", alarm.PATH_PRESENCE_HISTORY_CONSENT)
+            self.assertEqual((status, body["error"]), (403, "auth_forbidden"))
+            self.assertFalse((await self.call("GET", alarm.PATH_PRESENCE_HISTORY))[1]["can_accept"])
+
+    async def test_a_withdrawal_waits_for_a_short_write(self):
+        phone = self._auth_device(self._hdt1())
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            asyncio.get_running_loop().call_later(0.3, writer.rollback)
+            answer = await self.client.delete(alarm.PATH_PRESENCE, headers={**phone, **NEW})
+        self.assertEqual(answer.status, 200, await answer.text())
 
     async def test_a_phones_report_reaches_the_history_over_http(self):
         phone = self._auth_device(self._hdt1())

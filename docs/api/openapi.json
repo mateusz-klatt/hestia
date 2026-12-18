@@ -662,6 +662,11 @@
       },
       "AlarmPresenceHistory": {
         "properties": {
+          "can_accept": {
+            "description": "Whether the signed-in person belongs to the alarm's household. Only then can they accept, and only while they do are they and the others shown to each other.",
+            "title": "Can Accept",
+            "type": "boolean"
+          },
           "end": {
             "description": "Epoch seconds: the end of the period, which is now.",
             "title": "End",
@@ -700,6 +705,7 @@
         },
         "required": [
           "recorded_since",
+          "can_accept",
           "retention_days",
           "start",
           "end",
