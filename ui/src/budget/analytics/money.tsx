@@ -1,0 +1,135 @@
+// What is on each account now, what came in there, and what is owed on cards. The server does the arithmetic.
+import { Fragment, useEffect, useRef, useState } from "react";
+import { t } from "../../i18n";
+import type { BudgetApi } from "../api";
+import { formatAmount, when } from "../model";
+import { isZero, monthLabel } from "./model";
+import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from "./model";
+
+type Shown = { state: "loading" | "error" } | { state: "ready"; data: AnalyticsMoney };
+
+export interface MoneyPanelProps {
+  api: Pick<BudgetApi, "money">;
+  locale: string;
+  revision: number;
+  onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
+}
+
+export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelProps) {
+  const [shown, setShown] = useState<Shown>({ state: "loading" });
+  const generation = useRef(0);
+
+  useEffect(() => {
+    const token = ++generation.current;
+    void api.money().then((result) => {
+      if (onAccessLoss(result) || token !== generation.current) return;
+      setShown(result.ok ? { state: "ready", data: result.data } : { state: "error" });
+    });
+    return () => { generation.current += 1; };
+  }, [api, revision, onAccessLoss]);
+
+  const title = t("budget.money.title");
+  return (
+    <section className="budget-month" aria-label={title}>
+      <h4>{title}</h4>
+      {shown.state === "loading" ? <p className="budget-muted" role="status">{t("budget.money.loading")}</p> : null}
+      {shown.state === "error" ? <p className="budget-notice" role="alert">{t("budget.money.error")}</p> : null}
+      {shown.state === "ready" ? (
+        <>
+          <div className="budget-totals">
+            {shown.data.totals.map((total) => <TotalCard key={total.currency} total={total} locale={locale} />)}
+          </div>
+          <AccountTable data={shown.data} title={title} locale={locale} />
+          <p className="budget-muted">{t("budget.money.note")}</p>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: string }) {
+  const money = (amount: string) => formatAmount(amount, total.currency, locale);
+  const rows = [
+    { label: t("budget.money.current"), amount: total.current, always: true },
+    { label: t("budget.money.cardDebt"), amount: total.card_debt, always: false },
+    { label: t("budget.money.savings"), amount: total.savings, always: false },
+    { label: t("budget.money.other"), amount: total.other, always: false },
+  ].filter((row) => row.always || !isZero(row.amount));
+  return (
+    <article className="budget-total" aria-label={total.currency}>
+      <div className="budget-limit-main">
+        <h4>{total.currency}</h4>
+        {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
+      </div>
+      <dl>
+        <dt>{t("budget.money.afterCards")}</dt>
+        <dd>{total.after_cards === null
+          ? <span className="budget-muted">{t("budget.money.afterCardsUnknown")}</span>
+          : <strong>{money(total.after_cards)}</strong>}</dd>
+        {rows.map((row) => <Fragment key={row.label}><dt>{row.label}</dt><dd>{money(row.amount)}</dd></Fragment>)}
+      </dl>
+    </article>
+  );
+}
+
+function AccountTable({ data, title, locale }: { data: AnalyticsMoney; title: string; locale: string }) {
+  const groups = [
+    { label: t("budget.money.current"), kinds: ["current"] },
+    { label: t("budget.money.cards"), kinds: ["credit_card"] },
+    { label: t("budget.money.savings"), kinds: ["savings"] },
+    { label: t("budget.money.other"), kinds: ["other", "unknown"] },
+  ].map(({ label, kinds }) => ({ label, accounts: data.accounts.filter((account) => kinds.includes(account.kind)) }))
+    .filter((group) => group.accounts.length > 0);
+  return (
+    <div className="budget-table-wrap" role="region" aria-label={title} tabIndex={0}>
+      <table className="budget-month-dashboard-table">
+        <thead>
+          <tr>
+            <th scope="col">{t("budget.money.account")}</th>
+            <th scope="col">{t("budget.money.available")}</th>
+            <th scope="col">{t("budget.money.cameIn")}</th>
+            <th scope="col">{t("budget.money.updated")}</th>
+          </tr>
+        </thead>
+        {groups.map((group) => (
+          <tbody key={group.label}>
+            <tr><th scope="rowgroup" colSpan={4}>{group.label}</th></tr>
+            {group.accounts.map((account) => (
+              <AccountRow key={account.account_id} account={account} period={data.period} locale={locale} />
+            ))}
+          </tbody>
+        ))}
+      </table>
+    </div>
+  );
+}
+
+function AccountRow({ account, period, locale }: { account: AnalyticsMoneyAccount; period: string; locale: string }) {
+  const { available, currency, debt, held } = account;
+  const money = (amount: string) => formatAmount(amount, currency ?? "", locale);
+  const suffix = account.masked_suffix === null ? "" : ` …${account.masked_suffix}`;
+  return (
+    <tr>
+      <th scope="row">{account.bank_name} · {account.product ?? t("budget.money.account")}{suffix}</th>
+      <td>
+        {available === null ? <span className="budget-muted">{t("budget.money.unavailable")}</span> : <strong>{money(available)}</strong>}
+        {held === null || isZero(held) ? null : <div className="budget-muted">{t("budget.money.held", { amount: money(held) })}</div>}
+        {debt === null || isZero(debt) ? null : <div className="budget-muted">{t("budget.money.owed", { amount: money(debt) })}</div>}
+      </td>
+      <td>
+        {account.incomes.length === 0 ? "—" : account.incomes.map((income) => (
+          <div key={`${income.category_id}|${income.budget_period}|${income.currency}`}>
+            {income.name} {formatAmount(income.amount, income.currency, locale)}
+            {income.budget_period === period ? null : (
+              <span className="budget-muted"> ({t("budget.money.countsFor", { month: monthLabel(income.budget_period, locale) })})</span>
+            )}
+          </div>
+        ))}
+      </td>
+      <td>
+        {when(account.fetched_at, locale) ?? "—"}
+        {account.status === "stale" ? <> <span className="budget-chip budget-warn">{t("budget.money.stale")}</span></> : null}
+      </td>
+    </tr>
+  );
+}

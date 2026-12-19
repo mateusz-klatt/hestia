@@ -9,15 +9,16 @@ const catalogs = import.meta.glob<Record<string, string>>("./locales/*.ts", {
   import: "default",
 });
 const sourceKeys = Object.keys(en).sort();
-// The forecast link ships with English and Polish copy. Other locales use t()'s English fallback
+// The forecast link and the account balances ship with English and Polish copy. Other locales use t()'s English fallback
 // until their translations are available.
-const forecastLinkFallbackKeys: ReadonlySet<string> = new Set([
+const englishFallbackKeys: ReadonlySet<string> = new Set([
   "budget.forecast.linkSchedule",
   "budget.forecast.chooseSchedule",
   "budget.forecast.chooseReference",
   "budget.forecast.noLinkableSchedules",
   "budget.forecast.scheduleLinked",
   "budget.forecast.coveredBySchedule",
+  ...sourceKeys.filter((key) => key.startsWith("budget.money.")),
 ]);
 const pluralBases = [...new Set(sourceKeys.flatMap((key) => {
   const match = /^(.*)\.(zero|one|two|few|many)$/.exec(key);
@@ -326,16 +327,16 @@ describe("translation catalogs", () => {
 
   describe.each(LOCALES)("%s", (locale) => {
     const messages = catalogs[`./locales/${locale}.ts`] ?? {};
-    const usesForecastLinkFallback = (key: string) =>
-      locale !== "en" && locale !== "pl" && forecastLinkFallbackKeys.has(key) && !(key in messages);
+    const usesEnglishFallback = (key: string) =>
+      locale !== "en" && locale !== "pl" && englishFallbackKeys.has(key) && !(key in messages);
 
     it("has every required source key and no extra keys", () => {
-      expect(Object.keys(messages).sort()).toEqual(sourceKeys.filter((key) => !usesForecastLinkFallback(key)));
+      expect(Object.keys(messages).sort()).toEqual(sourceKeys.filter((key) => !usesEnglishFallback(key)));
     });
 
     it("has non-empty messages with the source placeholder sets", () => {
       for (const [key, source] of Object.entries(en)) {
-        if (usesForecastLinkFallback(key)) continue;
+        if (usesEnglishFallback(key)) continue;
         const message = messages[key];
         expect(typeof message, key).toBe("string");
         expect(message?.trim(), key).not.toBe("");

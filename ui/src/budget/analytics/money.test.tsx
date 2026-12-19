@@ -1,0 +1,102 @@
+// Synthetic data only: no real account, bank or amount.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadLocale } from "../../i18n";
+import type { BudgetApi, BudgetResult } from "../api";
+import { MoneyPanel } from "./money";
+import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from "./model";
+
+const account = (changes: Partial<AnalyticsMoneyAccount> = {}): AnalyticsMoneyAccount => ({
+  account_id: "a", kind: "current", bank_name: "Example Bank", product: "Synthetic", masked_suffix: "0001",
+  currency: "PLN", status: "available", available: "90", booked: "100", held: "10", credit_limit: null, debt: null,
+  fetched_at: 1, incomes: [], ...changes,
+});
+const total = (changes: Partial<AnalyticsMoneyTotal> = {}): AnalyticsMoneyTotal => ({
+  currency: "PLN", status: "available", current: "90", savings: "0", other: "0", card_debt: "0", after_cards: "90", ...changes,
+});
+const moneyOf = (accounts: AnalyticsMoneyAccount[], totals = [total()]): AnalyticsMoney => ({
+  evaluated_at: 1, evaluation_date: "2026-12-19", period: "2026-12", income_window: null, accounts, totals,
+});
+
+let host: HTMLElement;
+let root: Root;
+beforeEach(async () => {
+  await loadLocale("en");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => { root.unmount(); await Promise.resolve(); });
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+async function show(money: BudgetApi["money"], onAccessLoss = () => false, revision = 0): Promise<void> {
+  await act(async () => {
+    root.render(<MoneyPanel api={{ money }} locale="en" revision={revision} onAccessLoss={onAccessLoss} />);
+    await Promise.resolve();
+  });
+}
+const ok = (data: AnalyticsMoney) => () => Promise.resolve<BudgetResult<AnalyticsMoney>>({ ok: true, data });
+const rows = () => [...host.querySelectorAll("tbody tr")].map((row) => row.textContent);
+
+describe("MoneyPanel", () => {
+  it("groups accounts by kind and shows what is available, blocked, owed and came in", async () => {
+    await show(ok(moneyOf([
+      account({ incomes: [
+        { category_id: "salary", name: "Salary", source: "income", budget_period: "2026-12", currency: "PLN", amount: "50" },
+        { category_id: "salary", name: "Salary", source: "income", budget_period: "2027-01", currency: "PLN", amount: "60" },
+      ] }),
+      account({ account_id: "b", kind: "credit_card", product: null, masked_suffix: null, available: "960", booked: null,
+        held: null, credit_limit: "1000", debt: "40" }),
+      account({ account_id: "c", kind: "unknown", status: "unavailable", available: null, held: null, currency: null, fetched_at: null }),
+      account({ account_id: "d", kind: "savings", status: "stale", held: "0", debt: "0" }),
+    ], [total({ card_debt: "40", savings: "90", other: "5", after_cards: "50" })])));
+    const text = rows();
+    expect([text[0], text[2], text[4], text[6]]).toEqual(["Current accounts", "Credit cards", "Savings", "Other accounts"]);
+    expect(text[1]).toContain("Example Bank · Synthetic …0001");
+    expect(text[1]).toContain("90.00 PLN10.00 PLN blocked");
+    expect(text[1]).toContain("Salary 50.00 PLNSalary 60.00 PLN (counts for January 2027)");
+    expect(text[3]).toContain("Example Bank · Account960.00 PLN40.00 PLN owed—");
+    expect(text[5]).toContain("Out of date");
+    expect(text[5]).not.toMatch(/blocked|owed/);
+    expect(text[7]).toContain("No balance from the bank——");
+    expect(host.querySelector("dl")?.textContent).toBe("Current accounts after paying the cards50.00 PLN"
+      + "Current accounts90.00 PLNCard debt40.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
+  });
+
+  it("says when a total is incomplete and hides empty kinds", async () => {
+    await show(ok(moneyOf([], [total({ status: "partial", after_cards: null })])));
+    expect(host.textContent).toContain("Incomplete");
+    expect(host.querySelector("dl")?.textContent).toBe("Current accounts after paying the cards"
+      + "Unknown: an account or card has no balanceCurrent accounts90.00 PLN");
+  });
+
+  it("reports loading and failure, and stops when access is lost", async () => {
+    await show(() => new Promise(() => undefined));
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Loading account balances…");
+    const fail = () => Promise.resolve<BudgetResult<AnalyticsMoney>>({ ok: false, status: 500, error: "x" });
+    const lost = vi.fn(() => true);
+    await show(fail, lost);
+    expect(lost).toHaveBeenCalledOnce();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await show(fail, () => false, 1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
+  });
+
+  it("never replaces a newer answer with an older one", async () => {
+    let finish: (value: BudgetResult<AnalyticsMoney>) => void = () => undefined;
+    const money = vi.fn<BudgetApi["money"]>()
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockImplementation(ok(moneyOf([account({ available: "2" })])));
+    const barrier = () => false;
+    await show(money, barrier);
+    await show(money, barrier, 1);
+    await act(async () => { finish({ ok: true, data: moneyOf([account({ available: "1" })]) }); await Promise.resolve(); });
+    expect(rows()[1]).toContain("2.00 PLN");
+  });
+});

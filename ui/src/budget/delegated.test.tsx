@@ -301,6 +301,8 @@ describe("delegate Budget view", () => {
     const writes = harness.calls.filter((call) => call.method !== "GET" && call.path.startsWith("/api/budget/")
       && !READ_POSTS.has(call.path));
     expect(writes).toEqual([]);
+    // Whether a household member sees the balances is the owner's decision (#559).
+    expect(paths).not.toContain("/api/budget/analytics/money");
     for (const control of EDIT_CONTROLS) expect(seen, control).not.toContain(control);
     expect(seen).not.toContain("Inbox");
     expect(host.querySelector('select[name="account_kind"], input[name="selected"], input[name="background_enabled"]'))
