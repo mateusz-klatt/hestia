@@ -917,8 +917,7 @@ class AutomationEngine:
                 _audit(rt, actor, op, target=target, result="skipped: inactive")
                 continue
             if op == "ir":                           # effect op: no frame — hand to the Flipper worker
-                self._dispatch_ir(rt, rule, action)
-                _audit(rt, actor, op, target=target, result="fired")
+                _audit(rt, actor, op, target=target, result=self._dispatch_ir(rt, rule, action))
                 continue
             try:
                 # A cover action is emitted COVER_REPEAT× (idempotent redundancy); one audit row per action.
@@ -930,7 +929,7 @@ class AutomationEngine:
                 _audit(rt, actor, op, target=target, result="error")
         return frames
 
-    def _dispatch_ir(self, rt, rule, action) -> None:
+    def _dispatch_ir(self, rt, rule, action) -> str:
         """Hand an ``ir`` effect to the Flipper transmit worker via ``rt.ir_queue`` (fire-and-forget;
         ordered only among IR actions — a rule mixing device frames and ``ir`` does not guarantee
         cross-transport ordering). No queue (Flipper IR disabled) → skip; a full queue → drop. Never
@@ -938,16 +937,18 @@ class AutomationEngine:
         queue = getattr(rt, "ir_queue", None)
         if queue is None:
             log.warning("automation %r: ir action but Flipper IR is disabled — skipping", rule.id)
-            return
+            return "skipped: disabled"
         ir_file, button = action.get("file"), action.get("button")
         if not (isinstance(ir_file, str) and ir_file and not _has_control_chars(ir_file)
                 and isinstance(button, str) and button and not _has_control_chars(button)):
             log.warning("automation %r: invalid ir action parameters — skipping", rule.id)
-            return
+            return "skipped: invalid"
         try:
             queue.put_nowait((ir_file, button, None))
         except asyncio.QueueFull:
             log.warning("automation %r: ir queue full — dropping ir action", rule.id)
+            return "skipped: queue full"
+        return "fired"
 
     def _triggered(self, rule, node, changed, scene) -> bool:
         tg = rule.trigger

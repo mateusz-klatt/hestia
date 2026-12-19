@@ -315,18 +315,39 @@ class InactiveOpTests(_RuntimeTestBase):
         self.assertIn("legacy-mixed", json_store.rules)
         json_store.save()
         self.assertIn("legacy-mixed", AutomationStore.load(json_path).rules)
-        # SQLite loader preserves the legacy rule as well.
-        sql_engine, sessions = db.init_db(self.tmp / "legacy_auto.db")
+        # SQLite loader and SQLite-to-JSON rollback export both preserve the legacy rule.
+        legacy_db = self.tmp / "legacy_auto.db"
+        sql_engine, sessions = db.init_db(legacy_db)
         with sessions.begin() as session:
+            session.add(db.Node(key="7", entry_json=json.dumps({"type": "light", "name": "Hall"})))
             session.add(db.Automation(id="legacy-mixed", position=0, rule_json=json.dumps(legacy_rule)))
         db_store = store_sql.load_automations(sql_engine, json_path, writer=store_sql.automations_db_writer(sql_engine))
         self.assertIn("legacy-mixed", db_store.rules)
-        # Dispatching skips only the invalid IR action while firing the valid sibling switch action.
+        export_reg, export_auto = self.tmp / "export_reg.json", self.tmp / "export_auto.json"
+        self.assertTrue(store_sql.export_to_json(
+            registry_path=export_reg, automations_path=export_auto, path=legacy_db))
+        self.assertIn("legacy-mixed", AutomationStore.load(export_auto).rules)
+        self.assertIn("7", Registry.load(export_reg).nodes)
+        # An actually corrupt rule fails export BEFORE writing registry.json.
+        corrupt_db = self.tmp / "corrupt_auto.db"
+        _ceng, csessions = db.init_db(corrupt_db)
+        with csessions.begin() as session:
+            session.add(db.Node(key="7", entry_json=json.dumps({"type": "light"})))
+            session.add(db.Automation(id="broken", position=0, rule_json=json.dumps({"id": "broken"})))
+        corrupt_reg, corrupt_auto = self.tmp / "corrupt_reg.json", self.tmp / "corrupt_auto.json"
+        with self.assertRaises(ValueError):
+            store_sql.export_to_json(registry_path=corrupt_reg, automations_path=corrupt_auto, path=corrupt_db)
+        self.assertFalse(corrupt_reg.exists())
+        self.assertFalse(corrupt_auto.exists())
+        # Dispatching skips only the invalid IR action (audited as skipped: invalid) while firing the valid sibling.
         auto_engine = AutomationEngine(db_store)
-        with self.assertLogs("hestia.automations", "WARNING"):
+        with self.assertLogs("hestia.automations", "WARNING"), \
+                mock.patch.object(proxy, "_audit") as audit:
             frames = auto_engine.on_time(self.rt, datetime.datetime(2026, 6, 1, 7, 0))
         self.assertTrue(self.rt.ir_queue.empty())
         self.assertEqual(len(frames), 1)
+        results = [(call.args[2], call.kwargs["result"]) for call in audit.call_args_list]
+        self.assertEqual(results, [("ir", "skipped: invalid"), ("switch", "fired")])
 
     async def test_removed_klima_file_reactivate_and_deactivate_race_is_rejected(self):
         await self.mark(KLIMA_KEY)
@@ -415,15 +436,15 @@ class InactiveOpTests(_RuntimeTestBase):
             proxy._canonical_ir_path("/ext/infrared/STRASSE.ir"),
         )
         self.assertIsNone(proxy._canonical_ir_path(""))
-        # FAT 8.3 short-name aliases for custom long Klima paths are matched and blocked.
+        # Unrelated FAT 8.3 short names must not be falsely matched; only explicitly configured aliases match.
         custom_klima = "/ext/infrared/living_room_ac.ir"
-        self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/LIVING~1.IR", custom_klima))
-        self.assertTrue(proxy._is_klima_ir_file("/any/INFRAR~1/LIVING~1.IR", custom_klima))
-        self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/LI1A2B~5.IR", custom_klima))
-        self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/CUSTOM~1.INF", "/ext/infrared/custom_ac.infrared"))
-        self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/LIVING~1.TXT", custom_klima))
-        self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/tv.ir", custom_klima))
-        self.assertFalse(proxy._is_klima_ir_file("../LIVING~1.IR", custom_klima))
+        self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/TVREMO~1.IR", custom_klima))
+        aliases = proxy._parse_ir_aliases("/ext/infrared/LIVING~1.IR, ,/any/infrared/LI1A2B~5.IR")
+        self.assertEqual(aliases, ("/ext/infrared/LIVING~1.IR", "/any/infrared/LI1A2B~5.IR"))
+        with mock.patch.object(proxy, "KLIMA_IR_ALIASES", aliases):
+            self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/living~1.ir.", custom_klima))
+            self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/LI1A2B~5.IR", custom_klima))
+            self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/TVREMO~1.IR", custom_klima))
         self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/klima.ir", ""))
         # Other devices and remotes work as before.
         for op in ({"op": "switch", "node": 7}, {"op": "switch", "node": "x"},

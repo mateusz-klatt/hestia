@@ -40,20 +40,6 @@ function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
 const isolated = (text: string): string => `\u2068${text.replace(/\s+/g, " ")}\u2069`;
 
 const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
-const FAT_SHORT_STEM_RE = /^[^.]{1,6}~\d+$/;
-
-function fatSplit(segment: string): [string, string] {
-  const dot = segment.lastIndexOf(".");
-  return dot === -1 ? [segment, ""] : [segment.slice(0, dot), segment.slice(dot + 1)];
-}
-
-function segmentMatchesFat(candidate: string, target: string): boolean {
-  if (candidate === target) return true;
-  const [cStem, cExt] = fatSplit(candidate);
-  if (cStem.length > 8 || cExt.length > 3 || !FAT_SHORT_STEM_RE.test(cStem)) return false;
-  const [, tExt] = fatSplit(target);
-  return cExt === tExt.slice(0, 3);
-}
 
 /** Normalize a Flipper Storage VFS / FatFs path (NUL truncation, separators, `.`/`..`,
  *  FatFs trailing spaces/dots, ASCII case folding, and `/any` -> `/ext`). */
@@ -76,18 +62,6 @@ function canonicalIrPath(path: string): string {
   return normalized;
 }
 
-function matchesKlimaIrPath(candidate: string, target: string): boolean {
-  if (candidate === target) return true;
-  if (!candidate.startsWith("/") || !target.startsWith("/")) return false;
-  const cParts = candidate.split("/");
-  const tParts = target.split("/");
-  if (cParts.length !== tParts.length || cParts[1] !== tParts[1]) return false;
-  for (let i = 2; i < cParts.length; i += 1) {
-    if (!segmentMatchesFat(cParts[i] ?? "", tParts[i] ?? "")) return false;
-  }
-  return true;
-}
-
 /** The ids of the rules whose trigger, conditions or actions use the target. */
 export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klimaFile: string | null): string[] {
   const targetKlima = klimaFile === null ? null : canonicalIrPath(klimaFile);
@@ -98,7 +72,7 @@ export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klima
       return node === target || several.some((channel) => Array.isArray(channel) && channel[0] === target);
     }
     return targetKlima !== null && typeof file === "string" && file !== ""
-      && matchesKlimaIrPath(canonicalIrPath(file), targetKlima);
+      && canonicalIrPath(file) === targetKlima;
   };
   return rules.filter((rule) => [rule.trigger, ...rule.conditions, ...rule.actions].some(uses)).map((rule) => rule.id);
 }

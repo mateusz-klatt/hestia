@@ -373,9 +373,10 @@ def export_to_json(*, registry_path, automations_path, path=None) -> bool:
             nodes = {n.key: json.loads(n.entry_json) for n in session.execute(select(Node)).scalars()}
             rules = [json.loads(r.rule_json)
                      for r in session.execute(select(Automation).order_by(Automation.position)).scalars()]
-        Registry(registry_path, nodes=nodes, mode=read_mode(engine)).save()
+        mode = read_mode(engine)
         out = AutomationStore(automations_path)
-        out.rules = {r["id"]: Rule.from_dict(r) for r in rules}
+        out.rules = {r["id"]: Rule.from_dict(r, allow_legacy_ir_controls=True) for r in rules}
+        Registry(registry_path, nodes=nodes, mode=mode).save()
         out.save()
         return True
     finally:

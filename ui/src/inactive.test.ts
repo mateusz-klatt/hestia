@@ -327,14 +327,12 @@ describe("rulesUsing", () => {
     ];
     expect(rulesUsing(unicodeRules, "klima", "/ext/infrared/STRASSE.ir")).toEqual([]);
     expect(rulesUsing(unicodeRules, "klima", "../KLIMA.IR.")).toEqual(["rel"]);
-    // FAT 8.3 short-name aliases match custom long Klima paths, without matching unrelated files.
-    const fatAliasRules = [
-      rule("shortFile", { actions: [{ op: "ir", file: "/ext/infrared/LIVING~1.IR", button: "off" }] as Rule["actions"] }),
-      rule("shortDir", { actions: [{ op: "ir", file: "/any/INFRAR~1/LIVING~1.IR", button: "off" }] as Rule["actions"] }),
-      rule("wrongExt", { actions: [{ op: "ir", file: "/ext/infrared/LIVING~1.TXT", button: "off" }] as Rule["actions"] }),
+    // Unrelated FAT 8.3 short names in the same directory must not falsely match the Klima file.
+    const unrelatedRules = [
+      rule("tvShort", { actions: [{ op: "ir", file: "/ext/infrared/TVREMO~1.IR", button: "off" }] as Rule["actions"] }),
       rule("other", { actions: [{ op: "ir", file: "/ext/infrared/tv.ir", button: "off" }] as Rule["actions"] }),
     ];
-    expect(rulesUsing(fatAliasRules, "klima", "/ext/infrared/living_room_ac.ir")).toEqual(["shortFile", "shortDir"]);
+    expect(rulesUsing(unrelatedRules, "klima", "/ext/infrared/living_room_ac.ir")).toEqual([]);
   });
 });
 
