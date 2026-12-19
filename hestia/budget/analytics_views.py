@@ -1281,9 +1281,10 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         owner = snapshot["owner"]
         connections = {row.id: row for row in session.scalars(select(db.BudgetConnection).where(db.BudgetConnection.owner == owner))}
         components = {(row.account_id, row.operation): row for row in session.scalars(select(db.BudgetComponent).join(db.BudgetAccount).where(
-            db.BudgetAccount.owner == owner, db.BudgetAccount.enabled))}
+            db.BudgetAccount.owner == owner, db.BudgetAccount.enabled, db.BudgetAccount.closed.is_(False)))}
         accounts = session.scalars(select(db.BudgetAccount).join(db.BudgetConnection).where(
-            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(db.BudgetAccount.id))
+            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled,
+            db.BudgetAccount.closed.is_(False)).order_by(db.BudgetAccount.id))
         shared = {key: self._shared_state(session, row) for key, row in connections.items()}
         return [{"account_id": account.id, **{operation: self._component_status(
             components.get((account.id, operation)), operation, account, connections[account.connection_id], now,
@@ -1518,7 +1519,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
     @staticmethod
     def _ledger_as_of(session, owner, evaluation_date):
         selected = select(db.BudgetAccount.id).join(db.BudgetConnection).where(
-            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled)
+            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled,
+            db.BudgetAccount.closed.is_(False))
         component_ts = session.scalar(select(func.max(db.BudgetComponent.last_success)).where(
             db.BudgetComponent.account_id.in_(selected), db.BudgetComponent.operation == "transactions"))
         tx_ts = session.scalar(select(func.max(db.BudgetTransaction.observed_at)).where(
@@ -1611,7 +1613,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         tx_ts = select(func.max(transaction.observed_at)).where(
             transaction.account_id == account.id, transaction.uncertain.is_(False)).scalar_subquery()
         rows = session.execute(select(account.id, component_ts, tx_ts).join(db.BudgetConnection).where(
-            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled))
+            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled, account.closed.is_(False)))
         return {account_id: (component_stamp, tx_stamp) for account_id, component_stamp, tx_stamp in rows}
 
     def _forecast_schedules(self, session, owner, key_context):
@@ -1682,8 +1684,13 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         component_ts = select(component.last_success).where(
             component.account_id == account.id, component.operation == "transactions").scalar_subquery()
         rows = session.execute(select(account.id, component_ts).join(db.BudgetConnection).where(
-            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled))
+            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled, account.closed.is_(False)))
         return {account_id: stamp for account_id, stamp in rows}
+
+    @staticmethod
+    def _closed_accounts(session, owner):
+        return frozenset(session.scalars(select(db.BudgetAccount.id).where(
+            db.BudgetAccount.owner == owner, db.BudgetAccount.closed)))
 
     @staticmethod
     def _selected_card_exposure_inputs(session, owner):
@@ -1694,6 +1701,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 db.BudgetAccount.owner == owner,
                 db.BudgetConnection.owner == owner,
                 db.BudgetAccount.enabled,
+                db.BudgetAccount.closed.is_(False),
                 db.BudgetAccount.kind == "credit_card",
                 db.BudgetAccount.kind_confirmed_at.is_not(None),
             )
@@ -1756,6 +1764,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     account_balance_timestamps=card_balance_ts, one_off_secret=self._cursor_secret,
                     mortgage_debit_evidence=evidence,
                     include_expected_rent_pass_through=include_expected_rent_pass_through,
+                    closed_accounts=self._closed_accounts(session, owner),
                 )
         except month_budget_mod.MonthInputError:
             raise AnalyticsError() from None

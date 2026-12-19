@@ -9,6 +9,7 @@ from unittest import mock
 
 from hestia import db
 from hestia.budget import runtime
+from hestia.budget.scheduler import BudgetScheduler
 from hestia.budget.store import ACCOUNT_KINDS, BudgetStore, BudgetStoreError
 from tests import test_budget_store as fixtures
 from tests.test_budget_runtime import AdvancingTime, SyntheticBank
@@ -85,6 +86,38 @@ class BudgetAccountControlTests(AdvancingTime, unittest.TestCase):
         self.assertFalse(restored["selected"])
         self.assertTrue(restored["configured"])
         self.assertFalse(restored["active"])
+
+    def test_closed_account_is_selected_but_never_fetched_until_it_is_reopened(self):
+        config = fixtures.configuration()
+        fixtures.prepare_selected(self.store, config)
+        account_id = self.store.accounts("owner")[0]["id"]
+        self.assertTrue(BudgetScheduler(self.store).can_start(config.connections[0]))
+        closed = self.store.set_account_closed("owner", account_id, True, actor="operator")
+        self.assertTrue(closed["changed"] and closed["closed"] and closed["selected"])
+        self.assertFalse(closed["active"])
+        self.assertFalse(self.store.set_account_closed("owner", account_id, True, actor="operator")["changed"])
+        self.store.configure(config)
+        listed, = self.store.accounts("owner")
+        self.assertTrue(listed["closed"])
+        self.assertEqual(listed["control_version"], closed["control_version"])
+        self.assertEqual(self.store.selected_hashes("bank", "owner"), set())
+        self.assertFalse(self.store.start_attempt("bank"))
+        self.assertFalse(BudgetScheduler(self.store).can_start(config.connections[0]))
+        with self.assertRaisesRegex(BudgetStoreError, "selection changed"):
+            self.store.start_component_attempt("bank", "synthetic-hash", "balances", attempt_id="attempt")
+        with self.assertRaisesRegex(BudgetStoreError, "selection changed"):
+            self.store.commit_snapshot("bank", fixtures.snapshot(fixtures.transaction(), valid_until=self.now + 10000))
+        status, = self.store.status(owner="owner")
+        self.assertEqual((status["configured_accounts"], status["selected_accounts"]), (1, 0))
+        for component in status["accounts"][0]["components"].values():
+            self.assertEqual((component["state"], component["stale"]), ("blocked", False))
+        with self.assertRaisesRegex(BudgetStoreError, "must be a boolean"):
+            self.store.set_account_closed("owner", account_id, 1, actor="operator")
+        reopened = self.store.set_account_closed("owner", account_id, False, actor="operator")
+        self.assertTrue(reopened["active"])
+        self.assertEqual(self.store.selected_hashes("bank", "owner"), {"synthetic-hash"})
+        audit = [(row.field, row.old_value_json, row.new_value_json) for row in self.rows(db.BudgetAccountAudit)]
+        self.assertEqual(audit[-2:], [("closed", "false", "true"), ("closed", "true", "false")])
 
     def test_kind_confirmation_does_not_change_selection_history_or_quota(self):
         config = fixtures.configuration()

@@ -165,6 +165,12 @@ class BudgetSchedulerTests(unittest.TestCase):
             self.scheduler.reserve_component(replace(self.connection, accounts=()), "synthetic-hash", "transactions",
                                              attempt_id="round", valid_until=self.expiry)
         account_id = self.component().account_id
+        self.store.set_account_closed("owner", account_id, True, actor="owner")
+        with self.assertRaises(BudgetStoreError):
+            self.reserve()
+        with self.assertRaises(BudgetStoreError):
+            self.request()
+        self.store.set_account_closed("owner", account_id, False, actor="owner")
         for field in ("enabled", "configured"):
             with self.sessions.begin() as session:
                 setattr(session.get(db.BudgetAccount, account_id), field, False)

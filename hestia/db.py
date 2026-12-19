@@ -371,6 +371,7 @@ class BudgetAccount(Base):
     enabled: Mapped[bool]
     control_version: Mapped[int] = mapped_column(default=1, server_default=text("1"))
     configured: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
+    closed: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
     kind: Mapped[str] = mapped_column(default="unknown", server_default=text("'unknown'"))
     kind_confirmed_at: Mapped[float | None]
     kind_confirmed_by: Mapped[str | None]

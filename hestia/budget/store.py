@@ -321,7 +321,8 @@ class BudgetStore:
     def _account_dict(self, account, connection, *, session=None):
         return {"id": account.id, "connection": account.connection_id, "configured": account.configured,
                 "selected": account.enabled,
-                "active": account.enabled and account.configured and connection.enabled and not connection.paused,
+                "active": (account.enabled and account.configured and not account.closed and connection.enabled
+                           and not connection.paused),
                 "paused": connection.paused, "control_version": account.control_version,
                 "kind": account.kind, "kind_confirmed_at": account.kind_confirmed_at,
                 "kind_confirmed_by": account.kind_confirmed_by,
@@ -334,7 +335,8 @@ class BudgetStore:
             self._owner(session, owner)
             rows = session.execute(select(Account, Connection).join(Connection).where(
                 Account.owner == owner, Connection.owner == owner).order_by(Account.id))
-            return [self._account_dict(account, connection, session=session) for account, connection in rows]
+            return [{**self._account_dict(account, connection, session=session), "closed": account.closed}
+                    for account, connection in rows]
 
     @staticmethod
     def _actor(actor, origin, *, owner=None):
@@ -406,6 +408,25 @@ class BudgetStore:
                 account.enabled = selected
                 account.control_version += 1
             return {**self._account_dict(account, connection, session=session), "changed": changed}
+
+    def set_account_closed(self, owner, account_id, closed, *, actor, origin="operator"):
+        """Mark an account that no longer exists at the bank.
+
+        A closed account keeps its selection, so its history stays in the reports. It is never fetched, never stale,
+        and owes nothing.
+        """
+        self._actor(actor, origin, owner=owner)
+        if type(closed) is not bool:
+            raise BudgetStoreError("Account closure must be a boolean")
+        with self.transaction() as session:
+            account, connection = self._owned_account(session, owner, account_id)
+            changed = account.closed != closed
+            if changed:
+                self._audit(session, account, actor, origin, "closed", account.closed, closed)
+                account.closed = closed
+                account.control_version += 1
+            return {**self._account_dict(account, connection, session=session), "closed": account.closed,
+                    "changed": changed}
 
     def confirm_account_kind(self, owner, account_id, kind, *, actor, origin="operator", expected_version=None):
         """Record an explicit confirmation without selecting or moving history."""
@@ -480,7 +501,8 @@ class BudgetStore:
     @staticmethod
     def _selected_hashes(session, connection_id, owner):
         return set(session.scalars(select(Account.identification_hash).where(
-            Account.connection_id == connection_id, Account.owner == owner, Account.enabled, Account.configured)))
+            Account.connection_id == connection_id, Account.owner == owner, Account.enabled, Account.configured,
+            Account.closed.is_(False))))
 
     def selected_hashes(self, connection_id, owner):
         with self.sessions() as session:
@@ -514,7 +536,8 @@ class BudgetStore:
                 raise BudgetPausedError("Bank connection is paused")
             self._owner(session, row.owner)
             selected = session.scalar(select(func.count()).select_from(Account).where(
-                Account.connection_id == connection_id, Account.owner == row.owner, Account.enabled, Account.configured))
+                Account.connection_id == connection_id, Account.owner == row.owner, Account.enabled, Account.configured,
+                Account.closed.is_(False)))
             if not selected or row.next_attempt > now:
                 return False
             row.last_attempt, row.next_attempt = now, now + 43200
@@ -534,7 +557,8 @@ class BudgetStore:
             self._owner(session, connection.owner)
             account = session.scalar(select(Account).where(
                 Account.connection_id == connection_id, Account.owner == connection.owner,
-                Account.identification_hash == identity_hash, Account.configured, Account.enabled))
+                Account.identification_hash == identity_hash, Account.configured, Account.enabled,
+                Account.closed.is_(False)))
             if account is None:
                 raise BudgetStoreError(_SELECTION_CHANGED)
             row = self._component(session, account.id, operation)
@@ -575,7 +599,8 @@ class BudgetStore:
     def _snapshot_accounts(self, session, connection, snapshot, *, expected_selection=None):
         self._owner(session, connection.owner)
         accounts = {a.identification_hash: a for a in session.scalars(select(Account).where(
-            Account.connection_id == connection.id, Account.owner == connection.owner, Account.enabled, Account.configured))}
+            Account.connection_id == connection.id, Account.owner == connection.owner, Account.enabled, Account.configured,
+            Account.closed.is_(False)))}
         if expected_selection is not None and set(accounts) != set(expected_selection):
             raise BudgetPausedError(_SELECTION_CHANGED)
         observations = (*snapshot.accounts, *snapshot.errors)
@@ -915,12 +940,12 @@ class BudgetStore:
                 "failures": getattr(component, "failures", 0),
                 "next_attempt": next_attempt, "state": state,
                 "retry_at": retry_at, "suspended": suspended,
-                "stale": age is None or age >= STALE_AFTER[operation],
+                "stale": not account.closed and (age is None or age >= STALE_AFTER[operation]),
                 "age_seconds": age, "stale_after_seconds": STALE_AFTER[operation]}
 
     @staticmethod
     def _component_blocked(account, connection, now):
-        return (not (account.enabled and account.configured and connection.enabled) or connection.paused
+        return (not (account.enabled and account.configured and connection.enabled) or account.closed or connection.paused
                 or connection.valid_until is not None and connection.valid_until <= now
                 or connection.last_error in {"authorization", "invalid_session", "expired_session", "session_mismatch"})
 
@@ -971,7 +996,8 @@ class BudgetStore:
             shared = self._shared_state(session, row)
             accounts = select(Account.id).where(Account.connection_id == row.id, Account.owner == row.owner)
             selected = session.scalar(select(func.count()).select_from(Account).where(
-                Account.connection_id == row.id, Account.owner == row.owner, Account.enabled, Account.configured))
+                Account.connection_id == row.id, Account.owner == row.owner, Account.enabled, Account.configured,
+                Account.closed.is_(False)))
             configured = session.scalar(select(func.count()).select_from(Account).where(
                 Account.connection_id == row.id, Account.owner == row.owner, Account.configured))
             canonical = session.scalar(select(func.count()).select_from(Transaction).where(

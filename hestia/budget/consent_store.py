@@ -302,7 +302,8 @@ class BudgetConsentStore(BudgetJobStore):
             session.execute(text("BEGIN"))
             self._owned_connection(session, owner, connection_id)
             return set(session.scalars(select(Account.identification_hash).where(Account.owner == owner,
-                       Account.connection_id == connection_id, Account.enabled, Account.configured)))
+                       Account.connection_id == connection_id, Account.enabled, Account.configured,
+                       Account.closed.is_(False))))
 
     def flow_for_browser(self, owner, flow_id, auth_fingerprint, nonce_hash):
         with self.transaction() as session:
@@ -437,7 +438,8 @@ class BudgetConsentStore(BudgetJobStore):
             connection = self._owned_connection(session, owner, flow.connection_id)
             self._fence(flow, connection)
             accounts = list(session.scalars(select(Account).where(Account.owner == owner,
-                         Account.connection_id == connection.id, Account.enabled, Account.configured)))
+                         Account.connection_id == connection.id, Account.enabled, Account.configured,
+                         Account.closed.is_(False))))
             actual = {account.identification_hash for account in accounts}
             candidate = self._candidate(session, flow)
             if (candidate is None or actual != selected

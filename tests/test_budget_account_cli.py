@@ -146,6 +146,17 @@ class BudgetAccountCLITests(unittest.TestCase):
         self.assertEqual([(json.loads(row.old_value_json), json.loads(row.new_value_json)) for row in audit],
                          [(False, True), (True, False)])
 
+    def test_close_and_reopen_keep_the_selection(self):
+        account_id = self.account()["id"]
+        self.assertFalse(self.account()["closed"])
+        self.action("select", account_id)
+        for action, closed in (("close", True), ("reopen", False)):
+            result = self.action(action, account_id)
+            self.assertEqual((result["changed"], result["closed"], result["selected"], result["active"]),
+                             (True, closed, True, not closed))
+            self.assertEqual(self.account()["closed"], closed)
+            self.assertFalse(self.action(action, account_id)["changed"])
+
     def test_kind_requires_explicit_confirmation_is_currency_independent_and_does_not_select(self):
         account_id = self.account()["id"]
         with self.sessions.begin() as session:
@@ -185,7 +196,7 @@ class BudgetAccountCLITests(unittest.TestCase):
                     self.assertIn("enabled admin owner", diagnostic)
                     self.assert_redacted(diagnostic)
         for owner, identifier in (("other", account_id), ("owner", "PRIVATE-unknown-local-id")):
-            for action in ("select", "deselect", "confirm-kind"):
+            for action in ("select", "deselect", "close", "reopen", "confirm-kind"):
                 arguments = ["account", action, identifier, "--owner", owner]
                 if action == "confirm-kind":
                     arguments += ["--kind", "other"]

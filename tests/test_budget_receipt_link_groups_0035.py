@@ -79,7 +79,7 @@ class ReceiptLinkGroupsMigrationTests(unittest.TestCase):
             dict(id=owner, owner=owner, application_id="app", bank_name="Bank", country="PL",
                  enabled=True, next_attempt=0, failures=0) for owner in ("alice", "bob")
         ])
-        conn.execute(db.BudgetAccount.__table__.insert(), [
+        conn.execute(Table("budget_accounts", MetaData(), autoload_with=conn).insert(), [
             dict(id=account, owner=owner, connection_id=owner, identification_hash=account, enabled=True,
                  balances_json="[]") for account, owner in (("account", "alice"), ("peer", "alice"), ("other", "bob"))
         ])

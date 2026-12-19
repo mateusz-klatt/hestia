@@ -118,7 +118,7 @@ class BudgetJobStore(BudgetStore):
         account, _ = self._owned_account(session, owner, account_id)
         if account.connection_id != connection.id:
             raise BudgetNotFound()
-        if not (account.enabled and account.configured):
+        if account.closed or not (account.enabled and account.configured):
             raise BudgetStoreError("Bank account is not selected")
 
     def enqueue_refresh(self, owner, connection_id, *, expected_version, idempotency_key,
@@ -200,7 +200,7 @@ class BudgetJobStore(BudgetStore):
             return False
         return session.scalar(select(func.count()).select_from(Account).where(
             Account.connection_id == connection.id, Account.owner == connection.owner,
-            Account.enabled, Account.configured)) > 0
+            Account.enabled, Account.configured, Account.closed.is_(False))) > 0
 
     def background_eligible(self, connection_id):
         """Re-checked when a poller intent starts, before any credential read."""
@@ -258,7 +258,8 @@ class BudgetJobStore(BudgetStore):
             shared = shared_state(session, connection)
             floors = []
             for account in session.scalars(select(Account).where(Account.connection_id == connection_id,
-                                                                 Account.enabled, Account.configured)):
+                                                                 Account.enabled, Account.configured,
+                                                                 Account.closed.is_(False))):
                 for operation in OPERATIONS:
                     if target is not None and (account.identification_hash, operation) not in target:
                         continue

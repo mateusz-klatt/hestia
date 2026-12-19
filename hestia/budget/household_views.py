@@ -294,6 +294,7 @@ class HouseholdReader:
                 account_balances=card_balances, account_credit_limits=card_limits,
                 account_balance_timestamps=card_balance_ts,
                 one_off_secret=self.secret, include_series=include_series,
+                closed_accounts=self.views._closed_accounts(session, owner),
             )
         except month_budget_mod.MonthInputError:
             raise AnalyticsError() from None

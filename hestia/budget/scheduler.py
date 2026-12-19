@@ -99,7 +99,8 @@ class BudgetScheduler:
         account = session.scalar(select(Account).where(Account.connection_id == config.id,
                                                         Account.owner == config.owner,
                                                         Account.identification_hash == primary))
-        if account is None or (active and (primary not in config.accounts or not account.enabled or not account.configured)):
+        if account is None or (active and (primary not in config.accounts or account.closed
+                                           or not account.enabled or not account.configured)):
             raise BudgetStoreError(_SELECTION_CHANGED)
         return account
 
@@ -142,6 +143,7 @@ class BudgetScheduler:
     def _active_accounts(self, session, config):
         return list(session.scalars(select(Account).where(
             Account.connection_id == config.id, Account.owner == config.owner, Account.enabled, Account.configured,
+            Account.closed.is_(False),
             Account.identification_hash.in_(config.accounts))))
 
     def _any_due(self, session, accounts, policy, now, target=None):
