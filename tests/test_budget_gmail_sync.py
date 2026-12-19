@@ -882,7 +882,9 @@ class GmailSyncTests(TestCase):
         self.assertEqual(self.processor.processed, ["a"])
         self.assertEqual(self.transport.requests("/history")[0]["labelId"], ["Label_42"])
         self.assertIn('label:"Bills private"', self.transport.requests("/messages")[-1]["q"][0])
-        self.assertNotIn("after:", self.transport.requests("/messages")[-1]["q"][0])
+        # The import window bounds the scan, and a resumed scan repeats the query that its page token belongs to.
+        first_query = self.transport.requests("/messages")[-1]["q"][0]
+        self.assertIn(f"after:{int(self.clock.wall() - SETTINGS.backfill_days * 86400)} ", first_query)
         self.tick()
         self.transport.profile["historyId"] = "140"
         self.transport.routes[("/messages", "s2")] = response(page("b"))
@@ -890,8 +892,31 @@ class GmailSyncTests(TestCase):
         result = self.sync()
         self.assertFalse(result["has_more"])
         self.assertEqual(self.processor.processed, ["a", "b"])
+        self.assertEqual(self.transport.requests("/messages")[-1]["q"][0], first_query)
         self.assertEqual(self.store.state(OWNER).history_id, "120")
         self.assertIsNone(self.store.state(OWNER).scope_scan_query_hmac)
+        self.assertIsNone(self.store.state(OWNER).resume_cutoff_ts)
+
+    def test_scan_saved_without_a_date_starts_again_with_one(self):
+        self.enable()
+        self.sync()
+        self.tick()
+        self.transport.profile["historyId"] = "120"
+        self.transport.routes[("/history", None)] = response(history("a", token="h2"))
+        self.transport.routes[("/history", "h2")] = response(history("b"))
+        scans = iter((response(page("a")), response(page(token="s2")), response(page("b"))))
+        self.transport.routes[("/messages", None)] = lambda _params: next(scans)
+        self.transport.routes[("/messages", "s2")] = response({}, 429)
+        with self.assertRaisesRegex(GmailError, "quota"):
+            self.sync()
+        with self.sessions.begin() as session:
+            session.get(db.BudgetGmailState, OWNER).resume_cutoff_ts = None
+        self.tick()
+        self.assertFalse(self.sync()["has_more"])
+        self.assertEqual(self.processor.processed, ["a", "b"])
+        self.assertEqual(self.transport.requests("/history")[-1]["pageToken"], ["h2"])
+        self.assertNotIn("pageToken", self.transport.requests("/messages")[-1])
+        self.assertIn("after:", self.transport.requests("/messages")[-1]["q"][0])
 
     def test_gmail_document_queries_include_body_and_pdf_in_a_configured_label(self):
         self.service.settings = replace(SETTINGS, require_sender_authentication=False, label_name="Bills")
@@ -906,7 +931,7 @@ class GmailSyncTests(TestCase):
         queries = [params["q"][0] for params in self.transport.requests("/messages")]
         self.assertEqual(len(queries), 2)
         self.assertIn("after:", queries[0])
-        self.assertNotIn("after:", queries[1])
+        self.assertIn("after:", queries[1])
         for query in queries:
             self.assertIn('label:"Bills" {', query)
             self.assertIn('from:"bills@vendor.test"', query)
@@ -946,7 +971,7 @@ class GmailSyncTests(TestCase):
             self.tick()
             self.sync()
             self.assertEqual(self.processor.processed, ["invoice", "rejected", "other", "failed"])
-            self.assertNotIn("after:", self.transport.requests("/messages")[-1]["q"][0])
+            self.assertIn("after:", self.transport.requests("/messages")[-1]["q"][0])
 
         messages = {row.gmail_id_hmac: row.outcome for row in self.rows(db.BudgetGmailMessage)}
         self.assertEqual(messages, {key(msg): "imported" if msg in ("invoice", "other", "failed") else outcome
