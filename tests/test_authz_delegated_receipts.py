@@ -13,7 +13,8 @@ from sqlalchemy import select
 from hestia import api_contract, authz, db, store_sql, web
 from hestia.budget import device_token, receipt_api
 from hestia.budget.receipt_parser import ReceiptError
-from hestia.budget.receipt_store import BudgetReceiptStore
+from hestia.budget.receipt_store import (MAX_ACTOR_DRAFTS, MAX_DRAFTS, OWNER_DRAFT_RESERVE,
+                                         BudgetReceiptStore)
 from tests import test_budget_api as fixture
 from tests.test_budget_analytics_store import AnalyticsCase
 from tests.test_budget_receipts import confirm_values, receipt_text
@@ -46,7 +47,7 @@ class DelegatedReceiptStoreTests(AnalyticsCase):
         self.grant("budget.receipts.add")
         delegate = self.delegated()
         with mock.patch.object(BudgetReceiptStore, "_candidates", side_effect=AssertionError("bank read")):
-            drafts = [delegate.parse_text("delegate", receipt_text()) for _ in range(3)]
+            drafts = [delegate.parse_text("delegate", receipt_text()) for _ in range(MAX_ACTOR_DRAFTS)]
         self.assertTrue(all(item["candidates"] == [] for item in drafts))
         with self.assertRaises(ReceiptError) as capped:
             delegate.parse_text("delegate", receipt_text())
@@ -81,7 +82,7 @@ class DelegatedReceiptStoreTests(AnalyticsCase):
         self.grant("budget.receipts.add", "budget.receipts.view")
         self.grant("budget.receipts.view", actor="delegate2")
         with self.sessions.begin() as session:
-            for index in range(15):
+            for index in range(MAX_DRAFTS - OWNER_DRAFT_RESERVE):
                 session.add(db.BudgetReceipt(
                     id=str(uuid.uuid4()), owner="owner", submitted_by="owner", status="draft",
                     source_kind="live_text", version=1, created_at=self.now, updated_at=self.now,

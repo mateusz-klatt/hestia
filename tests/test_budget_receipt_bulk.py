@@ -11,6 +11,7 @@ from sqlalchemy import delete, event
 from hestia import api_contract, authz, db, store_sql
 from hestia.budget import receipt_api, receipt_bulk
 from hestia.budget.device_token import DeviceTokenError
+from hestia.budget.receipt_parser import RECEIPT_DRAFT_TTL_SECONDS
 from hestia.budget.receipt_bulk import MAX_PREVIEW_RECEIPTS, MAX_PREVIEW_ROWS, ReceiptBulkPreview, _strong_debit
 from hestia.budget.receipt_fx import write_receipt_conversion
 from hestia.budget.receipt_parser import ReceiptError
@@ -346,7 +347,7 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
             {"total_amount": None}, {"total_amount": "0.00"}, {"total_amount": "-1"}, {"currency": None},
             {"payment_method": "cash"}, {"payment_method": "mixed"},
             {"status": "confirmed", "payment_method": "card"},
-            {"status": "draft", "created_at": self.now - 3 * 86400},
+            {"status": "draft", "created_at": self.now - RECEIPT_DRAFT_TTL_SECONDS},
             {"status": "draft", "raw_text_expires_at": self.now - 1},
             {"owner": "other"}, {"evidence_for_receipt_id": upper},
         ):

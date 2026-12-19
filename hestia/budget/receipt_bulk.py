@@ -9,7 +9,7 @@ from .analytics_core import canonical_money, negate_money, sum_money
 from .device_token import DeviceTokenError
 from .receipt_fx import _PLN_DEBIT_TOLERANCE_WITH_TOKEN, _TOLERANCE as _FX_TOLERANCE, receipt_conversion_key
 from .receipt_fx_rates import NBP_CURRENCIES, NBP_QUOTE_UNITS, _PREFIX as _QUOTE_PREFIX
-from .receipt_parser import DRAFT_TTL_SECONDS, normalize_shop_name
+from .receipt_parser import RECEIPT_DRAFT_TTL_SECONDS, normalize_shop_name
 from .receipt_reconcile import entry_reference_digest
 from .receipt_store import BudgetReceiptStore, _receipt_grouped, _ROW_ID, _shift_clamped
 from .receipt_transaction_search import _private_text
@@ -43,7 +43,7 @@ def _pending_receipts(owner, now):
         or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
         Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
         or_(Receipt.status != "draft", and_(
-            Receipt.created_at > now - DRAFT_TTL_SECONDS,
+            Receipt.created_at > now - RECEIPT_DRAFT_TTL_SECONDS,
             or_(Receipt.raw_text_expires_at.is_(None), Receipt.raw_text_expires_at > now),
         )),
     )

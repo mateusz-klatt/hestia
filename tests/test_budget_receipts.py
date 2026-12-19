@@ -17,7 +17,7 @@ from hestia.budget import receipt_api
 from hestia.budget.analytics_views import BudgetAnalyticsViews
 from hestia.budget.import_file import parse_import
 from hestia.budget.normalize import AccountSnapshot, Snapshot
-from hestia.budget.receipt_parser import (CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, LINE_FIELDS, ReceiptError,
+from hestia.budget.receipt_parser import (CONFIRMED_TEXT_TTL_SECONDS, RECEIPT_DRAFT_TTL_SECONDS, LINE_FIELDS, ReceiptError,
                                          parse_receipt, redact_digit_field, redact_pan, validate_confirm)
 from hestia.budget.receipt_store import BudgetReceiptStore
 from tests import test_budget_api as fixture
@@ -841,7 +841,7 @@ NR KARTY ****5555
         self.decide(debit=("d", "debit-2"), credit=("b", "credit"))
         self.assert_latched(parsed["receipt_id"], confirmed["version"])
 
-    def test_receipt_retention_purge_48h_draft_and_30d_confirmed(self):
+    def test_receipt_retention_purge_14d_draft_and_30d_confirmed(self):
         confirmed_draft = self.draft()
         confirmed = self.receipts.confirm("owner", confirm_values(confirmed_draft))["receipt"]
         self.assertNotIn("raw_ocr_text", confirmed)
@@ -854,7 +854,7 @@ NR KARTY ****5555
             legacy.raw_text_expires_at = confirmed["image_expires_at"]
             legacy.image_relpath = "legacy.webp"
         expired = self.draft(total="7")
-        self.now += DRAFT_TTL_SECONDS + 1
+        self.now += RECEIPT_DRAFT_TTL_SECONDS + 1
         purged = self.receipts.purge_expired("owner")
         self.assertEqual(purged["drafts_purged"], 1)
         self.assertIsNone(self.receipt_row(expired["receipt_id"]))
@@ -1999,7 +1999,7 @@ NR KARTY ****5555
         expired = self.draft(total="7")
         kept = self.draft()
         confirmed = self.receipts.confirm("owner", confirm_values(kept))["receipt"]
-        self.now += DRAFT_TTL_SECONDS + 1
+        self.now += RECEIPT_DRAFT_TTL_SECONDS + 1
         with mock.patch.dict(os.environ, {receipt_api.FLAG: "0"}), \
                 mock.patch("hestia.budget.api._secret", side_effect=AssertionError("browser secret")):
             result = receipt_api.retain_expired(self.path, clock=lambda: self.now)
@@ -2035,7 +2035,7 @@ NR KARTY ****5555
         draft_id = draft["receipt_id"]
         self.assertTrue(any(row.owner == "owner" and row.subject_type == "receipt" and row.subject_id == draft_id
                             for row in self.rows(db.BudgetAnalyticsAudit)))
-        self.now += DRAFT_TTL_SECONDS + 1
+        self.now += RECEIPT_DRAFT_TTL_SECONDS + 1
         purged = self.receipts.purge_expired("owner")
         self.assertNotIn(draft_id, json.dumps(purged))
         self.assertEqual(set(purged), {"drafts_purged", "raw_texts_purged"})

@@ -6817,13 +6817,13 @@ def _receipt_paths():
         "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}},
     }
     # 409 is per route. 411 and 415 are the shared JSON framing checks. 413 is the body cap,
-    # and parse-text also uses 413 when the owner already has 20 active drafts.
+    # and parse-text also uses 413 when a draft limit is reached.
     writes = (
         ("parse-text", "parseBudgetReceiptText", "BudgetReceiptParseTextRequest", "BudgetReceiptParseResult",
          "Paste Live Text, redact PAN data and create a 48-hour draft; JSON body cap 48 KiB.",
          "Requires budget.receipts.add. Bank candidates are available with budget.receipts.match.",
          "SQLite users backend is required (budget_requires_sqlite_users).",
-         "JSON body exceeds 49152 bytes, or the owner already has 20 active drafts (budget_receipt_quota_exceeded)."),
+         "JSON body exceeds 49152 bytes, or a limit of active drafts is reached (budget_receipt_quota_exceeded)."),
         ("confirm", "confirmBudgetReceipt", "BudgetReceiptConfirmRequest", "BudgetReceiptConfirmResult",
          "Validate exact line and total identities, review an optional bank link; JSON body cap 128 KiB.",
          "With budget.receipts.add, a caller can finalize their own draft. Other drafts and saved receipts "
