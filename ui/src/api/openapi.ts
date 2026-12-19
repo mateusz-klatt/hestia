@@ -22717,7 +22717,7 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetError"];
                 };
             };
-            /** @description JSON body exceeds 49152 bytes, or the owner already has 20 active drafts (budget_receipt_quota_exceeded). */
+            /** @description JSON body exceeds 49152 bytes, or a limit of active drafts is reached (budget_receipt_quota_exceeded). */
             413: {
                 headers: {
                     [name: string]: unknown;

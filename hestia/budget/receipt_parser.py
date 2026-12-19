@@ -138,7 +138,9 @@ def _compile_iban_specs():
 
 
 _IBAN_COUNTRY_SPECS = _compile_iban_specs()
-DRAFT_TTL_SECONDS = 48 * 60 * 60
+DRAFT_TTL_SECONDS = 48 * 60 * 60  # payslip drafts
+# A bank can book a purchase days later; the draft must still be there to be matched.
+RECEIPT_DRAFT_TTL_SECONDS = 14 * 24 * 60 * 60
 CONFIRMED_TEXT_TTL_SECONDS = 30 * 24 * 60 * 60
 
 RECEIPT_KINDS = frozenset({"purchase", "refund"})

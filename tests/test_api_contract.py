@@ -62,6 +62,11 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # Receipt drafts are kept for 14 days, with higher limits than the 20 named before (#565).
+        parse_limit = paths["/api/budget/receipts/parse-text"]["post"]["responses"]["413"]
+        self.assertIn("a limit of active drafts is reached", parse_limit["description"])
+        parse_limit["description"] = parse_limit["description"].replace(
+            "a limit of active drafts is reached", "the owner already has 20 active drafts")
         # 0.107.0 (#541): when a presence device's credential ends.
         device = schemas["AlarmPresenceDevice"]
         for name in ("credential_ends_at", "credential_ending"):

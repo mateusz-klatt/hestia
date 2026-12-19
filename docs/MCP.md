@@ -279,7 +279,7 @@ assistant reads the document and sends only the values: `receipt_date`, `total_a
 
 - **Draft only.** The tool never confirms, links, edits or deletes. Review the draft under Receipts,
   where its source is shown as **AI assistant**, and confirm it there. Unconfirmed drafts expire
-  after 48 hours and count towards the draft limits like any other.
+  after 14 days and count towards the draft limits like any other.
 - **Checks.** A wrong NIP checksum or a line whose net total is not its gross total minus its
   discount is refused, so the assistant can read it again. Lines that do not add up to the total are
   saved, and the result states the difference. Such a draft cannot be confirmed until it is corrected.

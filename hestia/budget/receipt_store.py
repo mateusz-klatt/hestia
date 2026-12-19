@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import hashlib
 import hmac
@@ -14,6 +14,7 @@ import os
 import re
 from types import SimpleNamespace
 import uuid
+from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -51,7 +52,7 @@ from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_wind
                                   stored_rounding_delta)
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
                              _REMOVED, _STOP_TOKENS,
-                             CONFIRMED_TEXT_TTL_SECONDS, DRAFT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS,
+                             CONFIRMED_TEXT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS, RECEIPT_DRAFT_TTL_SECONDS,
                              ReceiptError, SubmissionRefusedError, _iban_checksum, chain_for,
                              contains_gateway_marker, merchant_score_groups,
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
@@ -64,14 +65,16 @@ from .receipt_reconcile import (_fingerprint, _payload_party_name, audit_payload
 from .receipt_similar_amount import SIMILAR_AMOUNT_RULE, similar_amount_candidates
 from .views import BudgetHTTPStore
 
-MAX_DRAFTS = 20
-MAX_ACTOR_DRAFTS = 3
+# Live drafts within RECEIPT_DRAFT_TTL_SECONDS.
+MAX_DRAFTS = 100
+MAX_ACTOR_DRAFTS = 20
 SUBMISSION_TTL_SECONDS = 7 * 86400
 _FINGERPRINT_KEY = "mcp_receipt_fingerprint_key"
 MAX_SUBMISSIONS = 500  # per client, actor and ledger within SUBMISSION_TTL_SECONDS
 OWNER_DRAFT_RESERVE = 5
 MAX_CANDIDATES = 100
 _SUGGESTION_WINDOW_DAYS = 2
+_WARSAW = ZoneInfo("Europe/Warsaw")
 _EVIDENCE_PAYEE_HOST_WINDOW_DAYS = 3
 _INVOICE_EARLY_DAYS = 1
 _INVOICE_DUE_GRACE_DAYS = 14
@@ -1369,7 +1372,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     def _purge(self, session, owner, now):
         conditions = [Receipt.status == "draft",
-                      or_(Receipt.raw_text_expires_at <= now, Receipt.created_at <= now - DRAFT_TTL_SECONDS)]
+                      or_(Receipt.raw_text_expires_at <= now, Receipt.created_at <= now - RECEIPT_DRAFT_TTL_SECONDS)]
         query = select(Receipt).where(*conditions)
         if owner is not None:
             query = query.where(Receipt.owner == owner)
@@ -1411,7 +1414,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
     @staticmethod
     def _live_drafts(owner, now):
         """Drafts the next :meth:`_purge` would keep."""
-        return (Receipt.owner == owner, Receipt.status == "draft", Receipt.created_at > now - DRAFT_TTL_SECONDS,
+        return (Receipt.owner == owner, Receipt.status == "draft", Receipt.created_at > now - RECEIPT_DRAFT_TTL_SECONDS,
                 or_(Receipt.raw_text_expires_at.is_(None), Receipt.raw_text_expires_at > now))
 
     def _check_draft_quota(self, session, owner, now):
@@ -1497,6 +1500,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if stored_kind is None:
             raise ReceiptError()
         parsed = parse_receipt(text)
+        if parsed["receipt_date"] is None:
+            # Matching and saving both need a date. The reader sees this one in the draft and can correct it.
+            parsed["receipt_date"] = datetime.fromtimestamp(self._now(), _WARSAW).date().isoformat()
         with self.sessions() as session:
             owner = self._owner(session, owner, "budget.receipts.add")
         identifier = str(uuid.uuid4())

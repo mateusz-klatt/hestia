@@ -269,7 +269,7 @@ class ReceiptAddTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             self.edit(receipt_id, status="confirmed")
 
         def expire(receipt_id):
-            self.edit(receipt_id, created_at=time.time() - receipt_parser.DRAFT_TTL_SECONDS)
+            self.edit(receipt_id, created_at=time.time() - receipt_parser.RECEIPT_DRAFT_TTL_SECONDS)
 
         def expire_text(receipt_id):
             self.edit(receipt_id, raw_text_expires_at=1.0)
