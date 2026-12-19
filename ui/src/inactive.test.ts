@@ -251,13 +251,12 @@ describe("renderInactive", () => {
       devices: { "12": device({ type: "thermostat", name: "Heater" }) },
       klima: { available: true, inactive: false, file: FILE },
     };
-    const pending: ((value: InactiveDevices) => void)[] = [];
-    const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>()
-      .mockResolvedValueOnce(hidden)
-      .mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue(hidden);
     const confirm = vi.fn(() => false);
     const { root, deps, panel } = mount({ fetchInactive, confirm });
     await panel.refresh();
+    const pending: ((value: InactiveDevices) => void)[] = [];
+    fetchInactive.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
     const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
     mark.click();
     const activate = q<HTMLButtonElement>(root, ".inactive-list button");
