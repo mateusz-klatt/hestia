@@ -674,7 +674,10 @@ function ReadyDashboard({ data, series, paceSchedule, categoryMap, categories, l
                 <dd><strong>{money(data.summary.spent)}</strong></dd>
                 {schedulePending || projectedRemaining !== null ? (
                   <>
-                    <dt>{t("budget.monthBudget.remaining")}</dt>
+                    <dt>
+                      {t("budget.monthBudget.remaining")}
+                      {data.coverage.provisional ? <small className="budget-warn"> ({provisionalText})</small> : null}
+                    </dt>
                     <dd><strong>{money(data.summary.remaining)}</strong></dd>
                   </>
                 ) : null}

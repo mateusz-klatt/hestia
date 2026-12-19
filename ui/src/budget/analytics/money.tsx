@@ -6,7 +6,7 @@ import { formatAmount, when } from "../model";
 import { isZero, monthLabel } from "./model";
 import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from "./model";
 
-type Shown = { state: "loading" | "error" } | { state: "ready"; data: AnalyticsMoney };
+type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
 
 export interface MoneyPanelProps {
   api: Pick<BudgetApi, "money">;
@@ -23,10 +23,21 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
     const token = ++generation.current;
     void api.money().then((result) => {
       if (onAccessLoss(result) || token !== generation.current) return;
-      setShown(result.ok ? { state: "ready", data: result.data } : { state: "error" });
+      if (result.ok) {
+        setShown({ state: "ready", data: result.data });
+      } else if (result.status === 404 && result.error !== "budget_analytics_disabled") {
+        setShown({ state: "unavailable" });
+      } else {
+        setShown({ state: "error" });
+      }
     });
     return () => { generation.current += 1; };
   }, [api, revision, onAccessLoss]);
+
+  if (shown.state === "unavailable"
+      || (shown.state === "ready" && shown.data.accounts.length === 0 && shown.data.totals.length === 0)) {
+    return null;
+  }
 
   const title = t("budget.money.title");
   return (
@@ -82,6 +93,7 @@ function AccountTable({ data, title, locale }: { data: AnalyticsMoney; title: st
     { label: t("budget.money.other"), kinds: ["other", "unknown"] },
   ].map(({ label, kinds }) => ({ label, accounts: data.accounts.filter((account) => kinds.includes(account.kind)) }))
     .filter((group) => group.accounts.length > 0);
+  if (groups.length === 0) return null;
   return (
     <div className="budget-table-wrap" role="region" aria-label={title} tabIndex={0}>
       <table className="budget-month-dashboard-table">
@@ -124,7 +136,7 @@ function AccountRow({ account, period, locale }: { account: AnalyticsMoneyAccoun
       <td>
         {account.incomes.length === 0 ? "—" : account.incomes.map((income) => (
           <div key={`${income.category_id}|${income.budget_period}|${income.currency}`}>
-            {income.name} {formatAmount(income.amount, income.currency, locale)}
+            {income.display_name ?? income.name} {formatAmount(income.amount, income.currency, locale)}
             {income.budget_period === period ? null : (
               <span className="budget-muted"> ({t("budget.money.countsFor", { month: monthLabel(income.budget_period, locale) })})</span>
             )}

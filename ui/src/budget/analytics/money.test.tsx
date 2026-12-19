@@ -48,7 +48,8 @@ describe("MoneyPanel", () => {
   it("groups accounts by kind and shows what is available, blocked, owed and came in", async () => {
     await show(ok(moneyOf([
       account({ for_later: "60", left_now: "30", incomes: [
-        { category_id: "salary", name: "Salary", source: "income", budget_period: "2026-12", currency: "PLN", amount: "50" },
+        { category_id: "salary", name: "Salary", display_name: "Paycheck", source: "income", budget_period: "2026-12",
+          currency: "PLN", amount: "50" },
         { category_id: "salary", name: "Salary", source: "income", budget_period: "2027-01", currency: "PLN", amount: "60" },
       ] }),
       account({ account_id: "b", kind: "credit_card", product: null, masked_suffix: null, available: "960", booked: null,
@@ -60,7 +61,7 @@ describe("MoneyPanel", () => {
     expect([text[0], text[2], text[4], text[6]]).toEqual(["Current accounts", "Credit cards", "Savings", "Other accounts"]);
     expect(text[1]).toContain("Example Bank · Synthetic …0001");
     expect(text[1]).toContain("90.00 PLN10.00 PLN blocked30.00 PLN without next month's income");
-    expect(text[1]).toContain("Salary 50.00 PLNSalary 60.00 PLN (counts for January 2027)");
+    expect(text[1]).toContain("Paycheck 50.00 PLNSalary 60.00 PLN (counts for January 2027)");
     expect(text[3]).toContain("Example Bank · Account960.00 PLN40.00 PLN owed—");
     expect(text[5]).toContain("Out of date");
     expect(text[5]).not.toMatch(/blocked|owed|without/);
@@ -69,11 +70,21 @@ describe("MoneyPanel", () => {
       + "Current accounts90.00 PLNCard debt40.00 PLNIncome for the next month60.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
   });
 
-  it("says when a total is incomplete and hides empty kinds", async () => {
+  it("says when a total is incomplete, hides empty tables, and hides the panel when empty or unsupported", async () => {
     await show(ok(moneyOf([], [total({ status: "partial", after_cards: null, left_now: null })])));
     expect(host.textContent).toContain("Incomplete");
+    expect(host.querySelector("table")).toBeNull();
     expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income"
-      + "Unknown: an account or card has no balanceCurrent accounts90.00 PLN");
+      + "Unknown: an account balance or card limit is missingCurrent accounts90.00 PLN");
+
+    await show(ok(moneyOf([], [])), () => false, 1);
+    expect(host.textContent).toBe("");
+
+    await show(() => Promise.resolve({ ok: false, status: 404, error: "budget_http_404" }), () => false, 2);
+    expect(host.textContent).toBe("");
+
+    await show(() => Promise.resolve({ ok: false, status: 404, error: "budget_analytics_disabled" }), () => false, 3);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
   });
 
   it("reports loading and failure, and stops when access is lost", async () => {
