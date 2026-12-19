@@ -449,6 +449,8 @@ class MemberRuleTests(unittest.TestCase):
         for nested in (False, True):
             with self.subTest(nested=nested):
                 self._reset()
+                with self.sessions.begin() as session:
+                    self.engine.load_settings(session)[0].presence_stale_s = SILENT
                 self._count("spouse", "away", "spouse-extra")
                 self.clock.advance(SILENT + 1)
                 self.engine.report_presence("owner-phone", "owner", "home")
@@ -458,10 +460,12 @@ class MemberRuleTests(unittest.TestCase):
                 self.engine.withdraw_presence("spouse-phone", "spouse")  # held=False remembered
                 self.engine.report_presence("owner-phone", "owner", "away")
                 self._assert_state(True, {}, household="empty")
-                # Advance to 1s before spouse-tablet crosses SILENT, then step past SILENT on any 2nd clock read.
+                # Advance to 1s before spouse-tablet crosses SILENT while Auto is still armed, then step
+                # past SILENT on any second clock read.
                 t_before = tablet_at + SILENT - 1
                 self.clock.value = t_before
                 self.engine.report_presence("owner-phone", "owner", "away")
+                self._assert_state(True, {}, household="empty")
                 reads = iter((t_before, t_before + 2, t_before + 2))
                 stepped = lambda: next(reads)
                 with self.sessions.begin() as session:
@@ -471,21 +475,26 @@ class MemberRuleTests(unittest.TestCase):
                     else:
                         alarm.unenroll_device(session, "spouse-extra", clock=stepped)
                 with self.sessions() as session:
-                    self.assertFalse(session.get(db.AlarmHouseholdMember, "spouse").held)
+                    self.assertIs(session.get(db.AlarmHouseholdMember, "spouse").held, False)
                 self.clock.value = tablet_at + SILENT + 1
                 self.engine.report_presence("owner-phone", "owner", "away")
                 self._assert_blocked()
 
-    def test_withdrawing_only_phone_in_manual_armed_mode_sets_held_false(self):
-        """In manual MODE_ARMED, self-withdrawing the member's only phone still records held=False."""
+    def test_withdrawing_a_phone_in_manual_armed_mode_sets_held_false_while_another_counts(self):
+        """In manual MODE_ARMED, self-withdrawing a phone persists held=False even while another phone counts."""
         self._reset()
+        self._count("spouse", "away", "spouse-tablet")
         self.engine.report_presence("owner-phone", "owner", "away")
         self.engine.report_presence("spouse-phone", "spouse", "away")
         self.engine.set_mode("armed", "owner")
         self.engine.withdraw_presence("spouse-phone", "spouse")
         with self.sessions() as session:
-            self.assertFalse(session.get(db.AlarmHouseholdMember, "spouse").held)
+            self.assertIs(session.get(db.AlarmHouseholdMember, "spouse").held, False)
         self.engine.set_mode("auto", "owner")
+        self._assert_state(True, {}, household="empty")
+        self.died_at = self.clock()
+        self._only_the_owner_reports(1, 6)
+        self._the_dead_phone_goes_silent()
         self._assert_blocked()
 
     def test_a_left_out_member_who_signs_in_again_and_never_reports_is_missing_once_that_phone_drops_out(self):
