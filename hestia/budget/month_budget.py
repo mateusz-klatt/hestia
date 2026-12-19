@@ -1315,8 +1315,9 @@ def _evaluate_monthly_budget_core(
         "has_activity": selected_bucket.has_activity,
     }
     card_exposure = {"status": "unavailable", "amount": None, "as_of_date": None}
+    # A closed account has a kind, for its history, but no timestamp: it isn't fetched, and it owes nothing.
     card_debt = _compute_card_debt(
-        account_kinds=account_kinds,
+        account_kinds={key: kind for key, kind in account_kinds.items() if key in account_component_timestamps},
         account_balances=account_balances,
         account_credit_limits=account_credit_limits,
         account_balance_timestamps=account_balance_timestamps,

@@ -369,6 +369,16 @@ class LifecycleTests(JobStoreCase):
         self.assertEqual([row.id for row in self.rows(db.BudgetJob)], [active["id"]])
         self.assertEqual(len(self.rows(db.BudgetJobRequest)), 1)
 
+    def test_closed_account_is_no_refresh_target_and_does_not_keep_the_poller_busy(self):
+        self.opt_in()
+        for name in ("hash-a", "hash-b"):
+            self.assertTrue(self.store.background_eligible("bank"))
+            self.store.set_account_closed("owner", self.accounts[name], True, actor="owner")
+        self.assertFalse(self.store.background_eligible("bank"))
+        self.assertIsNone(self.store.next_attempt("bank", None))
+        with self.assertRaisesRegex(BudgetStoreError, "not selected"):
+            self.enqueue(account_id=self.accounts["hash-a"])
+
     def test_target_hash_and_next_attempt(self):
         whole = {"account_id": None, "owner": "owner", "connection_id": "bank"}
         self.assertIsNone(self.store.target_hash(whole))

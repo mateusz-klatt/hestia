@@ -48,7 +48,9 @@ def execute(args):
                                             actor="operator:" + str(os.geteuid()))}
         if args.command == "account":
             actor = "operator:" + str(os.geteuid())
-            if args.action == "confirm-kind":
+            if args.action in ("close", "reopen"):
+                account = store.set_account_closed(args.owner, args.account_id, args.action == "close", actor=actor)
+            elif args.action == "confirm-kind":
                 account = store.confirm_account_kind(args.owner, args.account_id, args.kind, actor=actor)
             else:
                 account = store.set_account_selected(args.owner, args.account_id, args.action == "select", actor=actor)
@@ -123,9 +125,9 @@ def main(argv=None):
     importing.add_argument("--file", required=True, help="Private JSON snapshot file")
     accounts = commands.add_parser("accounts", help="List local account metadata for one owner")
     accounts.add_argument("--owner", required=True, help="Existing enabled admin username")
-    account = commands.add_parser("account", help="Set local account selection or confirm its kind")
+    account = commands.add_parser("account", help="Set local account selection, close an account, or confirm its kind")
     actions = account.add_subparsers(dest="action", required=True)
-    for name in ("select", "deselect", "confirm-kind"):
+    for name in ("select", "deselect", "close", "reopen", "confirm-kind"):
         action = actions.add_parser(name)
         action.add_argument("account_id", help="Local account ID from accounts")
         action.add_argument("--owner", required=True, help="Existing enabled admin username")

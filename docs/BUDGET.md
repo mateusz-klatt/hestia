@@ -508,6 +508,7 @@ python -m hestia.budget --config /secure/budget.json --db /secure/test.db accoun
 python -m hestia.budget --config /secure/budget.json --db /secure/test.db account select LOCAL_ACCOUNT_ID --owner existing-admin
 python -m hestia.budget --config /secure/budget.json --db /secure/test.db account confirm-kind LOCAL_ACCOUNT_ID --owner existing-admin --kind credit_card
 python -m hestia.budget --config /secure/budget.json --db /secure/test.db account deselect LOCAL_ACCOUNT_ID --owner existing-admin
+python -m hestia.budget --config /secure/budget.json --db /secure/test.db account close LOCAL_ACCOUNT_ID --owner existing-admin
 ```
 
 These privileged local CLI actions act on behalf of the named, existing enabled
@@ -516,6 +517,11 @@ and mutation are owner-scoped: another owner's ID is rejected without returning
 that account's data. The operator actor is recorded as `operator:<process uid>`;
 there are no caller-supplied actor/origin flags. Web controls use the separate
 guarded HTTP surface described above and audit the authenticated owner.
+
+`account close` marks an account that no longer exists at the bank, and `account
+reopen` takes that back. A closed account keeps its selection, so its history stays
+in the reports and can still be imported offline. It is never fetched, never counts
+as stale, and is left out of the card debt and of the consent's account selection.
 
 Confirmable kinds are `current`, `savings`, `credit_card` and `other`. Kind does not
 infer currency or select an account; selecting does not confirm kind. Different

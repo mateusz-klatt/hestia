@@ -2520,6 +2520,34 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
         self.assertEqual(live_empty["coverage"]["ledger_as_of"], self.now - 60)
         self.assertEqual(live_empty["coverage"]["stale_selected_accounts"], 2)
 
+    def test_closed_card_keeps_its_history_but_is_never_stale_and_owes_nothing(self):
+        card = self.accounts["a"]
+        salary = self.store.create_category("owner", "Synthetic salary")["id"]
+        config = mock.patch.dict(os.environ, {
+            month_budget.MONTH_CONFIG_ENV: json.dumps({"owner": {"income_category_ids": [salary]}})})
+        config.start()
+        self.addCleanup(config.stop)
+        self.add_transaction("a", "card-purchase", amount="40", booking_date="2026-11-10")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransaction, (card, "card-purchase")).observed_at = self.now - 30 * 86400
+            account = session.get(db.BudgetAccount, card)
+            account.kind, account.kind_confirmed_at = "credit_card", self.now
+            account.balances_json = json.dumps([{"name": "Avail", "balance_type": "ITAV", "reference_date": None,
+                                                 "balance_amount": {"amount": "100", "currency": "PLN"}}])
+        self.store.set_account_credit_limit("owner", card, {"amount": "500", "currency": "PLN"}, actor="owner")
+        opened, forecast = self.store.monthly_budget("owner"), self.store.forecast("owner", months="1")
+        self.assertEqual(opened["card_debt"]["amount"], "400")
+        self.store.set_account_closed("owner", card, True, actor="owner")
+        closed, later = self.store.monthly_budget("owner"), self.store.forecast("owner", months="1")
+        self.assertEqual(closed["card_debt"]["accounts"], [])
+        self.assertEqual(closed["card_debt"]["status"], "unavailable")
+        self.assertEqual(closed["coverage"]["stale_selected_accounts"],
+                         opened["coverage"]["stale_selected_accounts"] - 1)
+        self.assertEqual(later["summary"]["selected_accounts"], forecast["summary"]["selected_accounts"] - 1)
+        for field in ("summary", "category_spend"):
+            self.assertEqual(closed[field], opened[field])
+        self.assertGreater(float(closed["summary"]["spent"]), 0)
+
     def test_end_to_end_rules_passthrough_moved_salary_category_rename_and_error_mappings(self):
         salary = self.store.create_category("owner", "Wynagrodzenie")
         zus = self.store.create_category("owner", "Świadczenia ZUS")

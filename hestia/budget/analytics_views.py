@@ -1611,7 +1611,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         tx_ts = select(func.max(transaction.observed_at)).where(
             transaction.account_id == account.id, transaction.uncertain.is_(False)).scalar_subquery()
         rows = session.execute(select(account.id, component_ts, tx_ts).join(db.BudgetConnection).where(
-            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled))
+            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled, account.closed.is_(False)))
         return {account_id: (component_stamp, tx_stamp) for account_id, component_stamp, tx_stamp in rows}
 
     def _forecast_schedules(self, session, owner, key_context):
@@ -1682,7 +1682,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         component_ts = select(component.last_success).where(
             component.account_id == account.id, component.operation == "transactions").scalar_subquery()
         rows = session.execute(select(account.id, component_ts).join(db.BudgetConnection).where(
-            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled))
+            account.owner == owner, db.BudgetConnection.owner == owner, account.enabled, account.closed.is_(False)))
         return {account_id: stamp for account_id, stamp in rows}
 
     @staticmethod
@@ -1694,6 +1694,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 db.BudgetAccount.owner == owner,
                 db.BudgetConnection.owner == owner,
                 db.BudgetAccount.enabled,
+                db.BudgetAccount.closed.is_(False),
                 db.BudgetAccount.kind == "credit_card",
                 db.BudgetAccount.kind_confirmed_at.is_not(None),
             )
