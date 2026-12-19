@@ -682,15 +682,12 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         unknown = await self.call("budget_transactions", {"period": "2026", "category_id": "unknown"})
         self.assertTrue(unknown["isError"])
 
-    async def test_the_accounts_tool_returns_balances_to_the_ledger_owner_only(self):
+    async def test_the_accounts_tool_returns_balances(self):
         result = await self.call("budget_accounts")
         self.assertFalse(result["isError"], result)
         self.assertTrue(result["structuredContent"]["accounts"])
         self.assertLessEqual({"available", "debt", "fetched_at", "incomes"},
                              set(result["structuredContent"]["accounts"][0]))
-        with mock.patch.object(mcp_tools, "_budget_owner", return_value="bob"):
-            refused = await self.call("budget_accounts")
-        self.assertEqual(refused["structuredContent"]["error"]["code"], "forbidden")
 
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""

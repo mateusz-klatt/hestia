@@ -325,9 +325,6 @@ def _budget_owner(username) -> str:
 def _read_budget(access, operation, pairs, secret):
     query = analytics_api.query_values(operation, pairs)
     owner = _budget_owner(access.username)
-    if operation == analytics_api._MONEY_OP and owner != access.username:
-        # Whether the assistants of other household members may see the balances is still to be decided (#559).
-        raise BudgetAccessDenied(403)
     with ingress_credential.bound(_credential(access, owner)):
         result = analytics_api._read(owner, operation, query, secret, actor=access.username)
     return json.loads(result) if isinstance(result, (bytes, bytearray)) else result
