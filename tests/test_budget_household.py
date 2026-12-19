@@ -532,6 +532,14 @@ class HouseholdAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("10000", encoded)
         self.assertNotIn("9900", encoded)
 
+        self.store.set_account_closed("alice", self.alice_id, True, actor="alice")
+        with mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            closed_spouse = await (await self.fetch("monthly-budget", params={"period": PERIOD})).json()
+        self.assertEqual(closed_spouse["budget"]["card_debt"], {
+            "status": "unavailable", "amount": None, "currency": "PLN", "as_of_date": None,
+        })
+        self.assertEqual(closed_spouse["budget"]["summary"], spouse_month["budget"]["summary"])
+
     async def test_spouse_views_omit_counterparty_account_fields(self):
         mask = "PL** … 1234"
         digest = "cd" * 32

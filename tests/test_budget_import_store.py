@@ -178,6 +178,16 @@ class BudgetImportStoreTests(unittest.TestCase):
         report = self.store.import_snapshot(config, self.imported(fixtures.transaction(), config=config))
         self.assertEqual((report["inserted"], report["duplicates_of_api"], report["unresolved"]), (1, 0, 0))
 
+    def test_import_on_closed_account_keeps_closed_and_selected(self):
+        config = fixtures.configuration()
+        fixtures.prepare_selected(self.store, config)
+        account_id = self.store.accounts("owner")[0]["id"]
+        self.store.set_account_closed("owner", account_id, True, actor="owner")
+        report = self.store.import_snapshot(config, self.imported(fixtures.transaction(), config=config))
+        self.assertEqual(report["inserted"], 1)
+        listed, = self.store.accounts("owner")
+        self.assertEqual((listed["closed"], listed["selected"], listed["active"]), (True, True, False))
+
     def test_api_duplicate_comparison_fails_closed_on_invalid_stored_payload(self):
         from hestia.budget.store import _matches_api_transaction
 

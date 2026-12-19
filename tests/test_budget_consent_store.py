@@ -126,6 +126,18 @@ class LifecycleTests(ConsentCase):
         with self.assertRaises(BudgetConsentError):
             self.adopt(second)
 
+    def test_renew_ignores_closed_account_missing_at_the_bank(self):
+        first, _prior = self.candidate()
+        self.adopt(first)
+        self.store.set_account_closed("owner", self.accounts["hash-b"], True, actor="owner")
+        self.assertEqual(self.store.consent_selected_hashes("owner", "bank"), {"hash-a"})
+        self.now += 61
+        second, fresh = self.candidate(intent="renew", hashes=("hash-a",))
+        adopted = self.adopt(second, self.store.consent_selected_hashes("owner", "bank"))
+        self.assertEqual((adopted["id"], adopted["status"]), (fresh["id"], "ACTIVE"))
+        accounts = {row["id"]: row for row in self.store.accounts("owner")}
+        self.assertTrue(accounts[self.accounts["hash-b"]]["closed"] and accounts[self.accounts["hash-b"]]["selected"])
+
     def test_cancel_during_exchange_retains_known_candidate_but_cannot_adopt(self):
         flow = self.exchange()
         canceled = self.store.cancel("owner", flow["id"], AUTH, NONCE)

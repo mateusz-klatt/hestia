@@ -2522,6 +2522,7 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
 
     def test_closed_card_keeps_its_history_but_is_never_stale_and_owes_nothing(self):
         card = self.accounts["a"]
+        open_card = self.accounts["b"]
         salary = self.store.create_category("owner", "Synthetic salary")["id"]
         config = mock.patch.dict(os.environ, {
             month_budget.MONTH_CONFIG_ENV: json.dumps({"owner": {"income_category_ids": [salary]}})})
@@ -2534,10 +2535,18 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
             account.kind, account.kind_confirmed_at = "credit_card", self.now
             account.balances_json = json.dumps([{"name": "Avail", "balance_type": "ITAV", "reference_date": None,
                                                  "balance_amount": {"amount": "100", "currency": "PLN"}}])
+            session.get(db.BudgetComponent, (card, "balances")).last_success = self.now
+            session.get(db.BudgetComponent, (card, "transactions")).suspended = True
         self.store.set_account_credit_limit("owner", card, {"amount": "500", "currency": "PLN"}, actor="owner")
+        before_overview = self.store.overview("owner", "2026-11")
+        self.assertIn(card, [item["account_id"] for item in before_overview["scope"]["freshness"]])
         opened, forecast = self.store.monthly_budget("owner"), self.store.forecast("owner", months="1")
         self.assertEqual(opened["card_debt"]["amount"], "400")
         self.store.set_account_closed("owner", card, True, actor="owner")
+        after_overview = self.store.overview("owner", "2026-11")
+        self.assertNotIn(card, [item["account_id"] for item in after_overview["scope"]["freshness"]])
+        self.assertFalse(any(item["transactions"]["suspended"] for item in after_overview["scope"]["freshness"]))
+        self.assertEqual(after_overview["currencies"], before_overview["currencies"])
         closed, later = self.store.monthly_budget("owner"), self.store.forecast("owner", months="1")
         self.assertEqual(closed["card_debt"]["accounts"], [])
         self.assertEqual(closed["card_debt"]["status"], "unavailable")
@@ -2547,6 +2556,43 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
         for field in ("summary", "category_spend"):
             self.assertEqual(closed[field], opened[field])
         self.assertGreater(float(closed["summary"]["spent"]), 0)
+
+        # Open confirmed card alongside the closed card (without transaction timestamps) keeps card_debt available
+        # in both monthly_budget and monthly_budget_charts.
+        with self.sessions.begin() as session:
+            second = session.get(db.BudgetAccount, open_card)
+            second.kind, second.kind_confirmed_at = "credit_card", self.now
+            second.balances_json = json.dumps([{"name": "Avail", "balance_type": "ITAV", "reference_date": "2026-11-22",
+                                                "balance_amount": {"amount": "750", "currency": "PLN"}}])
+            session.get(db.BudgetComponent, (open_card, "balances")).last_success = self.now
+        self.store.set_account_credit_limit("owner", open_card, {"amount": "1000", "currency": "PLN"}, actor="owner")
+        both_month = self.store.monthly_budget("owner")
+        both_charts = self.store.monthly_budget_charts("owner", history="6")
+        for payload in (both_month, both_charts["budget"]):
+            self.assertEqual((payload["card_debt"]["status"], payload["card_debt"]["amount"]), ("available", "250"))
+            self.assertEqual([item["account_id"] for item in payload["card_debt"]["accounts"]], [open_card])
+
+    def test_closed_account_import_does_not_mask_stale_open_accounts_in_mortgages_and_inbox(self):
+        self.store.save_mortgage_schedule(
+            "owner", label="Synthetic mortgage", amount="2000", currency="PLN", due_day=10,
+            start_date="2026-11-01", remind_days_before=5, destination_kind="owner_inbox",
+            enabled=True, expected_version=0,
+        )
+        self.add_transaction("a", "recent-closed", amount="15", booking_date="2026-11-20")
+        self.add_transaction("b", "old-open", amount="25", booking_date="2026-11-01")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransaction, (self.accounts["a"], "recent-closed")).observed_at = self.now - 60
+            session.get(db.BudgetTransaction, (self.accounts["b"], "old-open")).observed_at = self.now - 10 * 86400
+        self.assertFalse(self.store.mortgages("owner")["reminders"][0]["freshness_stale"])
+        before_inbox = next(item for item in self.store.inbox("owner")["items"] if item["kind"] == "mortgage_due")
+        self.assertFalse(before_inbox["params"]["freshness_stale"])
+
+        self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
+        mortgages = self.store.mortgages("owner")
+        self.assertEqual(mortgages["ledger_as_of"], "2026-11-12")
+        self.assertTrue(mortgages["reminders"][0]["freshness_stale"])
+        after_inbox = next(item for item in self.store.inbox("owner")["items"] if item["kind"] == "mortgage_due")
+        self.assertTrue(after_inbox["params"]["freshness_stale"])
 
     def test_end_to_end_rules_passthrough_moved_salary_category_rename_and_error_mappings(self):
         salary = self.store.create_category("owner", "Wynagrodzenie")

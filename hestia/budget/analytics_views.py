@@ -1281,9 +1281,10 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         owner = snapshot["owner"]
         connections = {row.id: row for row in session.scalars(select(db.BudgetConnection).where(db.BudgetConnection.owner == owner))}
         components = {(row.account_id, row.operation): row for row in session.scalars(select(db.BudgetComponent).join(db.BudgetAccount).where(
-            db.BudgetAccount.owner == owner, db.BudgetAccount.enabled))}
+            db.BudgetAccount.owner == owner, db.BudgetAccount.enabled, db.BudgetAccount.closed.is_(False)))}
         accounts = session.scalars(select(db.BudgetAccount).join(db.BudgetConnection).where(
-            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(db.BudgetAccount.id))
+            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled,
+            db.BudgetAccount.closed.is_(False)).order_by(db.BudgetAccount.id))
         shared = {key: self._shared_state(session, row) for key, row in connections.items()}
         return [{"account_id": account.id, **{operation: self._component_status(
             components.get((account.id, operation)), operation, account, connections[account.connection_id], now,
@@ -1518,7 +1519,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
     @staticmethod
     def _ledger_as_of(session, owner, evaluation_date):
         selected = select(db.BudgetAccount.id).join(db.BudgetConnection).where(
-            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled)
+            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled,
+            db.BudgetAccount.closed.is_(False))
         component_ts = session.scalar(select(func.max(db.BudgetComponent.last_success)).where(
             db.BudgetComponent.account_id.in_(selected), db.BudgetComponent.operation == "transactions"))
         tx_ts = session.scalar(select(func.max(db.BudgetTransaction.observed_at)).where(
