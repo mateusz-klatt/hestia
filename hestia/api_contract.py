@@ -7654,7 +7654,8 @@ def _analytics_paths():
             f"Available from {MONEY_VERSION_LABEL}. Returns each selected account with its available and booked "
             "balance or its card debt, the time of the last fetch, and the configured income and rent that came in for "
             "the current budget month or a later one. Totals are by currency. Amounts come from the last stored "
-            "fetches. Makes no bank requests and no database writes."
+            "fetches. Makes no bank requests and leaves ledger data untouched (delegated reads record an access audit "
+            "entry)."
         )),
         "monthly-budget/charts": ("Read the owner-private monthly budget dashboard and chart series", (
             "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw "

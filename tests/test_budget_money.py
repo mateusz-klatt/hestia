@@ -91,7 +91,12 @@ class AccountTests(unittest.TestCase):
             row = self.one(balances=balances)
             self.assertEqual((row["status"], row["available"], row["currency"]), ("unavailable", None, "PLN"))
         inferred = self.one(balances=[balance("ITBD", "10", "EUR")], currency=None)
-        self.assertEqual((inferred["status"], inferred["available"], inferred["currency"]), ("unavailable", None, "EUR"))
+        self.assertEqual((inferred["status"], inferred["available"], inferred["booked"], inferred["currency"]),
+                         ("unavailable", None, "10", "EUR"))
+        ambiguous_booked = self.one(balances=[balance("ITAV", "1", "PLN"), balance("ITAV", "2", "EUR"),
+                                              balance("ITBD", "10", "EUR")], currency=None)
+        self.assertEqual((ambiguous_booked["available"], ambiguous_booked["booked"], ambiguous_booked["currency"]),
+                         (None, "10", "EUR"))
         ambiguous = self.one(balances=[balance("ITAV", "1", "PLN"), balance("ITAV", "2", "EUR")], currency=None)
         self.assertEqual((ambiguous["status"], ambiguous["available"], ambiguous["currency"]), ("unavailable", None, None))
 
@@ -114,8 +119,30 @@ class AccountTests(unittest.TestCase):
                        credit("10", "salary", None), credit("10", "salary", "2026-12-01", currency="pln")):
             with self.subTest(bad_tx=bad_tx), self.assertRaises(month_budget.MonthDataError):
                 evaluate([account(balances=[balance("ITAV", "1")])], [bad_tx])
+        for bad_currency in ("pln", "", 123):
+            with self.subTest(bad_currency=bad_currency), self.assertRaises(month_budget.MonthDataError):
+                evaluate([{**account(), "currency": bad_currency}])
         with self.assertRaises(month_budget.MonthLimitError):
             self.one(balances=[balance("ITAV", "9" * 193)])
+
+    def test_mismatched_card_limit_and_multi_currency_itav_mark_all_affected_currency_totals_partial(self):
+        eur = account("eur", balances=[balance("ITAV", "200", "EUR")], currency="EUR")
+        pln = account("pln", balances=[balance("ITAV", "100", "PLN")], currency="PLN")
+        limit = {"amount": "5000", "currency": "PLN"}
+        for bad_card in (account("card", "credit_card", balances=[balance("ITAV", "750", "EUR")],
+                                 currency="EUR", credit_limit=limit),
+                         account("card", "credit_card", balances=[], currency="EUR", credit_limit=limit)):
+            totals = {row["currency"]: row for row in evaluate([eur, pln, bad_card])["totals"]}
+            self.assertEqual((totals["EUR"]["status"], totals["EUR"]["after_cards"], totals["EUR"]["left_now"]),
+                             ("partial", None, None))
+            self.assertEqual((totals["PLN"]["status"], totals["PLN"]["after_cards"], totals["PLN"]["left_now"]),
+                             ("partial", None, None))
+        multi_current = account("multi", "current",
+                                balances=[balance("ITAV", "10", "PLN"), balance("ITAV", "20", "EUR")],
+                                currency="PLN")
+        multi_totals = {row["currency"]: row for row in evaluate([eur, pln, multi_current])["totals"]}
+        self.assertEqual((multi_totals["EUR"]["status"], multi_totals["EUR"]["after_cards"]), ("partial", None))
+        self.assertEqual((multi_totals["PLN"]["status"], multi_totals["PLN"]["after_cards"]), ("partial", None))
 
     def test_api_only_savings_or_card_without_itav_does_not_wipe_unrelated_after_cards(self):
         eur = account("eur", balances=[balance("ITAV", "200", "EUR")], currency=None)
@@ -238,6 +265,8 @@ class StoreTests(ProjectionCase):
             session.get(db.BudgetAccount, self.accounts["d"]).enabled = False
             session.add(db.BudgetAccountDisplay(account_id=self.accounts["a"], product="Example", currency="PLN",
                         masked_suffix="0001", observed_at=self.now, imported_at=self.now, digest="synthetic"))
+            session.add(db.BudgetAccountDisplay(account_id=self.accounts["b"], product="Card", currency="PLN",
+                        masked_suffix="bad", observed_at=self.now, imported_at=self.now, digest="synthetic-b"))
         self.identities("b", [identity("123456789012")])
         self.store.set_account_credit_limit("owner", self.accounts["b"], {"amount": "1000", "currency": "PLN"}, actor="owner")
         config = {month_budget.MONTH_CONFIG_ENV: json.dumps({"owner": {"income_category_ids": [salary]}})}

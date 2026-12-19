@@ -221,6 +221,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                          {json.dumps({"actor": "member", "via": "browser"}, sort_keys=True)})
         self.assertIn("connections", {action for _o, _a, action, _after in rows})
         self.assertIn("analytics/transactions", {action for _o, _a, action, _after in rows})
+        self.assertIn("analytics/money", {action for _o, _a, action, _after in rows})
         count = len(rows)
         await self.get(api.PREFIX + "/connections", member)
         self.assertEqual(len(self.audit_rows()), count)  # throttled inside the 60-second window

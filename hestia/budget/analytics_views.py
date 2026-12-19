@@ -1823,8 +1823,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             result = []
             for row in rows:
                 label = account_label_mod.account_label(row[7], row[8])
-                suffix = row[7] if row[7] is not None else (
-                    None if label is None else label[-account_label_mod.SUFFIX_LENGTH:])
+                suffix = None if label is None else label[-account_label_mod.SUFFIX_LENGTH:]
                 result.append({
                     "id": row[0], "kind": "unknown" if row[2] is None else row[1], "balances": json.loads(row[3]),
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,

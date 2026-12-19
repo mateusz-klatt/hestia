@@ -750,7 +750,7 @@ export interface paths {
         };
         /**
          * Read the money on the selected accounts
-         * @description Available from 0.108.0. Returns each selected account with its available and booked balance or its card debt, the time of the last fetch, and the configured income and rent that came in for the current budget month or a later one. Totals are by currency. Amounts come from the last stored fetches. Makes no bank requests and no database writes.
+         * @description Available from 0.108.0. Returns each selected account with its available and booked balance or its card debt, the time of the last fetch, and the configured income and rent that came in for the current budget month or a later one. Totals are by currency. Amounts come from the last stored fetches. Makes no bank requests and leaves ledger data untouched (delegated reads record an access audit entry).
          */
         get: operations["getBudgetAnalyticsMoney"];
         put?: never;
