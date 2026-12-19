@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+import errno
 import fcntl
 import logging
 import os
@@ -230,6 +231,20 @@ class DemoGateway:
             await asyncio.sleep(retry_secs)
 
 
+def _is_dangling_symlink(path: str) -> bool:
+    """True only when ``path`` is a symlink whose target is definitively absent (ENOENT / ENOTDIR).
+
+    Other errors (such as ``EACCES`` or ``ELOOP``) are treated as protected so an unreadable live
+    symlink is never replaced."""
+    if not os.path.islink(path):
+        return False
+    try:
+        os.stat(path)
+        return False
+    except OSError as exc:
+        return exc.errno in (errno.ENOENT, errno.ENOTDIR)
+
+
 class DemoTransmitter:
     """The Flipper's side of :mod:`hestia.flipper`, on a pseudo-terminal: every command succeeds."""
 
@@ -265,7 +280,7 @@ class DemoTransmitter:
         demo instance); replaces only a dangling symlink left behind by a crashed run.
         """
         with self._dir_lock():
-            if os.path.lexists(self.link) and (not os.path.islink(self.link) or os.path.exists(self.link)):
+            if os.path.lexists(self.link) and not _is_dangling_symlink(self.link):
                 raise FileExistsError(self.link)
             self._master, self._slave = os.openpty()         # keep both ends: reads fail when no one holds the slave
             linked = False
@@ -280,16 +295,25 @@ class DemoTransmitter:
             except BaseException:
                 if linked:
                     self._unlink_owned_locked()
-                os.close(self._master)
-                os.close(self._slave)
+                try:
+                    os.close(self._master)
+                finally:
+                    os.close(self._slave)
                 raise
 
     def close(self) -> None:
-        asyncio.get_running_loop().remove_reader(self._master)
-        with self._dir_lock():
-            self._unlink_owned_locked()
-        os.close(self._master)
-        os.close(self._slave)
+        try:
+            asyncio.get_running_loop().remove_reader(self._master)
+            try:
+                with self._dir_lock():
+                    self._unlink_owned_locked()
+            except FileNotFoundError:
+                pass
+        finally:
+            try:
+                os.close(self._master)
+            finally:
+                os.close(self._slave)
 
     def _on_readable(self) -> None:
         if reply := self.feed(os.read(self._master, 4096)):

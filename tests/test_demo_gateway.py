@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
+import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -244,6 +246,26 @@ class DemoTransmitterTest(unittest.IsolatedAsyncioTestCase):
                 gateway.DemoTransmitter(link).open()
         self.assertFalse(os.path.lexists(link))
         self.assertEqual(close_fd.call_count, 3)  # 2 PTY fds + 1 parent dir lock fd
+
+    async def test_unreadable_symlink_is_not_treated_as_dangling(self):
+        link = self._link()
+        os.symlink("/protected/flipper", link)
+        with mock.patch.object(os, "stat", side_effect=PermissionError(errno.EACCES, "denied")), \
+                mock.patch.object(os, "openpty", wraps=os.openpty) as openpty:
+            with self.assertRaises(FileExistsError):
+                gateway.DemoTransmitter(link).open()
+        openpty.assert_not_called()
+        self.assertEqual(os.readlink(link), "/protected/flipper")
+
+    async def test_close_closes_both_pty_fds_even_when_parent_directory_is_gone(self):
+        link = self._link()
+        parent = Path(link).parent
+        transmitter = gateway.DemoTransmitter(link)
+        transmitter.open()
+        shutil.rmtree(parent)
+        with mock.patch.object(os, "close", wraps=os.close) as close_fd:
+            transmitter.close()
+        self.assertEqual(close_fd.call_count, 2)
 
     async def test_an_abandoned_session_does_not_block_the_next_one(self):
         command = flipper._main_frame(1, flipper._APP_START, b"")
