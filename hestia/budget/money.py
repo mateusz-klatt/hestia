@@ -20,59 +20,84 @@ from .store import BudgetStoreError, parse_credit_limit
 
 _ZERO = "0"
 _TOTAL_KINDS = {"current": "current", "savings": "savings"}
+_SPENDING_KINDS = {"current", "credit_card"}
 
 
-def _balance(entries, balance_type, evaluation_date):
-    """The only balance of this type as ``(amount, currency, reference_date)``; ``None`` if absent or ambiguous."""
+def _balances(entries):
+    """Validated balances grouped by ``balance_type`` and ``currency``, plus all observed currencies."""
     if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
         raise month.MonthDataError()
-    found = []
+    grouped = defaultdict(lambda: defaultdict(list))
+    currencies = set()
     for entry in entries:
-        if not isinstance(entry, Mapping):
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("balance_type"), str):
             raise month.MonthDataError()
-        if entry.get("balance_type") == balance_type:
-            found.append(entry)
+        amount, reference_date = entry.get("balance_amount"), entry.get("reference_date")
+        if not isinstance(amount, Mapping):
+            raise month.MonthDataError()
+        currency = amount.get("currency")
+        if not isinstance(currency, str) or not month._CURRENCY_RE.fullmatch(currency):
+            raise month.MonthDataError()
+        try:
+            value = core.canonical_money(amount.get("amount"))
+        except core.AnalyticsError:
+            raise month.MonthDataError() from None
+        if reference_date is not None:
+            month._valid_iso_date(reference_date)
+        checked = month._check_aggregate(value)
+        grouped[entry["balance_type"]][currency].append((checked, currency, reference_date))
+        currencies.add(currency)
+    return grouped, currencies
+
+
+def _select_balance(by_currency, evaluation_date, *, prefer_currency=None):
+    """The only usable balance for ``prefer_currency`` (or the sole currency), else ``None``."""
+    if prefer_currency is not None and prefer_currency in by_currency:
+        found = by_currency[prefer_currency]
+    elif len(by_currency) == 1:
+        found, = by_currency.values()
+    else:
+        return None
     if len(found) != 1:
         return None
-    amount, reference_date = found[0].get("balance_amount"), found[0].get("reference_date")
-    if not isinstance(amount, Mapping):
-        raise month.MonthDataError()
-    currency = amount.get("currency")
-    if not isinstance(currency, str) or not month._CURRENCY_RE.fullmatch(currency):
-        raise month.MonthDataError()
-    try:
-        value = core.canonical_money(amount.get("amount"))
-    except core.AnalyticsError:
-        raise month.MonthDataError() from None
-    if reference_date is not None and month._valid_iso_date(reference_date) > evaluation_date:
+    value, currency, reference_date = found[0]
+    if reference_date is not None and reference_date > evaluation_date:
         return None
-    return month._check_aggregate(value), currency, reference_date
+    return value, currency, reference_date
 
 
-def _card(limit, available, currency):
-    """``(limit, debt)`` of a credit card, or two ``None`` without a usable limit."""
-    if limit is None or available is None:
-        return None, None
+def _parse_limit(limit):
+    if limit is None:
+        return None
     try:
-        parsed = parse_credit_limit(limit)
+        return parse_credit_limit(limit)
     except BudgetStoreError:
         raise month.MonthDataError() from None
-    if parsed["currency"] != currency:
+
+
+def _card(parsed_limit, available, currency):
+    """``(limit, debt)`` of a credit card, or two ``None`` without a usable limit."""
+    if parsed_limit is None or available is None or parsed_limit["currency"] != currency:
         return None, None
-    return parsed["amount"], month._max_money(month._sub_money(parsed["amount"], available), _ZERO)
+    return parsed_limit["amount"], month._max_money(month._sub_money(parsed_limit["amount"], available), _ZERO)
 
 
 def _account(row, *, evaluated_at, evaluation_date):
     stamp = row["fetched_at"]
     fetched_at = None if stamp is None else min(month._validate_timestamp(stamp), evaluated_at)
-    available = _balance(row["balances"], "ITAV", evaluation_date)
-    amount, currency, reference_date = available or (None, row["currency"], None)
+    grouped, observed_currencies = _balances(row["balances"])
     kind = row["kind"]
+    parsed_limit = _parse_limit(row["credit_limit"]) if kind == "credit_card" else None
+    prefer_currency = None if parsed_limit is None else parsed_limit["currency"]
+    available = _select_balance(grouped.get("ITAV", {}), evaluation_date, prefer_currency=prefer_currency)
+    fallback_currency = row["currency"] or prefer_currency or (
+        next(iter(observed_currencies)) if len(observed_currencies) == 1 else None)
+    amount, currency, reference_date = available or (None, fallback_currency, None)
     booked = limit = debt = held = None
     if kind == "credit_card":
-        limit, debt = _card(row["credit_limit"], amount, currency)
+        limit, debt = _card(parsed_limit, amount, currency)
     else:
-        found = _balance(row["balances"], "ITBD", evaluation_date)
+        found = _select_balance(grouped.get("ITBD", {}), evaluation_date, prefer_currency=currency)
         if found is not None and available is not None and found[1] == currency:
             booked = found[0]
             difference = month._sub_money(booked, amount)
@@ -98,7 +123,15 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
     grouped = defaultdict(list)
     for row in transactions:
         payload, effective = row["payload"], row["effective"]
-        category, posted = effective["category_id"], core.effective_date(payload)
+        try:
+            posted = core.effective_date(payload)
+            value = month._check_aggregate(core.canonical_money(payload.get("amount")))
+        except core.AnalyticsError:
+            raise month.MonthDataError() from None
+        currency = payload.get("currency")
+        if posted is None or not isinstance(currency, str) or not month._CURRENCY_RE.fullmatch(currency):
+            raise month.MonthDataError()
+        category = effective["category_id"]
         if payload["credit_debit_indicator"] != "CRDT" or effective["kind"] != "income" or posted > evaluation_date:
             continue
         if category in income:
@@ -108,7 +141,7 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
         else:
             continue
         if budget_period >= period:
-            grouped[(row["account_id"], budget_period, category, payload["currency"])].append(payload["amount"])
+            grouped[(row["account_id"], budget_period, category, currency)].append(value)
     result = defaultdict(list)
     for (account_id, budget_period, category, currency), amounts in sorted(grouped.items()):
         result[account_id].append({
@@ -130,6 +163,7 @@ def _later(row, period):
 def _totals(accounts):
     """Sums by currency. ``after_cards`` needs every current account and card of that currency."""
     unknown_currency = any(row["currency"] is None for row in accounts)
+    unknown_spending = any(row["currency"] is None and row["kind"] in _SPENDING_KINDS for row in accounts)
     result = []
     for currency in sorted({row["currency"] for row in accounts if row["currency"] is not None}):
         sums, missing = {"current": [], "savings": [], "other": [], "card_debt": [], "for_later": []}, set()
@@ -148,7 +182,7 @@ def _totals(accounts):
                     sums["for_later"].append(row["for_later"])
             partial = partial or value is None or row["status"] != "available"
         total = {field: month._sum_money_checked(values) for field, values in sums.items()}
-        complete = not unknown_currency and not missing & {"current", "card_debt"}
+        complete = not unknown_spending and not missing & {"current", "card_debt"}
         after_cards = month._sub_money(total["current"], total["card_debt"]) if complete else None
         result.append({"currency": currency, "status": "partial" if partial else "available", **total,
                        "after_cards": after_cards,

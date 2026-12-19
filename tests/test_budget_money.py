@@ -12,7 +12,7 @@ from sqlalchemy import text
 from hestia import api_contract, db
 from hestia.budget import money, month_budget
 from hestia.budget.config import BudgetConfigError
-from tests.test_budget_analytics_views import ProjectionCase
+from tests.test_budget_analytics_views import ProjectionCase, identity
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc).timestamp()
 PASS_THROUGH = month_budget.PassThroughSettings(rent_category_id="rent", mortgage_category_id="mortgage")
@@ -60,12 +60,18 @@ class AccountTests(unittest.TestCase):
         for extra in ([], [balance("ITBD", "1", "EUR")]):
             row = self.one(balances=[balance("ITAV", "5"), *extra])
             self.assertEqual((row["available"], row["booked"], row["held"]), ("5", None, None))
+        matched = self.one(balances=[balance("ITAV", "90", "PLN"), balance("ITBD", "100", "PLN"),
+                                     balance("ITBD", "5", "EUR")], currency=None)
+        self.assertEqual((matched["available"], matched["booked"], matched["held"]), ("90", "100", "10"))
 
     def test_card_debt_is_the_limit_minus_what_is_available_whatever_is_booked(self):
         for booked in ("0", "1000"):
             row = self.one(kind="credit_card", credit_limit={"amount": "1000", "currency": "PLN"},
                            balances=[balance("ITBD", booked), balance("ITAV", "750")])
             self.assertEqual((row["debt"], row["credit_limit"], row["booked"], row["held"]), ("250", "1000", None, None))
+        multi = self.one(kind="credit_card", credit_limit={"amount": "1000", "currency": "PLN"}, currency=None,
+                         balances=[balance("ITAV", "750", "PLN"), balance("ITAV", "0", "EUR")])
+        self.assertEqual((multi["debt"], multi["credit_limit"], multi["currency"]), ("250", "1000", "PLN"))
         overpaid = self.one(kind="credit_card", credit_limit={"amount": "1000", "currency": "PLN"},
                             balances=[balance("ITAV", "1010")])
         self.assertEqual(overpaid["debt"], "0")
@@ -77,11 +83,17 @@ class AccountTests(unittest.TestCase):
                         {"balances": [balance("ITAV", "750", "EUR")], "credit_limit": limit}):
             row = self.one(kind="credit_card", **changes)
             self.assertEqual((row["debt"], row["credit_limit"]), (None, None))
+        unfetched = self.one(kind="credit_card", balances=[], credit_limit=limit, currency=None)
+        self.assertEqual((unfetched["currency"], unfetched["debt"]), ("PLN", None))
 
     def test_a_missing_ambiguous_or_future_balance_is_unavailable(self):
         for balances in ([], [balance("ITAV", "1"), balance("ITAV", "2")], [balance("ITAV", "1", "PLN", "2026-12-20")]):
             row = self.one(balances=balances)
             self.assertEqual((row["status"], row["available"], row["currency"]), ("unavailable", None, "PLN"))
+        inferred = self.one(balances=[balance("ITBD", "10", "EUR")], currency=None)
+        self.assertEqual((inferred["status"], inferred["available"], inferred["currency"]), ("unavailable", None, "EUR"))
+        ambiguous = self.one(balances=[balance("ITAV", "1", "PLN"), balance("ITAV", "2", "EUR")], currency=None)
+        self.assertEqual((ambiguous["status"], ambiguous["available"], ambiguous["currency"]), ("unavailable", None, None))
 
     def test_an_old_or_never_dated_fetch_is_stale(self):
         for changes in ({"fetched_at": NOW - 86400}, {"fetched_at": None}):
@@ -90,15 +102,36 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.one(balances=[balance("ITAV", "1")], fetched_at=NOW + 60)["fetched_at"], NOW)
 
     def test_corrupt_stored_data_is_refused(self):
-        bad = ("text", ["text"], [{"balance_type": "ITAV"}], [balance("ITAV", "1", "pln")], [balance("ITAV", "x")],
-               [balance("ITAV", "1", "PLN", "19.12.2026")])
+        bad = ("text", ["text"], [{}], [{"balance_type": "ITAV"}], [{"balance_type": "ITAV"}, {"balance_type": "ITAV"}],
+               [balance("ITAV", "1", "pln")], [balance("ITAV", "x")], [balance("ITAV", "1", "PLN", "19.12.2026")])
         for balances in bad:
             with self.subTest(balances=balances), self.assertRaises(month_budget.MonthDataError):
                 evaluate([{**account(), "balances": balances}])
-        with self.assertRaises(month_budget.MonthDataError):
-            self.one(kind="credit_card", credit_limit={"amount": "x", "currency": "PLN"}, balances=[balance("ITAV", "1")])
+        for balances in ([], [balance("ITAV", "1")]):
+            with self.subTest(card_balances=balances), self.assertRaises(month_budget.MonthDataError):
+                self.one(kind="credit_card", credit_limit={"amount": "x", "currency": "PLN"}, balances=balances)
+        for bad_tx in (credit("x", "salary", "2026-12-01"), credit("10", "salary", "bad-date"),
+                       credit("10", "salary", None), credit("10", "salary", "2026-12-01", currency="pln")):
+            with self.subTest(bad_tx=bad_tx), self.assertRaises(month_budget.MonthDataError):
+                evaluate([account(balances=[balance("ITAV", "1")])], [bad_tx])
         with self.assertRaises(month_budget.MonthLimitError):
             self.one(balances=[balance("ITAV", "9" * 193)])
+
+    def test_api_only_savings_or_card_without_itav_does_not_wipe_unrelated_after_cards(self):
+        eur = account("eur", balances=[balance("ITAV", "200", "EUR")], currency=None)
+        pln = account("pln", balances=[balance("ITAV", "100", "PLN")], currency=None)
+        savings = account("sav", "savings", balances=[], currency=None)
+        other = account("oth", "other", balances=[], currency=None)
+        totals = {row["currency"]: row for row in evaluate([eur, pln, savings, other])["totals"]}
+        self.assertEqual((totals["EUR"]["status"], totals["EUR"]["after_cards"], totals["EUR"]["left_now"]),
+                         ("partial", "200", "200"))
+        self.assertEqual((totals["PLN"]["status"], totals["PLN"]["after_cards"], totals["PLN"]["left_now"]),
+                         ("partial", "100", "100"))
+        pln_card = account("card", "credit_card", balances=[], currency=None,
+                           credit_limit={"amount": "5000", "currency": "PLN"})
+        with_card = {row["currency"]: row for row in evaluate([eur, pln, pln_card])["totals"]}
+        self.assertEqual((with_card["EUR"]["status"], with_card["EUR"]["after_cards"]), ("available", "200"))
+        self.assertEqual((with_card["PLN"]["status"], with_card["PLN"]["after_cards"]), ("partial", None))
 
 
 class TotalTests(unittest.TestCase):
@@ -205,6 +238,7 @@ class StoreTests(ProjectionCase):
             session.get(db.BudgetAccount, self.accounts["d"]).enabled = False
             session.add(db.BudgetAccountDisplay(account_id=self.accounts["a"], product="Example", currency="PLN",
                         masked_suffix="0001", observed_at=self.now, imported_at=self.now, digest="synthetic"))
+        self.identities("b", [identity("123456789012")])
         self.store.set_account_credit_limit("owner", self.accounts["b"], {"amount": "1000", "currency": "PLN"}, actor="owner")
         config = {month_budget.MONTH_CONFIG_ENV: json.dumps({"owner": {"income_category_ids": [salary]}})}
         with mock.patch.dict(os.environ, config):
@@ -214,17 +248,34 @@ class StoreTests(ProjectionCase):
             self.assertEqual(set(rows), {self.accounts[name] for name in "abc"})
             first = rows[self.accounts["a"]]
             self.assertEqual((first["product"], first["masked_suffix"], first["fetched_at"]), ("Example", "0001", NOW - 60))
+            self.assertEqual(rows[self.accounts["b"]]["masked_suffix"], "9012")
+            self.assertIsNone(rows[self.accounts["c"]]["masked_suffix"])
             self.assertEqual([(item["name"], item["amount"]) for item in first["incomes"]], [("Synthetic salary", "300")])
             self.assertEqual(rows[self.accounts["c"]]["kind"], "unknown")
             self.assertEqual([(t["current"], t["other"], t["card_debt"], t["after_cards"]) for t in result["totals"]],
                              [("250", "70", "100", "150")])
+            self.store.set_account_closed("owner", self.accounts["c"], True, actor="owner")
+            without_closed = self.store.money("owner")
+            self.assertEqual({row["account_id"] for row in without_closed["accounts"]},
+                             {self.accounts["a"], self.accounts["b"]})
+            self.assertEqual(without_closed["totals"][0]["other"], "0")
             for stored, code, status in (("{", "budget_analytics_data_error", 500), ('["x"]', "budget_analytics_data_error", 500),
                                          (json.dumps([balance("ITAV", "9" * 193)]), "budget_analytics_limit", 413)):
                 with self.sessions.begin() as session:
                     session.execute(text("UPDATE budget_accounts SET balances_json = :value WHERE id = :id"),
                                     {"value": stored, "id": self.accounts["a"]})
                 self.assert_invalid(lambda: self.store.money("owner"), code=code, status=status)
+            with self.sessions.begin() as session:
+                session.execute(text("UPDATE budget_accounts SET balances_json = '[]' WHERE id = :id"),
+                                {"id": self.accounts["a"]})
+                session.execute(text("UPDATE budget_transactions SET payload_json = '{' WHERE account_id = :id"),
+                                {"id": self.accounts["a"]})
+            self.assert_invalid(lambda: self.store.money("owner"), code="budget_analytics_data_error", status=500)
         self.assertIsNone(self.store.money("other")["income_window"])
+        with mock.patch.object(self.store, "_projection",
+                               side_effect=self.store._projection.__func__.__globals__["AnalyticsError"](
+                                   "budget_analytics_limit", 413)):
+            self.assert_invalid(lambda: self.store.money("owner"), code="budget_analytics_limit", status=413)
 
 
 if __name__ == "__main__":
