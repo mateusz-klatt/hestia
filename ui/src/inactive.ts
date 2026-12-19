@@ -39,16 +39,35 @@ function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
 /** Text from a person inside a translated sentence: one line, and its direction doesn't affect the rest. */
 const isolated = (text: string): string => `\u2068${text.replace(/\s+/g, " ")}\u2069`;
 
+/** Normalize a Flipper Storage VFS path (separators, `.`/`..`, case, and `/any` -> `/ext`). */
+function canonicalIrPath(path: string): string {
+  const replaced = path.replace(/\\/g, "/");
+  const absolute = replaced.startsWith("/");
+  const parts: string[] = [];
+  for (const segment of replaced.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+      else if (!absolute) parts.push("..");
+    } else {
+      parts.push(segment.toLowerCase());
+    }
+  }
+  const normalized = absolute ? `/${parts.join("/")}` : (parts.join("/") || ".");
+  if (normalized === "/any" || normalized.startsWith("/any/")) return `/ext${normalized.slice(4)}`;
+  return normalized;
+}
+
 /** The ids of the rules whose trigger, conditions or actions use the target. */
 export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klimaFile: string | null): string[] {
+  const targetKlima = klimaFile === null ? null : canonicalIrPath(klimaFile);
   const uses = (part: unknown): boolean => {
     const { node, file, channels } = part as { node?: unknown; file?: unknown; channels?: unknown };
     if (target !== "klima") {
       const several = Array.isArray(channels) ? (channels as unknown[]) : [];
       return node === target || several.some((channel) => Array.isArray(channel) && channel[0] === target);
     }
-    // The infrared sender's SD card ignores the case of a file name.
-    return klimaFile !== null && typeof file === "string" && file.toLowerCase() === klimaFile.toLowerCase();
+    return targetKlima !== null && typeof file === "string" && file !== "" && canonicalIrPath(file) === targetKlima;
   };
   return rules.filter((rule) => [rule.trigger, ...rule.conditions, ...rule.actions].some(uses)).map((rule) => rule.id);
 }
@@ -107,7 +126,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       choiceGone ||= chosen !== "" && chosen !== marked;
       if (choiceGone) select.selectedIndex = -1;
     }
-    mark.disabled = busy || select.selectedIndex < 0;
+    mark.disabled = busy || asking || select.selectedIndex < 0;
   }
 
   function hiddenRow(target: InactiveTarget, label: string): HTMLLIElement {
@@ -118,8 +137,8 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     activate.type = "button";
     activate.textContent = t("inactive.activate");
     activate.setAttribute("aria-label", `${t("inactive.activate")}: ${label}`);
-    activate.disabled = busy;
-    activate.addEventListener("click", () => void change(target, false));
+    activate.disabled = busy || asking;
+    activate.addEventListener("click", () => { if (!busy && !asking) void change(target, false); });
     item.append(name, activate);
     const used = ruleText(target);
     if (used !== "") {
@@ -171,7 +190,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       rules = nextRules ?? rules;
       if (complete) newest = mine;
       else shown = null; // the next snapshot tries again
-      draw(!busy);
+      draw(!(busy || asking));
     }
     return complete;
   }
@@ -184,8 +203,12 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     else if (status.textContent === failed) say("");
   }
 
-  async function change(target: InactiveTarget, inactive: boolean): Promise<void> {
-    const focused = container.contains(document.activeElement);
+  async function change(
+    target: InactiveTarget,
+    inactive: boolean,
+    focused = container.contains(document.activeElement),
+  ): Promise<void> {
+    if (busy || asking) return;
     busy = true;
     draw();
     say("…");
@@ -202,7 +225,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) focusPick();
   }
 
-  async function ask(): Promise<void> {
+  async function ask(focused: boolean): Promise<void> {
     const target = select.value === "klima" ? "klima" : Number(select.value);
     const name = isolated(select.selectedOptions[0]?.textContent ?? "");
     // The rules may have changed since the panel was drawn, also on this page.
@@ -211,19 +234,30 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       return;
     }
     const message = [t("inactive.confirm", { name }), ruleText(target)].filter((part) => part !== "").join("\n\n");
-    if (deps.confirm(message)) await change(target, true);
+    if (deps.confirm(message)) {
+      asking = false;
+      await change(target, true, focused);
+    }
   }
 
   select.addEventListener("blur", () => { if (choiceSkipped) drawChoice(false); });
   select.addEventListener("change", () => {
     choiceGone = false;
     marked = "";
-    mark.disabled = busy;
+    mark.disabled = busy || asking;
   });
   mark.addEventListener("click", () => {
-    if (asking) return;
+    if (busy || asking) return;
+    const focused = container.contains(document.activeElement);
     asking = true;
-    void ask().finally(() => { asking = false; });
+    draw();
+    void ask(focused).finally(() => {
+      if (asking) {
+        asking = false;
+        draw();
+        if (focused && document.activeElement === document.body) focusPick();
+      }
+    });
   });
 
   draw();

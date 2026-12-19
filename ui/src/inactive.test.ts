@@ -246,6 +246,30 @@ describe("renderInactive", () => {
     expect(document.activeElement).toBe(select);
   });
 
+  it("disables activate buttons while mark confirmation is loading", async () => {
+    const hidden: InactiveDevices = {
+      devices: { "12": device({ type: "thermostat", name: "Heater" }) },
+      klima: { available: true, inactive: false, file: FILE },
+    };
+    const pending: ((value: InactiveDevices) => void)[] = [];
+    const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>()
+      .mockResolvedValueOnce(hidden)
+      .mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const confirm = vi.fn(() => false);
+    const { root, deps, panel } = mount({ fetchInactive, confirm });
+    await panel.refresh();
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    mark.click();
+    const activate = q<HTMLButtonElement>(root, ".inactive-list button");
+    expect(mark.disabled).toBe(true);
+    expect(activate.disabled).toBe(true);
+    activate.click();
+    expect(deps.setInactive).not.toHaveBeenCalled();
+    pending[0]?.(hidden);
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(q<HTMLButtonElement>(root, ".inactive-list button").disabled).toBe(false);
+  });
+
   it("has nothing to mark without devices", () => {
     const { root, panel } = mount({ fetchInactive: () => Promise.resolve(null) });
     panel.setDevices({}, true);
@@ -258,6 +282,13 @@ describe("rulesUsing", () => {
     expect(rulesUsing(rules, "klima", null)).toEqual([]);
     expect(rulesUsing(rules, "klima", FILE)).toEqual(["cool"]);
     expect(rulesUsing(rules, "klima", FILE.toUpperCase())).toEqual(["cool"]);
+    const variantRules = [
+      rule("dot", { actions: [{ op: "ir", file: "/ext/infrared/./klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("parent", { actions: [{ op: "ir", file: "//ext//infrared/x/../klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("backslash", { actions: [{ op: "ir", file: "/ext/infrared\\klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("any", { actions: [{ op: "ir", file: "/any/infrared/klima.ir", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(variantRules, "klima", FILE)).toEqual(["dot", "parent", "backslash", "any"]);
   });
 });
 

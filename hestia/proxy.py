@@ -34,6 +34,7 @@ import json
 import logging
 import math
 import os
+import posixpath
 import signal
 import time
 from dataclasses import dataclass, field
@@ -1047,8 +1048,9 @@ def _feed_discovery(rt, frame) -> bool:
     identity_changed = False
     for node in affected:
         info = report[node]   # classifier.observe/ingest_roster already added the node
-        if rt.registry.observe(node, info["type"], info["confidence"],
-                               info.get("power"), info.get("battery")):
+        if (rt.registry.observe(node, info["type"], info["confidence"],
+                                info.get("power"), info.get("battery"))
+                and not is_inactive(rt.registry, node)):
             identity_changed = True   # full scan — every node still mirrored
     return identity_changed
 
@@ -1747,7 +1749,7 @@ def _record_klima_state(rt, ir_file: str, button: str) -> None:
     preset / unknown name — ``parse_klima_command`` returns None). ``off`` retains the last mode/temp for
     display context. An unchanged re-send publishes nothing — avoids autosave/SSE churn on a repeat press."""
     klima_file = KLIMA.get("file")
-    if not klima_file or ir_file != klima_file:
+    if not klima_file or not _is_klima_ir_file(ir_file, klima_file):
         return
     parsed = parse_klima_command(button)
     if parsed is None:
@@ -1908,6 +1910,27 @@ ALARM_SENSOR_IN_USE = "alarm_sensor_in_use"
 ALARM_UNAVAILABLE = "alarm_unavailable"
 
 
+def _canonical_ir_path(path: object) -> "str | None":
+    """Normalize a Flipper Zero Storage VFS path for case-insensitive comparison.
+
+    Collapses separators, ``.``/``..`` segments, leading double slashes, and Flipper's ``/any`` storage alias
+    (which resolves to ``/ext`` on the SD card) so non-canonical paths cannot bypass inactive-klima gating."""
+    if not isinstance(path, str) or not path:
+        return None
+    normalized = posixpath.normpath(path.replace("\\", "/"))
+    if normalized.startswith("//"):
+        normalized = "/" + normalized.lstrip("/")
+    lowered = normalized.casefold()
+    if lowered == "/any" or lowered.startswith("/any/"):
+        lowered = "/ext" + lowered[4:]
+    return lowered
+
+
+def _is_klima_ir_file(path: object, target: "str | None" = None) -> bool:
+    canon_path = _canonical_ir_path(path)
+    return canon_path is not None and canon_path == _canonical_ir_path(KLIMA_IR_FILE if target is None else target)
+
+
 def active_part(rt, op) -> "dict | None":
     """What is left of a control op or a rule action without inactive devices: ``op`` itself when none is inactive,
     ``None`` when nothing is left. A malformed op is returned as it is, for whoever builds its command to report. A
@@ -1915,9 +1938,7 @@ def active_part(rt, op) -> "dict | None":
     stands at the switch, and in proxy mode the cloud runs it anyway."""
     registry = getattr(rt, "registry", None)
     if op.get("op") == "ir":
-        # The Flipper's SD card ignores the case of a file name.
-        is_klima = str(op.get("file")).casefold() == KLIMA_IR_FILE.casefold()
-        return None if is_klima and is_inactive(registry, KLIMA_KEY) else op
+        return None if _is_klima_ir_file(op.get("file")) and is_inactive(registry, KLIMA_KEY) else op
     try:
         if op.get("op") != "lights":
             return None if is_inactive(registry, _key(op["node"])) else op
@@ -1960,9 +1981,9 @@ async def _control_inactive_set(rt, op):
     target, inactive = op.get("target"), op.get("inactive")
     if not isinstance(inactive, bool):
         raise ValueError(f"inactive_set requires a boolean 'inactive', got {inactive!r}")
-    if not _known_target(rt, target):
-        raise ValueError("unknown device")
     async with rt.inactive_lock:                 # one at a time, so none sees or undoes the half-done change of another
+        if not _known_target(rt, target):
+            raise ValueError("unknown device")
         if inactive and not is_inactive(rt.registry, target):
             error = await _mark_inactive(rt, target)
         else:
@@ -1993,20 +2014,37 @@ async def _mark_inactive(rt, target) -> "str | None":
     error = await _alarm_objection(rt, target)
     if error is not None:
         return error
-    # Asked again with the mark set. The alarm's settings refuse an inactive sensor, so whichever of the two changes
-    # comes second sees the first.
-    rt.registry.set_inactive(target, True)
-    marked = False
-    try:
-        error = await _alarm_objection(rt, target) or await _saved(rt)
-        marked = error is None
-        return error
-    finally:
-        if marked:
-            rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
-        else:
-            rt.registry.set_inactive(target, False)
-        rt.event_bus.publish({"type": "discovery_changed"})   # also when undone: a client may have seen the mark
+    # Hold save_lock across the provisional mark, the second alarm check, and the write so no concurrent _persist
+    # can flush an uncommitted inactive flag to disk/SQLite before the alarm check settles, and so a write that lands
+    # under cancellation is never rolled back only in memory (matching _commit_automation).
+    async with rt.save_lock:
+        rt.registry.set_inactive(target, True)
+        marked = False
+        cancelled = None
+        try:
+            error = await _alarm_objection(rt, target)
+            if error is not None:
+                return error
+            payload = rt.registry.serialize()
+            rt.registry.dirty = False
+            try:
+                cancelled = await _write_and_settle(rt.registry.write_payload, payload)
+            except OSError as exc:
+                rt.registry.dirty = True
+                return f"registry save failed: {exc!r}"
+            except asyncio.CancelledError:
+                rt.registry.dirty = True
+                raise
+            marked = True
+        finally:
+            if marked:
+                rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
+            else:
+                rt.registry.set_inactive(target, False)
+            rt.event_bus.publish({"type": "discovery_changed"})   # also when undone: a client may have seen the mark
+        if cancelled is not None:
+            raise cancelled
+        return None
 
 
 async def _control_ir(rt, op):
