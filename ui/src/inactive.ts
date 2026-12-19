@@ -39,9 +39,13 @@ function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
 /** Text from a person inside a translated sentence: one line, and its direction doesn't affect the rest. */
 const isolated = (text: string): string => `\u2068${text.replace(/\s+/g, " ")}\u2069`;
 
-/** Normalize a Flipper Storage VFS path (separators, `.`/`..`, case, and `/any` -> `/ext`). */
+const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+
+/** Normalize a Flipper Storage VFS / FatFs path (NUL truncation, separators, `.`/`..`,
+ *  FatFs trailing spaces/dots, ASCII case folding, and `/any` -> `/ext`). */
 function canonicalIrPath(path: string): string {
-  const replaced = path.replace(/\\/g, "/");
+  const nul = path.indexOf("\0");
+  const replaced = (nul === -1 ? path : path.slice(0, nul)).replace(/\\/g, "/");
   const absolute = replaced.startsWith("/");
   const parts: string[] = [];
   for (const segment of replaced.split("/")) {
@@ -50,7 +54,7 @@ function canonicalIrPath(path: string): string {
       if (parts.length > 0 && parts.at(-1) !== "..") parts.pop();
       else if (!absolute) parts.push("..");
     } else {
-      parts.push(segment.toLowerCase());
+      parts.push(asciiLower(segment.replace(/[ .]+$/, "")));
     }
   }
   const normalized = absolute ? `/${parts.join("/")}` : (parts.join("/") || ".");
@@ -114,7 +118,10 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   /** Replacing the options would close an open list, so a background update leaves a focused one alone. */
   function drawChoice(background: boolean): void {
     choiceSkipped = background && document.activeElement === select;
-    if (choiceSkipped) return;
+    if (choiceSkipped) {
+      mark.disabled = busy || asking || select.selectedIndex < 0;
+      return;
+    }
     const chosen = select.value;
     const options = labelsOf(devices);
     options.sort((a, b) => a[1].localeCompare(b[1]));
@@ -190,7 +197,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       rules = nextRules ?? rules;
       if (complete) newest = mine;
       else shown = null; // the next snapshot tries again
-      draw(!(busy || asking));
+      draw(!busy);
     }
     return complete;
   }
@@ -198,7 +205,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   async function refresh(): Promise<void> {
     const failed = t("budget.devices.listError");
     const loaded = await load();
-    if (busy) return;
+    if (busy || asking) return;
     if (!loaded) say(failed, "err");
     else if (status.textContent === failed) say("");
   }
@@ -254,7 +261,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     void ask(focused).finally(() => {
       if (asking) {
         asking = false;
-        draw();
+        draw(true);
         if (focused && document.activeElement === document.body) focusPick();
       }
     });
@@ -266,7 +273,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       devices = next;
       // Something became inactive or active, maybe in another browser.
       const now = [...Object.keys(next), klimaActive].join();
-      if (now !== shown && !busy) void refresh();
+      if (now !== shown && !busy && !asking) void refresh();
       shown = now;
       drawChoice(true);
     },

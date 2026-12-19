@@ -516,6 +516,10 @@ def _local_now():
     return datetime.datetime.now()
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
 def _validate_action(action, i: int) -> None:
     if not isinstance(action, dict):
         raise ValueError(f"actions[{i}] must be an object, got {action!r}")
@@ -524,8 +528,10 @@ def _validate_action(action, i: int) -> None:
             f"actions[{i}].op {action.get('op')!r} not in {sorted(_VALID_ACTION_OPS)}")
     if action.get("op") == "ir" and not (
             isinstance(action.get("file"), str) and action.get("file")
-            and isinstance(action.get("button"), str) and action.get("button")):
-        raise ValueError(f"actions[{i}] ir requires non-empty string 'file' and 'button'")
+            and not _has_control_chars(action["file"])
+            and isinstance(action.get("button"), str) and action.get("button")
+            and not _has_control_chars(action["button"])):
+        raise ValueError(f"actions[{i}] ir requires non-empty string 'file' and 'button' without control characters")
 
 
 def _validate_actions(spec):
@@ -931,8 +937,13 @@ class AutomationEngine:
         if queue is None:
             log.warning("automation %r: ir action but Flipper IR is disabled — skipping", rule.id)
             return
+        ir_file, button = action.get("file"), action.get("button")
+        if not (isinstance(ir_file, str) and ir_file and not _has_control_chars(ir_file)
+                and isinstance(button, str) and button and not _has_control_chars(button)):
+            log.warning("automation %r: invalid ir action parameters — skipping", rule.id)
+            return
         try:
-            queue.put_nowait((action["file"], action["button"], None))
+            queue.put_nowait((ir_file, button, None))
         except asyncio.QueueFull:
             log.warning("automation %r: ir queue full — dropping ir action", rule.id)
 

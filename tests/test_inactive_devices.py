@@ -35,6 +35,18 @@ class RegistryFlagTests(unittest.TestCase):
         registry.set_inactive(KLIMA_KEY, False)
         self.assertEqual(registry.nodes, {})
 
+    def test_payload_for_inactive_does_not_mutate_registry_and_tracks_pending(self):
+        registry = Registry("unused.json", {"5": {"name": "Lamp", "room": "Hall"}})
+        for key in (5, KLIMA_KEY, 9):
+            payload = json.loads(registry.payload_for_inactive(key).decode("utf-8"))
+            self.assertTrue(payload["nodes"][str(key)]["inactive"])
+            self.assertEqual(registry.nodes, {"5": {"name": "Lamp", "room": "Hall"}})
+        registry.set_pending_inactive(5, True)
+        self.assertFalse(is_inactive(registry, 5))
+        self.assertTrue(is_inactive(registry, 5, include_pending=True))
+        registry.set_pending_inactive(5, False)
+        self.assertFalse(is_inactive(registry, 5, include_pending=True))
+
 
 def _runtime(registry):
     return proxy.ProxyRuntime(registry=registry)
@@ -133,13 +145,15 @@ class InactiveOpTests(_RuntimeTestBase):
         with mock.patch.object(proxy, "_alarm_objection", alarm_check):
             task = asyncio.create_task(self.mark(5))
             await entered.wait()
-            self.assertTrue(is_inactive(self.rt.registry, 5))
+            self.assertFalse(is_inactive(self.rt.registry, 5))
+            self.assertTrue(is_inactive(self.rt.registry, 5, include_pending=True))
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.assertFalse(is_inactive(self.rt.registry, 5))
+        self.assertFalse(is_inactive(self.rt.registry, 5, include_pending=True))
         self.assertFalse((self.tmp / "r.json").exists())
-        self.assertTrue(self.rt.registry.dirty)
+        self.assertFalse(self.rt.registry.dirty)
 
     async def test_a_concurrent_persist_never_flushes_an_uncommitted_inactive_flag(self):
         entered, gate = asyncio.Event(), asyncio.Event()
@@ -196,17 +210,62 @@ class InactiveOpTests(_RuntimeTestBase):
                     self.assertFalse(is_inactive(self.rt.registry, 5))
                     self.assertFalse((self.tmp / "r.json").exists())
                     self.assertIn(5, self.rt.cover_confirm)
+                    self.assertEqual(self.events, [])
                 else:
                     self.assertTrue(is_inactive(self.rt.registry, 5))
                     self.assertTrue(is_inactive(Registry.load(self.tmp / "r.json"), 5))
                     self.assertNotIn(5, self.rt.cover_confirm)
-                self.assertEqual(self.events, [{"type": "discovery_changed"}])
+                    self.assertEqual(self.events, [{"type": "discovery_changed"}])
+
+    async def test_pending_mark_does_not_taint_fresh_alarm_defaults_and_blocks_put_settings(self):
+        self.addCleanup(db.reset_engine_cache)
+        _engine, sessions = db.init_db(self.tmp / "alarm.db")
+        self.rt.registry = Registry(self.tmp / "alarm_r.json", {"5": {"type": "light", "name": "Lamp"}, "8": {"name": "New"}})
+        engine = alarm.AlarmEngine(sessions=sessions, registry=self.rt.registry)
+        self.addCleanup(lambda: asyncio.run(engine.shutdown()))
+        self.rt.alarm_engine = engine
+        # Node 8 becomes a typed motion sensor while mark(8) waits for save_lock; fresh alarm defaults
+        # must still see node 8 as active (not provisionally hidden) and refuse the mark.
+        async with self.rt.save_lock:
+            task = asyncio.create_task(self.mark(8))
+            await asyncio.sleep(0.05)
+            self.rt.registry.nodes["8"]["type"] = "motion"
+        with self.assertRaisesRegex(ValueError, "alarm_sensor_in_use"):
+            await task
+        self.assertFalse(is_inactive(self.rt.registry, 8))
+        self.assertEqual(engine.get_settings()["enabled_sensors"], [{"node": 8, "kind": "motion"}])
+        # Explicit settings validation must still reject a node whose inactive mark is in flight.
+        import threading
+        started, release = threading.Event(), threading.Event()
+        self.rt.registry.nodes["9"] = {"type": "door", "name": "Back Door"}
+        def blocking_fail(_payload):
+            started.set()
+            release.wait(timeout=5)
+            raise OSError("disk")
+        with mock.patch.object(self.rt.registry, "write_payload", blocking_fail):
+            mark_task = asyncio.create_task(self.mark(9))
+            await asyncio.to_thread(started.wait, 5)
+            with self.assertRaisesRegex(ValueError, "alarm_sensor_inactive"):
+                await asyncio.to_thread(
+                    engine.put_settings,
+                    {"enabled_sensors": [{"node": 8, "kind": "motion"}, {"node": 9, "kind": "door"}]},
+                    "admin",
+                )
+            release.set()
+            res = await mark_task
+        self.assertIn("registry save failed", res["error"])
+        self.assertFalse(is_inactive(self.rt.registry, 9))
+        self.assertFalse(is_inactive(self.rt.registry, 9, include_pending=True))
 
     async def test_removed_klima_file_reactivate_and_deactivate_race_is_rejected(self):
         await self.mark(KLIMA_KEY)
         with mock.patch.object(proxy, "KLIMA", {}):
-            first, second = await asyncio.gather(
-                self.mark(KLIMA_KEY, False), self.mark(KLIMA_KEY, True), return_exceptions=True)
+            # Hold inactive_lock while both requests start so both queue behind the lock before either runs.
+            async with self.rt.inactive_lock:
+                first_task = asyncio.create_task(self.mark(KLIMA_KEY, False))
+                second_task = asyncio.create_task(self.mark(KLIMA_KEY, True))
+                await asyncio.sleep(0)
+            first, second = await asyncio.gather(first_task, second_task, return_exceptions=True)
         self.assertEqual(first, {"ok": True})
         self.assertIsInstance(second, ValueError)
         self.assertEqual(str(second), "unknown device")
@@ -230,11 +289,14 @@ class InactiveOpTests(_RuntimeTestBase):
         self.assertEqual(self.rt.cover_confirm, {7: {}})
 
     async def test_a_failed_save_changes_nothing(self):
+        self.rt.registry.dirty = True
         with mock.patch.object(self.rt.registry, "write_payload", side_effect=OSError("disk")):
             response = await self.mark(5)
         self.assertIn("registry save failed", response["error"])
         self.assertFalse(is_inactive(self.rt.registry, 5))
-        self.assertEqual(self.events, [{"type": "discovery_changed"}])   # a client may have seen the mark
+        self.assertFalse(is_inactive(self.rt.registry, 5, include_pending=True))
+        self.assertTrue(self.rt.registry.dirty)
+        self.assertEqual(self.events, [])
 
     async def test_control_is_refused_without_sending_anything(self):
         self.rt.ir_queue = asyncio.Queue()
@@ -247,11 +309,40 @@ class InactiveOpTests(_RuntimeTestBase):
                    {"op": "ir", "file": "/ext/infrared/./klima.ir", "button": "off"},
                    {"op": "ir", "file": "//ext//infrared/x/../klima.ir", "button": "off"},
                    {"op": "ir", "file": "/ext/infrared\\klima.ir", "button": "off"},
-                   {"op": "ir", "file": "/any/infrared/klima.ir", "button": "off"}):
+                   {"op": "ir", "file": "/any/infrared/klima.ir", "button": "off"},
+                   {"op": "ir", "file": "/ext/infrared/klima.ir.", "button": "off"},
+                   {"op": "ir", "file": "/ext/infrared/klima.ir ", "button": "off"},
+                   {"op": "ir", "file": "/any/infrared. /x/../KLIMA.IR. ", "button": "off"},
+                   {"op": "ir", "file": "/../ext/infrared/klima.ir", "button": "off"}):
             with self.subTest(op=op), self.assertRaisesRegex(ValueError, "device_inactive"):
                 await proxy.process_control_op(self.rt, op)
+        for bad_ir in ({"op": "ir", "file": "/ext/infrared/klima.ir\x00.txt", "button": "off"},
+                       {"op": "ir", "file": "/ext/infrared/tv.ir\n", "button": "off"},
+                       {"op": "ir", "file": "/ext/infrared/tv.ir", "button": "off\x00"},
+                       {"op": "ir", "file": "/ext/infrared/tv.ir", "button": "off\x7f"}):
+            with self.subTest(bad_ir=bad_ir):
+                res = await proxy.process_control_op(self.rt, bad_ir)
+                self.assertFalse(res["ok"])
+                self.assertIn("control characters", res["error"])
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            Rule.from_dict({
+                "id": "bad-ir",
+                "trigger": {"type": "time", "at": "07:00"},
+                "actions": [{"op": "ir", "file": "/ext/infrared/klima.ir\x00.txt", "button": "off"}],
+            })
+        engine = AutomationEngine(AutomationStore(self.tmp / "rules.json"))
+        with self.assertLogs("hestia.automations", "WARNING"):
+            engine._dispatch_ir(self.rt, SimpleNamespace(id="legacy"),
+                                {"op": "ir", "file": "/ext/infrared/klima.ir\x00.txt", "button": "off"})
         self.assertTrue(self.rt.ir_queue.empty())
         self.assertEqual(proxy._canonical_ir_path("/any"), "/ext")
+        self.assertEqual(proxy._canonical_ir_path("../klima.ir"), "../klima.ir")
+        self.assertEqual(proxy._canonical_ir_path("/ext/infrared/klima.ir\x00.txt"), "/ext/infrared/klima.ir")
+        self.assertEqual(proxy._canonical_ir_path("\x00"), ".")
+        self.assertNotEqual(
+            proxy._canonical_ir_path("/ext/infrared/Straße.ir"),
+            proxy._canonical_ir_path("/ext/infrared/STRASSE.ir"),
+        )
         self.assertIsNone(proxy._canonical_ir_path(""))
         # Other devices and remotes work as before.
         for op in ({"op": "switch", "node": 7}, {"op": "switch", "node": "x"},
@@ -279,12 +370,12 @@ class InactiveOpTests(_RuntimeTestBase):
     async def test_the_air_conditioning_state_is_kept_but_not_published(self):
         await self.mark(KLIMA_KEY)
         self.events.clear()
-        proxy._record_klima_state(self.rt, KLIMA["file"], "on_cool_22")
+        proxy._record_klima_state(self.rt, "/any/infrared. /KLIMA.IR. ", "on_cool_22")
         self.assertEqual(self.rt.state.klima, {"power": True, "mode": "cool", "temp": 22})
         self.assertEqual(self.events, [])
         await self.mark(KLIMA_KEY, False)
         self.events.clear()
-        proxy._record_klima_state(self.rt, KLIMA["file"], "off")
+        proxy._record_klima_state(self.rt, "/ext/infrared\\./klima.ir.", "off")
         self.assertEqual([event["type"] for event in self.events], ["klima"])
 
     async def test_inactive_node_identity_update_does_not_publish_discovery_changed(self):

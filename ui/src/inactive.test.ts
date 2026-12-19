@@ -269,6 +269,27 @@ describe("renderInactive", () => {
     expect(q<HTMLButtonElement>(root, ".inactive-list button").disabled).toBe(false);
   });
 
+  it("preserves a focused picker and ignores background refresh while mark confirmation is loading", async () => {
+    const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue(none());
+    const confirm = vi.fn(() => false);
+    const { root, panel } = mount({ fetchInactive, confirm });
+    await panel.refresh();
+    const pending: ((value: InactiveDevices) => void)[] = [];
+    fetchInactive.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const select = q<HTMLSelectElement>(root, "select");
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    mark.click();
+    select.focus();
+    const callsWhileAsking = fetchInactive.mock.calls.length;
+    panel.setDevices({ "5": device({ type: "light", name: "Lamp", room: "Hall" }) }, true);
+    expect(fetchInactive.mock.calls.length).toBe(callsWhileAsking);
+    const firstOption = select.options[0];
+    pending[0]?.(none());
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(select.options[0]).toBe(firstOption);
+    expect(mark.disabled).toBe(false);
+  });
+
   it("has nothing to mark without devices", () => {
     const { root, panel } = mount({ fetchInactive: () => Promise.resolve(null) });
     panel.setDevices({}, true);
@@ -286,8 +307,20 @@ describe("rulesUsing", () => {
       rule("parent", { actions: [{ op: "ir", file: "//ext//infrared/x/../klima.ir", button: "off" }] as Rule["actions"] }),
       rule("backslash", { actions: [{ op: "ir", file: "/ext/infrared\\klima.ir", button: "off" }] as Rule["actions"] }),
       rule("any", { actions: [{ op: "ir", file: "/any/infrared/klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("fatfsDot", { actions: [{ op: "ir", file: "/ext/infrared/klima.ir.", button: "off" }] as Rule["actions"] }),
+      rule("fatfsSpace", { actions: [{ op: "ir", file: "/any/infrared. /x/../KLIMA.IR. ", button: "off" }] as Rule["actions"] }),
+      rule("nul", { actions: [{ op: "ir", file: "/ext/infrared/klima.ir\0.txt", button: "off" }] as Rule["actions"] }),
     ];
-    expect(rulesUsing(variantRules, "klima", FILE)).toEqual(["dot", "parent", "backslash", "any"]);
+    expect(rulesUsing(variantRules, "klima", FILE)).toEqual([
+      "dot", "parent", "backslash", "any", "fatfsDot", "fatfsSpace", "nul",
+    ]);
+    // FatFs uses ASCII-only case folding, matching Python: Straße.ir must not match STRASSE.ir.
+    const unicodeRules = [
+      rule("eszett", { actions: [{ op: "ir", file: "/ext/infrared/Straße.ir", button: "off" }] as Rule["actions"] }),
+      rule("rel", { actions: [{ op: "ir", file: "../klima.ir", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(unicodeRules, "klima", "/ext/infrared/STRASSE.ir")).toEqual([]);
+    expect(rulesUsing(unicodeRules, "klima", "../KLIMA.IR.")).toEqual(["rel"]);
   });
 });
 

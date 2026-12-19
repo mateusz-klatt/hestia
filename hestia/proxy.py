@@ -34,7 +34,6 @@ import json
 import logging
 import math
 import os
-import posixpath
 import signal
 import time
 from dataclasses import dataclass, field
@@ -1910,20 +1909,39 @@ ALARM_SENSOR_IN_USE = "alarm_sensor_in_use"
 ALARM_UNAVAILABLE = "alarm_unavailable"
 
 
-def _canonical_ir_path(path: object) -> "str | None":
-    """Normalize a Flipper Zero Storage VFS path for case-insensitive comparison.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
-    Collapses separators, ``.``/``..`` segments, leading double slashes, and Flipper's ``/any`` storage alias
-    (which resolves to ``/ext`` on the SD card) so non-canonical paths cannot bypass inactive-klima gating."""
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _canonical_ir_path(path: object) -> "str | None":
+    """Normalize a Flipper Zero Storage VFS / FatFs path for comparison.
+
+    Truncates at an embedded NUL byte (matching Flipper's C-string loader), collapses separators,
+    ``.``/``..`` segments, and leading double slashes, strips FatFs-ignored trailing spaces/dots on
+    each path segment, applies ASCII-only case folding (matching FatFs and the UI), and maps
+    Flipper's ``/any`` storage alias to ``/ext``."""
     if not isinstance(path, str) or not path:
         return None
-    normalized = posixpath.normpath(path.replace("\\", "/"))
-    if normalized.startswith("//"):
-        normalized = "/" + normalized.lstrip("/")
-    lowered = normalized.casefold()
-    if lowered == "/any" or lowered.startswith("/any/"):
-        lowered = "/ext" + lowered[4:]
-    return lowered
+    replaced = path.split("\x00", 1)[0].replace("\\", "/")
+    absolute = replaced.startswith("/")
+    parts: list[str] = []
+    for raw_segment in replaced.split("/"):
+        if raw_segment in ("", "."):
+            continue
+        if raw_segment == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+            elif not absolute:
+                parts.append("..")
+            continue
+        parts.append(raw_segment.rstrip(" .").translate(_ASCII_LOWER))
+    normalized = ("/" + "/".join(parts)) if absolute else ("/".join(parts) or ".")
+    if normalized == "/any" or normalized.startswith("/any/"):
+        return "/ext" + normalized[4:]
+    return normalized
 
 
 def _is_klima_ir_file(path: object, target: "str | None" = None) -> bool:
@@ -2014,34 +2032,33 @@ async def _mark_inactive(rt, target) -> "str | None":
     error = await _alarm_objection(rt, target)
     if error is not None:
         return error
-    # Hold save_lock across the provisional mark, the second alarm check, and the write so no concurrent _persist
-    # can flush an uncommitted inactive flag to disk/SQLite before the alarm check settles, and so a write that lands
-    # under cancellation is never rolled back only in memory (matching _commit_automation).
+    # Hold save_lock across the pending mark, the second alarm check, and the write so no concurrent _persist can
+    # interleave, explicit alarm settings validation rejects the pending mark while fresh default seeding only sees
+    # committed inactive flags, and a write that lands under cancellation is never rolled back only in memory.
     async with rt.save_lock:
-        rt.registry.set_inactive(target, True)
-        marked = False
-        cancelled = None
+        rt.registry.set_pending_inactive(target, True)
         try:
             error = await _alarm_objection(rt, target)
             if error is not None:
                 return error
-            payload = rt.registry.serialize()
+            prev_dirty = rt.registry.dirty
+            payload = rt.registry.payload_for_inactive(target)
             rt.registry.dirty = False
             try:
                 cancelled = await _write_and_settle(rt.registry.write_payload, payload)
             except OSError as exc:
-                rt.registry.dirty = True
+                rt.registry.dirty = rt.registry.dirty or prev_dirty
                 return f"registry save failed: {exc!r}"
             except asyncio.CancelledError:
-                rt.registry.dirty = True
+                rt.registry.dirty = rt.registry.dirty or prev_dirty
                 raise
-            marked = True
+            post_dirty = rt.registry.dirty
+            rt.registry.set_inactive(target, True)
+            rt.registry.dirty = post_dirty
+            rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
+            rt.event_bus.publish({"type": "discovery_changed"})
         finally:
-            if marked:
-                rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
-            else:
-                rt.registry.set_inactive(target, False)
-            rt.event_bus.publish({"type": "discovery_changed"})   # also when undone: a client may have seen the mark
+            rt.registry.set_pending_inactive(target, False)
         if cancelled is not None:
             raise cancelled
         return None
@@ -2049,8 +2066,9 @@ async def _mark_inactive(rt, target) -> "str | None":
 
 async def _control_ir(rt, op):
     ir_file, button = op.get("file"), op.get("button")
-    if not (isinstance(ir_file, str) and ir_file and isinstance(button, str) and button):
-        return {"ok": False, "error": "ir requires non-empty 'file' and 'button'"}
+    if not (isinstance(ir_file, str) and ir_file and not _has_control_chars(ir_file)
+            and isinstance(button, str) and button and not _has_control_chars(button)):
+        return {"ok": False, "error": "ir requires non-empty 'file' and 'button' without control characters"}
     _refuse_inactive(rt, op)
     if rt.ir_queue is None:
         return {"ok": False, "error": "flipper IR is disabled"}

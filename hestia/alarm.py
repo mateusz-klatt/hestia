@@ -1663,7 +1663,10 @@ class AlarmEngine:
                 if not isinstance(body["enabled_sensors"], list) or len(parsed) != len(body["enabled_sensors"]):
                     raise ValueError("alarm_settings_invalid")
                 # The other direction is _control_inactive_set: a sensor in use can't become inactive.
-                if any(item not in sensors and is_inactive(self.registry, item["node"]) for item in parsed):
+                if any(
+                    item not in sensors and is_inactive(self.registry, item["node"], include_pending=True)
+                    for item in parsed
+                ):
                     raise ValueError("alarm_sensor_inactive")
                 sensors = parsed
                 row.enabled_sensors = json.dumps(sensors)
