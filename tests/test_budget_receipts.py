@@ -112,6 +112,18 @@ class ReceiptParserTests(AnalyticsCase):
         result = self.receipts.confirm("owner", confirm_values(parsed, link=self.link(account, reference)))
         return parsed, result["receipt"]
 
+    def test_an_unread_date_defaults_to_today_in_warsaw_and_the_draft_can_be_matched_and_saved(self):
+        self.now = datetime(2026, 12, 18, 23, 30, tzinfo=timezone.utc).timestamp()  # 19 December in Warsaw
+        self.add_transaction("a", "recent", amount="25.00", booking_date="2026-12-16")
+        self.add_transaction("a", "too-old", amount="25.00", booking_date="2026-12-10")
+        parsed = self.receipts.parse_text("owner", f"{PRIVATE_SHOP}\nMLEKO 1 x 25,00 25,00 A\nSUMA PLN 25,00\nKARTA")
+        self.assertEqual(parsed["draft"]["receipt_date"], "2026-12-19")
+        self.assertEqual([item["entry_reference"] for item in parsed["candidates"]], [reference_digest("recent")])
+        saved = self.receipts.confirm("owner", confirm_values(parsed, link={
+            key: parsed["candidates"][0][key] for key in ("account_id", "entry_reference", "candidate_token")}))
+        self.assertTrue(saved["receipt"]["linked"])
+        self.assertEqual(saved["receipt"]["receipt_date"], "2026-12-19")
+
     def test_polish_parser_redacts_pan_and_reconciles_disjoint_lines_exactly(self):
         text = """JERONIMO MARTINS POLSKA S.A.
 NIP 7791011327
@@ -985,8 +997,12 @@ NR KARTY ****5555
                  for day in ("2026-11-30", "2026-11-20", "2026-11-01")]
         undated_text = "SKLEP WSPOLNY\nMLEKO WSPOLNY 1 x 5,00 5,00 A\nSUMA PLN 5,00\nGOTOWKA\n"
         undated = [self.receipts.parse_text("owner", undated_text) for _ in range(4)]
-        dates = {item["receipt_id"]: item["draft"]["receipt_date"] for item in dated + undated}
-        self.assertEqual(sum(value is None for value in dates.values()), 4)
+        # Drafts saved before an unread date defaulted to today, and payment emails, can have no date.
+        with self.sessions.begin() as session:
+            for item in undated:
+                session.get(db.BudgetReceipt, item["receipt_id"]).receipt_date = None
+        dates = {item["receipt_id"]: item["draft"]["receipt_date"] for item in dated}
+        dates.update({item["receipt_id"]: None for item in undated})
         with self.sessions() as session:
             expected = [row.id for row in session.scalars(select(db.BudgetReceipt).where(
                 db.BudgetReceipt.owner == "owner").order_by(

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import hashlib
 import hmac
@@ -14,6 +14,7 @@ import os
 import re
 from types import SimpleNamespace
 import uuid
+from zoneinfo import ZoneInfo
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -72,6 +73,7 @@ MAX_SUBMISSIONS = 500  # per client, actor and ledger within SUBMISSION_TTL_SECO
 OWNER_DRAFT_RESERVE = 5
 MAX_CANDIDATES = 100
 _SUGGESTION_WINDOW_DAYS = 2
+_WARSAW = ZoneInfo("Europe/Warsaw")
 _EVIDENCE_PAYEE_HOST_WINDOW_DAYS = 3
 _INVOICE_EARLY_DAYS = 1
 _INVOICE_DUE_GRACE_DAYS = 14
@@ -1497,6 +1499,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if stored_kind is None:
             raise ReceiptError()
         parsed = parse_receipt(text)
+        if parsed["receipt_date"] is None:
+            # Matching and saving both need a date. The reader sees this one in the draft and can correct it.
+            parsed["receipt_date"] = datetime.fromtimestamp(self._now(), _WARSAW).date().isoformat()
         with self.sessions() as session:
             owner = self._owner(session, owner, "budget.receipts.add")
         identifier = str(uuid.uuid4())
