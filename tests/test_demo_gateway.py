@@ -96,6 +96,26 @@ class DemoGatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((state.levels[5], state.plug_w[12]), (30, 0))
         self.assertEqual((state.thermostat_setpoint[7], state.thermostat_on[7]), (19, False))
 
+    async def test_refuses_ordinary_production_port_before_publishing_telemetry(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prod_rt = ProxyRuntime(registry=Registry(Path(tmp.name) / "prod.json"), mode="standalone")
+        prod_server = await asyncio.start_server(
+            lambda r, w: server.StandaloneSession(prod_rt, r, w).run(), "127.0.0.1", 0)
+        self.addAsyncCleanup(prod_server.wait_closed)
+        self.addCleanup(prod_server.close)
+        prod_port = prod_server.sockets[0].getsockname()[1]
+        with mock.patch.object(gateway, "PRODUCTION_PORT", prod_port):
+            with self.assertRaisesRegex(ValueError, "production device port"):
+                await gateway.DemoGateway().connect(prod_port)
+            with self.assertRaisesRegex(ValueError, "production device port"):
+                await gateway.DemoGateway().run(prod_port)
+            with self.assertRaises(SystemExit):
+                await gateway.main({"HESTIA_DEMO": "1", "HESTIA_LISTEN_PORT": str(prod_port)})
+        await asyncio.sleep(0.05)
+        self.assertEqual(prod_rt.sessions, [])
+        self.assertEqual(prod_rt.classifier.report(), {})
+
 
 class AnswerTest(unittest.TestCase):
     def setUp(self):
@@ -130,6 +150,21 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self._reports(commands.scene_batch(1, elements)), [(5, gateway._level(16))])
         self.assertEqual(self.gateway.home[4]["gang1"], gateway._gang(1, False))
         self.assertEqual(self.gateway.home[2]["switch"], gateway._switch(False))
+
+    def test_truncated_scene_batch_element_is_rejected_without_mutating_state(self):
+        before = gateway.demo_home()
+        # Declared attribute length 4 with only 3 bytes present (25 01 00 would turn node 2 off if sliced).
+        truncated_single = bytes.fromhex("01010402250100")
+        # Valid first element followed by a truncated second element.
+        truncated_second = bytes.fromhex("01010302250100") + bytes.fromhex("02010704600d00012501")
+        # Valid first element followed by trailing garbage shorter than a 4-byte element header.
+        trailing_stub = bytes.fromhex("01010302250100") + bytes.fromhex("0201")
+        for payload in (truncated_single, truncated_second, trailing_stub):
+            with self.subTest(payload=payload.hex()):
+                frame = _frame(commands.scene_batch(1, payload))
+                self.assertEqual(gateway.commands_in(frame), [])
+                self.assertEqual(self._reports(commands.scene_batch(1, payload)), [])
+                self.assertEqual(self.gateway.home, before)
 
     def test_commands_a_device_does_not_know_change_nothing(self):
         before = gateway.demo_home()
@@ -167,13 +202,48 @@ class DemoTransmitterTest(unittest.IsolatedAsyncioTestCase):
         openpty.assert_not_called()
         self.assertEqual(Path(link).read_text(), "keep")
 
+    async def test_a_live_symlink_is_never_replaced_and_close_removes_only_owned_link(self):
+        link = self._link()
+        first = gateway.DemoTransmitter(link)
+        first.open()
+        first_target = os.readlink(link)
+        try:
+            # A second instance must not replace a live symlink pointing at the first instance's PTY.
+            with mock.patch.object(os, "openpty", wraps=os.openpty) as openpty:
+                with self.assertRaises(FileExistsError):
+                    gateway.DemoTransmitter(link).open()
+            openpty.assert_not_called()
+            self.assertEqual(os.readlink(link), first_target)
+
+            # Simulate an overlapping replacement: if the link now points elsewhere, first.close() leaves it alone.
+            other_target = Path(link).with_name("successor-pty")
+            other_target.write_text("live")
+            os.unlink(link)
+            os.symlink(str(other_target), link)
+            first.close()
+            self.assertTrue(os.path.islink(link))
+            self.assertEqual(os.readlink(link), str(other_target))
+        finally:
+            if os.path.islink(link) and os.readlink(link) == first_target:
+                first.close()
+
     async def test_open_closes_pty_descriptors_on_symlink_error(self):
         link = self._link()
         with mock.patch.object(os, "symlink", side_effect=OSError("boom")), \
                 mock.patch.object(os, "close", wraps=os.close) as close_fd:
             with self.assertRaises(OSError):
                 gateway.DemoTransmitter(link).open()
-        self.assertEqual(close_fd.call_count, 2)
+        self.assertEqual(close_fd.call_count, 3)  # 2 PTY fds + 1 parent dir lock fd
+
+    async def test_open_rolls_back_symlink_and_fds_if_add_reader_fails(self):
+        link = self._link()
+        loop = asyncio.get_running_loop()
+        with mock.patch.object(loop, "add_reader", side_effect=RuntimeError("reader failed")), \
+                mock.patch.object(os, "close", wraps=os.close) as close_fd:
+            with self.assertRaisesRegex(RuntimeError, "reader failed"):
+                gateway.DemoTransmitter(link).open()
+        self.assertFalse(os.path.lexists(link))
+        self.assertEqual(close_fd.call_count, 3)  # 2 PTY fds + 1 parent dir lock fd
 
     async def test_an_abandoned_session_does_not_block_the_next_one(self):
         command = flipper._main_frame(1, flipper._APP_START, b"")
@@ -196,12 +266,18 @@ class MainTest(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as tmp, mock.patch.object(gateway.DemoGateway, "run") as run:
             link = f"{tmp}/ir"
             run.side_effect = lambda _port: self.assertTrue(os.path.islink(link))
-            await gateway.main({"HESTIA_DEMO": "1", "HESTIA_LISTEN_PORT": "18925", "HESTIA_FLIPPER_DEV": link})
-            run.assert_awaited_once_with(18925)
+            await gateway.main({"HESTIA_DEMO": "1", "HESTIA_LISTEN_PORT": "18926", "HESTIA_FLIPPER_DEV": link})
+            run.assert_awaited_once_with(18926)
             self.assertFalse(os.path.lexists(link))
             run.side_effect = None
             await gateway.main({"HESTIA_DEMO": "1"})
-            run.assert_awaited_with(8925)
+            run.assert_awaited_with(gateway.DEFAULT_DEMO_PORT)
+            # Refuses production's default port before touching the IR symlink or connecting.
+            with self.assertRaises(SystemExit):
+                await gateway.main({"HESTIA_DEMO": "1", "HESTIA_LISTEN_PORT": "8925", "HESTIA_FLIPPER_DEV": link})
+            self.assertFalse(os.path.lexists(link))
+            with self.assertRaises(SystemExit):
+                await gateway.main({"HESTIA_DEMO": "1", "HESTIA_LISTEN_PORT": "0"})
 
 
 if __name__ == "__main__":
