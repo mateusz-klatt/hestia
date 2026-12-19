@@ -11,10 +11,10 @@ import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from 
 const account = (changes: Partial<AnalyticsMoneyAccount> = {}): AnalyticsMoneyAccount => ({
   account_id: "a", kind: "current", bank_name: "Example Bank", product: "Synthetic", masked_suffix: "0001",
   currency: "PLN", status: "available", available: "90", booked: "100", held: "10", credit_limit: null, debt: null,
-  fetched_at: 1, incomes: [], ...changes,
+  fetched_at: 1, incomes: [], for_later: "0", left_now: "90", ...changes,
 });
 const total = (changes: Partial<AnalyticsMoneyTotal> = {}): AnalyticsMoneyTotal => ({
-  currency: "PLN", status: "available", current: "90", savings: "0", other: "0", card_debt: "0", after_cards: "90", ...changes,
+  currency: "PLN", status: "available", current: "90", savings: "0", other: "0", card_debt: "0", after_cards: "90", for_later: "0", left_now: "90", ...changes,
 });
 const moneyOf = (accounts: AnalyticsMoneyAccount[], totals = [total()]): AnalyticsMoney => ({
   evaluated_at: 1, evaluation_date: "2026-12-19", period: "2026-12", income_window: null, accounts, totals,
@@ -47,7 +47,7 @@ const rows = () => [...host.querySelectorAll("tbody tr")].map((row) => row.textC
 describe("MoneyPanel", () => {
   it("groups accounts by kind and shows what is available, blocked, owed and came in", async () => {
     await show(ok(moneyOf([
-      account({ incomes: [
+      account({ for_later: "60", left_now: "30", incomes: [
         { category_id: "salary", name: "Salary", source: "income", budget_period: "2026-12", currency: "PLN", amount: "50" },
         { category_id: "salary", name: "Salary", source: "income", budget_period: "2027-01", currency: "PLN", amount: "60" },
       ] }),
@@ -55,24 +55,24 @@ describe("MoneyPanel", () => {
         held: null, credit_limit: "1000", debt: "40" }),
       account({ account_id: "c", kind: "unknown", status: "unavailable", available: null, held: null, currency: null, fetched_at: null }),
       account({ account_id: "d", kind: "savings", status: "stale", held: "0", debt: "0" }),
-    ], [total({ card_debt: "40", savings: "90", other: "5", after_cards: "50" })])));
+    ], [total({ card_debt: "40", savings: "90", other: "5", after_cards: "50", for_later: "60", left_now: "-10" })])));
     const text = rows();
     expect([text[0], text[2], text[4], text[6]]).toEqual(["Current accounts", "Credit cards", "Savings", "Other accounts"]);
     expect(text[1]).toContain("Example Bank · Synthetic …0001");
-    expect(text[1]).toContain("90.00 PLN10.00 PLN blocked");
+    expect(text[1]).toContain("90.00 PLN10.00 PLN blocked30.00 PLN without next month's income");
     expect(text[1]).toContain("Salary 50.00 PLNSalary 60.00 PLN (counts for January 2027)");
     expect(text[3]).toContain("Example Bank · Account960.00 PLN40.00 PLN owed—");
     expect(text[5]).toContain("Out of date");
-    expect(text[5]).not.toMatch(/blocked|owed/);
+    expect(text[5]).not.toMatch(/blocked|owed|without/);
     expect(text[7]).toContain("No balance from the bank——");
-    expect(host.querySelector("dl")?.textContent).toBe("Current accounts after paying the cards50.00 PLN"
-      + "Current accounts90.00 PLNCard debt40.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
+    expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income−10.00 PLN"
+      + "Current accounts90.00 PLNCard debt40.00 PLNIncome for the next month60.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
   });
 
   it("says when a total is incomplete and hides empty kinds", async () => {
-    await show(ok(moneyOf([], [total({ status: "partial", after_cards: null })])));
+    await show(ok(moneyOf([], [total({ status: "partial", after_cards: null, left_now: null })])));
     expect(host.textContent).toContain("Incomplete");
-    expect(host.querySelector("dl")?.textContent).toBe("Current accounts after paying the cards"
+    expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income"
       + "Unknown: an account or card has no balanceCurrent accounts90.00 PLN");
   });
 

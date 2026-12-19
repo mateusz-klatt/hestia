@@ -40,6 +40,7 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
             {shown.data.totals.map((total) => <TotalCard key={total.currency} total={total} locale={locale} />)}
           </div>
           <AccountTable data={shown.data} title={title} locale={locale} />
+          <p className="budget-muted">{t("budget.money.leftNote")}</p>
           <p className="budget-muted">{t("budget.money.note")}</p>
         </>
       ) : null}
@@ -52,6 +53,7 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
   const rows = [
     { label: t("budget.money.current"), amount: total.current, always: true },
     { label: t("budget.money.cardDebt"), amount: total.card_debt, always: false },
+    { label: t("budget.money.forLater"), amount: total.for_later, always: false },
     { label: t("budget.money.savings"), amount: total.savings, always: false },
     { label: t("budget.money.other"), amount: total.other, always: false },
   ].filter((row) => row.always || !isZero(row.amount));
@@ -62,10 +64,10 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
         {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
-        <dt>{t("budget.money.afterCards")}</dt>
-        <dd>{total.after_cards === null
-          ? <span className="budget-muted">{t("budget.money.afterCardsUnknown")}</span>
-          : <strong>{money(total.after_cards)}</strong>}</dd>
+        <dt>{t("budget.money.leftNow")}</dt>
+        <dd>{total.left_now === null
+          ? <span className="budget-muted">{t("budget.money.leftUnknown")}</span>
+          : <strong>{money(total.left_now)}</strong>}</dd>
         {rows.map((row) => <Fragment key={row.label}><dt>{row.label}</dt><dd>{money(row.amount)}</dd></Fragment>)}
       </dl>
     </article>
@@ -105,7 +107,7 @@ function AccountTable({ data, title, locale }: { data: AnalyticsMoney; title: st
 }
 
 function AccountRow({ account, period, locale }: { account: AnalyticsMoneyAccount; period: string; locale: string }) {
-  const { available, currency, debt, held } = account;
+  const { available, currency, debt, for_later: later, held, left_now: left } = account;
   const money = (amount: string) => formatAmount(amount, currency ?? "", locale);
   const suffix = account.masked_suffix === null ? "" : ` …${account.masked_suffix}`;
   return (
@@ -115,6 +117,9 @@ function AccountRow({ account, period, locale }: { account: AnalyticsMoneyAccoun
         {available === null ? <span className="budget-muted">{t("budget.money.unavailable")}</span> : <strong>{money(available)}</strong>}
         {held === null || isZero(held) ? null : <div className="budget-muted">{t("budget.money.held", { amount: money(held) })}</div>}
         {debt === null || isZero(debt) ? null : <div className="budget-muted">{t("budget.money.owed", { amount: money(debt) })}</div>}
+        {later === null || left === null || isZero(later) ? null : (
+          <div className="budget-muted">{t("budget.money.leftWithoutLater", { amount: money(left) })}</div>
+        )}
       </td>
       <td>
         {account.incomes.length === 0 ? "—" : account.incomes.map((income) => (
