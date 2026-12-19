@@ -4601,6 +4601,19 @@
             ],
             "title": "Fetched At"
           },
+          "for_later": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current account only: income that came in here and belongs to the budget of a later month.",
+            "title": "For Later"
+          },
           "held": {
             "anyOf": [
               {
@@ -4631,6 +4644,19 @@
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "left_now": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "available minus for_later. It can include money left over from earlier months, and is too low if the later income was already moved to another account.",
+            "title": "Left Now"
           },
           "masked_suffix": {
             "anyOf": [
@@ -4679,7 +4705,9 @@
           "credit_limit",
           "debt",
           "fetched_at",
-          "incomes"
+          "incomes",
+          "for_later",
+          "left_now"
         ],
         "title": "BudgetAnalyticsMoneyAccount",
         "type": "object"
@@ -4771,6 +4799,24 @@
             "title": "Current",
             "type": "string"
           },
+          "for_later": {
+            "maxLength": 192,
+            "title": "For Later",
+            "type": "string"
+          },
+          "left_now": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "after_cards minus for_later: what is left for the rest of this month and for saving. Planned and everyday spending until the month ends is not subtracted.",
+            "title": "Left Now"
+          },
           "other": {
             "description": "Accounts of the kind other, or without a confirmed kind.",
             "maxLength": 192,
@@ -4799,7 +4845,9 @@
           "savings",
           "other",
           "card_debt",
-          "after_cards"
+          "after_cards",
+          "for_later",
+          "left_now"
         ],
         "title": "BudgetAnalyticsMoneyTotal",
         "type": "object"

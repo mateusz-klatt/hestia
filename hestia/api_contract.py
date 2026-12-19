@@ -3951,6 +3951,11 @@ class BudgetAnalyticsMoneyAccount(BaseModel):
         description="Credit card only: the limit minus what is available, blocked purchases included.")]
     fetched_at: float | None
     incomes: list[BudgetAnalyticsMoneyIncome]
+    for_later: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Current account only: income that came in here and belongs to the budget of a later month.")]
+    left_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="available minus for_later. It can include money left over from earlier months, and is too low "
+                    "if the later income was already moved to another account.")]
 
 
 class BudgetAnalyticsMoneyTotal(BaseModel):
@@ -3965,6 +3970,10 @@ class BudgetAnalyticsMoneyTotal(BaseModel):
     card_debt: BudgetAnalyticsMonthlyBudgetMoney
     after_cards: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
         description="current minus card_debt. Null if a current account or a card of this currency is unknown.")]
+    for_later: BudgetAnalyticsMonthlyBudgetMoney
+    left_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="after_cards minus for_later: what is left for the rest of this month and for saving. Planned and "
+                    "everyday spending until the month ends is not subtracted.")]
 
 
 class BudgetAnalyticsMoney(BaseModel):

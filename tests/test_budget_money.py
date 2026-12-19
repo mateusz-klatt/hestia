@@ -114,15 +114,16 @@ class TotalTests(unittest.TestCase):
         ])["totals"]
         self.assertEqual(totals, [
             {"currency": "EUR", "status": "available", "current": "20", "savings": "0", "other": "0", "card_debt": "0",
-             "after_cards": "20"},
+             "for_later": "0", "after_cards": "20", "left_now": "20"},
             {"currency": "PLN", "status": "available", "current": "101", "savings": "500", "other": "10",
-             "card_debt": "40", "after_cards": "61"}])
+             "card_debt": "40", "for_later": "0", "after_cards": "61", "left_now": "61"}])
 
     def test_an_unknown_card_or_current_account_withholds_after_cards(self):
         known = account("a", balances=[balance("ITAV", "100")])
         for missing in (account("b"), account("b", "credit_card", [balance("ITAV", "1")])):
             total = evaluate([known, missing])["totals"][0]
-            self.assertEqual((total["status"], total["current"], total["after_cards"]), ("partial", "100", None))
+            self.assertEqual((total["status"], total["current"], total["after_cards"], total["left_now"]),
+                             ("partial", "100", None, None))
 
     def test_an_unknown_savings_account_or_stale_balance_is_partial_but_keeps_after_cards(self):
         known = account("a", balances=[balance("ITAV", "100")])
@@ -150,6 +151,22 @@ class IncomeTests(unittest.TestCase):
             {"a": [("rent", "rent", "2026-12", "PLN", "30"), ("salary", "income", "2026-12", "PLN", "150"),
                    ("salary", "income", "2027-01", "PLN", "200")],
              "b": [("benefit", "income", "2026-12", "PLN", "16")]})
+
+    def test_income_for_a_later_month_is_not_left_for_this_one(self):
+        result = evaluate([
+            account("a", balances=[balance("ITAV", "500")]), account("b", balances=[balance("ITAV", "100")]),
+            account("c", "savings", [balance("ITAV", "900")]), account("d"),
+            account("e", "credit_card", [balance("ITAV", "970")], credit_limit={"amount": "1000", "currency": "PLN"}),
+        ], [credit("200", "salary", "2026-12-18"), credit("50", "salary", "2026-12-17"),
+            credit("7", "salary", "2026-12-18", currency="EUR"), credit("40", "rent", "2026-12-18"),
+            credit("9", "salary", "2026-12-18", account_id="c"), credit("8", "salary", "2026-12-18", account_id="d")])
+        self.assertEqual([(row["for_later"], row["left_now"]) for row in result["accounts"]],
+                         [("200", "300"), ("0", "100"), (None, None), (None, None), (None, None)])
+        known = evaluate([account("a", balances=[balance("ITAV", "500")]),
+                          account("e", "credit_card", [balance("ITAV", "970")],
+                                  credit_limit={"amount": "1000", "currency": "PLN"})],
+                         [credit("200", "salary", "2026-12-18")])["totals"][0]
+        self.assertEqual((known["after_cards"], known["for_later"], known["left_now"]), ("470", "200", "270"))
 
     def test_other_rows_are_left_out(self):
         self.assertEqual(self.incomes(

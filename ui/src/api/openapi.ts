@@ -4991,6 +4991,11 @@ export interface components {
             /** Fetched At */
             fetched_at: number | null;
             /**
+             * For Later
+             * @description Current account only: income that came in here and belongs to the budget of a later month.
+             */
+            for_later: string | null;
+            /**
              * Held
              * @description Booked minus available: blocked, but not booked yet. Null if unknown or if more is available.
              */
@@ -5002,6 +5007,11 @@ export interface components {
              * @enum {string}
              */
             kind: "unknown" | "current" | "savings" | "credit_card" | "other";
+            /**
+             * Left Now
+             * @description available minus for_later. It can include money left over from earlier months, and is too low if the later income was already moved to another account.
+             */
+            left_now: string | null;
             /** Masked Suffix */
             masked_suffix: string | null;
             /** Product */
@@ -5052,6 +5062,13 @@ export interface components {
             currency: string;
             /** Current */
             current: string;
+            /** For Later */
+            for_later: string;
+            /**
+             * Left Now
+             * @description after_cards minus for_later: what is left for the rest of this month and for saving. Planned and everyday spending until the month ends is not subtracted.
+             */
+            left_now: string | null;
             /**
              * Other
              * @description Accounts of the kind other, or without a confirmed kind.

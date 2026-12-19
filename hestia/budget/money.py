@@ -118,12 +118,21 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
     return result
 
 
+def _later(row, period):
+    """``(for_later, left_now)`` of a current account: income for later months, and what is available without it."""
+    if row["kind"] != "current" or row["available"] is None:
+        return None, None
+    later = month._sum_money_checked([item["amount"] for item in row["incomes"] if item["source"] == "income"
+                                      and item["budget_period"] > period and item["currency"] == row["currency"]])
+    return later, month._sub_money(row["available"], later)
+
+
 def _totals(accounts):
     """Sums by currency. ``after_cards`` needs every current account and card of that currency."""
     unknown_currency = any(row["currency"] is None for row in accounts)
     result = []
     for currency in sorted({row["currency"] for row in accounts if row["currency"] is not None}):
-        sums, missing = {"current": [], "savings": [], "other": [], "card_debt": []}, set()
+        sums, missing = {"current": [], "savings": [], "other": [], "card_debt": [], "for_later": []}, set()
         partial = unknown_currency
         for row in accounts:
             if row["currency"] != currency:
@@ -135,11 +144,15 @@ def _totals(accounts):
                 missing.add(field)
             else:
                 sums[field].append(value)
+                if row["for_later"] is not None:
+                    sums["for_later"].append(row["for_later"])
             partial = partial or value is None or row["status"] != "available"
         total = {field: month._sum_money_checked(values) for field, values in sums.items()}
         complete = not unknown_currency and not missing & {"current", "card_debt"}
+        after_cards = month._sub_money(total["current"], total["card_debt"]) if complete else None
         result.append({"currency": currency, "status": "partial" if partial else "available", **total,
-                       "after_cards": month._sub_money(total["current"], total["card_debt"]) if complete else None})
+                       "after_cards": after_cards,
+                       "left_now": None if after_cards is None else month._sub_money(after_cards, total["for_later"])})
     return result
 
 
@@ -157,6 +170,8 @@ def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings
     incomes = _incomes(transactions, settings=settings, names=names, period=period, evaluation_date=evaluation_date)
     rows = [{**_account(row, evaluated_at=evaluated_at, evaluation_date=evaluation_date),
              "incomes": incomes.get(row["id"], [])} for row in accounts]
+    for row in rows:
+        row["for_later"], row["left_now"] = _later(row, period)
     window = None
     if settings is not None:
         start, end = month._income_window(period, settings.income_window_start_day)
