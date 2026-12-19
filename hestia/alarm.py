@@ -245,7 +245,7 @@ def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
     Yields whether the alarm was armed before it, or before the outer change that covers it. None if that isn't known.
     """
     if _CHANGING_QUORUM in session.info:
-        yield session.info[_CHANGING_QUORUM]
+        yield session.info[_CHANGING_QUORUM][0]
         return
     connection = session.connection()
     if not connection.connection.driver_connection.in_transaction:
@@ -254,7 +254,7 @@ def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
     clock = _quorum_clock(clock)
     now = clock()
     before = _settled_arming(session, now)
-    session.info[_CHANGING_QUORUM] = before
+    session.info[_CHANGING_QUORUM] = (before, now)
     try:
         yield before
         armed = _settled_arming(session, now)
@@ -743,13 +743,14 @@ def unenroll_device(session, device_id: str, *, clock=None, by_phone: bool = Fal
     row = session.get(AlarmPresence, device_id)
     if row is not None:
         with changing_quorum(session, clock=clock) as armed:
-            now = _quorum_clock(clock)()
+            now = session.info[_CHANGING_QUORUM][1]
             username = row.username
             _drop_and_journal(session, row, now, by_phone=by_phone)
-            _phone_drops_out(
-                session, username, auto_armed=_auto_armed(armed, session.get(AlarmMode, 1)),
-                by_phone=by_phone, now=now,
-            )
+            with _optional_step(session, "alarm member hold not updated"):
+                _phone_drops_out(
+                    session, username, auto_armed=_auto_armed(armed, session.get(AlarmMode, 1)),
+                    by_phone=by_phone, now=now,
+                )
 
 
 def is_enrolled(session, device_id: str) -> bool:
