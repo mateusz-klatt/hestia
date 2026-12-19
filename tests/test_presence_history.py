@@ -339,6 +339,10 @@ class RecordingTests(unittest.TestCase):
         self.clock.advance(1)
         presence_history.settle(self.engine._factory, self.clock)
         self.assertEqual(self.spans(), [])
+        self.report("anna-1", "home")
+        self.clock.advance(DAY + presence_history.RETENTION_S + 2 * HOUR)
+        presence_history.settle(self.engine._factory, self.clock)
+        self.assertEqual(self.spans(), [])
 
     def test_a_stay_longer_than_the_retention_loses_its_old_start(self):
         with self.sessions.begin() as session:
@@ -490,6 +494,139 @@ class RecordingTests(unittest.TestCase):
             presence_history.settle(self.engine._factory, self.clock)
         self.assertNotIn(ANNA, "".join(logs.output))  # a withdrawal couldn't delete it from there
 
+    def test_reconcile_queries_use_span_indexes(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        checks = (
+            ("SELECT * FROM alarm_presence_spans WHERE ended_at > 100.0",
+             "USING INDEX ix_alarm_presence_spans_ended_at"),
+            ("SELECT * FROM alarm_presence_spans WHERE ended_at < 100.0",
+             "USING INDEX ix_alarm_presence_spans_ended_at"),
+            ("SELECT * FROM alarm_presence_spans WHERE started_at < 100.0",
+             "USING INDEX ix_alarm_presence_spans_started_at"),
+            ("SELECT * FROM alarm_presence_spans WHERE device_id = 'anna-1' AND username = 'anna' "
+             "ORDER BY ended_at, id LIMIT 1",
+             "USING INDEX ix_alarm_presence_spans_device_id_ended_at"),
+        )
+        with self.sessions() as session:
+            for query, expected_index in checks:
+                with self.subTest(query=query):
+                    plan = " | ".join(
+                        row[3] for row in session.execute(text(f"EXPLAIN QUERY PLAN {query}")).all()
+                    )
+                    self.assertIn(expected_index, plan)
+                    self.assertNotIn("SCAN alarm_presence_spans", plan)
+                    self.assertNotIn("USE TEMP B-TREE", plan)
+
+    def test_device_spans_are_capped_by_evicting_oldest(self):
+        self.accept(ANNA)
+        self.accept(BEN)
+        self.report("ben-1", "home")
+        with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 3):
+            for step, state in enumerate(("home", "away", "home", "away", "home")):
+                if step:
+                    self.clock.advance(HOUR)
+                self.report("anna-1", state)
+            anna_spans = [row for row in self.spans() if row[0] == "anna-1"]
+            self.assertEqual(anna_spans, [
+                ("anna-1", "home", 2 * HOUR, 3 * HOUR),
+                ("anna-1", "away", 3 * HOUR, 4 * HOUR),
+                ("anna-1", "home", 4 * HOUR, 4 * HOUR + DAY),
+            ])
+        with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 2):
+            self.clock.advance(HOUR)
+            self.report("anna-1", "away")
+        anna_spans = [row for row in self.spans() if row[0] == "anna-1"]
+        self.assertEqual(anna_spans, [
+            ("anna-1", "home", 4 * HOUR, 5 * HOUR),
+            ("anna-1", "away", 5 * HOUR, 5 * HOUR + DAY),
+        ])
+        self.assertEqual([row for row in self.spans() if row[0] == "ben-1"], [("ben-1", "home", 0.0, DAY)])
+
+    def test_a_late_agreement_does_not_reveal_earlier_history_of_others(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        self.clock.advance(HOUR)
+        self.report("anna-1", "away")
+        self.clock.advance(HOUR)
+        self.report("anna-1", "home")
+        self.clock.advance(HOUR)
+        self.accept(BEN)  # at 3 * HOUR
+        self.clock.advance(HOUR)
+        ben_view = self.seen(BEN, days=7)
+        self.assertEqual((ben_view["start"], ben_view["end"]), (self.clock() - 7 * DAY, self.clock()))
+        self.assertEqual(self.timeline(BEN, ANNA), [("home", 3 * HOUR, 4 * HOUR)])
+        self.assertEqual(self.timeline(ANNA, ANNA), [
+            ("home", 0.0, HOUR), ("away", HOUR, 2 * HOUR), ("home", 2 * HOUR, 4 * HOUR),
+        ])
+        presence_history.withdraw(self.engine._factory, BEN, lambda _session: None)
+        self.clock.advance(HOUR)
+        self.accept(BEN)  # re-accepted at 5 * HOUR
+        self.clock.advance(HOUR)
+        self.assertEqual(self.timeline(BEN, ANNA), [("home", 5 * HOUR, 6 * HOUR)])
+
+    def test_burst_reports_coalesce_history_settle_calls(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = 0
+
+        def blocked_settle(*_args):
+            nonlocal calls
+            calls += 1
+            entered.set()
+            release.wait(10)
+
+        with mock.patch.object(presence_history, "settle", blocked_settle):
+            try:
+                self.engine._keep_history()
+                self.assertTrue(entered.wait(5))
+                for _ in range(10):
+                    self.engine._keep_history()
+            finally:
+                release.set()
+            self.flush()
+        self.assertEqual(calls, 2)
+
+    def test_shutdown_cancels_queued_history_work_and_restart_accepts_new_work(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = 0
+
+        def blocked_settle(*_args):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                release.wait(10)
+
+        real_submit = self.engine._history_worker.submit
+        futures = []
+
+        def spy_submit(*args, **kwargs):
+            future = real_submit(*args, **kwargs)
+            futures.append(future)
+            return future
+
+        with mock.patch.object(presence_history, "settle", blocked_settle):
+            with mock.patch.object(self.engine._history_worker, "submit", side_effect=spy_submit):
+                self.engine._keep_history()
+                self.assertTrue(entered.wait(5))
+                self.engine._keep_history()
+            queued = futures[1]
+            queued.add_done_callback(lambda _future: release.set())
+            stopper = threading.Thread(target=lambda: asyncio.run(self.engine.shutdown()))
+            stopper.start()
+            try:
+                stopper.join(timeout=10)
+                self.assertFalse(stopper.is_alive())
+            finally:
+                release.set()
+                stopper.join(timeout=10)
+            self.assertTrue(queued.cancelled())
+            self.assertEqual(calls, 1)
+            self.engine.recover()
+            self.engine._keep_history()
+            self.flush()
+            self.assertEqual(calls, 2)
+
 
 class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
     # Reuse the alarm API fixture without importing the TestCase (unittest would run it twice).
@@ -629,6 +766,43 @@ class PresenceHistory0056MigrationTests(unittest.TestCase):
         with engine.connect() as conn:
             self.assertEqual(_schema(conn), before)
             self.assertEqual(conn.exec_driver_sql("SELECT state FROM alarm_presence").scalar_one(), "home")
+
+
+class PresenceHistory0058MigrationTests(unittest.TestCase):
+    def test_upgrade_adds_span_time_indexes_and_downgrade_restores_0057(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        path = Path(directory.name) / "presence_history_0058.db"
+        prior = db.make_engine(path)
+        db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0057"))
+        with prior.begin() as conn:
+            before = _schema(conn)
+            conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
+                                 "VALUES ('anna', 'unused', 'admin', 0)")
+            conn.exec_driver_sql("INSERT INTO alarm_presence_history_consents (username, accepted_at, kept_since) "
+                                 "VALUES ('anna', 1.0, 1.0)")
+            conn.exec_driver_sql("INSERT INTO alarm_presence_spans (username, device_id, state, started_at, ended_at) "
+                                 "VALUES ('anna', 'phone', 'home', 1.0, 2.0)")
+        prior.dispose()
+        engine, _sessions = db.init_db(path)
+        with engine.connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), HEAD)
+            self.assertEqual(compare_metadata(MigrationContext.configure(
+                conn, opts={"compare_type": True}), db.metadata), [])
+            indexes = {row[0] for row in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'alarm_presence_spans'"
+            ).all()}
+            self.assertTrue({"ix_alarm_presence_spans_ended_at", "ix_alarm_presence_spans_started_at"} <= indexes)
+            self.assertEqual(conn.exec_driver_sql("SELECT state FROM alarm_presence_spans").scalar_one(), "home")
+        engine.dispose()
+        db.reset_engine_cache()
+        engine = db.make_engine(path)
+        self.addCleanup(engine.dispose)
+        db._run_sqlite_migration(engine, lambda conn: command.downgrade(db._alembic_config(conn), "0057"))
+        with engine.connect() as conn:
+            self.assertEqual(_schema(conn), before)
+            self.assertEqual(conn.exec_driver_sql("SELECT state FROM alarm_presence_spans").scalar_one(), "home")
 
 
 if __name__ == "__main__":

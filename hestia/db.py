@@ -1714,6 +1714,8 @@ class AlarmPresenceSpan(Base):
     __table_args__ = (
         Index("ix_alarm_presence_spans_username_ended_at", "username", "ended_at"),
         Index("ix_alarm_presence_spans_device_id_ended_at", "device_id", "ended_at"),
+        Index("ix_alarm_presence_spans_ended_at", "ended_at"),
+        Index("ix_alarm_presence_spans_started_at", "started_at"),
         CheckConstraint("state IN ('home', 'away')", name="ck_alarm_presence_spans_state"),
         CheckConstraint(
             "typeof(started_at) = 'real' AND typeof(ended_at) = 'real' AND started_at >= 0 AND ended_at >= started_at",

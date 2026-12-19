@@ -874,6 +874,7 @@ class AlarmEngine:
         self._recovered = False
         self._evaluations: list[asyncio.Task] = []
         self._presence_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+        self._history_lock = threading.Lock()
         self._stopping = False
         self._start_workers()
 
@@ -881,12 +882,25 @@ class AlarmEngine:
         self._trigger_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hestia-alarm-trigger")
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
         self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
+        with self._history_lock:
+            self._history_queued = False
+
+    def _run_history_settle(self) -> None:
+        with self._history_lock:
+            self._history_queued = False
+        presence_history.settle(self._factory, self._clock)
 
     def _keep_history(self) -> None:
         """The alarm has committed something. It neither waits for the history nor fails with it."""
+        with self._history_lock:
+            if self._history_queued:
+                return
+            self._history_queued = True
         try:
-            self._history_worker.submit(presence_history.settle, self._factory, self._clock)
+            self._history_worker.submit(self._run_history_settle)
         except Exception:
+            with self._history_lock:
+                self._history_queued = False
             log.exception("the presence history was not told")
 
     def _factory(self):
@@ -2151,7 +2165,7 @@ class AlarmEngine:
         self._pending.clear()
         self._trigger_workers.shutdown()
         self._completion_worker.shutdown()
-        self._history_worker.shutdown()
+        self._history_worker.shutdown(cancel_futures=True)
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:

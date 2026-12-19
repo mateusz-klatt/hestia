@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 import logging
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 
 from . import alarm, authz
 from .db import AlarmPresence, AlarmPresenceHistoryConsent, AlarmPresenceSpan, AlarmSettings, User
@@ -21,6 +21,7 @@ log = logging.getLogger("hestia.presence_history")
 RETENTION_DAYS = 90
 RETENTION_S = RETENTION_DAYS * 86400.0
 _TRIM_S = 3600.0  # a stay longer than the retention is cut once an hour, not at every look
+_MAX_SPANS_PER_DEVICE = 10_000  # bound table size per device under flapping geofences
 
 _Session = Callable[[], object]
 
@@ -99,11 +100,12 @@ def _reconcile(session, now: float) -> None:
         else:
             span.ended_at = now
     oldest = now - RETENTION_S
-    for span in session.scalars(select(AlarmPresenceSpan).where(
-            (AlarmPresenceSpan.ended_at < oldest) | (AlarmPresenceSpan.started_at < oldest - _TRIM_S))).all():
-        if span.ended_at < oldest:
-            session.delete(span)
-        else:
+    for span in session.scalars(
+            select(AlarmPresenceSpan).where(AlarmPresenceSpan.ended_at < oldest)).all():
+        session.delete(span)
+    for span in session.scalars(
+            select(AlarmPresenceSpan).where(AlarmPresenceSpan.started_at < oldest - _TRIM_S)).all():
+        if span.ended_at >= oldest:
             span.started_at = oldest
 
 
@@ -113,6 +115,21 @@ def _follow(session, phone, at: float, until: float, now: float) -> None:
     What lies before ``now`` stays as it was recorded, also when the settings change."""
     def add(start: float) -> None:
         if until > max(start, now):
+            existing = session.scalar(
+                select(func.count()).select_from(AlarmPresenceSpan).where(
+                    AlarmPresenceSpan.device_id == phone.device_id,
+                    AlarmPresenceSpan.username == phone.username,
+                )
+            )
+            excess = existing + 1 - _MAX_SPANS_PER_DEVICE
+            if excess > 0:
+                for old in session.scalars(
+                    select(AlarmPresenceSpan).where(
+                        AlarmPresenceSpan.device_id == phone.device_id,
+                        AlarmPresenceSpan.username == phone.username,
+                    ).order_by(AlarmPresenceSpan.ended_at, AlarmPresenceSpan.id).limit(excess)
+                ).all():
+                    session.delete(old)
             session.add(AlarmPresenceSpan(
                 username=phone.username, device_id=phone.device_id, state=phone.state,
                 started_at=start, ended_at=until))
@@ -174,11 +191,12 @@ def read(factory: _Session, viewer: str, now: float, days: int) -> dict:
         members, kept = _members(session), _kept(session)
         people = []
         if viewer in kept:
+            visible_start = max(start, kept[viewer].accepted_at)
             spans: dict[str, list[tuple[str, float, float]]] = {username: [] for username in kept}
             for row in session.scalars(select(AlarmPresenceSpan).where(
-                    AlarmPresenceSpan.username.in_(kept), AlarmPresenceSpan.ended_at > start,
+                    AlarmPresenceSpan.username.in_(kept), AlarmPresenceSpan.ended_at > visible_start,
                     AlarmPresenceSpan.started_at < now)):
-                spans[row.username].append((row.state, max(row.started_at, start), min(row.ended_at, now)))
+                spans[row.username].append((row.state, max(row.started_at, visible_start), min(row.ended_at, now)))
             agreed = set(session.scalars(select(AlarmPresenceHistoryConsent.username)))
             with_phone = set(session.scalars(select(AlarmPresence.username))) & members
             people = [{
