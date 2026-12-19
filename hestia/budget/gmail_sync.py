@@ -105,10 +105,8 @@ def _terms(settings):
     return terms if settings.require_sender_authentication else terms + _DOCUMENT_TERMS
 
 
-def _query(settings, terms, cutoff=None):
-    parts = []
-    if cutoff is not None:
-        parts.append(f"after:{int(cutoff)}")
+def _query(settings, terms, cutoff):
+    parts = [f"after:{int(cutoff)}"]
     if settings.label_name is not None:
         label = settings.label_name.replace("\\", "\\\\").replace('"', '\\"')
         parts.append(f'label:"{label}"')
@@ -346,7 +344,7 @@ class GmailSync:
             token = None
         while True:
             state = self.store.state(owner)
-            query = _query(self.settings, progress.terms, cutoff=state.resume_cutoff_ts)
+            query = _query(self.settings, progress.terms, state.resume_cutoff_ts)
             try:
                 page = progress.run.messages(query, token)
             except GmailError as error:
@@ -366,11 +364,15 @@ class GmailSync:
                 return
             token = next_token
 
-    def _scope_scan(self, owner, progress, history_token, token, ids, history_changes):
+    def _oldest_in_scope(self):
+        """The start of the import window. Without it, one unrelated mail makes the scan read every year of the mailbox."""
+        return max(0, self.store.clock() - self.settings.backfill_days * DAY)
+
+    def _scope_scan(self, owner, progress, history_token, token, ids, history_changes, *, cutoff):
         if not ids:
             self._drain(owner, progress, (), history_changes)
             return
-        query = _query(self.settings, progress.terms)
+        query = _query(self.settings, progress.terms, cutoff)
         while True:
             try:
                 page = progress.run.messages(query, token)
@@ -395,8 +397,11 @@ class GmailSync:
         scope_hmac = self._scope_hmac(progress)
         state = self.store.state(owner)
         if state.pending_history_id is None:
-            self._commit(owner, progress, {"pending_history_id": profile_history, "sync_phase": "incremental"},
-                         starting_incremental=True)
+            self._commit(owner, progress, {"pending_history_id": profile_history, "sync_phase": "incremental",
+                                          "resume_cutoff_ts": self._oldest_in_scope()}, starting_incremental=True)
+        elif state.resume_cutoff_ts is None:
+            # Left by a version that scanned without a date. A page token belongs to its query, so start the scan again.
+            self._commit(owner, progress, {"resume_cutoff_ts": self._oldest_in_scope(), "scope_scan_page_token": None})
         if state.scope_scan_query_hmac != scope_hmac:
             self._commit(owner, progress, {"history_page_token": None, "scope_scan_page_token": None,
                                           "scope_scan_query_hmac": scope_hmac})
@@ -418,7 +423,8 @@ class GmailSync:
             next_token = _page_token(page, token)
             changes = ({"history_page_token": next_token, "scope_scan_page_token": None}
                        if next_token is not None else self._completion(state))
-            self._scope_scan(owner, progress, token, scope_token, _history_messages(page), changes)
+            self._scope_scan(owner, progress, token, scope_token, _history_messages(page), changes,
+                             cutoff=state.resume_cutoff_ts)
             if next_token is None:
                 return
             token, scope_token = next_token, None
