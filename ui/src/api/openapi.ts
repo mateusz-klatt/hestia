@@ -4992,7 +4992,7 @@ export interface components {
             fetched_at: number | null;
             /**
              * For Later
-             * @description Current account only: income that came in here and belongs to the budget of a later month.
+             * @description Current account only: income that came in here and belongs to the budget of a later month. Null when transactions are stale or behind the balance fetch.
              */
             for_later: string | null;
             /**
@@ -5009,7 +5009,7 @@ export interface components {
             kind: "unknown" | "current" | "savings" | "credit_card" | "other";
             /**
              * Left Now
-             * @description available minus for_later. It can include money left over from earlier months, and is too low if the later income was already moved to another account.
+             * @description available minus for_later. Null when available or for_later is unknown. It can include money left over from earlier months, and is too low if the later income was already moved to another account.
              */
             left_now: string | null;
             /** Masked Suffix */
@@ -5066,7 +5066,7 @@ export interface components {
             for_later: string;
             /**
              * Left Now
-             * @description after_cards minus for_later: what is left for the rest of this month and for saving. Planned and everyday spending until the month ends is not subtracted.
+             * @description after_cards minus for_later: what is left for the rest of this month and for saving. Null when after_cards or a current account's for_later is unknown. Planned and everyday spending until the month ends is not subtracted.
              */
             left_now: string | null;
             /**
@@ -5078,7 +5078,7 @@ export interface components {
             savings: string;
             /**
              * Status
-             * @description partial: an account is stale, or its amount or currency is unknown.
+             * @description partial: an account balance or current-account transaction fetch is stale, or an amount or currency is unknown.
              * @enum {string}
              */
             status: "available" | "partial";

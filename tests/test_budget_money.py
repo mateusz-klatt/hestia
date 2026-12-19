@@ -27,8 +27,10 @@ def balance(kind, amount, currency="PLN", reference_date=None):
 
 
 def account(identifier="a", kind="current", balances=(), **changes):
+    fetched_at = changes.get("fetched_at", NOW - 3600)
     return {"id": identifier, "kind": kind, "balances": list(balances), "bank_name": "Example Bank", "product": None,
-            "currency": "PLN", "masked_suffix": "0001", "fetched_at": NOW - 3600, "credit_limit": None, **changes}
+            "currency": "PLN", "masked_suffix": "0001", "fetched_at": fetched_at,
+            "transactions_fetched_at": fetched_at, "credit_limit": None, **changes}
 
 
 def credit(amount, category, posted, *, account_id="a", currency="PLN", kind="income", direction="CRDT"):
@@ -90,9 +92,16 @@ class AccountTests(unittest.TestCase):
         for balances in ([], [balance("ITAV", "1"), balance("ITAV", "2")], [balance("ITAV", "1", "PLN", "2026-12-20")]):
             row = self.one(balances=balances)
             self.assertEqual((row["status"], row["available"], row["currency"]), ("unavailable", None, "PLN"))
-        inferred = self.one(balances=[balance("ITBD", "10", "EUR")], currency=None)
-        self.assertEqual((inferred["status"], inferred["available"], inferred["booked"], inferred["currency"]),
-                         ("unavailable", None, "10", "EUR"))
+        for currency in (None, "PLN"):
+            inferred = self.one(balances=[balance("ITBD", "10", "EUR", "2026-12-19")], currency=currency)
+            self.assertEqual((inferred["status"], inferred["available"], inferred["booked"], inferred["currency"]),
+                             ("unavailable", None, "10", "EUR"))
+        eur_ready = account("eur", balances=[balance("ITAV", "200", "EUR")], currency="EUR")
+        conflicting_itbd = account("conflict", balances=[balance("ITBD", "10", "EUR", "2026-12-19")], currency="PLN")
+        conflict_totals = {row["currency"]: row for row in evaluate([eur_ready, conflicting_itbd])["totals"]}
+        self.assertEqual((conflict_totals["EUR"]["status"], conflict_totals["EUR"]["after_cards"],
+                          conflict_totals["EUR"]["left_now"]), ("partial", None, None))
+        self.assertNotIn("PLN", conflict_totals)
         ambiguous_booked = self.one(balances=[balance("ITAV", "1", "PLN"), balance("ITAV", "2", "EUR"),
                                               balance("ITBD", "10", "EUR")], currency=None)
         self.assertEqual((ambiguous_booked["available"], ambiguous_booked["booked"], ambiguous_booked["currency"]),
@@ -228,6 +237,28 @@ class IncomeTests(unittest.TestCase):
                          [credit("200", "salary", "2026-12-18")])["totals"][0]
         self.assertEqual((known["after_cards"], known["for_later"], known["left_now"]), ("470", "200", "270"))
 
+    def test_left_now_is_withheld_when_transactions_are_missing_stale_or_behind_the_balance(self):
+        card = account("e", "credit_card", [balance("ITAV", "970")],
+                       credit_limit={"amount": "1000", "currency": "PLN"})
+        for bad_tx_fetch in (
+            {"transactions_fetched_at": None},
+            {"fetched_at": NOW - 60, "transactions_fetched_at": NOW - 3600},
+            {"fetched_at": NOW - 130000, "transactions_fetched_at": NOW - 130000},
+            {"fetched_at": None, "transactions_fetched_at": NOW - 60},
+        ):
+            with self.subTest(bad_tx_fetch=bad_tx_fetch):
+                result = evaluate([account("a", balances=[balance("ITAV", "500")], **bad_tx_fetch), card],
+                                  [credit("200", "salary", "2026-12-18")])
+                first = result["accounts"][0]
+                self.assertEqual((first["available"], first["for_later"], first["left_now"]), ("500", None, None))
+                total = result["totals"][0]
+                self.assertEqual((total["status"], total["after_cards"], total["for_later"], total["left_now"]),
+                                 ("partial", "470", "0", None))
+        unconfigured = evaluate([account("a", balances=[balance("ITAV", "500")], transactions_fetched_at=None)],
+                                settings=None)
+        self.assertEqual((unconfigured["accounts"][0]["for_later"], unconfigured["accounts"][0]["left_now"],
+                          unconfigured["totals"][0]["left_now"]), ("0", "500", "500"))
+
     def test_other_rows_are_left_out(self):
         self.assertEqual(self.incomes(
             credit("1", "salary", "2026-11-17"), credit("2", "rent", "2026-11-30"), credit("3", "salary", "2026-12-20"),
@@ -261,7 +292,9 @@ class StoreTests(ProjectionCase):
                 row = session.get(db.BudgetAccount, self.accounts[name])
                 row.kind, row.kind_confirmed_at = kind, None if name == "c" else self.now
                 row.balances_json = json.dumps([balance("ITAV", amount)])
-                session.merge(db.BudgetComponent(account_id=row.id, operation="balances", last_success=self.now - 60))
+                for operation in ("balances", "transactions"):
+                    session.merge(db.BudgetComponent(account_id=row.id, operation=operation,
+                                                     last_success=self.now - 60))
             session.get(db.BudgetAccount, self.accounts["d"]).enabled = False
             session.add(db.BudgetAccountDisplay(account_id=self.accounts["a"], product="Example", currency="PLN",
                         masked_suffix="0001", observed_at=self.now, imported_at=self.now, digest="synthetic"))
@@ -281,8 +314,20 @@ class StoreTests(ProjectionCase):
             self.assertIsNone(rows[self.accounts["c"]]["masked_suffix"])
             self.assertEqual([(item["name"], item["amount"]) for item in first["incomes"]], [("Synthetic salary", "300")])
             self.assertEqual(rows[self.accounts["c"]]["kind"], "unknown")
-            self.assertEqual([(t["current"], t["other"], t["card_debt"], t["after_cards"]) for t in result["totals"]],
-                             [("250", "70", "100", "150")])
+            self.assertEqual([(t["current"], t["other"], t["card_debt"], t["after_cards"], t["left_now"])
+                              for t in result["totals"]], [("250", "70", "100", "150", "150")])
+            with self.sessions.begin() as session:
+                session.merge(db.BudgetComponent(account_id=self.accounts["a"], operation="balances",
+                                                 last_success=self.now - 10))
+            lagging = self.store.money("owner")
+            lagging_a = {row["account_id"]: row for row in lagging["accounts"]}[self.accounts["a"]]
+            self.assertEqual((lagging_a["available"], lagging_a["for_later"], lagging_a["left_now"]),
+                             ("250", None, None))
+            self.assertEqual((lagging["totals"][0]["status"], lagging["totals"][0]["after_cards"],
+                              lagging["totals"][0]["left_now"]), ("partial", "150", None))
+            with self.sessions.begin() as session:
+                session.merge(db.BudgetComponent(account_id=self.accounts["a"], operation="transactions",
+                                                 last_success=self.now - 10))
             self.store.set_account_closed("owner", self.accounts["c"], True, actor="owner")
             without_closed = self.store.money("owner")
             self.assertEqual({row["account_id"] for row in without_closed["accounts"]},

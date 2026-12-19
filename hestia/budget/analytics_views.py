@@ -1808,10 +1808,13 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         account, display, identity = db.BudgetAccount, db.BudgetAccountDisplay, db.BudgetAccountIdentity
         fetched_at = select(db.BudgetComponent.last_success).where(
             db.BudgetComponent.account_id == account.id, db.BudgetComponent.operation == "balances").scalar_subquery()
+        transactions_fetched_at = select(db.BudgetComponent.last_success).where(
+            db.BudgetComponent.account_id == account.id,
+            db.BudgetComponent.operation == "transactions").scalar_subquery()
         rows = session.execute(
             select(account.id, account.kind, account.kind_confirmed_at, account.balances_json,
                    db.BudgetConnection.bank_name, display.product, display.currency, display.masked_suffix,
-                   identity.identities_json, fetched_at)
+                   identity.identities_json, fetched_at, transactions_fetched_at)
             .join(db.BudgetConnection)
             .outerjoin(display, display.account_id == account.id)
             .outerjoin(identity, and_(identity.account_id == account.id, identity.owner == account.owner))
@@ -1827,7 +1830,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 result.append({
                     "id": row[0], "kind": "unknown" if row[2] is None else row[1], "balances": json.loads(row[3]),
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
-                    "fetched_at": row[9], "credit_limit": limits.get(row[0]),
+                    "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
                 })
             return result
         except (BudgetStoreError, ValueError, TypeError):

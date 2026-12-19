@@ -85,6 +85,8 @@ def _card(parsed_limit, available, currency):
 def _account(row, *, evaluated_at, evaluation_date):
     stamp = row["fetched_at"]
     fetched_at = None if stamp is None else min(month._validate_timestamp(stamp), evaluated_at)
+    tx_stamp = row.get("transactions_fetched_at")
+    transactions_fetched_at = None if tx_stamp is None else min(month._validate_timestamp(tx_stamp), evaluated_at)
     stored_currency = row["currency"]
     if stored_currency is not None and (
             not isinstance(stored_currency, str) or not month._CURRENCY_RE.fullmatch(stored_currency)):
@@ -95,14 +97,13 @@ def _account(row, *, evaluated_at, evaluation_date):
     prefer_currency = None if parsed_limit is None else parsed_limit["currency"]
     itav = grouped.get("ITAV", {})
     available = _select_balance(itav, evaluation_date, prefer_currency=prefer_currency)
-    fallback_currency = stored_currency or prefer_currency or (
-        next(iter(observed_currencies)) if len(observed_currencies) == 1 else None)
-    amount, currency, reference_date = available or (None, fallback_currency, None)
+    amount, currency, reference_date = available or (None, None, None)
     booked = limit = debt = held = None
+    itbd = {} if kind == "credit_card" else grouped.get("ITBD", {})
     if kind == "credit_card":
         limit, debt = _card(parsed_limit, amount, currency)
     else:
-        found = _select_balance(grouped.get("ITBD", {}), evaluation_date, prefer_currency=currency)
+        found = _select_balance(itbd, evaluation_date, prefer_currency=currency)
         if found is not None and (currency is None or found[1] == currency):
             booked = found[0]
             currency = currency or found[1]
@@ -110,20 +111,32 @@ def _account(row, *, evaluated_at, evaluation_date):
                 difference = month._sub_money(booked, amount)
                 # An overdraft limit can make more available than is booked. That isn't a block.
                 held = difference if core.compare_money(difference, _ZERO) >= 0 else None
+    if currency is None:
+        currency = stored_currency or prefer_currency or (
+            next(iter(observed_currencies)) if len(observed_currencies) == 1 else None)
     if available is None:
         status = "unavailable"
+        affected = set(itav) | set(itbd)
     elif month._is_card_balance_stale(fetched_at, reference_date, evaluation_date, evaluated_at):
         status = "stale"
+        affected = set(itav)
     else:
         status = "available"
-    affected = set(itav)
+        affected = set(itav)
     if currency is not None:
         affected.add(currency)
     if prefer_currency is not None:
         affected.add(prefer_currency)
-    return {"account_id": row["id"], "kind": kind, "bank_name": row["bank_name"], "product": row["product"],
-            "masked_suffix": row["masked_suffix"], "currency": currency, "status": status, "available": amount,
-            "booked": booked, "held": held, "credit_limit": limit, "debt": debt, "fetched_at": fetched_at}, affected
+    ledger_fresh = (
+        transactions_fetched_at is not None
+        and fetched_at is not None
+        and transactions_fetched_at >= fetched_at
+        and (evaluated_at - transactions_fetched_at) < month.STALE_AFTER["transactions"]
+    )
+    return ({"account_id": row["id"], "kind": kind, "bank_name": row["bank_name"], "product": row["product"],
+             "masked_suffix": row["masked_suffix"], "currency": currency, "status": status, "available": amount,
+             "booked": booked, "held": held, "credit_limit": limit, "debt": debt, "fetched_at": fetched_at},
+            affected, ledger_fresh)
 
 
 def _incomes(transactions, *, settings, names, period, evaluation_date):
@@ -163,9 +176,9 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
     return result
 
 
-def _later(row, period):
+def _later(row, period, *, ledger_ready):
     """``(for_later, left_now)`` of a current account: income for later months, and what is available without it."""
-    if row["kind"] != "current" or row["available"] is None:
+    if row["kind"] != "current" or row["available"] is None or not ledger_ready:
         return None, None
     later = month._sum_money_checked([item["amount"] for item in row["incomes"] if item["source"] == "income"
                                       and item["budget_period"] > period and item["currency"] == row["currency"]])
@@ -194,13 +207,17 @@ def _totals(accounts, affected):
                 sums[field].append(value)
                 if row["for_later"] is not None:
                     sums["for_later"].append(row["for_later"])
+                elif row["kind"] == "current":
+                    missing.add("for_later")
+                    partial = True
                 partial = partial or row["status"] != "available"
         total = {field: month._sum_money_checked(values) for field, values in sums.items()}
         complete = not unknown_spending and not missing & {"current", "card_debt"}
         after_cards = month._sub_money(total["current"], total["card_debt"]) if complete else None
+        left_now = (None if after_cards is None or "for_later" in missing
+                    else month._sub_money(after_cards, total["for_later"]))
         result.append({"currency": currency, "status": "partial" if partial else "available", **total,
-                       "after_cards": after_cards,
-                       "left_now": None if after_cards is None else month._sub_money(after_cards, total["for_later"])})
+                       "after_cards": after_cards, "left_now": left_now})
     return result
 
 
@@ -219,9 +236,9 @@ def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings
     rows = []
     affected = {}
     for item in accounts:
-        evaluated, currencies = _account(item, evaluated_at=evaluated_at, evaluation_date=evaluation_date)
+        evaluated, currencies, ledger_fresh = _account(item, evaluated_at=evaluated_at, evaluation_date=evaluation_date)
         row = {**evaluated, "incomes": incomes.get(item["id"], [])}
-        row["for_later"], row["left_now"] = _later(row, period)
+        row["for_later"], row["left_now"] = _later(row, period, ledger_ready=settings is None or ledger_fresh)
         rows.append(row)
         affected[row["account_id"]] = currencies
     window = None
