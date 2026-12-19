@@ -389,6 +389,43 @@ class MemberRuleTests(unittest.TestCase):
                     self._door_fires()
                     self._assert_held()
 
+    def test_dropping_a_silent_or_extra_phone_while_counted_preserves_an_unarmed_withdrawal(self):
+        """A remembered unarmed withdrawal stays in place while another phone still counts, even if a silent or
+        extra enrollment is dropped while armed in Auto or manual Armed mode."""
+        cases = (
+            ("silent removed in auto", "auto", "silent", lambda: self.engine.remove_device("spouse-extra", "owner")),
+            ("silent unenrolled in auto", "auto", "silent", lambda: self.engine.unenroll("spouse-extra")),
+            ("counted withdrawn in auto", "auto", "counted",
+             lambda: self.engine.withdraw_presence("spouse-extra", "spouse")),
+            ("silent removed in manual armed", "armed", "silent",
+             lambda: self.engine.remove_device("spouse-extra", "owner")),
+        )
+        for name, mode, extra_kind, drop_extra in cases:
+            with self.subTest(name):
+                self._reset()
+                self._count("spouse", "away", "spouse-extra")
+                if extra_kind == "silent":
+                    self.clock.advance(SILENT + 1)
+                    self.engine.report_presence("owner-phone", "owner", "home")
+                self._count("spouse", "away", "spouse-tablet")
+                self.engine.report_presence("spouse-phone", "spouse", "away")
+                self.died_at = self.clock()
+                self.engine.withdraw_presence("spouse-phone", "spouse")  # unarmed withdrawal -> held=False
+                self.assertFalse(self.engine.status()["effective_armed"])
+                if mode == "armed":
+                    self.engine.set_mode("armed", "owner")
+                    self.engine.report_presence("owner-phone", "owner", "away")
+                    drop_extra()
+                    self.engine.set_mode("auto", "owner")
+                else:
+                    self.engine.report_presence("owner-phone", "owner", "away")
+                    self._assert_state(True, {}, household="empty")
+                    drop_extra()
+                self._assert_state(True, {}, household="empty")
+                self._only_the_owner_reports(1, 6)
+                self._the_dead_phone_goes_silent()
+                self._assert_blocked()
+
     def test_a_left_out_member_who_signs_in_again_and_never_reports_is_missing_once_that_phone_drops_out(self):
         self._left_out_while_missing()
         self.died_at = self.clock()
@@ -806,7 +843,7 @@ class MemberRuleTests(unittest.TestCase):
 
         self.assertEqual(self.engine.status_projection()["uncounted_members"],
                          [{"username": "spouse", "status": "held"}])
-        self.assertFalse(held())
+        self.assertIsNone(held())
         self.engine.status()
         self.assertTrue(held())
 
