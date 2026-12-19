@@ -376,17 +376,21 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual([row[0] for row in self.spans()], ["anna-1"])
 
     def test_an_agreement_from_before_the_clock_went_back_goes_on(self):
-        self.report("anna-1", "home")
-        self.clock.advance(HOUR)
-        self.accept(ANNA)
-        self.clock.advance(-3 * HOUR)
-        self.report("anna-1", "home")
-        self.assertEqual(self.spans(), [("anna-1", "home", -2 * HOUR, DAY - 2 * HOUR)])
-        self.clock.advance(60)
-        self.assertEqual(self.seen(ANNA)["recorded_since"], self.start - 2 * HOUR)
-        self.assertEqual(self.timeline(ANNA, ANNA), [("home", -2 * HOUR, -2 * HOUR + 60)])
         self.accept(BEN)
         self.report("ben-1", "home")
+        self.report("anna-1", "home")
+        self.clock.advance(HOUR)
+        self.accept(ANNA)  # accepted at +HOUR
+        self.clock.advance(-3 * HOUR)  # stepped back to -2*HOUR
+        self.report("anna-1", "home")
+        self.assertEqual([row for row in self.spans() if row[0] == "anna-1"],
+                         [("anna-1", "home", -2 * HOUR, DAY - 2 * HOUR)])
+        # At +0.5*HOUR (still before ANNA's accepted_at at +HOUR), ANNA sees her own post-step-back span
+        # while BEN's pre-consent span [0, 0.5*HOUR] stays hidden because accepted_at is immutable.
+        self.clock.value = self.start + 0.5 * HOUR
+        self.assertEqual(self.seen(ANNA)["recorded_since"], self.start + HOUR)
+        self.assertEqual(self.timeline(ANNA, ANNA), [("home", -2 * HOUR, 0.5 * HOUR)])
+        self.assertEqual(self.timeline(ANNA, BEN), [])
         self.assertEqual(len(self.spans()), 2)
 
     def test_only_somebody_whose_own_history_is_kept_sees_the_others(self):
@@ -648,6 +652,8 @@ class RecordingTests(unittest.TestCase):
         real_shutdown = worker.shutdown
 
         def release_on_shutdown(*args, **kwargs):
+            # Simulate an in-flight quorum commit arriving after worker detachment during drain.
+            self.engine._keep_history()
             release.set()
             return real_shutdown(*args, **kwargs)
 
@@ -659,16 +665,35 @@ class RecordingTests(unittest.TestCase):
             # Committed report while settle #1 is blocked queues the single trailing settle #2.
             self.engine.report_presence("anna-1", ANNA, "away")
             asyncio.run(self.engine.shutdown())
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 3)  # active #1 + trailing #2 + final missed settle after drain
         self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 30.0), ("anna-1", "away", 30.0, 90.0)])
-        # Calling _keep_history or shutdown while stopped is a clean no-op.
-        self.engine._keep_history()
+        # Calling shutdown a second time while stopped is a clean no-op.
         asyncio.run(self.engine.shutdown())
         # After recover() restarts workers, new reports settle again.
         self.engine.recover()
         self.clock.advance(10)
         self.report("anna-1", "home")
         self.assertEqual(self.spans()[-1], ("anna-1", "home", 40.0, 100.0))
+
+    def test_stop_web_drains_http_runner_before_shutting_down_alarm(self):
+        from types import SimpleNamespace
+        from hestia import web
+
+        order: list[str] = []
+
+        async def cleanup():
+            order.append("cleanup")
+
+        async def shutdown():
+            order.append("shutdown")
+
+        rt = SimpleNamespace(alarm_engine=SimpleNamespace(shutdown=shutdown))
+        handle = web._WebHandle(
+            runner=SimpleNamespace(app={web._RT_KEY: rt}, cleanup=cleanup),
+            address=("127.0.0.1", 0),
+        )
+        asyncio.run(web.stop_web(handle))
+        self.assertEqual(order, ["cleanup", "shutdown"])
 
 
 class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
@@ -879,9 +904,14 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
             alarm_engine._history_worker.submit(lambda: None).result(timeout=10)
         real_writing = presence_history._writing
         counts_after_tx: list[int] = []
+        fail_once = True
 
         @contextmanager
         def counting_writing(factory):
+            nonlocal fail_once
+            if len(counts_after_tx) == 1 and fail_once:
+                fail_once = False
+                raise OperationalError("BEGIN IMMEDIATE", {}, Exception("busy"))
             with real_writing(factory) as session:
                 yield session
                 session.flush()
@@ -892,8 +922,13 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
         with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 3), \
                 mock.patch.object(presence_history, "_CAP_PRUNE_BATCH", 2), \
                 mock.patch.object(presence_history, "_writing", counting_writing):
+            # First settle commits Tx 1 (10 -> 9), then hits contention on the 2nd batch.
+            with self.assertLogs("hestia.presence_history", "ERROR"):
+                presence_history.settle(alarm_engine._factory, clock)
+            self.assertEqual(counts_after_tx, [9])
+            # Subsequent settle resumes compaction automatically with NO new presence report.
             presence_history.settle(alarm_engine._factory, clock)
-        # Tx 1 deletes 2 + inserts 1 (10 -> 9); next 3 bounded batches delete 2 each (9 -> 7 -> 5 -> 3).
+        # Tx 1 deletes 2 + inserts 1 (10 -> 9); resumed settle compacts 9 -> 7 -> 5 -> 3 in 2-row batches.
         self.assertEqual(counts_after_tx, [9, 7, 5, 3])
         with sessions() as session:
             remaining = [

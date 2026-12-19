@@ -2737,6 +2737,10 @@ async def start_web(rt, host: str = None, port: int = None):
 async def stop_web(handle: _WebHandle) -> None:
     rt = handle.runner.app[_RT_KEY]
     engine = getattr(rt, "alarm_engine", None)
-    if engine is not None:
-        await engine.shutdown()
-    await handle.runner.cleanup()
+    try:
+        # Drain in-flight HTTP handlers before stopping the alarm history worker so quorum commits
+        # (e.g. credential revocations) finish queueing their final reconciliation.
+        await handle.runner.cleanup()
+    finally:
+        if engine is not None:
+            await engine.shutdown()

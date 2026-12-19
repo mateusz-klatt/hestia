@@ -886,6 +886,7 @@ class AlarmEngine:
                 max_workers=1, thread_name_prefix="hestia-presence-history",
             )
             self._history_queued = False
+            self._history_missed = False
 
     def _run_history_settle(self, worker: ThreadPoolExecutor) -> None:
         with self._history_lock:
@@ -897,7 +898,10 @@ class AlarmEngine:
         """The alarm has committed something. It neither waits for the history nor fails with it."""
         with self._history_lock:
             worker = self._history_worker
-            if worker is None or self._history_queued:
+            if worker is None:
+                self._history_missed = True
+                return
+            if self._history_queued:
                 return
             try:
                 worker.submit(self._run_history_settle, worker)
@@ -2176,6 +2180,11 @@ class AlarmEngine:
             # At most one active + one coalesced trailing settle can exist; drain both so orderly
             # shutdown does not lose the last committed presence interval.
             history_worker.shutdown(wait=True)
+        with self._history_lock:
+            missed = self._history_missed
+            self._history_missed = False
+        if missed:
+            presence_history.settle(self._factory, self._clock)
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:
