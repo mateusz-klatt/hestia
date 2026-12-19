@@ -286,7 +286,9 @@ PRESENCE_HISTORY_VERSION_LABEL = "0.106.0"
 PRESENCE_HISTORY_VERSION = tuple(int(part) for part in PRESENCE_HISTORY_VERSION_LABEL.split("."))
 # 0.107.0: credential_ends_at and credential_ending on the presence devices (#541), and the alarm_push delivery row of
 #          the warning that a phone must be paired again (negotiated). No migration.
-CONTRACT_VERSION = ALARM_CREDENTIAL_VERSION_LABEL
+# 0.108.0: GET /api/budget/analytics/money (#559): balances, card debt and incomes by account. No migration.
+MONEY_VERSION_LABEL = "0.108.0"
+CONTRACT_VERSION = MONEY_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -3916,6 +3918,66 @@ class BudgetAnalyticsMonthlyBudget(BaseModel):
     ] = None
 
 
+class BudgetAnalyticsMoneyIncome(BaseModel):
+    """What came in, never what is left of it: money cannot be traced inside an account."""
+    model_config = _READ
+    category_id: str
+    name: str
+    display_name: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    source: Literal["income", "rent"]
+    budget_period: Annotated[str, Field(description="The month (YYYY-MM) whose budget the income belongs to. It can "
+                                                    "be the next month. Rent belongs to its calendar month.")]
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    amount: BudgetAnalyticsMonthlyBudgetMoney
+
+
+class BudgetAnalyticsMoneyAccount(BaseModel):
+    model_config = _READ
+    account_id: str
+    kind: Literal["unknown", "current", "savings", "credit_card", "other"]
+    bank_name: str
+    product: str | None
+    masked_suffix: str | None
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None
+    status: Annotated[Literal["available", "stale", "unavailable"], Field(
+        description="unavailable: no single usable available balance (ITAV) is stored.")]
+    available: BudgetAnalyticsMonthlyBudgetMoney | None
+    booked: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Null for a credit card, because banks report different things there.")]
+    held: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Booked minus available: blocked, but not booked yet. Null if unknown or if more is available.")]
+    credit_limit: BudgetAnalyticsMonthlyBudgetMoney | None
+    debt: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Credit card only: the limit minus what is available, blocked purchases included.")]
+    fetched_at: float | None
+    incomes: list[BudgetAnalyticsMoneyIncome]
+
+
+class BudgetAnalyticsMoneyTotal(BaseModel):
+    model_config = _READ
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    status: Annotated[Literal["available", "partial"], Field(
+        description="partial: an account is stale, or its amount or currency is unknown.")]
+    current: BudgetAnalyticsMonthlyBudgetMoney
+    savings: BudgetAnalyticsMonthlyBudgetMoney
+    other: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="Accounts of the kind other, or without a confirmed kind.")]
+    card_debt: BudgetAnalyticsMonthlyBudgetMoney
+    after_cards: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="current minus card_debt. Null if a current account or a card of this currency is unknown.")]
+
+
+class BudgetAnalyticsMoney(BaseModel):
+    """Balances and incomes on the selected accounts, from the last fetches. Makes no bank request."""
+    model_config = _READ
+    evaluated_at: float
+    evaluation_date: str
+    period: str
+    income_window: BudgetAnalyticsMonthlyBudgetIncomeWindow | None
+    accounts: list[BudgetAnalyticsMoneyAccount]
+    totals: list[BudgetAnalyticsMoneyTotal]
+
+
 BudgetReceiptMoney = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]
 BudgetReceiptCursor = Annotated[str, Field(min_length=1, max_length=8192)]
 BudgetReceiptDocumentKind = Literal["receipt", "invoice", "payment_confirmation"]
@@ -5324,7 +5386,7 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsMonthlyBudget, BudgetAnalyticsMonthlyBudgetDailyPoint,
                      BudgetAnalyticsMonthlyBudgetSeriesCategory, BudgetAnalyticsMonthlyBudgetSeriesMonth,
                      BudgetAnalyticsMonthlyBudgetCategoryLabel, BudgetAnalyticsMonthlyBudgetSeries,
-                     BudgetAnalyticsMonthlyBudgetCharts)
+                     BudgetAnalyticsMonthlyBudgetCharts, BudgetAnalyticsMoney)
 
 
 _BUDGET_MODELS = (BudgetSelectionRequest, BudgetKindRequest, BudgetCreditLimitRequest, BudgetConnectionStateRequest,
@@ -5370,6 +5432,7 @@ _PATH_ROLES = {
     ("GET", "/api/budget/analytics/forecast"): "admin",
     ("GET", "/api/budget/analytics/monthly-budget"): "admin",
     ("GET", "/api/budget/analytics/monthly-budget/charts"): "admin",
+    ("GET", "/api/budget/analytics/money"): "admin",
     ("GET", "/api/budget/household/access"): "viewer",
     ("GET", "/api/budget/household/report-accounts"): "viewer",
     ("GET", "/api/budget/household/monthly-budget"): "viewer",
@@ -7524,6 +7587,7 @@ def _analytics_paths():
          [month_optional, month_currency, month_pace_contract_version]),
         ("monthly-budget/charts", "getBudgetAnalyticsMonthlyBudgetCharts", "BudgetAnalyticsMonthlyBudgetCharts",
          [month_optional, month_currency, month_history, month_pace_contract_version]),
+        ("money", "getBudgetAnalyticsMoney", "BudgetAnalyticsMoney", []),
     )
     paths = {prefix + path: {"get": {"operationId": operation, "summary": "Read owner-private local budget analytics",
               "parameters": parameters, "responses": _analytics_responses(model)}}
@@ -7576,6 +7640,12 @@ def _analytics_paths():
             "for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) "
             "in the budget currency from owner-set limits and fresh ITAV balances. "
             "Makes no bank requests and no database writes."
+        )),
+        "money": ("Read the money on the selected accounts", (
+            f"Available from {MONEY_VERSION_LABEL}. Returns each selected account with its available and booked "
+            "balance or its card debt, the time of the last fetch, and the configured income and rent that came in for "
+            "the current budget month or a later one. Totals are by currency. Amounts come from the last stored "
+            "fetches. Makes no bank requests and no database writes."
         )),
         "monthly-budget/charts": ("Read the owner-private monthly budget dashboard and chart series", (
             "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw "

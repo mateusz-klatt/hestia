@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.108.0 (#559): the money on the selected accounts.
+        added = paths.pop("/api/budget/analytics/money")
+        self.assertEqual(set(added), {"get"})
+        self.assertIn(api_contract.MONEY_VERSION_LABEL, added["get"]["description"])
+        for name in ("", "Account", "Income", "Total"):
+            del schemas["BudgetAnalyticsMoney" + name]
         # Receipt drafts are kept for 14 days, with higher limits than the 20 named before (#565).
         parse_limit = paths["/api/budget/receipts/parse-text"]["post"]["responses"]["413"]
         self.assertIn("a limit of active drafts is reached", parse_limit["description"])

@@ -257,6 +257,7 @@ _ROUTE_MIN_ROLE = {
     ("GET", "/api/budget/analytics/forecast"): _ADMIN,
     ("GET", "/api/budget/analytics/monthly-budget"): _ADMIN,
     ("GET", "/api/budget/analytics/monthly-budget/charts"): _ADMIN,
+    ("GET", "/api/budget/analytics/money"): _ADMIN,
     ("GET", "/api/budget/household/access"): _VIEWER,
     ("GET", "/api/budget/household/report-accounts"): _VIEWER,
     ("GET", "/api/budget/household/monthly-budget"): _VIEWER,

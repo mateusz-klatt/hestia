@@ -741,6 +741,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/analytics/money": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the money on the selected accounts
+         * @description Available from 0.108.0. Returns each selected account with its available and booked balance or its card debt, the time of the last fetch, and the configured income and rent that came in for the current budget month or a later one. Totals are by currency. Amounts come from the last stored fetches. Makes no bank requests and no database writes.
+         */
+        get: operations["getBudgetAnalyticsMoney"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/analytics/monthly-budget": {
         parameters: {
             query?: never;
@@ -4928,6 +4948,123 @@ export interface components {
             debtor_name: string | null;
             /** Mcc */
             mcc: string | null;
+        };
+        /**
+         * BudgetAnalyticsMoney
+         * @description Balances and incomes on the selected accounts, from the last fetches. Makes no bank request.
+         */
+        BudgetAnalyticsMoney: {
+            /** Accounts */
+            accounts: components["schemas"]["BudgetAnalyticsMoneyAccount"][];
+            /** Evaluated At */
+            evaluated_at: number;
+            /** Evaluation Date */
+            evaluation_date: string;
+            income_window: components["schemas"]["BudgetAnalyticsMonthlyBudgetIncomeWindow"] | null;
+            /** Period */
+            period: string;
+            /** Totals */
+            totals: components["schemas"]["BudgetAnalyticsMoneyTotal"][];
+        };
+        /** BudgetAnalyticsMoneyAccount */
+        BudgetAnalyticsMoneyAccount: {
+            /** Account Id */
+            account_id: string;
+            /** Available */
+            available: string | null;
+            /** Bank Name */
+            bank_name: string;
+            /**
+             * Booked
+             * @description Null for a credit card, because banks report different things there.
+             */
+            booked: string | null;
+            /** Credit Limit */
+            credit_limit: string | null;
+            /** Currency */
+            currency: string | null;
+            /**
+             * Debt
+             * @description Credit card only: the limit minus what is available, blocked purchases included.
+             */
+            debt: string | null;
+            /** Fetched At */
+            fetched_at: number | null;
+            /**
+             * Held
+             * @description Booked minus available: blocked, but not booked yet. Null if unknown or if more is available.
+             */
+            held: string | null;
+            /** Incomes */
+            incomes: components["schemas"]["BudgetAnalyticsMoneyIncome"][];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "unknown" | "current" | "savings" | "credit_card" | "other";
+            /** Masked Suffix */
+            masked_suffix: string | null;
+            /** Product */
+            product: string | null;
+            /**
+             * Status
+             * @description unavailable: no single usable available balance (ITAV) is stored.
+             * @enum {string}
+             */
+            status: "available" | "stale" | "unavailable";
+        };
+        /**
+         * BudgetAnalyticsMoneyIncome
+         * @description What came in, never what is left of it: money cannot be traced inside an account.
+         */
+        BudgetAnalyticsMoneyIncome: {
+            /** Amount */
+            amount: string;
+            /**
+             * Budget Period
+             * @description The month (YYYY-MM) whose budget the income belongs to. It can be the next month. Rent belongs to its calendar month.
+             */
+            budget_period: string;
+            /** Category Id */
+            category_id: string;
+            /** Currency */
+            currency: string;
+            /** Display Name */
+            display_name?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "income" | "rent";
+        };
+        /** BudgetAnalyticsMoneyTotal */
+        BudgetAnalyticsMoneyTotal: {
+            /**
+             * After Cards
+             * @description current minus card_debt. Null if a current account or a card of this currency is unknown.
+             */
+            after_cards: string | null;
+            /** Card Debt */
+            card_debt: string;
+            /** Currency */
+            currency: string;
+            /** Current */
+            current: string;
+            /**
+             * Other
+             * @description Accounts of the kind other, or without a confirmed kind.
+             */
+            other: string;
+            /** Savings */
+            savings: string;
+            /**
+             * Status
+             * @description partial: an account is stale, or its amount or currency is unknown.
+             * @enum {string}
+             */
+            status: "available" | "partial";
         };
         /** BudgetAnalyticsMonth */
         BudgetAnalyticsMonth: {
@@ -13985,6 +14122,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetLabelTranslationSetResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Version, financial source, reserved transfer leg, preview or cursor changed; reload and review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Explicit analytics processing or owner configuration limit; no partial totals. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    getBudgetAnalyticsMoney: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAnalyticsMoney"];
                 };
             };
             /** @description invalid request */
