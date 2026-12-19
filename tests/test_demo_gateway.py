@@ -108,6 +108,22 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self._reports(commands.get_thermostat_mode(1, 7)), [(7, gateway._mode(True))])
         self.assertEqual(self._reports(commands.get_temperature(1, 7)), [(7, gateway._temperature(20))])
 
+    def test_node_level_switch_updates_every_gang_of_a_multigang_switch(self):
+        self.assertEqual(
+            self._reports(commands.set_switch(1, 4, False)),
+            [(4, gateway._gang(1, False)), (4, gateway._gang(2, False))],
+        )
+        self.assertEqual(self.gateway.home[4]["gang1"], gateway._gang(1, False))
+        self.assertEqual(self.gateway.home[4]["gang2"], gateway._gang(2, False))
+        self.assertEqual(
+            self._reports(commands.set_switch(2, 4, True)),
+            [(4, gateway._gang(1, True)), (4, gateway._gang(2, True))],
+        )
+
+    def test_out_of_range_setpoint_is_clamped_instead_of_crashing(self):
+        self.assertEqual(self._reports(commands.set_thermostat(1, 7, 300.0)), [])
+        self.assertEqual(self.gateway.home[7]["setpoint"], gateway._setpoint(255))
+
     def test_a_batch_reaches_every_device(self):
         elements = (bytes.fromhex("01010305") + bytes.fromhex("260110") + bytes.fromhex("02010704")
                     + bytes.fromhex("600d0001250100") + bytes.fromhex("03010302") + bytes.fromhex("250100"))
@@ -145,9 +161,19 @@ class DemoTransmitterTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_real_file_is_never_replaced(self):
         link = self._link()
         Path(link).write_text("keep")
-        with self.assertRaises(FileExistsError):
-            gateway.DemoTransmitter(link).open()
+        with mock.patch.object(os, "openpty", wraps=os.openpty) as openpty:
+            with self.assertRaises(FileExistsError):
+                gateway.DemoTransmitter(link).open()
+        openpty.assert_not_called()
         self.assertEqual(Path(link).read_text(), "keep")
+
+    async def test_open_closes_pty_descriptors_on_symlink_error(self):
+        link = self._link()
+        with mock.patch.object(os, "symlink", side_effect=OSError("boom")), \
+                mock.patch.object(os, "close", wraps=os.close) as close_fd:
+            with self.assertRaises(OSError):
+                gateway.DemoTransmitter(link).open()
+        self.assertEqual(close_fd.call_count, 2)
 
     async def test_an_abandoned_session_does_not_block_the_next_one(self):
         command = flipper._main_frame(1, flipper._APP_START, b"")

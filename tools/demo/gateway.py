@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import sys
 import tty
 
@@ -147,10 +148,18 @@ class DemoGateway:
                 if "watts" in device:
                     device["watts"] = _watts(PLUG_WATTS if value == 0xFF else 0)
                     return [device["watts"]]
+            case (0x25, 0x01, value) if any(k.startswith("gang") for k in device):
+                on = value == 0xFF
+                reports = []
+                for key in device:
+                    if key.startswith("gang"):
+                        device[key] = _gang(int(key[4:]), on)
+                        reports.append(device[key])
+                return reports
             case (0x60, 0x0D, 0x00, endpoint, 0x25, 0x01, value) if f"gang{endpoint}" in device:
                 device[f"gang{endpoint}"] = _gang(endpoint, value == 0xFF)
             case (0x43, 0x01, 0x01, 0x22, high, low) if "setpoint" in device:
-                device["setpoint"] = _setpoint(round((high * 256 + low) / 10))
+                device["setpoint"] = _setpoint(min(255, max(0, round((high * 256 + low) / 10))))
             case (0x40, 0x01, value) if "mode" in device:
                 device["mode"] = _mode(value != 0)
             case (0x40, 0x02) if "mode" in device:
@@ -183,6 +192,10 @@ class DemoGateway:
                 reports.cancel()
                 await asyncio.gather(reports, return_exceptions=True)
             writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
 
     async def run(self, port: int, retry_secs: float = RETRY_SECS) -> None:
         """Stay connected: hestia may start later than this, and may restart."""
@@ -207,16 +220,26 @@ class DemoTransmitter:
 
     def open(self) -> None:
         """Create the terminal and link it at ``link``. Replaces an old link, but never a real file or device."""
+        if os.path.lexists(self.link) and not os.path.islink(self.link):
+            raise FileExistsError(self.link)
         self._master, self._slave = os.openpty()             # keep both ends: reads fail when no one holds the slave
-        tty.setraw(self._slave)
-        if os.path.islink(self.link):
-            os.unlink(self.link)
-        os.symlink(os.ttyname(self._slave), self.link)
-        asyncio.get_running_loop().add_reader(self._master, self._on_readable)
+        try:
+            tty.setraw(self._slave)
+            if os.path.islink(self.link):
+                os.unlink(self.link)
+            os.symlink(os.ttyname(self._slave), self.link)
+            asyncio.get_running_loop().add_reader(self._master, self._on_readable)
+        except BaseException:
+            os.close(self._master)
+            os.close(self._slave)
+            raise
 
     def close(self) -> None:
         asyncio.get_running_loop().remove_reader(self._master)
-        os.unlink(self.link)
+        try:
+            os.unlink(self.link)
+        except FileNotFoundError:
+            pass
         os.close(self._master)
         os.close(self._slave)
 
@@ -256,9 +279,20 @@ async def main(env=os.environ) -> None:
     transmitter = DemoTransmitter(link) if link else None
     if transmitter:
         transmitter.open()
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    sigterm_installed = False
+    if task is not None:
+        try:
+            loop.add_signal_handler(signal.SIGTERM, task.cancel)
+            sigterm_installed = True
+        except (NotImplementedError, RuntimeError):
+            pass
     try:
         await DemoGateway().run(int(env.get("HESTIA_LISTEN_PORT", "8925")))
     finally:
+        if sigterm_installed:
+            loop.remove_signal_handler(signal.SIGTERM)
         if transmitter:
             transmitter.close()
 
@@ -266,5 +300,5 @@ async def main(env=os.environ) -> None:
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         pass
