@@ -1101,6 +1101,7 @@ def _evaluate_monthly_budget_core(
     household_daily: bool = False,
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
     include_expected_rent_pass_through: bool = False,
+    closed_accounts: frozenset[str] = frozenset(),
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1315,9 +1316,9 @@ def _evaluate_monthly_budget_core(
         "has_activity": selected_bucket.has_activity,
     }
     card_exposure = {"status": "unavailable", "amount": None, "as_of_date": None}
-    # A closed account has a kind, for its history, but no timestamp: it isn't fetched, and it owes nothing.
+    # A closed card keeps its kind, for its history, but owes nothing.
     card_debt = _compute_card_debt(
-        account_kinds={key: kind for key, kind in account_kinds.items() if key in account_component_timestamps},
+        account_kinds={key: kind for key, kind in account_kinds.items() if key not in closed_accounts},
         account_balances=account_balances,
         account_credit_limits=account_credit_limits,
         account_balance_timestamps=account_balance_timestamps,
@@ -1510,6 +1511,7 @@ def evaluate_monthly_budget(
     include_series: bool = False,
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
     include_expected_rent_pass_through: bool = False,
+    closed_accounts: frozenset[str] = frozenset(),
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
@@ -1526,6 +1528,7 @@ def evaluate_monthly_budget(
         household_daily=include_series,
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
+        closed_accounts=closed_accounts,
     )
     return budget
 
@@ -1553,6 +1556,7 @@ def evaluate_monthly_budget_charts(
     one_off_secret: bytes | None = None,
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
     include_expected_rent_pass_through: bool = False,
+    closed_accounts: frozenset[str] = frozenset(),
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1566,5 +1570,6 @@ def evaluate_monthly_budget_charts(
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
+        closed_accounts=closed_accounts,
     )
     return {"budget": budget, "series": series}

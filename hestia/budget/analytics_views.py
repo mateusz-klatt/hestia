@@ -1686,6 +1686,11 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return {account_id: stamp for account_id, stamp in rows}
 
     @staticmethod
+    def _closed_accounts(session, owner):
+        return frozenset(session.scalars(select(db.BudgetAccount.id).where(
+            db.BudgetAccount.owner == owner, db.BudgetAccount.closed)))
+
+    @staticmethod
     def _selected_card_exposure_inputs(session, owner):
         rows = session.execute(
             select(db.BudgetAccount.id, db.BudgetAccount.balances_json)
@@ -1757,6 +1762,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     account_balance_timestamps=card_balance_ts, one_off_secret=self._cursor_secret,
                     mortgage_debit_evidence=evidence,
                     include_expected_rent_pass_through=include_expected_rent_pass_through,
+                    closed_accounts=self._closed_accounts(session, owner),
                 )
         except month_budget_mod.MonthInputError:
             raise AnalyticsError() from None
