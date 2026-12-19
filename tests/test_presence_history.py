@@ -382,6 +382,9 @@ class RecordingTests(unittest.TestCase):
         self.clock.advance(-3 * HOUR)
         self.report("anna-1", "home")
         self.assertEqual(self.spans(), [("anna-1", "home", -2 * HOUR, DAY - 2 * HOUR)])
+        self.clock.advance(60)
+        self.assertEqual(self.seen(ANNA)["recorded_since"], self.start - 2 * HOUR)
+        self.assertEqual(self.timeline(ANNA, ANNA), [("home", -2 * HOUR, -2 * HOUR + 60)])
         self.accept(BEN)
         self.report("ben-1", "home")
         self.assertEqual(len(self.spans()), 2)
@@ -498,21 +501,24 @@ class RecordingTests(unittest.TestCase):
         self.accept(ANNA)
         self.report("anna-1", "home")
         checks = (
-            ("SELECT * FROM alarm_presence_spans WHERE ended_at > 100.0",
+            (presence_history._open_spans_stmt(self.start + 100.0),
              "USING INDEX ix_alarm_presence_spans_ended_at"),
-            ("SELECT * FROM alarm_presence_spans WHERE ended_at < 100.0",
+            (presence_history._expired_spans_stmt(self.start + 100.0),
              "USING INDEX ix_alarm_presence_spans_ended_at"),
-            ("SELECT * FROM alarm_presence_spans WHERE started_at < 100.0",
+            (presence_history._trim_spans_stmt(self.start + 100.0),
              "USING INDEX ix_alarm_presence_spans_started_at"),
-            ("SELECT * FROM alarm_presence_spans WHERE device_id = 'anna-1' AND username = 'anna' "
-             "ORDER BY ended_at, id LIMIT 1",
+            (presence_history._excess_cutoff_stmt("anna-1", ANNA, 10_000),
+             "USING INDEX ix_alarm_presence_spans_device_id_ended_at"),
+            (presence_history._oldest_excess_stmt("anna-1", ANNA, self.start + 100.0, 1, 250),
              "USING INDEX ix_alarm_presence_spans_device_id_ended_at"),
         )
         with self.sessions() as session:
-            for query, expected_index in checks:
-                with self.subTest(query=query):
+            dialect = session.bind.dialect
+            for stmt, expected_index in checks:
+                sql = str(stmt.compile(dialect=dialect, compile_kwargs={"literal_binds": True}))
+                with self.subTest(sql=sql):
                     plan = " | ".join(
-                        row[3] for row in session.execute(text(f"EXPLAIN QUERY PLAN {query}")).all()
+                        row[3] for row in session.execute(text(f"EXPLAIN QUERY PLAN {sql}")).all()
                     )
                     self.assertIn(expected_index, plan)
                     self.assertNotIn("SCAN alarm_presence_spans", plan)
@@ -565,6 +571,41 @@ class RecordingTests(unittest.TestCase):
         self.clock.advance(HOUR)
         self.assertEqual(self.timeline(BEN, ANNA), [("home", 5 * HOUR, 6 * HOUR)])
 
+    def test_read_uses_one_consistent_snapshot_across_concurrent_reaccept(self):
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        self.clock.advance(HOUR)
+        self.accept(BEN)  # accepted at HOUR
+        self.clock.advance(2 * HOUR)  # now = 3 * HOUR
+        real_kept = presence_history._kept
+        interleaved = False
+
+        def mutate_after_consent_lookup(session):
+            nonlocal interleaved
+            if not interleaved:
+                interleaved = True
+                # Concurrent writer withdraws BEN, re-accepts BEN at 4 * HOUR, and writes a new span for ANNA.
+                presence_history.withdraw(self.engine._factory, BEN, lambda _s: None)
+                self.clock.advance(HOUR)  # 4 * HOUR
+                self.accept(BEN)
+                with self.sessions.begin() as writer:
+                    writer.add(db.AlarmPresenceSpan(
+                        username=ANNA, device_id="anna-2", state="away",
+                        started_at=self.start + 3 * HOUR, ended_at=self.start + 5 * HOUR,
+                    ))
+            return real_kept(session)
+
+        with mock.patch.object(presence_history, "_kept", mutate_after_consent_lookup):
+            page = presence_history.read(self.engine._factory, BEN, self.start + 5 * HOUR, 7)
+        self.assertTrue(interleaved)
+        self.assertEqual(page["recorded_since"], self.start + HOUR)
+        anna_person, = (p for p in page["people"] if p["username"] == ANNA)
+        # Snapshot isolation hides the concurrently committed "away" span instead of applying the stale cutoff to it.
+        self.assertEqual(
+            [(span["state"], span["start"] - self.start, span["end"] - self.start) for span in anna_person["spans"]],
+            [("home", HOUR, 5 * HOUR)],
+        )
+
     def test_burst_reports_coalesce_history_settle_calls(self):
         entered, release = threading.Event(), threading.Event()
         calls = 0
@@ -586,46 +627,48 @@ class RecordingTests(unittest.TestCase):
             self.flush()
         self.assertEqual(calls, 2)
 
-    def test_shutdown_cancels_queued_history_work_and_restart_accepts_new_work(self):
+    def test_orderly_shutdown_preserves_committed_interval_and_restart_accepts_new_work(self):
+        with self.sessions.begin() as session:
+            self.engine.load_settings(session)[0].presence_stale_s = 60
+        self.accept(ANNA)
+        self.report("anna-1", "home")
         entered, release = threading.Event(), threading.Event()
+        real_settle = presence_history.settle
         calls = 0
 
-        def blocked_settle(*_args):
+        def blocking_first_settle(factory, clock):
             nonlocal calls
             calls += 1
             if calls == 1:
                 entered.set()
                 release.wait(10)
+            real_settle(factory, clock)
 
-        real_submit = self.engine._history_worker.submit
-        futures = []
+        worker = self.engine._history_worker
+        real_shutdown = worker.shutdown
 
-        def spy_submit(*args, **kwargs):
-            future = real_submit(*args, **kwargs)
-            futures.append(future)
-            return future
+        def release_on_shutdown(*args, **kwargs):
+            release.set()
+            return real_shutdown(*args, **kwargs)
 
-        with mock.patch.object(presence_history, "settle", blocked_settle):
-            with mock.patch.object(self.engine._history_worker, "submit", side_effect=spy_submit):
-                self.engine._keep_history()
-                self.assertTrue(entered.wait(5))
-                self.engine._keep_history()
-            queued = futures[1]
-            queued.add_done_callback(lambda _future: release.set())
-            stopper = threading.Thread(target=lambda: asyncio.run(self.engine.shutdown()))
-            stopper.start()
-            try:
-                stopper.join(timeout=10)
-                self.assertFalse(stopper.is_alive())
-            finally:
-                release.set()
-                stopper.join(timeout=10)
-            self.assertTrue(queued.cancelled())
-            self.assertEqual(calls, 1)
-            self.engine.recover()
+        with mock.patch.object(presence_history, "settle", blocking_first_settle), \
+                mock.patch.object(worker, "shutdown", side_effect=release_on_shutdown):
             self.engine._keep_history()
-            self.flush()
-            self.assertEqual(calls, 2)
+            self.assertTrue(entered.wait(5))
+            self.clock.advance(30)
+            # Committed report while settle #1 is blocked queues the single trailing settle #2.
+            self.engine.report_presence("anna-1", ANNA, "away")
+            asyncio.run(self.engine.shutdown())
+        self.assertEqual(calls, 2)
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 30.0), ("anna-1", "away", 30.0, 90.0)])
+        # Calling _keep_history or shutdown while stopped is a clean no-op.
+        self.engine._keep_history()
+        asyncio.run(self.engine.shutdown())
+        # After recover() restarts workers, new reports settle again.
+        self.engine.recover()
+        self.clock.advance(10)
+        self.report("anna-1", "home")
+        self.assertEqual(self.spans()[-1], ("anna-1", "home", 40.0, 100.0))
 
 
 class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
@@ -803,6 +846,65 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
         with engine.connect() as conn:
             self.assertEqual(_schema(conn), before)
             self.assertEqual(conn.exec_driver_sql("SELECT state FROM alarm_presence_spans").scalar_one(), "home")
+
+    def test_legacy_0057_overage_is_compacted_in_bounded_batches(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(db.reset_engine_cache)
+        path = Path(directory.name) / "presence_history_legacy_0057.db"
+        prior = db.make_engine(path)
+        db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0057"))
+        base = 1_700_000_000.0
+        with prior.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
+                                 "VALUES ('anna', 'unused', 'admin', 0)")
+            conn.exec_driver_sql("INSERT INTO alarm_presence_history_consents (username, accepted_at, kept_since) "
+                                 f"VALUES ('anna', {base}, {base})")
+            for idx in range(10):
+                state = "home" if idx % 2 == 0 else "away"
+                conn.exec_driver_sql(
+                    "INSERT INTO alarm_presence_spans (username, device_id, state, started_at, ended_at) "
+                    f"VALUES ('anna', 'anna-1', '{state}', {base + idx * 100.0}, {base + (idx + 1) * 100.0})"
+                )
+        prior.dispose()
+        engine, sessions = db.init_db(path)
+        self.addCleanup(engine.dispose)
+        clock = _Clock(base + 2000.0)
+        _live_token(sessions, "anna-1", ANNA, clock(), issued_permissions=json.dumps(["presence.report"]))
+        alarm_engine = alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), clock=clock, zone=ZoneInfo("UTC"))
+        self.addCleanup(lambda: asyncio.run(alarm_engine.shutdown()))
+        alarm_engine.enroll("anna-1", ANNA)
+        with mock.patch.object(presence_history, "settle"):
+            alarm_engine.report_presence("anna-1", ANNA, "away")
+            alarm_engine._history_worker.submit(lambda: None).result(timeout=10)
+        real_writing = presence_history._writing
+        counts_after_tx: list[int] = []
+
+        @contextmanager
+        def counting_writing(factory):
+            with real_writing(factory) as session:
+                yield session
+                session.flush()
+                counts_after_tx.append(
+                    session.execute(text("SELECT count(*) FROM alarm_presence_spans")).scalar_one()
+                )
+
+        with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 3), \
+                mock.patch.object(presence_history, "_CAP_PRUNE_BATCH", 2), \
+                mock.patch.object(presence_history, "_writing", counting_writing):
+            presence_history.settle(alarm_engine._factory, clock)
+        # Tx 1 deletes 2 + inserts 1 (10 -> 9); next 3 bounded batches delete 2 each (9 -> 7 -> 5 -> 3).
+        self.assertEqual(counts_after_tx, [9, 7, 5, 3])
+        with sessions() as session:
+            remaining = [
+                (row.state, row.started_at - base, row.ended_at - base)
+                for row in session.scalars(select(db.AlarmPresenceSpan).order_by(db.AlarmPresenceSpan.id))
+            ]
+        self.assertEqual(remaining, [
+            ("home", 800.0, 900.0),
+            ("away", 900.0, 1000.0),
+            ("away", 2000.0, 2000.0 + DAY),
+        ])
 
 
 if __name__ == "__main__":

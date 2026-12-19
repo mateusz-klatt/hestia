@@ -881,27 +881,30 @@ class AlarmEngine:
     def _start_workers(self) -> None:
         self._trigger_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hestia-alarm-trigger")
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
-        self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
         with self._history_lock:
+            self._history_worker: ThreadPoolExecutor | None = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="hestia-presence-history",
+            )
             self._history_queued = False
 
-    def _run_history_settle(self) -> None:
+    def _run_history_settle(self, worker: ThreadPoolExecutor) -> None:
         with self._history_lock:
-            self._history_queued = False
+            if self._history_worker is worker:
+                self._history_queued = False
         presence_history.settle(self._factory, self._clock)
 
     def _keep_history(self) -> None:
         """The alarm has committed something. It neither waits for the history nor fails with it."""
         with self._history_lock:
-            if self._history_queued:
+            worker = self._history_worker
+            if worker is None or self._history_queued:
+                return
+            try:
+                worker.submit(self._run_history_settle, worker)
+            except Exception:
+                log.exception("the presence history was not told")
                 return
             self._history_queued = True
-        try:
-            self._history_worker.submit(self._run_history_settle)
-        except Exception:
-            with self._history_lock:
-                self._history_queued = False
-            log.exception("the presence history was not told")
 
     def _factory(self):
         if self._sessions is not None:
@@ -2165,7 +2168,14 @@ class AlarmEngine:
         self._pending.clear()
         self._trigger_workers.shutdown()
         self._completion_worker.shutdown()
-        self._history_worker.shutdown(cancel_futures=True)
+        with self._history_lock:
+            history_worker = self._history_worker
+            self._history_worker = None
+            self._history_queued = False
+        if history_worker is not None:
+            # At most one active + one coalesced trailing settle can exist; drain both so orderly
+            # shutdown does not lose the last committed presence interval.
+            history_worker.shutdown(wait=True)
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:
