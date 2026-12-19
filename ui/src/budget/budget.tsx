@@ -949,7 +949,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       ) : null}
       {shownView === "monthly_budget" ? (
         <>
-        {ownerPanels ? <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} /> : null}
+        <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
           onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
             openAuthorizedView("month", () => {
