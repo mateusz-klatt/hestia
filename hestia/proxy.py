@@ -34,6 +34,7 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import time
 from dataclasses import dataclass, field
@@ -1910,10 +1911,27 @@ ALARM_UNAVAILABLE = "alarm_unavailable"
 
 
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_FAT_SHORT_STEM_RE = re.compile(r"[^.]{1,6}~\d+")
 
 
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _fat_split(segment: str) -> tuple[str, str]:
+    stem, dot, ext = segment.rpartition(".")
+    return (stem, ext) if dot else (segment, "")
+
+
+def _segment_matches_fat(candidate: str, target: str) -> bool:
+    """True when ``candidate`` equals ``target`` or is a FAT 8.3 ``~N`` short-name alias with matching extension."""
+    if candidate == target:
+        return True
+    c_stem, c_ext = _fat_split(candidate)
+    if len(c_stem) > 8 or len(c_ext) > 3 or not _FAT_SHORT_STEM_RE.fullmatch(c_stem):
+        return False
+    _t_stem, t_ext = _fat_split(target)
+    return c_ext == t_ext[:3]
 
 
 def _canonical_ir_path(path: object) -> "str | None":
@@ -1945,8 +1963,21 @@ def _canonical_ir_path(path: object) -> "str | None":
 
 
 def _is_klima_ir_file(path: object, target: "str | None" = None) -> bool:
+    """Whether ``path`` refers to the configured Klima IR file (including FAT 8.3 ``~N`` aliases)."""
     canon_path = _canonical_ir_path(path)
-    return canon_path is not None and canon_path == _canonical_ir_path(KLIMA_IR_FILE if target is None else target)
+    canon_target = _canonical_ir_path(KLIMA_IR_FILE if target is None else target)
+    if canon_path is None or canon_target is None:
+        return False
+    if canon_path == canon_target:
+        return True
+    if not (canon_path.startswith("/") and canon_target.startswith("/")):
+        return False
+    p_parts, t_parts = canon_path.split("/"), canon_target.split("/")
+    return (
+        len(p_parts) == len(t_parts)
+        and p_parts[1] == t_parts[1]
+        and all(_segment_matches_fat(p, t) for p, t in zip(p_parts[2:], t_parts[2:]))
+    )
 
 
 def active_part(rt, op) -> "dict | None":

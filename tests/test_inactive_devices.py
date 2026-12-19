@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from hestia import alarm, api_contract, db, proxy, server, web
+from hestia import alarm, api_contract, db, proxy, server, store_sql, web
 from hestia.automations import AutomationEngine, AutomationStore, Rule
 from hestia.registry import KLIMA_KEY, Registry, is_inactive
 from tests.test_web import _WebTestBase, _get, _post
@@ -257,6 +257,77 @@ class InactiveOpTests(_RuntimeTestBase):
         self.assertFalse(is_inactive(self.rt.registry, 9))
         self.assertFalse(is_inactive(self.rt.registry, 9, include_pending=True))
 
+    async def test_concurrent_type_edit_and_settings_read_during_write_cannot_watch_hidden_sensor(self):
+        import threading
+        self.addCleanup(db.reset_engine_cache)
+        _engine, sessions = db.init_db(self.tmp / "alarm_write_race.db")
+        self.rt.registry = Registry(self.tmp / "alarm_wr.json", {"5": {"type": "light"}, "8": {"name": "New"}})
+        engine = alarm.AlarmEngine(sessions=sessions, registry=self.rt.registry)
+        self.addCleanup(lambda: asyncio.run(engine.shutdown()))
+        self.rt.alarm_engine = engine
+        started, release = threading.Event(), threading.Event()
+        real_write = self.rt.registry.write_payload
+
+        def blocking_write(payload):
+            started.set()
+            release.wait(timeout=5)
+            real_write(payload)
+
+        with mock.patch.object(self.rt.registry, "write_payload", blocking_write):
+            mark_task = asyncio.create_task(self.mark(8))
+            await asyncio.to_thread(started.wait, 5)
+            # Node 8 is typed as a door sensor while its inactive write is already in flight.
+            self.rt.registry.set_user(8, dtype="door")
+            # Implicit default seeding must NOT persist node 8 while its inactive mark is pending.
+            await asyncio.to_thread(engine.get_settings)
+            # Explicit put_settings on an unseeded alarm must STILL reject pending node 8.
+            with self.assertRaisesRegex(ValueError, "alarm_sensor_inactive"):
+                await asyncio.to_thread(
+                    engine.put_settings, {"enabled_sensors": [{"node": 8, "kind": "door"}]}, "admin",
+                )
+            release.set()
+            self.assertEqual(await mark_task, {"ok": True})
+        self.assertTrue(is_inactive(self.rt.registry, 8))
+        self.assertEqual(engine.get_settings()["enabled_sensors"], [])
+
+    async def test_legacy_saved_automation_with_control_char_ir_reloads_and_fires_valid_sibling(self):
+        import datetime
+        self.addCleanup(db.reset_engine_cache)
+        self.rt.ir_queue = asyncio.Queue()
+        legacy_rule = {
+            "id": "legacy-mixed",
+            "enabled": True,
+            "modes": ["proxy", "standalone"],
+            "trigger": {"type": "time", "at": "07:00"},
+            "conditions": [],
+            "actions": [
+                {"op": "ir", "file": "/ext/infrared/klima.ir\x00.txt", "button": "off"},
+                {"op": "switch", "node": 7, "on": True},
+            ],
+        }
+        # Strict validation rejects control characters on new writes.
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            Rule.from_dict(legacy_rule)
+        # JSON loader preserves the legacy rule and round-trips through save().
+        json_path = self.tmp / "legacy_rules.json"
+        json_path.write_text(json.dumps({"schema": 1, "rules": [legacy_rule]}), encoding="utf-8")
+        json_store = AutomationStore.load(json_path)
+        self.assertIn("legacy-mixed", json_store.rules)
+        json_store.save()
+        self.assertIn("legacy-mixed", AutomationStore.load(json_path).rules)
+        # SQLite loader preserves the legacy rule as well.
+        sql_engine, sessions = db.init_db(self.tmp / "legacy_auto.db")
+        with sessions.begin() as session:
+            session.add(db.Automation(id="legacy-mixed", position=0, rule_json=json.dumps(legacy_rule)))
+        db_store = store_sql.load_automations(sql_engine, json_path, writer=store_sql.automations_db_writer(sql_engine))
+        self.assertIn("legacy-mixed", db_store.rules)
+        # Dispatching skips only the invalid IR action while firing the valid sibling switch action.
+        auto_engine = AutomationEngine(db_store)
+        with self.assertLogs("hestia.automations", "WARNING"):
+            frames = auto_engine.on_time(self.rt, datetime.datetime(2026, 6, 1, 7, 0))
+        self.assertTrue(self.rt.ir_queue.empty())
+        self.assertEqual(len(frames), 1)
+
     async def test_removed_klima_file_reactivate_and_deactivate_race_is_rejected(self):
         await self.mark(KLIMA_KEY)
         with mock.patch.object(proxy, "KLIMA", {}):
@@ -344,6 +415,16 @@ class InactiveOpTests(_RuntimeTestBase):
             proxy._canonical_ir_path("/ext/infrared/STRASSE.ir"),
         )
         self.assertIsNone(proxy._canonical_ir_path(""))
+        # FAT 8.3 short-name aliases for custom long Klima paths are matched and blocked.
+        custom_klima = "/ext/infrared/living_room_ac.ir"
+        self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/LIVING~1.IR", custom_klima))
+        self.assertTrue(proxy._is_klima_ir_file("/any/INFRAR~1/LIVING~1.IR", custom_klima))
+        self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/LI1A2B~5.IR", custom_klima))
+        self.assertTrue(proxy._is_klima_ir_file("/ext/infrared/CUSTOM~1.INF", "/ext/infrared/custom_ac.infrared"))
+        self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/LIVING~1.TXT", custom_klima))
+        self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/tv.ir", custom_klima))
+        self.assertFalse(proxy._is_klima_ir_file("../LIVING~1.IR", custom_klima))
+        self.assertFalse(proxy._is_klima_ir_file("/ext/infrared/klima.ir", ""))
         # Other devices and remotes work as before.
         for op in ({"op": "switch", "node": 7}, {"op": "switch", "node": "x"},
                    {"op": "switch", "node": float("inf")}, {"op": "raw"},
@@ -559,3 +640,13 @@ class InactiveEndpointTests(_WebTestBase):
                 self.assertEqual(web._inactive_error(body) is None, accepted)
         self.assertEqual(_post(self.web.address, PATH, {"target": "tv", "inactive": True})[0], 400)
         self.assertEqual(_post(self.web.address, PATH, b"{}", headers={"Content-Type": "text/plain"})[0], 415)
+
+    def test_ir_endpoint_returns_400_on_control_characters(self):
+        for payload in (
+            {"file": "/ext/infrared/klima.ir\x00.txt", "button": "off"},
+            {"file": "/ext/infrared/tv.ir", "button": "off\n"},
+        ):
+            with self.subTest(payload=payload):
+                status, _, body = _post(self.web.address, "/api/ir", payload)
+                self.assertEqual(status, 400)
+                self.assertIn(b"control characters", body)

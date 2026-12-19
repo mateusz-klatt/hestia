@@ -922,7 +922,9 @@ class AlarmEngine:
         sensors = parse_sensors(row.enabled_sensors)
         if seed_registry and row.enabled_sensors is None and self.registry is not None:
             sensors = sensors_from_registry(self.registry)
-            if sensors:
+            if sensors and not any(
+                is_inactive(self.registry, item["node"], include_pending=True) for item in sensors
+            ):
                 row.enabled_sensors = json.dumps(sensors)
         return row, sensors
 
@@ -1663,8 +1665,9 @@ class AlarmEngine:
                 if not isinstance(body["enabled_sensors"], list) or len(parsed) != len(body["enabled_sensors"]):
                     raise ValueError("alarm_settings_invalid")
                 # The other direction is _control_inactive_set: a sensor in use can't become inactive.
+                persisted = () if row.enabled_sensors is None else sensors
                 if any(
-                    item not in sensors and is_inactive(self.registry, item["node"], include_pending=True)
+                    item not in persisted and is_inactive(self.registry, item["node"], include_pending=True)
                     for item in parsed
                 ):
                     raise ValueError("alarm_sensor_inactive")

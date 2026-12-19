@@ -40,6 +40,20 @@ function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
 const isolated = (text: string): string => `\u2068${text.replace(/\s+/g, " ")}\u2069`;
 
 const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+const FAT_SHORT_STEM_RE = /^[^.]{1,6}~\d+$/;
+
+function fatSplit(segment: string): [string, string] {
+  const dot = segment.lastIndexOf(".");
+  return dot === -1 ? [segment, ""] : [segment.slice(0, dot), segment.slice(dot + 1)];
+}
+
+function segmentMatchesFat(candidate: string, target: string): boolean {
+  if (candidate === target) return true;
+  const [cStem, cExt] = fatSplit(candidate);
+  if (cStem.length > 8 || cExt.length > 3 || !FAT_SHORT_STEM_RE.test(cStem)) return false;
+  const [, tExt] = fatSplit(target);
+  return cExt === tExt.slice(0, 3);
+}
 
 /** Normalize a Flipper Storage VFS / FatFs path (NUL truncation, separators, `.`/`..`,
  *  FatFs trailing spaces/dots, ASCII case folding, and `/any` -> `/ext`). */
@@ -62,6 +76,18 @@ function canonicalIrPath(path: string): string {
   return normalized;
 }
 
+function matchesKlimaIrPath(candidate: string, target: string): boolean {
+  if (candidate === target) return true;
+  if (!candidate.startsWith("/") || !target.startsWith("/")) return false;
+  const cParts = candidate.split("/");
+  const tParts = target.split("/");
+  if (cParts.length !== tParts.length || cParts[1] !== tParts[1]) return false;
+  for (let i = 2; i < cParts.length; i += 1) {
+    if (!segmentMatchesFat(cParts[i] ?? "", tParts[i] ?? "")) return false;
+  }
+  return true;
+}
+
 /** The ids of the rules whose trigger, conditions or actions use the target. */
 export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klimaFile: string | null): string[] {
   const targetKlima = klimaFile === null ? null : canonicalIrPath(klimaFile);
@@ -71,7 +97,8 @@ export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klima
       const several = Array.isArray(channels) ? (channels as unknown[]) : [];
       return node === target || several.some((channel) => Array.isArray(channel) && channel[0] === target);
     }
-    return targetKlima !== null && typeof file === "string" && file !== "" && canonicalIrPath(file) === targetKlima;
+    return targetKlima !== null && typeof file === "string" && file !== ""
+      && matchesKlimaIrPath(canonicalIrPath(file), targetKlima);
   };
   return rules.filter((rule) => [rule.trigger, ...rule.conditions, ...rule.actions].some(uses)).map((rule) => rule.id);
 }
@@ -83,6 +110,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   let rules: Rule[] = [];
   let busy = false;
   let asking = false;
+  let refreshNeeded = false;
   let shown: string | null = null;
   let choiceSkipped = false;
   let choiceGone = false; // until the person chooses again
@@ -230,6 +258,10 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
     else say(outcome === "alarm" ? t("inactive.alarm") : t("wholeHome.saveError"), "err");
     // The button that was used is disabled or gone.
     if (focused && (document.activeElement === document.body || container.contains(document.activeElement))) focusPick();
+    if (refreshNeeded) {
+      refreshNeeded = false;
+      void refresh();
+    }
   }
 
   async function ask(focused: boolean): Promise<void> {
@@ -264,6 +296,10 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
         draw(true);
         if (focused && document.activeElement === document.body) focusPick();
       }
+      if (refreshNeeded && !busy) {
+        refreshNeeded = false;
+        void refresh();
+      }
     });
   });
 
@@ -273,7 +309,10 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       devices = next;
       // Something became inactive or active, maybe in another browser.
       const now = [...Object.keys(next), klimaActive].join();
-      if (now !== shown && !busy && !asking) void refresh();
+      if (now !== shown) {
+        if (busy || asking) refreshNeeded = true;
+        else void refresh();
+      }
       shown = now;
       drawChoice(true);
     },

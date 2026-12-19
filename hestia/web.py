@@ -62,7 +62,7 @@ from .classifier import DeviceType
 from .db import AppMeta
 from .automations import rule_vocab
 from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, KLIMA_IR_FILE, _CLOSED_SENTINEL, _LOOPBACK, _audit,
-                    _battery_warn_enabled, _merged_discovery, _num_env, _truthy_env,
+                    _battery_warn_enabled, _has_control_chars, _merged_discovery, _num_env, _truthy_env,
                     active_part, globals_snapshot, process_control_op)
 from .registry import KLIMA_KEY, is_inactive
 
@@ -2497,8 +2497,10 @@ async def _ir(request):
     if not isinstance(op, dict):                 # a list/scalar JSON body would crash op.get()
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": _BODY_NOT_OBJECT})
     ir_file, button = op.get("file"), op.get("button")
-    if not (isinstance(ir_file, str) and ir_file and isinstance(button, str) and button):
-        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "file and button required"})
+    if not (isinstance(ir_file, str) and ir_file and not _has_control_chars(ir_file)
+            and isinstance(button, str) and button and not _has_control_chars(button)):
+        return _json(HTTPStatus.BAD_REQUEST,
+                     {"ok": False, "error": "file and button required without control characters"})
     return await _dispatch_op(_rt(request), {"op": "ir", "file": ir_file, "button": button},
                               actor=_actor(request), fail_status=HTTPStatus.SERVICE_UNAVAILABLE)
 

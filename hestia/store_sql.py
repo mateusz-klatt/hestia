@@ -267,7 +267,7 @@ def load_automations(engine, path, *, writer) -> AutomationStore:
         rows = session.execute(select(Automation).order_by(Automation.position)).scalars().all()
     for row in rows:
         try:
-            rule = Rule.from_dict(json.loads(row.rule_json))
+            rule = Rule.from_dict(json.loads(row.rule_json), allow_legacy_ir_controls=True)
         except ValueError as exc:
             log.warning("automations DB: skipping invalid rule %r (%s)", row.id, exc)
             continue

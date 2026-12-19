@@ -269,18 +269,23 @@ describe("renderInactive", () => {
     expect(q<HTMLButtonElement>(root, ".inactive-list button").disabled).toBe(false);
   });
 
-  it("preserves a focused picker and ignores background refresh while mark confirmation is loading", async () => {
+  it("preserves a focused picker and replays a skipped background refresh once confirmation settles", async () => {
     const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue(none());
     const confirm = vi.fn(() => false);
     const { root, panel } = mount({ fetchInactive, confirm });
     await panel.refresh();
     const pending: ((value: InactiveDevices) => void)[] = [];
-    fetchInactive.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    fetchInactive.mockImplementationOnce(() => new Promise((resolve) => pending.push(resolve)));
     const select = q<HTMLSelectElement>(root, "select");
     const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
     mark.click();
     select.focus();
     const callsWhileAsking = fetchInactive.mock.calls.length;
+    const otherBrowserHidden: InactiveDevices = {
+      devices: { "9": device({ type: "door", name: "Back Door" }) },
+      klima: { available: true, inactive: false, file: FILE },
+    };
+    fetchInactive.mockResolvedValue(otherBrowserHidden);
     panel.setDevices({ "5": device({ type: "light", name: "Lamp", room: "Hall" }) }, true);
     expect(fetchInactive.mock.calls.length).toBe(callsWhileAsking);
     const firstOption = select.options[0];
@@ -288,6 +293,7 @@ describe("renderInactive", () => {
     await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
     expect(select.options[0]).toBe(firstOption);
     expect(mark.disabled).toBe(false);
+    await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("Back Door"); });
   });
 
   it("has nothing to mark without devices", () => {
@@ -321,6 +327,14 @@ describe("rulesUsing", () => {
     ];
     expect(rulesUsing(unicodeRules, "klima", "/ext/infrared/STRASSE.ir")).toEqual([]);
     expect(rulesUsing(unicodeRules, "klima", "../KLIMA.IR.")).toEqual(["rel"]);
+    // FAT 8.3 short-name aliases match custom long Klima paths, without matching unrelated files.
+    const fatAliasRules = [
+      rule("shortFile", { actions: [{ op: "ir", file: "/ext/infrared/LIVING~1.IR", button: "off" }] as Rule["actions"] }),
+      rule("shortDir", { actions: [{ op: "ir", file: "/any/INFRAR~1/LIVING~1.IR", button: "off" }] as Rule["actions"] }),
+      rule("wrongExt", { actions: [{ op: "ir", file: "/ext/infrared/LIVING~1.TXT", button: "off" }] as Rule["actions"] }),
+      rule("other", { actions: [{ op: "ir", file: "/ext/infrared/tv.ir", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(fatAliasRules, "klima", "/ext/infrared/living_room_ac.ir")).toEqual(["shortFile", "shortDir"]);
   });
 });
 
