@@ -1014,11 +1014,12 @@ class MonthlyBudgetIncomeWindowTests(unittest.TestCase):
 
     def test_unmatched_expected_income_clamps_to_current_window(self):
         cfg = month_budget.MonthBudgetSettings(("cat-salary",), income_window_start_day=20)
+        evaluated_at = _utc_ts("2026-11-18T12:00:00Z")
         prior = _tx(
             "acc-a", "prior-late", amount="5000", direction="CRDT", booking_date="2026-09-26",
             kind="income", category_id="cat-salary", source="manual", metadata={"debtor_name": "Employer A"},
         )
-        result = _eval(transactions=[prior], settings=cfg)
+        result = _eval(transactions=[prior], settings=cfg, evaluated_at=evaluated_at)
         self.assertEqual(result["configuration"]["income_window"], {
             "start": "2026-10-20", "end": "2026-11-19", "start_day": 20,
         })
@@ -1036,8 +1037,35 @@ class MonthlyBudgetIncomeWindowTests(unittest.TestCase):
             "acc-a", "current-other", amount="6500", direction="CRDT", booking_date="2026-11-10",
             kind="income", category_id="cat-salary", source="manual", metadata={"debtor_name": "Employer B"},
         )
-        with_current = _eval(transactions=[prior, prior_other, current_other], settings=cfg)
+        with_current = _eval(transactions=[prior, prior_other, current_other], settings=cfg,
+                             evaluated_at=evaluated_at)
         self.assertEqual(with_current["expected_income"], result["expected_income"])
+
+    def test_partial_expected_income_ends_after_the_last_warsaw_day_of_the_window(self):
+        settings = month_budget.MonthBudgetSettings(("cat-salary",), income_window_start_day=20)
+        transactions = [
+            _tx("acc-a", "prior", amount="700", direction="CRDT", booking_date="2026-11-06",
+                kind="income", category_id="cat-salary", source="manual",
+                metadata={"debtor_name": "Synthetic Payer A"}),
+            _tx("acc-a", "current", amount="800", direction="CRDT", booking_date="2026-12-08",
+                kind="income", category_id="cat-salary", source="manual",
+                metadata={"debtor_name": "Synthetic Payer B"}),
+        ]
+        cases = (
+            ("2026-12-19T22:59:59Z", {"status": "partial", "total": None, "items": []}),
+            ("2026-12-19T23:00:00Z", {"status": "none", "total": "0", "items": []}),
+        )
+        for instant, expected in cases:
+            with self.subTest(instant=instant):
+                args = {"period": "2026-12", "transactions": transactions,
+                        "settings": settings, "evaluated_at": _utc_ts(instant)}
+                result = _eval(**args)
+                charts = _eval_charts(**args)
+                self.assertEqual(result["expected_income"], expected)
+                self.assertEqual(charts["budget"]["expected_income"], expected)
+                self.assertEqual(charts["series"]["months"][-1]["income_estimate_partial"],
+                                 expected["status"] == "partial")
+                self.assertEqual(result["pace"]["basis"], "received")
 
     def test_year_boundary_and_february_day_28_windows(self):
         cases = (
@@ -1069,12 +1097,15 @@ class MonthlyBudgetIncomeWindowTests(unittest.TestCase):
                     "acc-a", f"{label}-prior", amount="5000.25", direction="CRDT", booking_date=prior_booking,
                     kind="income", category_id="cat-salary", source="manual", metadata={"debtor_name": "Employer"},
                 )
-                expected = _eval(period=period, evaluated_at=_utc_ts(instant), transactions=[prior], settings=cfg)
-                self.assertEqual(expected["expected_income"], {
+                on_last_day = _eval(period=period, evaluated_at=_utc_ts(f"{end}T12:00:00Z"),
+                                    transactions=[prior], settings=cfg)
+                self.assertEqual(on_last_day["expected_income"], {
                     "status": "estimated", "total": "5000.25",
                     "items": [{"category_id": "cat-salary", "amount": "5000.25", "expected_date": expected_date,
                                "source": "previous_month"}],
                 })
+                after_end = _eval(period=period, evaluated_at=_utc_ts(instant), transactions=[prior], settings=cfg)
+                self.assertEqual(after_end["expected_income"], {"status": "none", "total": "0", "items": []})
 
     def test_budget_start_income_before_calendar_month_marks_activity(self):
         income = _tx(
@@ -1550,7 +1581,7 @@ class MonthlyBudgetChartsTests(unittest.TestCase):
             _tx("acc-a", "nov-exp", amount="250", booking_date="2026-11-04", transaction_date="2026-11-04",
                 kind="expense", category_id="cat-food", source="manual",
                 annotation={"version": 1, "mode": "manual", "category_id": "cat-food", "kind": "expense", "stale": False}),
-            # Missing ZUS in Oct -> partial expected income in Nov!
+            # A category missing in October affects expected income only while the November window is open.
         ]
         # Evaluated at 2026-11-28 (current month): 12 months
         current_12 = _eval_charts(
@@ -1581,7 +1612,7 @@ class MonthlyBudgetChartsTests(unittest.TestCase):
         self.assertFalse(by_m["2026-10"]["income_estimate_partial"])
         self.assertEqual(by_m["2026-11"]["start_budget"], "6800")
         self.assertTrue(by_m["2026-11"]["is_current_month"])
-        self.assertTrue(by_m["2026-11"]["income_estimate_partial"])
+        self.assertFalse(by_m["2026-11"]["income_estimate_partial"])
         self.assertTrue(by_m["2026-11"]["provisional"])  # scan_limited + affecting unexcluded rows
         self.assertEqual(len(current_12["series"]["daily"]), 28)
         self.assertEqual(current_12["series"]["category_labels"], [
@@ -2183,6 +2214,27 @@ class MonthlyBudgetExpectedRentPassThroughTests(unittest.TestCase):
         )
         self.assertEqual(charts["budget"], on)
         self.assertEqual(charts["series"]["daily"][-1]["cumulative_spent"], on["summary"]["spent"])
+
+    def test_rent_estimate_remains_after_the_regular_income_window_closes(self):
+        settings = month_budget.MonthBudgetSettings(
+            ("cat-salary",),
+            pass_through=month_budget.PassThroughSettings("cat-rent", "cat-mortgage"),
+            income_window_start_day=20,
+        )
+        transactions = [
+            _tx("acc-a", "prior-salary", amount="700", direction="CRDT", booking_date="2026-10-06",
+                kind="income", category_id="cat-salary", source="manual",
+                metadata={"debtor_name": "Synthetic Employer"}),
+            _tx("acc-a", "prior-rent", amount="300", direction="CRDT", booking_date="2026-10-25",
+                kind="income", category_id="cat-rent", source="manual"),
+            _tx("acc-a", "mortgage", amount="200", booking_date="2026-11-05",
+                kind="expense", category_id="cat-mortgage", source="manual"),
+        ]
+        result = _eval(transactions=transactions, settings=settings, include_expected_rent_pass_through=True)
+        self.assertEqual(result["expected_income"]["status"], "estimated")
+        self.assertEqual(result["expected_income"]["total"], "300")
+        self.assertEqual([item["category_id"] for item in result["expected_income"]["items"]], ["cat-rent"])
+        self.assertEqual(result["pass_through"]["expected_rent"], "300")
 
     def test_actual_rent_replaces_expected_and_applies_the_booked_amount(self):
         same = _eval(
