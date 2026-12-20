@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import { MoneyPanel } from "./money";
+import type { MoneyPanelProps } from "./money";
 import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from "./model";
 
 const account = (changes: Partial<AnalyticsMoneyAccount> = {}): AnalyticsMoneyAccount => ({
@@ -35,9 +36,16 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(money: BudgetApi["money"], onAccessLoss = () => false, revision = 0): Promise<void> {
+async function show(
+  money: BudgetApi["money"],
+  onAccessLoss: MoneyPanelProps["onAccessLoss"] = () => false,
+  revision = 0,
+  connections?: BudgetApi["connections"],
+): Promise<void> {
+  const api = connections === undefined ? { money } : { money, connections };
   await act(async () => {
-    root.render(<MoneyPanel api={{ money }} locale="en" revision={revision} onAccessLoss={onAccessLoss} />);
+    root.render(<MoneyPanel api={api} locale="en" revision={revision} onAccessLoss={onAccessLoss} />);
+    await Promise.resolve();
     await Promise.resolve();
   });
 }
@@ -66,6 +74,7 @@ describe("MoneyPanel", () => {
     expect(text[5]).toContain("Out of date");
     expect(text[5]).not.toMatch(/blocked|owed|without/);
     expect(text[7]).toContain("No balance from the bank——");
+    expect(host.textContent).toContain("Current balances as of 2026-12-19 · income shown for December 2026");
     expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income−10.00 PLN"
       + "Current accounts90.00 PLNCard debt40.00 PLNIncome for the next month60.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
   });
@@ -85,6 +94,34 @@ describe("MoneyPanel", () => {
 
     await show(() => Promise.resolve({ ok: false, status: 404, error: "budget_analytics_disabled" }), () => false, 3);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
+
+    // Pre-0.109 server refuses unclassified /api/budget/analytics/money to a delegate with 403 while budget.view works.
+    const barrierOnOldServer = vi.fn(() => true);
+    const aliveConnections = vi.fn<BudgetApi["connections"]>(() => Promise.resolve({
+      ok: true,
+      data: { connections: [], capabilities: {
+        stored_reads: true, account_controls: false, background_selection: false, consent: false,
+        refresh: false, background_polling: false, analytics: true, receipt_transaction_search: false,
+      } },
+    }));
+    await show(
+      () => Promise.resolve({ ok: false, status: 403, error: "budget_forbidden" }),
+      barrierOnOldServer, 4, aliveConnections,
+    );
+    expect(aliveConnections).toHaveBeenCalledOnce();
+    expect(barrierOnOldServer).not.toHaveBeenCalled();
+    expect(host.textContent).toBe("");
+
+    // Real budget.view revocation fails the probe too and forwards access loss to the shared barrier.
+    const barrierOnRevoke = vi.fn((res: { ok: boolean; status?: number }) => !res.ok && res.status === 403);
+    const revokedConnections = vi.fn<BudgetApi["connections"]>(() =>
+      Promise.resolve({ ok: false, status: 403, error: "budget_forbidden" }));
+    await show(
+      () => Promise.resolve({ ok: false, status: 403, error: "budget_forbidden" }),
+      barrierOnRevoke, 5, revokedConnections,
+    );
+    expect(revokedConnections).toHaveBeenCalledOnce();
+    expect(barrierOnRevoke).toHaveBeenCalledWith({ ok: false, status: 403, error: "budget_forbidden" });
   });
 
   it("reports loading and failure, and stops when access is lost", async () => {
@@ -96,6 +133,8 @@ describe("MoneyPanel", () => {
     expect(lost).toHaveBeenCalledOnce();
     expect(host.querySelector('[role="alert"]')).toBeNull();
     await show(fail, () => false, 1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
+    await show(ok({} as AnalyticsMoney), () => false, 2);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
   });
 

@@ -1578,6 +1578,7 @@ const en = {
   "budget.forecast.baselineConflictUnknown": "Skipped an estimate for a category that is already forecast as a fixed payment",
 
   "budget.money.title": "Money on accounts",
+  "budget.money.periodNote": "Current balances as of {date} · income shown for {month}",
   "budget.money.loading": "Loading account balances…",
   "budget.money.error": "Account balances could not be loaded.",
   "budget.money.account": "Account",

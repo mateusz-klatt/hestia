@@ -1559,6 +1559,7 @@ const pl: Partial<Messages> = {
   "budget.forecast.baselineConflictUnknown": "Pominięto szacunek dla kategorii, która jest już prognozowana jako stała płatność",
 
   "budget.money.title": "Pieniądze na kontach",
+  "budget.money.periodNote": "Bieżące salda z dnia {date} · wpływy za {month}",
   "budget.money.loading": "Wczytywanie stanu kont…",
   "budget.money.error": "Nie udało się wczytać stanu kont.",
   "budget.money.account": "Konto",

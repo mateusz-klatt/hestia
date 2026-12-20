@@ -9,7 +9,7 @@ import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from 
 type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
 
 export interface MoneyPanelProps {
-  api: Pick<BudgetApi, "money">;
+  api: Pick<BudgetApi, "money"> & Partial<Pick<BudgetApi, "connections">>;
   locale: string;
   revision: number;
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
@@ -18,19 +18,44 @@ export interface MoneyPanelProps {
 export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelProps) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const generation = useRef(0);
+  const unsupportedApi = useRef<MoneyPanelProps["api"] | null>(null);
 
   useEffect(() => {
+    if (unsupportedApi.current === api) return;
     const token = ++generation.current;
-    void api.money().then((result) => {
+    void (async () => {
+      const result = await api.money();
+      if (!result.ok && result.status === 403 && result.error !== "budget_disabled"
+          && result.error !== "budget_browser_session_required" && api.connections !== undefined) {
+        // Pre-0.109 servers do not classify /api/budget/analytics/money, so their fail-closed middleware
+        // refuses non-admin delegates with 403 while budget.view remains valid. Probe budget.view first.
+        const probe = await api.connections();
+        if ((!probe.ok && onAccessLoss(probe)) || token !== generation.current) return;
+        if (probe.ok) {
+          unsupportedApi.current = api;
+          setShown({ state: "unavailable" });
+        } else {
+          setShown({ state: "error" });
+        }
+        return;
+      }
       if (onAccessLoss(result) || token !== generation.current) return;
       if (result.ok) {
-        setShown({ state: "ready", data: result.data });
+        const payload: unknown = result.data;
+        if (typeof payload === "object" && payload !== null
+            && Array.isArray((payload as AnalyticsMoney).accounts)
+            && Array.isArray((payload as AnalyticsMoney).totals)) {
+          setShown({ state: "ready", data: result.data });
+        } else {
+          setShown({ state: "error" });
+        }
       } else if (result.status === 404 && result.error !== "budget_analytics_disabled") {
+        unsupportedApi.current = api;
         setShown({ state: "unavailable" });
       } else {
         setShown({ state: "error" });
       }
-    });
+    })();
     return () => { generation.current += 1; };
   }, [api, revision, onAccessLoss]);
 
@@ -47,6 +72,9 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
       {shown.state === "error" ? <p className="budget-notice" role="alert">{t("budget.money.error")}</p> : null}
       {shown.state === "ready" ? (
         <>
+          <p className="budget-muted">
+            {t("budget.money.periodNote", { date: shown.data.evaluation_date, month: monthLabel(shown.data.period, locale) })}
+          </p>
           <div className="budget-totals">
             {shown.data.totals.map((total) => <TotalCard key={total.currency} total={total} locale={locale} />)}
           </div>
@@ -69,7 +97,7 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
     { label: t("budget.money.other"), amount: total.other, always: false },
   ].filter((row) => row.always || !isZero(row.amount));
   return (
-    <article className="budget-total" aria-label={total.currency}>
+    <article className="budget-total budget-money-total" aria-label={total.currency}>
       <div className="budget-limit-main">
         <h4>{total.currency}</h4>
         {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
@@ -96,7 +124,7 @@ function AccountTable({ data, title, locale }: { data: AnalyticsMoney; title: st
   if (groups.length === 0) return null;
   return (
     <div className="budget-table-wrap" role="region" aria-label={title} tabIndex={0}>
-      <table className="budget-month-dashboard-table">
+      <table className="budget-month-dashboard-table budget-money-table">
         <thead>
           <tr>
             <th scope="col">{t("budget.money.account")}</th>

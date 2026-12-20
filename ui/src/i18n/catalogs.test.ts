@@ -19,6 +19,7 @@ const englishFallbackKeys: ReadonlySet<string> = new Set([
   "budget.forecast.scheduleLinked",
   "budget.forecast.coveredBySchedule",
   "budget.money.title",
+  "budget.money.periodNote",
   "budget.money.loading",
   "budget.money.error",
   "budget.money.account",
