@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from dataclasses import replace
 from pathlib import Path
 
+from ..db import _is_sqlite_contention
 from .client import BudgetAPIError, EnableBankingClient, ProviderDiagnostic
 from .config import BudgetConfigError, credentials
 from .normalize import BudgetDataError, fetch_snapshot
@@ -77,12 +78,13 @@ class AcquisitionClient:
     """One bounded round; every GET rechecks durable limits outside network I/O."""
 
     def __init__(self, client, scheduler, connection, attempt_id, *, monotonic, sleeper, guard=None, target=None,
-                 expected_selection=None):
+                 expected_selection=None, stop=None):
         self.client, self.scheduler, self.connection = client, scheduler, connection
         self.attempt_id, self.monotonic, self.sleeper = attempt_id, monotonic, sleeper
         self.guard = guard if guard is not None else lambda: None
         self.target = target
         self.expected_selection = expected_selection
+        self.stop = stop
         self.deadline = _monotonic_time(monotonic) + ACQUISITION_SECONDS
         self.valid_until = None
         self.primary = self.operation = None
@@ -93,26 +95,37 @@ class AcquisitionClient:
     def begin_component(self, primary, operation):
         if not _wanted(self.target, primary, operation):
             return False
-        self.guard()
         self.primary, self.operation = primary, operation
-        if _monotonic_time(self.monotonic) >= self.deadline:
-            return False
-        return self.scheduler.reserve_component(self.connection, primary, operation,
-                                                attempt_id=self.attempt_id, valid_until=self.valid_until,
-                                                expected_selection=self.expected_selection)
+
+        def attempt():
+            self.guard()
+            if _monotonic_time(self.monotonic) >= self.deadline:
+                return False
+            return self.scheduler.reserve_component(
+                self.connection, primary, operation,
+                attempt_id=self.attempt_id, valid_until=self.valid_until,
+                expected_selection=self.expected_selection,
+            )
+
+        return _call_with_contention_retry(attempt, sleeper=self.sleeper, stop=self.stop)
 
     def _request_slot(self):
         while True:
-            self.guard()
-            remaining = self.deadline - _monotonic_time(self.monotonic)
-            if remaining <= 0:
-                raise BudgetAPIError(code="acquisition_timeout", retryable=True)
-            delay = self.scheduler.request_wait(self.connection, primary=self.primary, operation=self.operation,
-                                                attempt_id=self.attempt_id, valid_until=self.valid_until,
-                                                target=self.target, expected_selection=self.expected_selection)
+            def attempt():
+                self.guard()
+                if _monotonic_time(self.monotonic) >= self.deadline:
+                    raise BudgetAPIError(code="acquisition_timeout", retryable=True)
+                return self.scheduler.request_wait(
+                    self.connection, primary=self.primary, operation=self.operation,
+                    attempt_id=self.attempt_id, valid_until=self.valid_until,
+                    target=self.target, expected_selection=self.expected_selection,
+                )
+
+            delay = _call_with_contention_retry(attempt, sleeper=self.sleeper, stop=self.stop)
             if not delay:
                 self.guard()
                 return
+            remaining = self.deadline - _monotonic_time(self.monotonic)
             if delay >= remaining:
                 raise BudgetDeferredError()
             self.sleeper(delay)
@@ -157,17 +170,43 @@ def _guard(store, connection, version, stop, selection=None):
                               expected_selection=selection)
 
 
+def _stopped(stop):
+    return stop is not None and bool(stop())
+
+
+def _call_with_contention_retry(operation, *, sleeper, stop):
+    retry = 0
+    while True:
+        if _stopped(stop):
+            raise BudgetStopRequested()
+        try:
+            return operation()
+        except Exception as exc:
+            if not _is_sqlite_contention(exc):
+                raise
+            if _stopped(stop):
+                raise BudgetStopRequested() from None
+            if retry == 2:
+                raise
+            retry += 1
+            sleeper(0.5 * retry)
+
+
 def acquire(config, connection, store, scheduler, client_factory, clock, monotonic, sleeper, *,
-            target=None, expected_version=None, stop=None):
+            target=None, expected_version=None, stop=None, on_failure=None):
     """One bounded round for a full-config connection; returns (state, safe error code or None).
 
     ``target`` narrows which (primary hash, operation) components may be reserved. Untargeted
     components are skipped before any reservation, so they consume no debit and record no error.
     """
     attempt_id = str(uuid.uuid4())
+    stage = "setup"
     try:
         version = store.acquisition_version(connection.id, connection.owner, expected_version=expected_version)
-        if not scheduler.can_start(connection, target=target):
+        if not _call_with_contention_retry(
+            lambda: scheduler.can_start(connection, target=target),
+            sleeper=sleeper, stop=stop,
+        ):
             return "deferred", None
         chosen = frozenset(store.selected_hashes(connection.id, connection.owner))
         if not chosen:
@@ -177,13 +216,20 @@ def acquire(config, connection, store, scheduler, client_factory, clock, monoton
         client = AcquisitionClient(client_factory(config.application_id, key), scheduler, connection, attempt_id,
                                    monotonic=monotonic, sleeper=sleeper, target=target,
                                    guard=lambda: _guard(store, connection, version, stop, chosen),
-                                   expected_selection=chosen)
+                                   expected_selection=chosen, stop=stop)
+        stage = "fetch"
         snapshot = fetch_snapshot(client, session_id, selected,
                                   today=datetime.fromtimestamp(clock(), timezone.utc).date(), now=clock(),
                                   before_component=client.begin_component, on_session=client.session_validated,
                                   wanted=None if target is None else lambda primary, op: _wanted(target, primary, op))
-        store.commit_snapshot(connection.id, snapshot, attempt_id=attempt_id, expected_version=version,
-                              expected_selection=chosen)
+        stage = "commit"
+        _call_with_contention_retry(
+            lambda: store.commit_snapshot(
+                connection.id, snapshot, attempt_id=attempt_id,
+                expected_version=version, expected_selection=chosen,
+            ),
+            sleeper=sleeper, stop=stop,
+        )
     except BudgetStopRequested:
         store.release_round(connection.id, attempt_id)
         return "interrupted", "interrupted"
@@ -197,8 +243,11 @@ def acquire(config, connection, store, scheduler, client_factory, clock, monoton
         # Storage failure here still escapes to the safe CLI; bank/programming
         # failures must not starve independent connections.
         code = _error_code(exc)
+        safe_code = safe_error(code)
+        if on_failure is not None:
+            on_failure(stage, type(exc).__name__, safe_code, _is_sqlite_contention(exc))
         store.record_failure(connection.id, code, attempt_id=attempt_id, diagnostic=ProviderDiagnostic.of(exc))
-        return "failed", safe_error(code)
+        return "failed", safe_code
     errors = [safe_error(code) for code in _snapshot_errors(snapshot, target)]
     # A session/authorization failure must win over an unrelated earlier component error.
     error = next((code for code in errors if code in ATTENTION), errors[0] if errors else None)

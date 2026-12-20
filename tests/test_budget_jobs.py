@@ -683,6 +683,23 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(0.02)
                     with sessions() as s:
                         self.assertEqual(s.get(db.BudgetJob, deferred_job["id"]).status, "deferred")
+
+                    # Unexpected acquisition failure logs stage, class, safe code, and sqlite_busy without secrets.
+                    adv.now += 86400
+                    with sessions() as s:
+                        ctrl_v3 = s.get(db.BudgetConnection, "bank").control_version
+                    failing_job = app[key].service.runner.enqueue_refresh(
+                        "owner", "bank", expected_version=ctrl_v3,
+                        idempotency_key="synthetic-runner-key-0003",
+                    )
+                    with mock.patch.object(runtime, "fetch_snapshot", side_effect=RuntimeError("SECRET payload")), \
+                         self.assertLogs("hestia.budget.jobs", level="WARNING") as captured:
+                        done = app[key].service.runner.step()
+                    self.assertEqual(done["status"], "failed")
+                    self.assertEqual(done["error"], "internal_error")
+                    joined_logs = "\n".join(captured.output)
+                    self.assertIn("acquisition failed at fetch (RuntimeError); code=internal_error, sqlite_busy=False", joined_logs)
+                    self.assertNotIn("SECRET", joined_logs)
                 finally:
                     await client.close()
 

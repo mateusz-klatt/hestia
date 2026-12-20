@@ -421,55 +421,88 @@ def _merge_fields(row, ledger_fp, patch, source, observed_at):
     return retained, provenance, accepted, same
 
 
-def apply_transaction_metadata(session, account_id, ref, ledger_fp, patch, source, observed_at):
-    from ..db import BudgetTransaction, BudgetTransactionMetadata
+def _apply_loaded_transaction_metadata(session, account, account_id, ref, ledger_fp, patch, source,
+                                       observed_at, canonical, row):
+    from ..db import BudgetTransactionMetadata
     from .analytics_core import financial_fingerprint
-    account = _owned(session, account_id)
     if account is None or not _observation(source, observed_at) or not isinstance(ledger_fp, str) or not _FP.fullmatch(ledger_fp):
-        return "invalid"
-    canonical = session.get(BudgetTransaction, (account_id, ref))
+        return "invalid", row
     if canonical is None or canonical.uncertain or financial_fingerprint(json.loads(canonical.payload_json)) != ledger_fp:
-        return "mismatch"
+        return "mismatch", row
     patch = _payload_patch(patch)
     if patch is None:
-        return "invalid"
+        return "invalid", row
     if not patch:
-        return "empty"
-    row = session.get(BudgetTransactionMetadata, (account_id, ref))
+        return "empty", row
     if row is not None and row.owner != account.owner:
-        return "invalid"
+        return "invalid", row
     retained, provenance, accepted, same = _merge_fields(row, ledger_fp, patch, source, observed_at)
     if not accepted:
-        return "older"
+        return "older", row
     value = _json(retained)
     if same and row.payload_json == value:
         row.provenance_json = _json(provenance)
         if observed_at >= row.observed_at:
             row.source, row.observed_at = source, observed_at
-        return "unchanged"
+        return "unchanged", row
     if row is None:
-        session.add(BudgetTransactionMetadata(account_id=account_id, entry_reference=ref, owner=account.owner,
+        row = BudgetTransactionMetadata(account_id=account_id, entry_reference=ref, owner=account.owner,
                     ledger_fingerprint=ledger_fp, payload_json=value, source=source, observed_at=observed_at,
-                    provenance_json=_json(provenance), version=1))
+                    provenance_json=_json(provenance), version=1)
+        session.add(row)
     else:
         row.ledger_fingerprint, row.payload_json, row.provenance_json = ledger_fp, value, _json(provenance)
         if not same or observed_at >= row.observed_at:
             row.source, row.observed_at = source, observed_at
         row.version += 1
-    session.flush()
-    return "updated"
+    return "updated", row
+
+
+def apply_transaction_metadata(session, account_id, ref, ledger_fp, patch, source, observed_at):
+    from ..db import BudgetTransaction, BudgetTransactionMetadata
+    account = _owned(session, account_id)
+    canonical = None if account is None else session.get(BudgetTransaction, (account_id, ref))
+    row = None if canonical is None else session.get(BudgetTransactionMetadata, (account_id, ref))
+    state, _ = _apply_loaded_transaction_metadata(
+        session, account, account_id, ref, ledger_fp, patch, source, observed_at, canonical, row,
+    )
+    if state == "updated":
+        session.flush()
+    return state
 
 
 def apply_bank_metadata(session, account_id, metadata, *, source, observed_at):
     """Apply already-normalized observations only within the caller's transaction."""
+    from sqlalchemy import select
+    from ..db import BudgetTransaction, BudgetTransactionMetadata
     if metadata is None:
         return None
     counts = {"updated": 0, "unchanged": 0, "older": 0, "empty": 0, "mismatch": 0, "invalid": 0,
               "rejected": metadata.rejected}
     state = apply_account_identity(session, account_id, metadata.account_identities, source, observed_at)
     counts[state] += 1
-    for row in metadata.transactions:
-        state = apply_transaction_metadata(session, account_id, row.entry_reference, row.ledger_fingerprint,
-                                           row.payload, source, observed_at)
+    account = _owned(session, account_id)
+    refs = sorted({row.entry_reference for row in metadata.transactions})
+    canonical_by_ref = {}
+    meta_by_ref = {}
+    for offset in range(0, len(refs), 400):
+        chunk = refs[offset:offset + 400]
+        for tx in session.scalars(select(BudgetTransaction).where(
+            BudgetTransaction.account_id == account_id, BudgetTransaction.entry_reference.in_(chunk),
+        )):
+            canonical_by_ref[tx.entry_reference] = tx
+        for meta in session.scalars(select(BudgetTransactionMetadata).where(
+            BudgetTransactionMetadata.account_id == account_id,
+            BudgetTransactionMetadata.entry_reference.in_(chunk),
+        )):
+            meta_by_ref[meta.entry_reference] = meta
+    for item in metadata.transactions:
+        ref = item.entry_reference
+        state, updated_row = _apply_loaded_transaction_metadata(
+            session, account, account_id, ref, item.ledger_fingerprint, item.payload,
+            source, observed_at, canonical_by_ref.get(ref), meta_by_ref.get(ref),
+        )
+        meta_by_ref[ref] = updated_row
         counts[state] += 1
+    session.flush()
     return counts

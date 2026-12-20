@@ -143,9 +143,15 @@ class BudgetJobRunner:
             return store.finish(job["id"], "failed", "configuration")
         target = _target(connection, primary, job["operation"])
         scheduler = BudgetScheduler(store, application_id=config.application_id)
-        state, error = acquire(config, connection, store, scheduler, self.client_factory, self.clock,
-                               self.monotonic, self.sleeper, target=target,
-                               expected_version=job["expected_version"], stop=self.stopping.is_set)
+        state, error = acquire(
+            config, connection, store, scheduler, self.client_factory, self.clock,
+            self.monotonic, self.sleeper, target=target,
+            expected_version=job["expected_version"], stop=self.stopping.is_set,
+            on_failure=lambda stage, exc_type, code, sqlite_busy: log.warning(
+                "Budget job %s acquisition failed at %s (%s); code=%s, sqlite_busy=%s",
+                job["id"], stage, exc_type, code, sqlite_busy,
+            ),
+        )
         return store.finish(job["id"], state, error, next_attempt=store.next_attempt(connection.id, target))
 
 

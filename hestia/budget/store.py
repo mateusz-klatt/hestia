@@ -833,9 +833,20 @@ class BudgetStore:
                     if not (tx["entry_reference"] is not None and not _covered(_effective_date(tx), window)
                             and _json(tx) in kept_payloads)]
         references = kept_refs + Counter(filter(None, map(_ledger_reference, incoming)))
+        incoming_refs = sorted({tx["entry_reference"] for tx in incoming if tx["entry_reference"] is not None})
+        existing_by_ref = {}
+        for offset in range(0, len(incoming_refs), 400):
+            chunk = incoming_refs[offset:offset + 400]
+            for row in session.scalars(select(Transaction).where(
+                Transaction.account_id == account.id, Transaction.entry_reference.in_(chunk),
+            )):
+                existing_by_ref[row.entry_reference] = row
         for tx in incoming:
             conflict = tx["entry_reference"] is not None and references[tx["entry_reference"]] > 1
-            ordinal = self._import_transaction(session, account.id, tx, conflict, ordinal, now, window)
+            ordinal = self._import_transaction(
+                session, account.id, tx, conflict, ordinal, now, window, existing_by_ref,
+            )
+        session.flush()
 
     @staticmethod
     def _uncertain_outside_window(existing, window):
@@ -844,9 +855,9 @@ class BudgetStore:
         return not _covered(_effective_date(json.loads(existing.payload_json)), window)
 
     @staticmethod
-    def _import_transaction(session, account_id, tx, conflict, ordinal, now, window=None):
+    def _import_transaction(session, account_id, tx, conflict, ordinal, now, window, existing_by_ref):
         ref = tx["entry_reference"]
-        existing = None if ref is None else session.get(Transaction, (account_id, ref))
+        existing = None if ref is None else existing_by_ref.get(ref)
         if not conflict and _ledger_reference(tx) is not None and BudgetStore._uncertain_outside_window(existing, window):
             conflict = True
         if conflict:
@@ -858,17 +869,18 @@ class BudgetStore:
                                     payload_json=_json(tx), observed_at=now, uncertain=True,
                                     source="api", api_observed_at=now)
                 session.add(prior)
-                session.flush()
+                existing_by_ref[ref] = prior
             prior.uncertain, prior.api_observed_at = True, now
         if conflict or _ledger_reference(tx) is None:
             session.add(Unresolved(account_id=account_id, ordinal=ordinal,
                                    payload_json=_json(tx), observed_at=now))
             return ordinal + 1
         if existing is None:
-            session.add(Transaction(account_id=account_id, entry_reference=ref,
-                                    payload_json=_json(tx), observed_at=now, uncertain=False,
-                                    source="api", api_observed_at=now))
-            session.flush()
+            added = Transaction(account_id=account_id, entry_reference=ref,
+                                payload_json=_json(tx), observed_at=now, uncertain=False,
+                                source="api", api_observed_at=now)
+            session.add(added)
+            existing_by_ref[ref] = added
         else:
             existing.payload_json, existing.observed_at, existing.uncertain = _json(tx), now, False
             existing.source, existing.api_observed_at = "api", now
