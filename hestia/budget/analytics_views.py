@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 from calendar import monthrange
 from collections import Counter, OrderedDict, defaultdict
+import contextvars
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -50,7 +51,7 @@ from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_referen
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
 from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages
-from .views import BudgetHTTPStore
+from .views import BudgetAccessDenied, BudgetHTTPStore, BudgetUsersBackendRequired
 
 MAX_ROWS = 100_000
 MAX_EDGES = 100_000
@@ -632,11 +633,14 @@ def _recurring_hints(snapshot, loan_rows=None, *, revive_rules=False):
     return hints
 
 
+def _remittance_preferences(loan_rows):
+    return {key: True for key, prefer in loan_rows.items() if prefer}
+
+
 def _snapshot_recurring(snapshot):
     hints = snapshot.get("_recurring")
     if hints is None:
-        remittance = {key: True for key, prefer in _loan_row_preferences(snapshot).items() if prefer}
-        hints = _recurring_hints(snapshot, remittance, revive_rules=False)
+        hints = _recurring_hints(snapshot, _remittance_preferences(_loan_row_preferences(snapshot)), revive_rules=False)
         snapshot["_recurring"] = hints
     return hints
 
@@ -1176,6 +1180,15 @@ def _remember(key, value):
             _cache.popitem(last=False)
 
 
+def _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints) -> None:
+    if snapshot.get("receipt_merchants") != merchants:
+        return
+    if recurring_hints is not None:
+        snapshot.setdefault("_recurring", recurring_hints)
+    if forecast_hints is not None:
+        snapshot.setdefault("_forecast_recurring", forecast_hints)
+
+
 class BudgetAnalyticsViews(BudgetAnalyticsStore):
     def _projection(self, session, owner):
         """Shared, read-only projection for this transaction's committed state; callers never mutate it."""
@@ -1194,6 +1207,35 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             del value["_accounts"]  # ORM rows never outlive their session
             _remember(key, value)
         return value
+
+    def _warm_owner_unbound(self, owner: str) -> bool:
+        with _read_lock, self.sessions() as session:
+            session.execute(text("BEGIN"))
+            try:
+                self._owner(session, owner)
+            except (BudgetAccessDenied, BudgetUsersBackendRequired):
+                return False
+            snapshot = self._projection(session, owner)
+            _sync_receipt_merchants(session, owner, snapshot)
+            merchants = snapshot.get("receipt_merchants")
+            loan_rows = _loan_row_preferences(snapshot)
+            need_recurring = "_recurring" not in snapshot
+            need_forecast = bool(loan_rows) and "_forecast_recurring" not in snapshot
+        if not need_recurring and not need_forecast:
+            return True
+        detached = {**snapshot, "receipt_merchants": merchants}
+        recurring_hints = (
+            _recurring_hints(detached, _remittance_preferences(loan_rows), revive_rules=False)
+            if need_recurring else None
+        )
+        forecast_hints = _recurring_hints(detached, loan_rows, revive_rules=True) if need_forecast else None
+        with _read_lock:
+            _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints)
+        return True
+
+    def warm_owner(self, owner: str) -> bool:
+        """Materialize and cache the shared ledger and recurring projections for ``owner``."""
+        return contextvars.Context().run(self._warm_owner_unbound, owner)
 
     def _receipt_links(self, session, owner, device_id=None):
         """Whether to project linked receipts; a yes adds ``budget.receipts.match`` to the

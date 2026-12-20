@@ -2,21 +2,25 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import json
 import logging
 import os
 import re
+import threading
 
 from aiohttp import web
+from sqlalchemy import select
 
-from .. import api_contract, authz, store_sql
+from .. import api_contract, authz, db, store_sql
 from ..db import init_db
 from . import api, device_token
 from .analytics_core import AnalyticsError
 from .delegated_audit import record_delegated_read
 from .ingress_credential import bound_credential, require_request_binding
-from .analytics_views import (BudgetAnalyticsViews, _forecast_query, _monthly_budget_charts_query,
-                              _monthly_budget_query)
+from .analytics_views import (CACHE_ENTRIES, BudgetAnalyticsViews, _forecast_query,
+                              _monthly_budget_charts_query, _monthly_budget_query)
 from .i18n import DisplayResolver
 from .views import BudgetAccessDenied, BudgetUsersBackendRequired
 
@@ -36,6 +40,10 @@ _TRANSACTIONS_BY_KEYS_OP = "transactions-by-keys"
 _QUARANTINE_DISMISS_OP = "quarantine-dismiss"
 _QUARANTINE_DISMISS_BATCH_OP = "quarantine-dismiss-batch"
 _QUARANTINE_WRITES = frozenset({_QUARANTINE_DISMISS_OP, _QUARANTINE_DISMISS_BATCH_OP})
+_PROJECTION_WRITES = frozenset({
+    "category-create", "category-update", "category-colors-spread", "annotation",
+    "rule-save", "rule-batch-save", "transfer-decision", *_QUARANTINE_WRITES,
+})
 _MORTGAGE_CANDIDATES_OP = "mortgage-reference-candidates"
 _UNCATEGORISED_OP = "uncategorised"
 READS = ("overview", "transactions", "categories", "rules", "transfers", "recurring", "spending-limits",
@@ -187,6 +195,115 @@ def convert_mortgage_references(path=None):
     return BudgetAnalyticsViews(sessions, cursor_secret=_MAINTENANCE_SECRET).convert_legacy_match_references()
 
 
+def _warmup_candidates(session, owners, connections) -> list[str]:
+    if owners is None:
+        return list(session.scalars(
+            select(db.User.username).where(db.User.disabled.is_(False)).order_by(db.User.username)
+        ))
+    resolved = list(owners)
+    if connections:
+        resolved.extend(session.scalars(
+            select(db.BudgetConnection.owner)
+            .where(db.BudgetConnection.id.in_(tuple(connections)))
+            .order_by(db.BudgetConnection.owner)
+        ))
+    return list(dict.fromkeys(resolved))
+
+
+def warm_projections(path=None, *, owners=None, connections=(), stop=None) -> int:
+    """Precompute cached ledger and recurring projections for active budget owners (#579)."""
+    engine, sessions = init_db(path)
+    with sessions() as session:
+        store_sql.auth_session_phase(session)
+        authz.require_supported_policy_phase(session)
+        if not store_sql.is_users_db_authoritative(engine):
+            return 0
+        candidates = _warmup_candidates(session, owners, connections)
+    store = BudgetAnalyticsViews(sessions, cursor_secret=_MAINTENANCE_SECRET)
+    warmed = 0
+    for owner in candidates:
+        if stop is not None and stop():
+            break
+        if store.warm_owner(owner):
+            warmed += 1
+            if warmed >= CACHE_ENTRIES:
+                break
+    return warmed
+
+
+class _ProjectionWarmer:
+    """Single-worker background coalescer for startup, post-sync, and post-write warm-ups."""
+
+    def __init__(self, runner=warm_projections):
+        self._runner = runner
+        self._pending_owners: set[str | None] = {None}
+        self._pending_connections: set[str] = set()
+        self._wake = asyncio.Event()
+        self._wake.set()
+        self.stopping = threading.Event()
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-budget-warm")
+        self._task = asyncio.get_running_loop().create_task(self._loop())
+
+    def schedule(self, owner: str) -> None:
+        if not self.stopping.is_set():
+            self._pending_owners.add(owner)
+            self._wake.set()
+
+    def schedule_connection(self, connection_id: str) -> None:
+        if not self.stopping.is_set():
+            self._pending_connections.add(connection_id)
+            self._wake.set()
+
+    async def _loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            if self.stopping.is_set():
+                return
+            owners_batch = tuple(self._pending_owners)
+            connections_batch = tuple(self._pending_connections)
+            self._pending_owners.clear()
+            self._pending_connections.clear()
+            owners = None if None in owners_batch else owners_batch
+            try:
+                await loop.run_in_executor(
+                    self._pool,
+                    functools.partial(
+                        self._runner, owners=owners, connections=connections_batch, stop=self.stopping.is_set,
+                    ),
+                )
+            except Exception as exc:
+                _log.warning("Budget projection warm-up failed (%s)", type(exc).__name__)
+
+    async def stop(self) -> None:
+        self.stopping.set()
+        self._wake.set()
+        await self._task
+        self._pool.shutdown(wait=True)
+
+
+class _WarmerSlot:
+    """Set before startup so the lifecycle never mutates a frozen aiohttp application."""
+
+    warmer: _ProjectionWarmer | None = None
+
+    def schedule_owners(self, owners) -> None:
+        if self.warmer is not None:
+            for owner in owners:
+                self.warmer.schedule(owner)
+
+
+_WARMER_SLOT = web.AppKey("budget_projection_warmer", _WarmerSlot)
+
+
+def schedule_connection_warmup(app: web.Application, connection_id: str) -> None:
+    """Queue a non-blocking projection warm-up for ``connection_id``'s owner when active."""
+    slot = app.get(_WARMER_SLOT)
+    if slot is not None and slot.warmer is not None:
+        slot.warmer.schedule_connection(connection_id)
+
+
 def _encode_bounded(payload, limit):
     encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     body = bytearray()
@@ -223,7 +340,7 @@ def _read(principal, operation, query, secret, *, actor=None, device_id=None):
     return {operation: result} if operation in ("categories", "rules") else result
 
 
-def _write(principal, operation, values, secret, *, actor=None, device_id=None):
+def _write(principal, operation, values, secret, *, actor=None, device_id=None, on_committed=None):
     store = _store(secret)
     _, method, response_key = WRITES[operation]
     owner = principal
@@ -251,10 +368,15 @@ def _write(principal, operation, values, secret, *, actor=None, device_id=None):
         result = store.save_rules(owner, values["preview_id"])
     else:
         result = getattr(store, method)(owner, **values)
+    if on_committed is not None and operation in _PROJECTION_WRITES:
+        on_committed(owner)
     return {"ok": True, response_key: result}
 
 
 def register(app, read_json_body, *, auth_enabled, session_secret):
+    slot = _WarmerSlot()
+    app[_WARMER_SLOT] = slot
+
     async def handle(request):
         operation = request.path.removeprefix(PREFIX + "/")
         try:
@@ -339,8 +461,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 if operation == _TRANSACTIONS_BY_KEYS_OP:
                     result = await asyncio.to_thread(_read, owner, operation, values, secret)
                 else:
-                    result = await api._settled_thread(lambda: _write(owner, operation, values, secret,
-                                                                      actor=actor, device_id=device_id))
+                    committed_owners: list[str] = []
+                    result = await api._settled_thread(
+                        lambda: _write(owner, operation, values, secret, actor=actor, device_id=device_id,
+                                       on_committed=committed_owners.append)
+                    )
+                    slot.schedule_owners(committed_owners)
                     if operation == "mortgage-save" and version < _MORTGAGE_REFERENCES_VERSION:
                         result["schedule"].pop("match_references", None)
             return web.json_response(result, headers=api.PRIVATE_HEADERS)
@@ -348,6 +474,17 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
             return api._error(exc.status, exc.code)
         except Exception as exc:
             return api._failure(exc, operation)
+
+    async def projection_warmup(_app):
+        sqlite = os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
+        if enabled() and sqlite:
+            slot.warmer = _ProjectionWarmer()
+        try:
+            yield
+        finally:
+            if slot.warmer is not None:
+                current, slot.warmer = slot.warmer, None
+                await current.stop()
 
     async def convert_references():
         try:
@@ -364,6 +501,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    app.cleanup_ctx.append(projection_warmup)
     app.cleanup_ctx.append(reference_keys)
     for operation in READS:
         app.router.add_get(PREFIX + "/" + operation, handle, allow_head=False)
