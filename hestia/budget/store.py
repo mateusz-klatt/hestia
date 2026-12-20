@@ -21,6 +21,7 @@ from ..db import BudgetAccountAudit as AccountAudit
 from ..db import BudgetConnectionAudit as ConnectionAudit
 from ..db import AppMeta, BudgetComponent as Component
 from . import analytics_core as core
+from .account_holder import HOLDER_META_PREFIX, holder_meta_key, load_holders, parse_holder
 from .account_metadata import BudgetMetadataError, apply_account_metadata
 from .bank_metadata import apply_bank_metadata
 from .ingress_credential import verify_bound_credential
@@ -342,6 +343,7 @@ class BudgetStore:
                     self._configure_account(session, item, identity_hash)
             prune_orphan_credit_limits(session)
             prune_orphan_credit_limits(session, LEDGER_COVERAGE_META_PREFIX)
+            prune_orphan_credit_limits(session, HOLDER_META_PREFIX)
 
     @staticmethod
     def _configure_account(session, item, identity_hash):
@@ -530,6 +532,28 @@ class BudgetStore:
                 account.control_version += 1
             return {**self._account_dict(account, connection, session=session),
                     "credit_limit": canonical, "changed": changed}
+
+    def set_account_holder(self, owner, account_id, holder, *, actor, origin="operator", expected_version=None):
+        """Say whose account it is: a person by name, joint, or ``None`` to clear it."""
+        self._actor(actor, origin, owner=owner)
+        canonical = None if holder is None else parse_holder(holder)
+        if holder is not None and canonical is None:
+            raise BudgetStoreError("Invalid account holder")
+        with self.transaction() as session:
+            account, connection = self._owned_account(session, owner, account_id)
+            key = holder_meta_key(account.id)
+            current = load_holders(session, [account.id]).get(account.id)
+            changed = current != canonical
+            self._check_version(account, expected_version, changed,
+                                self._account_dict(account, connection, session=session), origin)
+            if changed:
+                self._audit(session, account, actor, origin, "holder", current, canonical)
+                if canonical is None:
+                    session.delete(session.get(AppMeta, key))
+                else:
+                    session.merge(AppMeta(key=key, value=_json(canonical)))
+                account.control_version += 1
+            return {**self._account_dict(account, connection, session=session), "holder": canonical, "changed": changed}
 
     def set_connection_paused(self, owner, connection_id, paused, *, actor, origin="operator", expected_version=None):
         self._actor(actor, origin, owner=owner)

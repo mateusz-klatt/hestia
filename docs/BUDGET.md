@@ -58,7 +58,7 @@ Missing metadata is returned as `display: null`. See the offline metadata contra
 below; reads never fetch missing labels from the bank.
 
 Browser-only POST controls under `/api/budget` are `/account-selection`,
-`/account-kind`, `/account-credit-limit`, `/connection-state` and
+`/account-kind`, `/account-credit-limit`, `/account-holder`, `/connection-state` and
 `/background-selection`. They require the HttpOnly session cookie, JSON, and an
 exact `Origin` matching the configured HTTPS `HESTIA_BUDGET_PUBLIC_ORIGIN`
 (for example `https://hestia.example.test`). Unknown fields, duplicate JSON fields,

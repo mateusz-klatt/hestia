@@ -184,7 +184,8 @@ TOOLS = {tool.name: tool for tool in (
                               "currency": _CURRENCY}, integers=("months",)),
     _budget_tool("budget_accounts", "Money on accounts",
                  "What is available on each bank account now, what is owed on credit cards, the totals, and the income "
-                 "that came in on each account. Balances are as of fetched_at (Unix seconds), because the bank is read "
+                 "that came in on each account. holder says whose account it is, if the owner has set it: a person or "
+                 "joint. holders has the totals for each of them. Balances are as of fetched_at (Unix seconds), because the bank is read "
                  "at most twice a day. Purchases the bank has not settled yet already lower the available amount, but "
                  "are not among the transactions.",
                  analytics_api._MONEY_OP, {}),

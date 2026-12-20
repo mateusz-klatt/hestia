@@ -1598,6 +1598,17 @@
             ],
             "default": null
           },
+          "holder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAccountHolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account holder, or null when unassigned. Existing routes omit it before 0.110.0."
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1719,6 +1730,17 @@
               }
             ],
             "default": null
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAccountHolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account holder, or null when unassigned. Existing routes omit it before 0.110.0."
           },
           "id": {
             "title": "Id",
@@ -1876,6 +1898,100 @@
           "imported_at"
         ],
         "title": "BudgetAccountDisplay",
+        "type": "object"
+      },
+      "BudgetAccountHolder": {
+        "properties": {
+          "kind": {
+            "description": "person or joint; clients must handle future values.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Free text from the owner, null for a joint account.",
+            "title": "Name"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "BudgetAccountHolder",
+        "type": "object"
+      },
+      "BudgetAccountHolderRequest": {
+        "additionalProperties": false,
+        "description": "Set or clear whose account it is. A label only: it changes no access and no amount.",
+        "properties": {
+          "account_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Account Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "minimum": 1,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "holder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAccountHolderValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "account_id",
+          "holder",
+          "expected_version"
+        ],
+        "title": "BudgetAccountHolderRequest",
+        "type": "object"
+      },
+      "BudgetAccountHolderValue": {
+        "additionalProperties": false,
+        "description": "joint has no name. A person's name is free text that everybody on the ledger reads, not a login.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "person",
+              "joint"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "BudgetAccountHolderValue",
         "type": "object"
       },
       "BudgetAccountSaved": {
@@ -4485,6 +4601,14 @@
             "title": "Evaluation Date",
             "type": "string"
           },
+          "holders": {
+            "description": "Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Omitted before 0.110.0.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMoneyHolder"
+            },
+            "title": "Holders",
+            "type": "array"
+          },
           "income_window": {
             "anyOf": [
               {
@@ -4627,6 +4751,17 @@
             "description": "Booked minus available: blocked, but not booked yet. Null if unknown or if more is available.",
             "title": "Held"
           },
+          "holder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAccountHolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account holder, or null when unassigned. Omitted before 0.110.0."
+          },
           "incomes": {
             "items": {
               "$ref": "#/components/schemas/BudgetAnalyticsMoneyIncome"
@@ -4710,6 +4845,35 @@
           "left_now"
         ],
         "title": "BudgetAnalyticsMoneyAccount",
+        "type": "object"
+      },
+      "BudgetAnalyticsMoneyHolder": {
+        "description": "The totals of one holder's accounts. A joint account is its own group and is never split.",
+        "properties": {
+          "holder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAccountHolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: the accounts without a holder."
+          },
+          "totals": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMoneyTotal"
+            },
+            "title": "Totals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "holder",
+          "totals"
+        ],
+        "title": "BudgetAnalyticsMoneyHolder",
         "type": "object"
       },
       "BudgetAnalyticsMoneyIncome": {
@@ -22846,7 +23010,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.109.0"
+    "version": "0.110.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -24937,6 +25101,114 @@
           }
         },
         "summary": "Set or clear one owned card account's credit limit",
+        "x-required-permission": "owner_only",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/budget/account-holder": {
+      "post": {
+        "description": "Requires the exact admin owner and a same-origin browser session; bearer-only mutations are rejected. expected_version is required. Missing versions or stale conflicting changes return 409 with current safe state after owner validation; an already-applied desired state returns 200 with changed=false even after a stale retry. No bank request is made.",
+        "operationId": "setBudgetAccountHolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetAccountHolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAccountSaved"
+                }
+              }
+            },
+            "description": "local control saved; changed=false is a no-op"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "unknown, disabled or foreign resource"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BudgetError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BudgetConflict"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "missing version, stale conflicting change or SQLite session users required"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Set or clear whose account it is",
         "x-required-permission": "owner_only",
         "x-required-role": "admin"
       }

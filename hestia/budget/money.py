@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 
 from . import analytics_core as core
 from . import month_budget as month
+from .account_holder import JOINT, parse_holder
 from .config import BudgetConfigError
 from .store import BudgetStoreError, parse_credit_limit, parse_ledger_coverage
 
@@ -180,6 +181,13 @@ def _account(row, *, evaluated_at, evaluation_date, later_window_start, latest_l
         status = "stale"
     else:
         status = "available"
+    raw_holder = row.get("holder")
+    if raw_holder is None:
+        holder = None
+    else:
+        holder = parse_holder(raw_holder)
+        if holder is None or holder != raw_holder:
+            raise month.MonthDataError()
     affected = set(itav) | set(itbd)
     if currency is not None:
         affected.add(currency)
@@ -193,7 +201,8 @@ def _account(row, *, evaluated_at, evaluation_date, later_window_start, latest_l
     )
     return ({"account_id": row["id"], "kind": kind, "bank_name": row["bank_name"], "product": row["product"],
              "masked_suffix": row["masked_suffix"], "currency": currency, "status": status, "available": amount,
-             "booked": booked, "held": held, "credit_limit": limit, "debt": debt, "fetched_at": fetched_at},
+             "holder": holder, "booked": booked, "held": held, "credit_limit": limit, "debt": debt,
+             "fetched_at": fetched_at},
             affected, ledger_ready)
 
 
@@ -285,6 +294,22 @@ def _totals(accounts, affected):
     return result
 
 
+def _by_holder(accounts, affected):
+    """The same totals for each holder: joint first, then people by name (case-folded), then accounts without one."""
+    if not any(row["holder"] is not None for row in accounts):
+        return []
+    groups = defaultdict(list)
+    for row in accounts:
+        holder = row["holder"]
+        key = (2, "") if holder is None else (0, "") if holder["kind"] == JOINT else (1, holder["name"].casefold())
+        groups[key].append(row)
+    return [
+        {"holder": rows[0]["holder"],
+         "totals": _totals(rows, {row["account_id"]: affected[row["account_id"]] for row in rows})}
+        for _, rows in sorted(groups.items())
+    ]
+
+
 def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings):
     """Accounts, totals and incomes at one moment, for the current budget month in Europe/Warsaw."""
     evaluated_at = month._validate_timestamp(evaluated_at)
@@ -320,4 +345,5 @@ def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings
         start, end = month._income_window(period, settings.income_window_start_day)
         window = {"start": start, "end": end, "start_day": settings.income_window_start_day}
     return {"evaluated_at": evaluated_at, "evaluation_date": evaluation_date, "period": period,
-            "income_window": window, "accounts": rows, "totals": _totals(rows, affected)}
+            "income_window": window, "accounts": rows, "totals": _totals(rows, affected),
+            "holders": _by_holder(rows, affected)}

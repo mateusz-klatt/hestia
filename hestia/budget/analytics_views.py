@@ -42,6 +42,7 @@ from . import owner_inbox as inbox_mod
 from . import quarantine as quarantine_mod
 from . import uncategorised as uncategorised_mod
 from .analytics_core import AnalyticsError
+from .account_holder import load_holders
 from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
 from .bank_metadata import exchange_evidence
 from .client import _reject_constant, _unique_error_fields
@@ -1825,6 +1826,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             account_ids = [row[0] for row in rows]
             limits = load_credit_limits(session, account_ids)
             coverages = load_ledger_coverages(session, account_ids)
+            holders = load_holders(session, account_ids)
             unresolved_by_account = defaultdict(list)
             if account_ids:
                 for acc_id, payload_raw in session.execute(
@@ -1841,7 +1843,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "id": row[0], "kind": "unknown" if row[2] is None else row[1], "balances": json.loads(row[3]),
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
                     "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
-                    "ledger_coverage": coverages.get(row[0]), "unresolved": unresolved_by_account[row[0]],
+                    "holder": holders.get(row[0]), "ledger_coverage": coverages.get(row[0]),
+                    "unresolved": unresolved_by_account[row[0]],
                 })
             return result
         except (BudgetStoreError, ValueError, TypeError):

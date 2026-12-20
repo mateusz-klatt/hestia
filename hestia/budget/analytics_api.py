@@ -95,7 +95,7 @@ _EXPECTED_RENT_PASS_THROUGH_VERSION = (0, 89, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
     _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "recurring", "quarantine", _UNCATEGORISED_OP,
-    _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, *_QUARANTINE_WRITES,
+    _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, *_QUARANTINE_WRITES,
 })
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 
@@ -292,6 +292,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 actor, device_id = api.request_actor(request, owner)
                 result = await asyncio.to_thread(_read, owner, operation, query, secret,
                                                  actor=actor, device_id=device_id)
+                if operation == _MONEY_OP and version < api_contract.ACCOUNT_HOLDER_VERSION:
+                    result.pop("holders", None)
+                    result["accounts"] = [api._without_account_holder(account) for account in result["accounts"]]
                 if operation in _BOUNDED_READ_CAPS:
                     return web.Response(body=result, content_type="application/json", charset="utf-8",
                                         headers=api.PRIVATE_HEADERS)

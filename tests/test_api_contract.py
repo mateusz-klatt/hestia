@@ -62,6 +62,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.110.0 (#563): whose account it is.
+        self.assertEqual(set(paths.pop("/api/budget/account-holder")), {"post"})
+        for name, field in (("BudgetAccount", "holder"), ("BudgetAccountChanged", "holder"),
+                            ("BudgetAnalyticsMoneyAccount", "holder"),
+                            ("BudgetAnalyticsMoney", "holders")):
+            self.assertNotIn(field, schemas[name]["required"])
+            added = schemas[name]["properties"].pop(field)
+            self.assertIn(api_contract.ACCOUNT_HOLDER_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
+        for name in ("BudgetAccountHolder", "BudgetAccountHolderValue", "BudgetAccountHolderRequest",
+                     "BudgetAnalyticsMoneyHolder"):
+            del schemas[name]
         # 0.109.0 (#559): the money on the selected accounts.
         added = paths.pop("/api/budget/analytics/money")
         self.assertEqual(set(added), {"get"})
@@ -1851,6 +1863,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "AlarmApnsRegistration", "AlarmFcmRegistration", "AlarmPushUnregisterRequest",
         "AlarmDeviceUnenrollRequest", "AlarmMemberLeaveOutRequest",
         "BudgetSelectionRequest", "BudgetKindRequest", "BudgetCreditLimitRequest", "BudgetCreditLimitValue",
+        "BudgetAccountHolderRequest", "BudgetAccountHolderValue",
         "BudgetConnectionStateRequest",
         "BudgetBackgroundSelectionRequest", "BudgetRefreshRequest", "BudgetConsentStartRequest", "BudgetConsentFlowRequest",
     }
