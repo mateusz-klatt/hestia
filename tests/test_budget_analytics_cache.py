@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import os
@@ -76,6 +77,36 @@ class MemoTests(CacheCase):
         self.reads()
         self.assertEqual(self.computed, 1)
         self.assertEqual(len(views._cache), 1)
+
+    def test_configure_retries_keep_the_revision_and_cached_projection(self):
+        expected = self.reads()
+        original = self.revision()
+        for _attempt in range(2):
+            self.store.configure(self.config)
+            self.assertEqual(self.revision(), original)
+            self.assertEqual(self.reads(), expected)
+        self.assertEqual(self.computed, 1)
+
+        primary, other = self.config.connections
+        reduced = replace(self.config, connections=(replace(primary, accounts=("a", "b", "d")), other))
+        self.store.configure(reduced)
+        retired = self.revision()
+        self.assertEqual(retired.generation, original.generation)
+        self.assertGreater(retired.revision, original.revision)
+        reduced_reads = self.reads()
+        self.assertNotEqual(reduced_reads, expected)
+
+        self.store.configure(reduced)
+        self.assertEqual(self.revision(), retired)
+        self.assertEqual(self.reads(), reduced_reads)
+        self.assertEqual(self.computed, 2)
+
+        self.store.configure(self.config)
+        restored = self.revision()
+        self.assertEqual(restored.generation, original.generation)
+        self.assertGreater(restored.revision, retired.revision)
+        self.assertEqual(self.reads(), expected)
+        self.assertEqual(self.computed, 3)
 
     def test_unchanged_revision_skips_the_ledger_for_shared_reads(self):
         self.now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc).timestamp()
