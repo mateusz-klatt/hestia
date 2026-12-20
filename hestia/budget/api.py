@@ -17,7 +17,7 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from .. import alarm as alarm_mod, auth, authz, store_sql
-from ..api_contract import (BudgetBackgroundSelectionRequest, BudgetConnectionStateRequest,
+from ..api_contract import (BudgetAccountHolderRequest, BudgetBackgroundSelectionRequest, BudgetConnectionStateRequest,
                             BudgetCreditLimitRequest, BudgetKindRequest, BudgetRefreshRequest, BudgetSelectionRequest)
 from ..db import init_db
 from . import device_token, jobs
@@ -36,6 +36,7 @@ MUTATIONS = {
     "account-selection": (BudgetSelectionRequest, "set_account_selected", "account", "account_id", "selected"),
     "account-kind": (BudgetKindRequest, "confirm_account_kind", "account", "account_id", "kind"),
     "account-credit-limit": (BudgetCreditLimitRequest, "set_account_credit_limit", "account", "account_id", "credit_limit"),
+    "account-holder": (BudgetAccountHolderRequest, "set_account_holder", "account", "account_id", "holder"),
     "connection-state": (BudgetConnectionStateRequest, "set_connection_paused", "connection", "connection_id", "paused"),
     "background-selection": (BudgetBackgroundSelectionRequest, "set_connection_background", "connection",
                              "connection_id", "enabled"),

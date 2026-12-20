@@ -44,6 +44,9 @@ class BudgetRequestContractTests(unittest.TestCase):
                  "credit_limit": {"amount": "10000", "currency": "PLN"},
                  "expected_version": 1,
              }),
+             (contract.BudgetAccountHolderRequest, {
+                 "account_id": "local-account", "holder": {"kind": "person", "name": "Anna"}, "expected_version": 1,
+             }),
              (contract.BudgetConnectionStateRequest, {"connection_id": "local-connection", "paused": False, "expected_version": 1}),
              (contract.BudgetBackgroundSelectionRequest, {"connection_id": "local-connection", "enabled": True, "expected_version": 1}),
              (contract.BudgetRefreshRequest, {"connection_id": "local-connection", "expected_version": 1,
@@ -85,6 +88,16 @@ class BudgetRequestContractTests(unittest.TestCase):
         for value in ("unknown", "PLN", "credit", None, True, 1):
             with self.subTest(kind=value), self.assertRaises(ValueError):
                 contract.BudgetKindRequest.model_validate({"account_id": "local-account", "kind": value, "expected_version": 1})
+
+    def test_account_holder_is_joint_a_named_person_or_null(self):
+        for holder in (None, {"kind": "joint", "name": None}, {"kind": "person", "name": "Anna"}):
+            payload = {"account_id": "local-account", "holder": holder, "expected_version": 1}
+            self.assertEqual(contract.BudgetAccountHolderRequest.model_validate(payload).model_dump(), payload)
+        for bad in ("joint", {"kind": "joint"}, {"kind": "joint", "name": "Anna"}, {"kind": "person", "name": None},
+                    {"kind": "other", "name": "Anna"}, {"kind": "person", "name": " Anna"}):
+            with self.subTest(holder=bad), self.assertRaises(ValueError):
+                contract.BudgetAccountHolderRequest.model_validate(
+                    {"account_id": "local-account", "holder": bad, "expected_version": 1})
 
     def test_credit_limit_accepts_positive_decimal_or_null_and_rejects_invalid_values(self):
         for valid in (
@@ -245,7 +258,7 @@ class BudgetOpenApiTests(unittest.TestCase):
     def test_only_implemented_routes_are_declared_with_exact_callback_exception(self):
         document = contract.build_openapi()
         budget = {path: methods for path, methods in document["paths"].items() if path.startswith("/api/budget/")}
-        posts = ("account-selection", "account-kind", "account-credit-limit",
+        posts = ("account-selection", "account-kind", "account-credit-limit", "account-holder",
                  "connection-state", "background-selection", "refresh")
         consent = {path: methods for path, methods in budget.items() if "/consent/" in path or "/enable-banking/" in path}
         analytics = {path: methods for path, methods in budget.items() if "/analytics/" in path}
@@ -803,7 +816,7 @@ class BudgetOpenApiTests(unittest.TestCase):
         schemas = contract.build_openapi()["components"]["schemas"]
         request_names = {model.__name__ for model, _ in BudgetRequestContractTests.CASES}
         request_names.add("BudgetConsentFlowRequest")
-        request_names.update({"BudgetCreditLimitValue",
+        request_names.update({"BudgetCreditLimitValue", "BudgetAccountHolderValue",
                               "BudgetAnalyticsCategoryCreateRequest", "BudgetAnalyticsCategoryUpdateRequest",
                               "BudgetAnalyticsCategoryColorSpreadRequest", "BudgetAnalyticsAnnotationRequest", "BudgetAnalyticsRulePreviewRequest",
                               "BudgetAnalyticsRuleSaveRequest", "BudgetAnalyticsRuleBatchPreviewRequest",
@@ -879,7 +892,7 @@ class BudgetOpenApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             contract.BudgetComponentStatus.model_validate(future)
         account = schemas["BudgetAccount"]
-        for field in ("display", "observed_balance_currencies", "credit_limit"):
+        for field in ("display", "observed_balance_currencies", "credit_limit", "holder"):
             self.assertNotIn(field, account["required"])
         display = schemas["BudgetAccountDisplay"]
         self.assertEqual(set(display["properties"]), {"product", "currency", "masked_suffix", "source", "observed_at", "imported_at"})
@@ -1038,6 +1051,10 @@ class BudgetProviderBindingTests(unittest.TestCase):
         parsed_limit = contract.BudgetAccountSaved.model_validate({"ok": True, "account": limit_set})
         self.assertEqual(parsed_limit.account.credit_limit.amount, "10000")
         self.assertEqual(parsed_limit.account.credit_limit.currency, "PLN")
+        held = self.views.set_account_holder("owner", self.account_id, {"kind": "person", "name": "Anna"},
+                                             expected_version=limit_set["control_version"], actor="owner", origin="web")
+        self.assertEqual(contract.BudgetAccountSaved.model_validate({"ok": True, "account": held}).account.holder.name,
+                         "Anna")
         contract.BudgetAccounts.model_validate({"accounts": self.views.accounts("owner")})
         connection = self.views.set_connection_paused("owner", "bank", True,
                                                        expected_version=1, actor="owner", origin="web")

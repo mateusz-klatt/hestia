@@ -341,7 +341,52 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
                                             {"account_id": self.alice_id, "credit_limit": None,
                                              "expected_version": limit_payload["account"]["control_version"]})
             self.assertEqual(cleared_limit.status, 200)
-            self.assertIsNone((await cleared_limit.json())["account"]["credit_limit"])
+            cleared_account = (await cleared_limit.json())["account"]
+            self.assertIsNone(cleared_account["credit_limit"])
+            holder_version = cleared_account["control_version"]
+            for bad_holder in (
+                {"account_id": self.alice_id, "holder": {"kind": "joint", "name": "Anna"}, "expected_version": holder_version},
+                {"account_id": self.alice_id, "holder": {"kind": "person", "name": "A  B"}, "expected_version": holder_version},
+                {"account_id": self.alice_id, "holder": "joint", "expected_version": holder_version},
+            ):
+                self.assertEqual((await self.post("account-holder", bad_holder)).status, 400)
+            self.assertEqual((await self.post(
+                "account-holder",
+                {"account_id": "00000000-0000-4000-8000-000000000099", "holder": {"kind": "joint", "name": None},
+                 "expected_version": 1},
+            )).status, 404)
+            self.assertEqual((await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": {"kind": "joint", "name": None},
+                 "expected_version": holder_version + 9},
+            )).status, 409)
+            saved_holder = await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": {"kind": "person", "name": "Jo\u0301zef"},
+                 "expected_version": holder_version},
+            )
+            self.assertEqual(saved_holder.status, 200)
+            holder_payload = await saved_holder.json()
+            api_contract.BudgetAccountSaved.model_validate(holder_payload)
+            self.assertEqual(holder_payload["account"]["holder"], {"kind": "person", "name": "Józef"})
+            self.assertEqual((await self.account())["holder"], {"kind": "person", "name": "Józef"})
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(key=f"budget_account_holder:{self.alice_id}", value='{"kind":"joint"}'))
+            self.assertEqual((await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": None,
+                 "expected_version": holder_payload["account"]["control_version"]},
+            )).status, 500)
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(
+                    key=f"budget_account_holder:{self.alice_id}", value='{"kind":"person","name":"Józef"}'))
+            cleared_holder = await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": None,
+                 "expected_version": holder_payload["account"]["control_version"]},
+            )
+            self.assertEqual(cleared_holder.status, 200)
+            self.assertIsNone((await cleared_holder.json())["account"]["holder"])
             connection = await self.connection()
             paused = await self.post("connection-state", {"connection_id": "bank", "paused": True,
                                                           "expected_version": connection["control_version"]})
@@ -350,7 +395,7 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
         global_audit.assert_not_called()
         credentials.assert_not_called()
         audits = self.rows(db.BudgetAccountAudit)[before:]
-        self.assertEqual(len(audits), 4)
+        self.assertEqual(len(audits), 6)
         self.assertNotIn("10000", json.dumps([(row.field, row.old_value_json, row.new_value_json) for row in audits]))
         self.assertEqual({row.owner for row in audits}, {"alice"})
         self.assertEqual({row.actor for row in audits}, {"alice"})

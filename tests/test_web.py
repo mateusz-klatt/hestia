@@ -2372,6 +2372,7 @@ SPOUSE_ROUTE_STATUS = {
     ("HEAD", "/terms-of-service.html"): 404,
     ("POST", "/api/automations"): 403,
     ("POST", "/api/automations/delete"): 403,
+    ("POST", "/api/budget/account-holder"): 403,
     ("POST", "/api/budget/account-kind"): 403,
     ("POST", "/api/budget/account-credit-limit"): 403,
     ("POST", "/api/budget/account-selection"): 403,

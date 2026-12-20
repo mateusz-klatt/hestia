@@ -40,7 +40,7 @@ def account(identifier="a", kind="current", balances=(), **changes):
     return {"id": identifier, "kind": kind, "balances": list(balances), "bank_name": "Example Bank", "product": None,
             "currency": "PLN", "masked_suffix": "0001", "fetched_at": fetched_at,
             "transactions_fetched_at": tx_fetched_at, "ledger_coverage": default_coverage,
-            "credit_limit": None, **changes}
+            "credit_limit": None, "holder": None, **changes}
 
 
 def credit(amount, category, posted, *, account_id="a", currency="PLN", kind="income", direction="CRDT"):
@@ -345,6 +345,44 @@ class IncomeTests(unittest.TestCase):
             evaluate([], settings=month_budget.MonthBudgetSettings(income_category_ids=("gone",)))
 
 
+class HolderTests(unittest.TestCase):
+    JOINT, ANNA, JAN = ({"kind": "joint", "name": None}, {"kind": "person", "name": "Anna"},
+                        {"kind": "person", "name": "Jan"})
+
+    def test_totals_by_holder_keep_joint_accounts_apart_and_add_up(self):
+        rows = [
+            account("a", balances=[balance("ITAV", "1")], holder=self.JAN),
+            account("b", balances=[balance("ITAV", "20")]),
+            account("c", balances=[balance("ITAV", "300")], holder=self.ANNA),
+            account("d", "savings", [balance("ITAV", "4000")], holder={"kind": "person", "name": "anna"}),
+            account("e", balances=[balance("ITAV", "50000")], holder=self.JOINT),
+            account("f", "credit_card", [balance("ITAV", "960")],
+                    credit_limit={"amount": "1000", "currency": "PLN"}, holder=self.ANNA),
+            account("g", balances=[balance("ITAV", "75", "EUR")], currency="EUR", holder=self.JAN),
+        ]
+        result = evaluate(rows, [credit("100", "salary", "2026-12-18", account_id="c")])
+        self.assertEqual(
+            [(group["holder"], [(t["currency"], t["current"], t["savings"], t["card_debt"], t["for_later"], t["left_now"])
+                                for t in group["totals"]])
+             for group in result["holders"]],
+            [
+                (self.JOINT, [("PLN", "50000", "0", "0", "0", "50000")]),
+                (self.ANNA, [("PLN", "300", "4000", "40", "100", "160")]),
+                (self.JAN, [("EUR", "75", "0", "0", "0", "75"), ("PLN", "1", "0", "0", "0", "1")]),
+                (None, [("PLN", "20", "0", "0", "0", "20")]),
+            ],
+        )
+        self.assertEqual(result["totals"][1]["current"], "50321")
+        self.assertEqual(result["accounts"][0]["holder"], self.JAN)
+        self.assertEqual(evaluate([account("a", balances=[balance("ITAV", "10")])])["holders"], [])
+        for bad_holder in ("bad", {"kind": "person", "name": "Jo\u0301zef"}, {"kind": "person", "name": "A  B"}):
+            with self.subTest(bad_holder=bad_holder), self.assertRaises(month_budget.MonthDataError):
+                evaluate([account("a", balances=[balance("ITAV", "10")], holder=bad_holder)])
+
+    def test_no_groups_until_an_account_has_a_holder(self):
+        self.assertEqual(evaluate([account(balances=[balance("ITAV", "1")])])["holders"], [])
+
+
 class StoreTests(ProjectionCase):
     def setUp(self):
         super().setUp()
@@ -375,6 +413,7 @@ class StoreTests(ProjectionCase):
                 value=json.dumps({"balances_at": self.now - 60, "transactions_at": self.now - 60,
                                   "date_from": "2026-09-21", "date_to": "2026-12-19"}),
             ))
+        self.store.set_account_holder("owner", self.accounts["a"], {"kind": "joint", "name": None}, actor="owner")
         config = {month_budget.MONTH_CONFIG_ENV: json.dumps(
             {"owner": {"income_category_ids": [salary], "income_window_start_day": 18}})}
         with mock.patch.dict(os.environ, config):
@@ -388,6 +427,7 @@ class StoreTests(ProjectionCase):
             self.assertIsNone(rows[self.accounts["c"]]["masked_suffix"])
             self.assertEqual([(item["name"], item["amount"]) for item in first["incomes"]], [("Synthetic salary", "300")])
             self.assertEqual(rows[self.accounts["c"]]["kind"], "unknown")
+            self.assertEqual((first["holder"], rows[self.accounts["b"]]["holder"]), ({"kind": "joint", "name": None}, None))
             self.assertEqual([(t["current"], t["other"], t["card_debt"], t["after_cards"], t["left_now"])
                               for t in result["totals"]], [("250", "70", "100", "150", "150")])
             with self.sessions.begin() as session:
@@ -412,6 +452,11 @@ class StoreTests(ProjectionCase):
             self.assertEqual({row["account_id"] for row in without_closed["accounts"]},
                              {self.accounts["a"], self.accounts["b"]})
             self.assertEqual(without_closed["totals"][0]["other"], "0")
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(key=f"budget_account_holder:{self.accounts['a']}", value='{"kind":"joint"}'))
+            self.assert_invalid(lambda: self.store.money("owner"), code="budget_analytics_data_error", status=500)
+            with self.sessions.begin() as session:
+                session.delete(session.get(db.AppMeta, f"budget_account_holder:{self.accounts['a']}"))
             for stored, code, status in (("{", "budget_analytics_data_error", 500), ('["x"]', "budget_analytics_data_error", 500),
                                          (json.dumps([balance("ITAV", "9" * 193)]), "budget_analytics_limit", 413)):
                 with self.sessions.begin() as session:
