@@ -973,54 +973,88 @@ class WarmerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             analytics_api.schedule_connection_warmup(json_app, "bank")
             await client_json.close()
 
-        # Direct unit test of _ProjectionWarmer error logging, coalescing, and post-stop no-ops.
+        # Direct unit test of _ProjectionWarmer error logging, deterministic coalescing, and post-stop no-ops.
         calls = []
-        ran = asyncio.Event()
+        startup_entered = asyncio.Event()
+        release_startup = threading.Event()
+        batch_ran = asyncio.Event()
         loop = asyncio.get_running_loop()
 
         def failing_then_recording(*, owners=None, connections=(), stop=None):
             calls.append((owners, connections, stop()))
-            loop.call_soon_threadsafe(ran.set)
             if len(calls) == 1:
+                loop.call_soon_threadsafe(startup_entered.set)
+                release_startup.wait(5)
                 raise RuntimeError("PRIVATE path detail")
+            loop.call_soon_threadsafe(batch_ran.set)
             return 1
 
         with self.assertLogs("hestia.budget.analytics_api", logging.WARNING) as logs:
             warmer = analytics_api._ProjectionWarmer(runner=failing_then_recording)
             self.assertTrue(warmer._thread.daemon)
-            await asyncio.wait_for(ran.wait(), 5)
-            ran.clear()
+            await asyncio.wait_for(startup_entered.wait(), 5)
             warmer.schedule("alice")
             warmer.schedule("alice")
+            warmer.schedule("bob")
             warmer.schedule_connection("conn-1")
             warmer.schedule_connection("conn-1")
-            await asyncio.wait_for(ran.wait(), 5)
+            warmer.schedule_connection("conn-2")
+            release_startup.set()
+            await asyncio.wait_for(batch_ran.wait(), 5)
             await warmer.stop()
         self.assertIn("Budget projection warm-up failed (RuntimeError)", "".join(logs.output))
         self.assertNotIn("PRIVATE", "".join(logs.output))
         self.assertEqual(calls[0][:2], (None, ()))
-        self.assertEqual(calls[1][:2], (("alice",), ("conn-1",)))
+        self.assertEqual(calls[1][:2], (("alice", "bob"), ("conn-1", "conn-2")))
         warmer.schedule("ignored-after-stop")
         warmer.schedule_connection("ignored-conn-after-stop")
 
-        # Held-owner shutdown regression: stop() returns after grace_seconds without hanging on a stuck worker.
-        started_held = asyncio.Event()
-        release_held = threading.Event()
+        # Held-owner + saturated 1-worker default executor shutdown regression:
+        # stop() completes within grace_seconds purely on the event loop even when the default executor is saturated,
+        # and late daemon-thread exit after loop.close() suppresses RuntimeError cleanly.
+        from concurrent.futures import ThreadPoolExecutor
 
-        def held_runner(*, owners=None, connections=(), stop=None):
-            loop.call_soon_threadsafe(started_held.set)
-            release_held.wait(5)
-            return 0
+        def check_saturated_default_executor_stop():
+            isolated = asyncio.new_event_loop()
+            one_worker = ThreadPoolExecutor(max_workers=1)
+            isolated.set_default_executor(one_worker)
+            exec_started = threading.Event()
+            release_exec = threading.Event()
+            held_started = threading.Event()
+            release_held = threading.Event()
 
-        held_warmer = analytics_api._ProjectionWarmer(runner=held_runner, grace_seconds=0.05)
-        try:
-            await asyncio.wait_for(started_held.wait(), 5)
-            t0 = time.monotonic()
-            await asyncio.wait_for(held_warmer.stop(), 1.0)
-            self.assertLess(time.monotonic() - t0, 1.0)
-            self.assertTrue(held_warmer.stopping.is_set())
-        finally:
-            release_held.set()
+            def saturate_executor():
+                exec_started.set()
+                release_exec.wait(5)
+
+            def held_runner(*, owners=None, connections=(), stop=None):
+                held_started.set()
+                release_held.wait(5)
+                return 0
+
+            async def scenario():
+                _bg_exec = isolated.run_in_executor(None, saturate_executor)
+                self.assertTrue(exec_started.wait(5))
+                held_warmer = analytics_api._ProjectionWarmer(runner=held_runner, grace_seconds=0.05)
+                self.assertTrue(held_started.wait(5))
+                t0 = time.monotonic()
+                await asyncio.wait_for(held_warmer.stop(), 0.25)
+                self.assertLess(time.monotonic() - t0, 0.25)
+                self.assertTrue(held_warmer.stopping.is_set())
+                return held_warmer, _bg_exec
+
+            held_warmer = None
+            try:
+                held_warmer, _ = isolated.run_until_complete(scenario())
+            finally:
+                release_exec.set()
+                one_worker.shutdown(wait=True)
+                isolated.close()
+                release_held.set()
+                if held_warmer is not None:
+                    held_warmer._thread.join(5)
+
+        await asyncio.to_thread(check_saturated_default_executor_stop)
 
         # Full aiohttp app lifecycle: startup warm-up + projection write vs non-projection write + slot-cleared write.
         import tempfile

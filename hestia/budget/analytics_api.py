@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -246,6 +247,8 @@ class _ProjectionWarmer:
     def __init__(self, runner=warm_projections, *, grace_seconds=WARMER_SHUTDOWN_GRACE_SECONDS):
         self._runner = runner
         self._grace_seconds = grace_seconds
+        self._loop = asyncio.get_running_loop()
+        self._done = asyncio.Event()
         self._cond = threading.Condition()
         self._startup_pending = True
         self._pending_owners: list[str] = []
@@ -285,18 +288,23 @@ class _ProjectionWarmer:
             return owners, connections
 
     def _run(self) -> None:
-        while (batch := self._next_batch()) is not None:
-            owners, connections = batch
-            try:
-                self._runner(owners=owners, connections=connections, stop=self.stopping.is_set)
-            except Exception as exc:
-                _log.warning("Budget projection warm-up failed (%s)", type(exc).__name__)
+        try:
+            while (batch := self._next_batch()) is not None:
+                owners, connections = batch
+                try:
+                    self._runner(owners=owners, connections=connections, stop=self.stopping.is_set)
+                except Exception as exc:
+                    _log.warning("Budget projection warm-up failed (%s)", type(exc).__name__)
+        finally:
+            with contextlib.suppress(RuntimeError):
+                self._loop.call_soon_threadsafe(self._done.set)
 
     async def stop(self) -> None:
         self.stopping.set()
         with self._cond:
             self._cond.notify_all()
-        await asyncio.to_thread(self._thread.join, self._grace_seconds)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._done.wait(), timeout=self._grace_seconds)
 
 
 class _WarmerSlot:
