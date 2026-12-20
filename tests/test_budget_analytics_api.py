@@ -689,7 +689,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             categories[kind] = (await saved.json())["category"]["id"]
         mortgage = transaction("synthetic-expected-mortgage", amount="2000", booking_date="2026-11-05",
                                transaction_date="2026-11-05", remittance_information=["Synthetic expected mortgage"])
-        oct_rent = transaction("synthetic-expected-oct-rent", amount="2000", booking_date="2026-10-15",
+        oct_rent = transaction("synthetic-expected-oct-rent", amount="2000", booking_date="2026-10-27",
                                credit_debit_indicator="CRDT", remittance_information=["Synthetic expected rent"])
         nov_rent = transaction("synthetic-expected-nov-rent", amount="1800", booking_date="2026-11-20",
                                credit_debit_indicator="CRDT", remittance_information=["Synthetic booked rent"])
@@ -704,7 +704,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
 
         header = "X-Hestia-Contract-Version"
-        cfg = json.dumps({"alice": {"income_category_ids": [], "pass_through": {
+        cfg = json.dumps({"alice": {"income_category_ids": [], "income_window_start_day": 20, "pass_through": {
             "rent_category_id": categories["rent"], "mortgage_category_id": categories["mortgage"],
         }}})
         now = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -727,6 +727,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(data["pass_through"]["rent_received"], "0")
                     self.assertEqual(data["pass_through"]["uncovered_mortgage"], "0")
                     self.assertEqual(data["expected_income"]["items"][0]["amount"], "2000")
+                    self.assertEqual(data["expected_income"]["items"][0]["expected_date"], "2026-11-27")
                     self.assertEqual(data["pace"]["budget"], old_data["summary"]["start_budget"])
 
         self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000,

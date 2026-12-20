@@ -2225,16 +2225,38 @@ class MonthlyBudgetExpectedRentPassThroughTests(unittest.TestCase):
             _tx("acc-a", "prior-salary", amount="700", direction="CRDT", booking_date="2026-10-06",
                 kind="income", category_id="cat-salary", source="manual",
                 metadata={"debtor_name": "Synthetic Employer"}),
-            _tx("acc-a", "prior-rent", amount="300", direction="CRDT", booking_date="2026-10-25",
+            _tx("acc-a", "prior-rent", amount="300", direction="CRDT", booking_date="2026-10-27",
                 kind="income", category_id="cat-rent", source="manual"),
             _tx("acc-a", "mortgage", amount="200", booking_date="2026-11-05",
                 kind="expense", category_id="cat-mortgage", source="manual"),
         ]
+        legacy = _eval(transactions=transactions, settings=settings)
+        self.assertEqual(legacy["expected_income"], {"status": "none", "total": "0", "items": []})
+        self.assertNotIn("expected_rent", legacy["pass_through"])
+
         result = _eval(transactions=transactions, settings=settings, include_expected_rent_pass_through=True)
-        self.assertEqual(result["expected_income"]["status"], "estimated")
-        self.assertEqual(result["expected_income"]["total"], "300")
-        self.assertEqual([item["category_id"] for item in result["expected_income"]["items"]], ["cat-rent"])
+        self.assertEqual(result["expected_income"], {
+            "status": "estimated", "total": "300",
+            "items": [{"category_id": "cat-rent", "amount": "300", "expected_date": "2026-11-27",
+                       "source": "previous_month"}],
+        })
         self.assertEqual(result["pass_through"]["expected_rent"], "300")
+
+    def test_expected_rent_day_is_capped_at_the_calendar_month_end(self):
+        settings = month_budget.MonthBudgetSettings(
+            (), pass_through=month_budget.PassThroughSettings("cat-rent", "cat-mortgage"),
+            income_window_start_day=20,
+        )
+        for year, last_day in ((2027, 28), (2028, 29)):
+            with self.subTest(year=year):
+                result = _eval(
+                    period=f"{year}-02", evaluated_at=_utc_ts(f"{year}-02-21T12:00:00Z"),
+                    transactions=[_tx("acc-a", "january-rent", amount="300", direction="CRDT",
+                                      booking_date=f"{year}-01-31", kind="income", category_id="cat-rent",
+                                      source="manual")],
+                    settings=settings, include_expected_rent_pass_through=True,
+                )
+                self.assertEqual(result["expected_income"]["items"][0]["expected_date"], f"{year}-02-{last_day}")
 
     def test_actual_rent_replaces_expected_and_applies_the_booked_amount(self):
         same = _eval(
