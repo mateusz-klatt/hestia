@@ -27,6 +27,7 @@ from .views import BudgetAccessDenied, BudgetUsersBackendRequired
 _log = logging.getLogger("hestia.budget.analytics_api")
 # A constant non-session key satisfies the store constructor. The conversion never reads or writes a cursor.
 _MAINTENANCE_SECRET = b"hestia/budget/analytics/maintenance/v1"
+WARMER_SHUTDOWN_GRACE_SECONDS = 5
 PREFIX = "/api/budget/analytics"
 FLAG = "HESTIA_BUDGET_ANALYTICS_ENABLED"
 MAX_FORECAST_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -224,7 +225,7 @@ def warm_projections(path=None, *, owners=None, connections=(), stop=None) -> in
     for owner in candidates:
         if stop is not None and stop():
             break
-        if store.warm_owner(owner):
+        if store.warm_owner(owner, stop=stop):
             warmed += 1
             if warmed >= CACHE_ENTRIES:
                 break
@@ -234,8 +235,9 @@ def warm_projections(path=None, *, owners=None, connections=(), stop=None) -> in
 class _ProjectionWarmer:
     """Single-worker background coalescer for startup, post-sync, and post-write warm-ups."""
 
-    def __init__(self, runner=warm_projections):
+    def __init__(self, runner=warm_projections, *, grace_seconds=WARMER_SHUTDOWN_GRACE_SECONDS):
         self._runner = runner
+        self._grace_seconds = grace_seconds
         self._pending_owners: set[str | None] = {None}
         self._pending_connections: set[str] = set()
         self._wake = asyncio.Event()
@@ -254,8 +256,14 @@ class _ProjectionWarmer:
             self._pending_connections.add(connection_id)
             self._wake.set()
 
+    async def _call(self, operation):
+        future = asyncio.get_running_loop().run_in_executor(self._pool, operation)
+        # Retrieve a late result even when the awaiting supervisor was cancelled at shutdown.
+        future.add_done_callback(lambda done: done.cancelled() or done.exception())
+        await asyncio.wait({future})
+        return future.result()
+
     async def _loop(self) -> None:
-        loop = asyncio.get_running_loop()
         while True:
             await self._wake.wait()
             self._wake.clear()
@@ -267,20 +275,19 @@ class _ProjectionWarmer:
             self._pending_connections.clear()
             owners = None if None in owners_batch else owners_batch
             try:
-                await loop.run_in_executor(
-                    self._pool,
-                    functools.partial(
-                        self._runner, owners=owners, connections=connections_batch, stop=self.stopping.is_set,
-                    ),
-                )
+                await self._call(functools.partial(
+                    self._runner, owners=owners, connections=connections_batch, stop=self.stopping.is_set,
+                ))
             except Exception as exc:
                 _log.warning("Budget projection warm-up failed (%s)", type(exc).__name__)
 
     async def stop(self) -> None:
         self.stopping.set()
         self._wake.set()
-        await self._task
-        self._pool.shutdown(wait=True)
+        await asyncio.wait({self._task}, timeout=self._grace_seconds)
+        self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+        self._pool.shutdown(wait=False, cancel_futures=True)
 
 
 class _WarmerSlot:

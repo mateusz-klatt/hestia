@@ -778,6 +778,34 @@ class WarmupTests(CacheCase):
         self.assertNotIn("_recurring", raced_snapshot)
         self.assertNotIn("_forecast_recurring", raced_snapshot)
 
+        # Cooperative stop: entry stop, post-Phase-1 stop, and mid-Phase-2 stop all abort without publishing hints.
+        views.clear_projection_cache()
+        self.assertFalse(self.store.warm_owner("owner", stop=lambda: True))
+        self.assertEqual(len(views._cache), 0)
+
+        stop_checks = iter([False, True])
+        self.assertFalse(self.store.warm_owner("owner", stop=lambda: next(stop_checks)))
+        self.assertNotIn("_recurring", next(iter(views._cache.values())))
+
+        views.clear_projection_cache()
+        stop_after_first_pass = False
+
+        def trip_stop_in_first_pass(snapshot_view, *args, **kwargs):
+            nonlocal stop_after_first_pass
+            result = original_hints(snapshot_view, *args, **kwargs)
+            stop_after_first_pass = True
+            return result
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=trip_stop_in_first_pass) as mocked_hints:
+            self.assertFalse(self.store.warm_owner("owner", stop=lambda: stop_after_first_pass))
+            self.assertEqual(mocked_hints.call_count, 1)
+        self.assertNotIn("_recurring", next(iter(views._cache.values())))
+
+        views.clear_projection_cache()
+        stop_on_final_check = iter([False, False, False, True])
+        self.assertFalse(self.store.warm_owner("owner", stop=lambda: next(stop_on_final_check)))
+        self.assertNotIn("_recurring", next(iter(views._cache.values())))
+
     def test_foreground_overview_does_not_wait_for_detached_recurring_warmup(self):
         self._seed_recurring_and_loans()
         in_recurring = threading.Event()
@@ -878,6 +906,25 @@ class WarmerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1][:2], (("alice",), ("conn-1",)))
         warmer.schedule("ignored-after-stop")
         warmer.schedule_connection("ignored-conn-after-stop")
+
+        # Held-owner shutdown regression: stop() returns after grace_seconds without hanging on a stuck worker.
+        started_held = asyncio.Event()
+        release_held = threading.Event()
+
+        def held_runner(*, owners=None, connections=(), stop=None):
+            loop.call_soon_threadsafe(started_held.set)
+            release_held.wait(5)
+            return 0
+
+        held_warmer = analytics_api._ProjectionWarmer(runner=held_runner, grace_seconds=0.05)
+        try:
+            await asyncio.wait_for(started_held.wait(), 5)
+            t0 = time.monotonic()
+            await asyncio.wait_for(held_warmer.stop(), 1.0)
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertTrue(held_warmer.stopping.is_set())
+        finally:
+            release_held.set()
 
         # Full aiohttp app lifecycle: startup warm-up + projection write vs non-projection write + slot-cleared write.
         import tempfile

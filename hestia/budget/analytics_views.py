@@ -1180,6 +1180,10 @@ def _remember(key, value):
             _cache.popitem(last=False)
 
 
+def _stopped(stop) -> bool:
+    return stop is not None and bool(stop())
+
+
 def _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints) -> None:
     if snapshot.get("receipt_merchants") != merchants:
         return
@@ -1208,7 +1212,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             _remember(key, value)
         return value
 
-    def _warm_owner_unbound(self, owner: str) -> bool:
+    def _warm_owner_unbound(self, owner: str, stop) -> bool:
+        if _stopped(stop):
+            return False
         with _read_lock, self.sessions() as session:
             session.execute(text("BEGIN"))
             try:
@@ -1223,19 +1229,26 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             need_forecast = bool(loan_rows) and "_forecast_recurring" not in snapshot
         if not need_recurring and not need_forecast:
             return True
+        if _stopped(stop):
+            return False
         detached = {**snapshot, "receipt_merchants": merchants}
         recurring_hints = (
             _recurring_hints(detached, _remittance_preferences(loan_rows), revive_rules=False)
             if need_recurring else None
         )
-        forecast_hints = _recurring_hints(detached, loan_rows, revive_rules=True) if need_forecast else None
+        forecast_hints = (
+            _recurring_hints(detached, loan_rows, revive_rules=True)
+            if need_forecast and not _stopped(stop) else None
+        )
+        if _stopped(stop):
+            return False
         with _read_lock:
             _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints)
         return True
 
-    def warm_owner(self, owner: str) -> bool:
+    def warm_owner(self, owner: str, *, stop=None) -> bool:
         """Materialize and cache the shared ledger and recurring projections for ``owner``."""
-        return contextvars.Context().run(self._warm_owner_unbound, owner)
+        return contextvars.Context().run(self._warm_owner_unbound, owner, stop)
 
     def _receipt_links(self, session, owner, device_id=None):
         """Whether to project linked receipts; a yes adds ``budget.receipts.match`` to the
