@@ -516,24 +516,32 @@ def _local_now():
     return datetime.datetime.now()
 
 
-def _validate_action(action, i: int) -> None:
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _validate_action(action, i: int, *, allow_legacy_ir_controls: bool = False) -> None:
     if not isinstance(action, dict):
         raise ValueError(f"actions[{i}] must be an object, got {action!r}")
     if action.get("op") not in _VALID_ACTION_OPS:
         raise ValueError(
             f"actions[{i}].op {action.get('op')!r} not in {sorted(_VALID_ACTION_OPS)}")
-    if action.get("op") == "ir" and not (
-            isinstance(action.get("file"), str) and action.get("file")
-            and isinstance(action.get("button"), str) and action.get("button")):
-        raise ValueError(f"actions[{i}] ir requires non-empty string 'file' and 'button'")
+    if action.get("op") == "ir":
+        ir_file, button = action.get("file"), action.get("button")
+        if not (isinstance(ir_file, str) and ir_file and isinstance(button, str) and button):
+            raise ValueError(f"actions[{i}] ir requires non-empty string 'file' and 'button'")
+        if not allow_legacy_ir_controls and (_has_control_chars(ir_file) or _has_control_chars(button)):
+            raise ValueError(
+                f"actions[{i}] ir requires non-empty string 'file' and 'button' without control characters"
+            )
 
 
-def _validate_actions(spec):
+def _validate_actions(spec, *, allow_legacy_ir_controls: bool = False):
     actions = spec.get("actions")
     if not isinstance(actions, list) or not actions:
         raise ValueError(f"rule.actions must be a non-empty list, got {actions!r}")
     for i, action in enumerate(actions):
-        _validate_action(action, i)
+        _validate_action(action, i, allow_legacy_ir_controls=allow_legacy_ir_controls)
     return [dict(a) for a in actions]
 
 
@@ -561,7 +569,7 @@ class Rule:
         self.conditions = conditions if conditions is not None else []
 
     @classmethod
-    def from_dict(cls, spec):
+    def from_dict(cls, spec, *, allow_legacy_ir_controls: bool = False):
         if not isinstance(spec, dict):
             raise ValueError(f"rule must be an object, got {spec!r}")
         rule_id = _validate_rule_id(spec)
@@ -570,7 +578,7 @@ class Rule:
         debounce = _validate_debounce(spec)
         trigger = _validate_trigger(spec.get("trigger"))
         conditions = _validate_conditions(spec)
-        actions = _validate_actions(spec)
+        actions = _validate_actions(spec, allow_legacy_ir_controls=allow_legacy_ir_controls)
         return cls(rule_id, trigger, actions, enabled=enabled,
                    modes=list(modes), debounce=debounce, conditions=conditions)
 
@@ -636,7 +644,7 @@ class AutomationStore:
         rules = {}
         for item in raw_rules:
             try:
-                rule = Rule.from_dict(item)
+                rule = Rule.from_dict(item, allow_legacy_ir_controls=True)
             except ValueError as exc:
                 log.warning("automations %s: skipping invalid rule (%s)", p, exc)
                 continue
@@ -909,8 +917,7 @@ class AutomationEngine:
                 _audit(rt, actor, op, target=target, result="skipped: inactive")
                 continue
             if op == "ir":                           # effect op: no frame — hand to the Flipper worker
-                self._dispatch_ir(rt, rule, action)
-                _audit(rt, actor, op, target=target, result="fired")
+                _audit(rt, actor, op, target=target, result=self._dispatch_ir(rt, rule, action))
                 continue
             try:
                 # A cover action is emitted COVER_REPEAT× (idempotent redundancy); one audit row per action.
@@ -922,7 +929,7 @@ class AutomationEngine:
                 _audit(rt, actor, op, target=target, result="error")
         return frames
 
-    def _dispatch_ir(self, rt, rule, action) -> None:
+    def _dispatch_ir(self, rt, rule, action) -> str:
         """Hand an ``ir`` effect to the Flipper transmit worker via ``rt.ir_queue`` (fire-and-forget;
         ordered only among IR actions — a rule mixing device frames and ``ir`` does not guarantee
         cross-transport ordering). No queue (Flipper IR disabled) → skip; a full queue → drop. Never
@@ -930,11 +937,18 @@ class AutomationEngine:
         queue = getattr(rt, "ir_queue", None)
         if queue is None:
             log.warning("automation %r: ir action but Flipper IR is disabled — skipping", rule.id)
-            return
+            return "skipped: disabled"
+        ir_file, button = action.get("file"), action.get("button")
+        if not (isinstance(ir_file, str) and ir_file and not _has_control_chars(ir_file)
+                and isinstance(button, str) and button and not _has_control_chars(button)):
+            log.warning("automation %r: invalid ir action parameters — skipping", rule.id)
+            return "skipped: invalid"
         try:
-            queue.put_nowait((action["file"], action["button"], None))
+            queue.put_nowait((ir_file, button, None))
         except asyncio.QueueFull:
             log.warning("automation %r: ir queue full — dropping ir action", rule.id)
+            return "skipped: queue full"
+        return "fired"
 
     def _triggered(self, rule, node, changed, scene) -> bool:
         tg = rule.trigger

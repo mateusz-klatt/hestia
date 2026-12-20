@@ -61,6 +61,8 @@ export const ALARM_MEMBERS_CONTRACT_VERSION = "0.104.0";
 const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
 /** When each presence device's credential ends, and the journal rows of the warnings about it. */
 const ALARM_CREDENTIAL_CONTRACT_VERSION = "0.107.0";
+/** Optional klima.aliases on GET /api/inactive-devices when HESTIA_KLIMA_IR_ALIASES is configured. */
+const INACTIVE_KLIMA_ALIASES_CONTRACT_VERSION = "0.108.0";
 
 /** Resolve an API path (e.g. "discovery", "events") against the page-derived base. */
 export function apiUrl(path: string): URL {
@@ -300,7 +302,14 @@ export async function setWholeHomeExclude(node: number, exclude: boolean, ep?: n
 /** GET `/api/inactive-devices`; what discovery leaves out, or `null` on failure. */
 export async function fetchInactive(): Promise<InactiveDevices | null> {
   try {
-    const response = await fetch(apiUrl("inactive-devices"));
+    let response = await fetch(apiUrl("inactive-devices"), {
+      headers: { [CONTRACT_HEADER]: INACTIVE_KLIMA_ALIASES_CONTRACT_VERSION },
+    });
+    if (response.status === 400) {
+      const body = await readJsonBody(response);
+      if (body.error !== "contract_version_invalid") return null;
+      response = await fetch(apiUrl("inactive-devices"));
+    }
     return response.ok ? ((await response.json()) as InactiveDevices) : null;
   } catch {
     return null;

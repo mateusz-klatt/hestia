@@ -750,7 +750,7 @@ export interface paths {
         };
         /**
          * Read the money on the selected accounts
-         * @description Available from 0.108.0. Returns each selected account with its available and booked balance or its card debt, the time of the last fetch, and the configured income and rent that came in for the current budget month or a later one. Totals are by currency. Amounts come from the last stored fetches. Makes no bank requests and leaves ledger data untouched (delegated reads record an access audit entry).
+         * @description Available from 0.109.0. Returns each selected account with its available and booked balance or its card debt, the time of the last fetch, and the configured income and rent that came in for the current budget month or a later one. Totals are by currency. Amounts come from the last stored fetches. Makes no bank requests and leaves ledger data untouched (delegated reads record an access audit entry).
          */
         get: operations["getBudgetAnalyticsMoney"];
         put?: never;
@@ -2709,7 +2709,7 @@ export interface paths {
         };
         /**
          * The devices that discovery leaves out because they are marked as inactive
-         * @description Requires the admin role. Available from 0.105.0.
+         * @description Requires the admin role. Available from 0.105.0. From 0.108.0, X-Hestia-Contract-Version adds klima.aliases when HESTIA_KLIMA_IR_ALIASES is configured.
          */
         get: operations["getInactiveDevices"];
         put?: never;
@@ -10335,8 +10335,14 @@ export interface components {
         /**
          * InactiveKlima
          * @description ``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.
+         *     ``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when negotiated and configured.
          */
         InactiveKlima: {
+            /**
+             * Aliases
+             * @description Additional Flipper IR paths configured via HESTIA_KLIMA_IR_ALIASES that also match the air conditioning. Omitted before 0.108.0 or when unconfigured.
+             */
+            aliases?: string[];
             /** Available */
             available: boolean;
             /** File */
@@ -23833,7 +23839,10 @@ export interface operations {
     getInactiveDevices: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.108.0, adds klima.aliases when HESTIA_KLIMA_IR_ALIASES is configured. Earlier versions or an omitted header omit the key. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -23846,6 +23855,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InactiveDevices"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
                 };
             };
         };

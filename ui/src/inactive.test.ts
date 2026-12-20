@@ -246,6 +246,87 @@ describe("renderInactive", () => {
     expect(document.activeElement).toBe(select);
   });
 
+  it("disables activate buttons while mark confirmation is loading", async () => {
+    const hidden: InactiveDevices = {
+      devices: { "12": device({ type: "thermostat", name: "Heater" }) },
+      klima: { available: true, inactive: false, file: FILE },
+    };
+    const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue(hidden);
+    const confirm = vi.fn(() => false);
+    const { root, deps, panel } = mount({ fetchInactive, confirm });
+    await panel.refresh();
+    const pending: ((value: InactiveDevices) => void)[] = [];
+    fetchInactive.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    mark.click();
+    const activate = q<HTMLButtonElement>(root, ".inactive-list button");
+    expect(mark.disabled).toBe(true);
+    expect(activate.disabled).toBe(true);
+    activate.click();
+    expect(deps.setInactive).not.toHaveBeenCalled();
+    pending[0]?.(hidden);
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(q<HTMLButtonElement>(root, ".inactive-list button").disabled).toBe(false);
+  });
+
+  it("preserves a focused picker and replays a skipped background refresh once confirmation settles", async () => {
+    const fetchInactive = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue(none());
+    const confirm = vi.fn(() => false);
+    const { root, panel } = mount({ fetchInactive, confirm });
+    await panel.refresh();
+    const pending: ((value: InactiveDevices) => void)[] = [];
+    fetchInactive.mockImplementationOnce(() => new Promise((resolve) => pending.push(resolve)));
+    const select = q<HTMLSelectElement>(root, "select");
+    const mark = q<HTMLButtonElement>(root, ".inactive-pick button");
+    mark.click();
+    select.focus();
+    const callsWhileAsking = fetchInactive.mock.calls.length;
+    const otherBrowserHidden: InactiveDevices = {
+      devices: { "9": device({ type: "door", name: "Back Door" }) },
+      klima: { available: true, inactive: false, file: FILE },
+    };
+    fetchInactive.mockResolvedValue(otherBrowserHidden);
+    panel.setDevices({ "5": device({ type: "light", name: "Lamp", room: "Hall" }) }, true);
+    expect(fetchInactive.mock.calls.length).toBe(callsWhileAsking);
+    const firstOption = select.options[0];
+    pending[0]?.(none());
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(select.options[0]).toBe(firstOption);
+    expect(mark.disabled).toBe(false);
+    await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("Back Door"); });
+  });
+
+  it("warns about and lists rules targeting configured klima IR aliases", async () => {
+    const aliasRule = rule("shortAlias", {
+      actions: [{ op: "ir", file: "/ext/infrared/living~1.ir.", button: "off" }] as Rule["actions"],
+    });
+    const confirm = vi.fn<(message: string) => boolean>(() => true);
+    let klimaInactive = false;
+    const { root, panel } = mount({
+      fetchInactive: () => Promise.resolve({
+        devices: {},
+        klima: {
+          available: true,
+          inactive: klimaInactive,
+          file: "/ext/infrared/living_room_ac.ir",
+          aliases: ["/ext/infrared/LIVING~1.IR"],
+        },
+      }),
+      fetchRules: () => Promise.resolve([aliasRule]),
+      setInactive: () => {
+        klimaInactive = true;
+        return Promise.resolve("ok");
+      },
+      confirm,
+    });
+    await panel.refresh();
+    q<HTMLSelectElement>(root, "select").value = "klima";
+    q<HTMLButtonElement>(root, ".inactive-pick button").click();
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(confirm.mock.calls[0]?.[0]).toContain("shortAlias");
+    await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("shortAlias"); });
+  });
+
   it("has nothing to mark without devices", () => {
     const { root, panel } = mount({ fetchInactive: () => Promise.resolve(null) });
     panel.setDevices({}, true);
@@ -258,6 +339,43 @@ describe("rulesUsing", () => {
     expect(rulesUsing(rules, "klima", null)).toEqual([]);
     expect(rulesUsing(rules, "klima", FILE)).toEqual(["cool"]);
     expect(rulesUsing(rules, "klima", FILE.toUpperCase())).toEqual(["cool"]);
+    const variantRules = [
+      rule("dot", { actions: [{ op: "ir", file: "/ext/infrared/./klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("parent", { actions: [{ op: "ir", file: "//ext//infrared/x/../klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("backslash", { actions: [{ op: "ir", file: "/ext/infrared\\klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("any", { actions: [{ op: "ir", file: "/any/infrared/klima.ir", button: "off" }] as Rule["actions"] }),
+      rule("fatfsDot", { actions: [{ op: "ir", file: "/ext/infrared/klima.ir.", button: "off" }] as Rule["actions"] }),
+      rule("fatfsSpace", { actions: [{ op: "ir", file: "/any/infrared. /x/../KLIMA.IR. ", button: "off" }] as Rule["actions"] }),
+      rule("nul", { actions: [{ op: "ir", file: "/ext/infrared/klima.ir\0.txt", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(variantRules, "klima", FILE)).toEqual([
+      "dot", "parent", "backslash", "any", "fatfsDot", "fatfsSpace", "nul",
+    ]);
+    // FatFs uses ASCII-only case folding, matching Python: Straße.ir must not match STRASSE.ir.
+    const unicodeRules = [
+      rule("eszett", { actions: [{ op: "ir", file: "/ext/infrared/Straße.ir", button: "off" }] as Rule["actions"] }),
+      rule("rel", { actions: [{ op: "ir", file: "../klima.ir", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(unicodeRules, "klima", "/ext/infrared/STRASSE.ir")).toEqual([]);
+    expect(rulesUsing(unicodeRules, "klima", "../KLIMA.IR.")).toEqual(["rel"]);
+    // Unrelated FAT 8.3 short names in the same directory must not falsely match the Klima file.
+    const unrelatedRules = [
+      rule("tvShort", { actions: [{ op: "ir", file: "/ext/infrared/TVREMO~1.IR", button: "off" }] as Rule["actions"] }),
+      rule("other", { actions: [{ op: "ir", file: "/ext/infrared/tv.ir", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(unrelatedRules, "klima", "/ext/infrared/living_room_ac.ir")).toEqual([]);
+    // Configured FAT 8.3 aliases match after normalization without matching unrelated short names.
+    const aliasRules = [
+      rule("aliasShort", { actions: [{ op: "ir", file: "/ext/infrared/living~1.ir.", button: "off" }] as Rule["actions"] }),
+      rule("aliasAny", { actions: [{ op: "ir", file: "/ext/infrared/LI1A2B~5.IR", button: "off" }] as Rule["actions"] }),
+      rule("tvShort", { actions: [{ op: "ir", file: "/ext/infrared/TVREMO~1.IR", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(
+      aliasRules,
+      "klima",
+      "/ext/infrared/living_room_ac.ir",
+      ["/ext/infrared/LIVING~1.IR", "/any/infrared/LI1A2B~5.IR"],
+    )).toEqual(["aliasShort", "aliasAny"]);
   });
 });
 
@@ -276,6 +394,16 @@ describe("the client", () => {
     expect(await fetchInactive()).toBeNull();
     answer(200, none());
     expect(await fetchInactive()).toEqual(none());
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: "contract_version_invalid" }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(none()), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchInactive()).toEqual(none());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.108.0" });
+    expect(fetchMock.mock.calls[1]?.[1]).toBeUndefined();
+    answer(400, { ok: false, error: "other" });
+    expect(await fetchInactive()).toBeNull();
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("offline"))));
     expect(await setInactive(5, true)).toBe("failed");
     expect(await fetchInactive()).toBeNull();
