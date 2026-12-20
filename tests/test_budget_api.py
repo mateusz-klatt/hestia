@@ -341,7 +341,52 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
                                             {"account_id": self.alice_id, "credit_limit": None,
                                              "expected_version": limit_payload["account"]["control_version"]})
             self.assertEqual(cleared_limit.status, 200)
-            self.assertIsNone((await cleared_limit.json())["account"]["credit_limit"])
+            cleared_account = (await cleared_limit.json())["account"]
+            self.assertIsNone(cleared_account["credit_limit"])
+            holder_version = cleared_account["control_version"]
+            for bad_holder in (
+                {"account_id": self.alice_id, "holder": {"kind": "joint", "name": "Anna"}, "expected_version": holder_version},
+                {"account_id": self.alice_id, "holder": {"kind": "person", "name": "A  B"}, "expected_version": holder_version},
+                {"account_id": self.alice_id, "holder": "joint", "expected_version": holder_version},
+            ):
+                self.assertEqual((await self.post("account-holder", bad_holder)).status, 400)
+            self.assertEqual((await self.post(
+                "account-holder",
+                {"account_id": "00000000-0000-4000-8000-000000000099", "holder": {"kind": "joint", "name": None},
+                 "expected_version": 1},
+            )).status, 404)
+            self.assertEqual((await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": {"kind": "joint", "name": None},
+                 "expected_version": holder_version + 9},
+            )).status, 409)
+            saved_holder = await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": {"kind": "person", "name": "Jo\u0301zef"},
+                 "expected_version": holder_version},
+            )
+            self.assertEqual(saved_holder.status, 200)
+            holder_payload = await saved_holder.json()
+            api_contract.BudgetAccountSaved.model_validate(holder_payload)
+            self.assertEqual(holder_payload["account"]["holder"], {"kind": "person", "name": "Józef"})
+            self.assertNotIn("holder", await self.account())
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(key=f"budget_account_holder:{self.alice_id}", value='{"kind":"joint"}'))
+            self.assertEqual((await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": None,
+                 "expected_version": holder_payload["account"]["control_version"]},
+            )).status, 500)
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(
+                    key=f"budget_account_holder:{self.alice_id}", value='{"kind":"person","name":"Józef"}'))
+            cleared_holder = await self.post(
+                "account-holder",
+                {"account_id": self.alice_id, "holder": None,
+                 "expected_version": holder_payload["account"]["control_version"]},
+            )
+            self.assertEqual(cleared_holder.status, 200)
+            self.assertIsNone((await cleared_holder.json())["account"]["holder"])
             connection = await self.connection()
             paused = await self.post("connection-state", {"connection_id": "bank", "paused": True,
                                                           "expected_version": connection["control_version"]})
@@ -350,7 +395,7 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
         global_audit.assert_not_called()
         credentials.assert_not_called()
         audits = self.rows(db.BudgetAccountAudit)[before:]
-        self.assertEqual(len(audits), 4)
+        self.assertEqual(len(audits), 6)
         self.assertNotIn("10000", json.dumps([(row.field, row.old_value_json, row.new_value_json) for row in audits]))
         self.assertEqual({row.owner for row in audits}, {"alice"})
         self.assertEqual({row.actor for row in audits}, {"alice"})
@@ -360,6 +405,45 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(next(row for row in self.rows(db.BudgetConnection) if row.id == "bank").paused)
         db.reset_engine_cache()
         self.assertTrue((await self.connection())["paused"])
+
+    async def test_account_holder_negotiates_existing_reads_and_controls(self):
+        account = await self.account()
+        holder = {"kind": "person", "name": "Example person"}
+        saved = await self.post("account-holder", {
+            "account_id": self.alice_id, "holder": holder, "expected_version": account["control_version"],
+        })
+        self.assertEqual(saved.status, 200, await saved.text())
+        saved_account = (await saved.json())["account"]
+        self.assertEqual(saved_account["holder"], holder)
+        current_version = saved_account["control_version"]
+        for version in (None, api_contract.MONEY_VERSION_LABEL, api_contract.ACCOUNT_HOLDER_VERSION_LABEL):
+            with self.subTest(version=version):
+                headers = self.headers(origin=True)
+                if version is not None:
+                    headers["X-Hestia-Contract-Version"] = version
+                listed = await self.get("accounts", headers=headers)
+                self.assertEqual(listed.status, 200, await listed.text())
+                listed_account, = (await listed.json())["accounts"]
+
+                selected = await self.post("account-selection", {
+                    "account_id": self.alice_id, "selected": saved_account["selected"],
+                    "expected_version": current_version,
+                }, headers=headers)
+                self.assertEqual(selected.status, 200, await selected.text())
+                selected_account = (await selected.json())["account"]
+
+                stale = await self.post("account-selection", {
+                    "account_id": self.alice_id, "selected": not saved_account["selected"],
+                    "expected_version": current_version + 1,
+                }, headers=headers)
+                self.assertEqual(stale.status, 409, await stale.text())
+                conflict_account = (await stale.json())["current"]
+
+                for payload in (listed_account, selected_account, conflict_account):
+                    if version == api_contract.ACCOUNT_HOLDER_VERSION_LABEL:
+                        self.assertEqual(payload["holder"], holder)
+                    else:
+                        self.assertNotIn("holder", payload)
 
     async def test_browser_mutations_reject_any_authorization_and_wrong_origin(self):
         account = await self.account()

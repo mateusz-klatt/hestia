@@ -185,9 +185,12 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(body["capabilities"]["stored_reads"], True)
         owner_view = await (await self.get(api.PREFIX + "/connections", self.cookie("owner"))).json()
         self.assertIs(owner_view["capabilities"]["account_controls"], True)
+        BudgetStore(self.sessions).set_account_holder(
+            "owner", self.owner_account, {"kind": "person", "name": "Anna"}, actor="operator")
         accounts = await (await self.get(api.PREFIX + "/accounts", member)).json()
         self.assertEqual([item["id"] for item in accounts["accounts"]], [self.owner_account])
         self.assertIsNone(accounts["accounts"][0]["kind_confirmed_by"])
+        self.assertEqual(accounts["accounts"][0]["holder"], {"kind": "person", "name": "Anna"})
         status = await self.get(api.PREFIX + "/status", member)
         self.assertEqual(status.status, 200)
         balances = await self.get(api.PREFIX + "/balances", member, {"account_id": self.owner_account})
@@ -227,6 +230,33 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.audit_rows()), count)  # throttled inside the 60-second window
         await self.get(api.PREFIX + "/connections", self.cookie("owner"))
         self.assertEqual(len(self.audit_rows()), count)  # the owner's own reads are never audited
+
+    async def test_browser_delegate_money_holder_requires_account_holder_contract(self):
+        self.grant("budget.view")
+        holder = {"kind": "person", "name": "Example person"}
+        BudgetStore(self.sessions).set_account_holder("owner", self.owner_account, holder, actor="operator")
+        for version in (None, api_contract.MONEY_VERSION_LABEL, api_contract.ACCOUNT_HOLDER_VERSION_LABEL):
+            with self.subTest(version=version):
+                member = self.cookie("member", version=version)
+                listed = await self.get(api.PREFIX + "/accounts", member)
+                self.assertEqual(listed.status, 200, await listed.text())
+                listed_account, = (await listed.json())["accounts"]
+                self.assertEqual(listed_account["id"], self.owner_account)
+
+                response = await self.get(analytics_api.PREFIX + "/money", member)
+                self.assertEqual(response.status, 200, await response.text())
+                money = await response.json()
+                api_contract.BudgetAnalyticsMoney.model_validate(money)
+                money_account, = money["accounts"]
+                self.assertEqual(money_account["account_id"], self.owner_account)
+                if version == api_contract.ACCOUNT_HOLDER_VERSION_LABEL:
+                    self.assertEqual(listed_account["holder"], holder)
+                    self.assertEqual(money_account["holder"], holder)
+                    self.assertEqual([group["holder"] for group in money["holders"]], [holder])
+                else:
+                    self.assertNotIn("holder", listed_account)
+                    self.assertNotIn("holder", money_account)
+                    self.assertNotIn("holders", money)
 
     async def test_display_resolver_uses_the_delegate_language(self):
         self.grant(*FULL)
@@ -879,6 +909,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         ("POST", "/api/budget/consent/cancel"),
         ("POST", "/api/budget/connection-state"), ("POST", "/api/budget/account-selection"),
         ("POST", "/api/budget/background-selection"), ("POST", "/api/budget/account-kind"),
+        ("POST", "/api/budget/account-holder"),
         ("POST", "/api/budget/account-credit-limit"), ("POST", "/api/budget/refresh"),
         ("GET", "/api/budget/jobs"), ("GET", "/api/budget/limits"),
         ("GET", "/api/budget/receipts/gmail-status"), ("POST", "/api/budget/receipts/gmail-grant"),

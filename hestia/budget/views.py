@@ -21,6 +21,7 @@ from ..db import BudgetRequestLimit as RequestLimit
 from ..db import BudgetReceiptDeviceToken as DeviceToken
 from ..db import BudgetAccountDisplay as AccountDisplay
 from . import device_token
+from .account_holder import load_holders
 from .limits import BudgetLimits, SHARED_SCOPES
 from .scheduler import shared_state
 from .store import NEUTRAL_SHARED
@@ -172,7 +173,8 @@ class BudgetHTTPStore(BudgetJobStore):
         return {**metadata, "components": self._account_status(session, account, connection, self.clock(), state)["components"],
                 "display": None if display is None else {field: getattr(display, field) for field in _DISPLAY_FIELDS},
                 "observed_balance_currencies": currencies,
-                "credit_limit": load_account_credit_limit(session, account.id)}
+                "credit_limit": load_account_credit_limit(session, account.id),
+                "holder": load_holders(session, [account.id]).get(account.id)}
 
     def _connection_view(self, session, row):
         item = self._connection_dict(row)

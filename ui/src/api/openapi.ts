@@ -444,6 +444,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/account-holder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set or clear whose account it is
+         * @description Requires the exact admin owner and a same-origin browser session; bearer-only mutations are rejected. expected_version is required. Missing versions or stale conflicting changes return 409 with current safe state after owner validation; an already-applied desired state returns 200 with changed=false even after a stale retry. No bank request is made.
+         */
+        post: operations["setBudgetAccountHolder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/account-kind": {
         parameters: {
             query?: never;
@@ -3961,6 +3981,8 @@ export interface components {
             credit_limit?: components["schemas"]["BudgetAccountCreditLimit"] | null;
             /** @default null */
             display: components["schemas"]["BudgetAccountDisplay"] | null;
+            /** @description The account holder, or null when unassigned. Existing routes omit it before 0.110.0. */
+            holder?: components["schemas"]["BudgetAccountHolder"] | null;
             /** Id */
             id: string;
             /**
@@ -4000,6 +4022,8 @@ export interface components {
             credit_limit?: components["schemas"]["BudgetAccountCreditLimit"] | null;
             /** @default null */
             display: components["schemas"]["BudgetAccountDisplay"] | null;
+            /** @description The account holder, or null when unassigned. Existing routes omit it before 0.110.0. */
+            holder?: components["schemas"]["BudgetAccountHolder"] | null;
             /** Id */
             id: string;
             /**
@@ -4053,6 +4077,43 @@ export interface components {
              * @description Currently offline_import; clients must handle future values.
              */
             source: string;
+        };
+        /** BudgetAccountHolder */
+        BudgetAccountHolder: {
+            /**
+             * Kind
+             * @description person or joint; clients must handle future values.
+             */
+            kind: string;
+            /**
+             * Name
+             * @description Free text from the owner, null for a joint account.
+             */
+            name: string | null;
+        };
+        /**
+         * BudgetAccountHolderRequest
+         * @description Set or clear whose account it is. A label only: it changes no access and no amount.
+         */
+        BudgetAccountHolderRequest: {
+            /** Account Id */
+            account_id: string;
+            /** Expected Version */
+            expected_version: number;
+            holder: components["schemas"]["BudgetAccountHolderValue"] | null;
+        };
+        /**
+         * BudgetAccountHolderValue
+         * @description joint has no name. A person's name is free text that everybody on the ledger reads, not a login.
+         */
+        BudgetAccountHolderValue: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "person" | "joint";
+            /** Name */
+            name: string | null;
         };
         /** BudgetAccountSaved */
         BudgetAccountSaved: {
@@ -4960,6 +5021,11 @@ export interface components {
             evaluated_at: number;
             /** Evaluation Date */
             evaluation_date: string;
+            /**
+             * Holders
+             * @description Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Omitted before 0.110.0.
+             */
+            holders?: components["schemas"]["BudgetAnalyticsMoneyHolder"][];
             income_window: components["schemas"]["BudgetAnalyticsMonthlyBudgetIncomeWindow"] | null;
             /** Period */
             period: string;
@@ -5000,6 +5066,8 @@ export interface components {
              * @description Booked minus available: blocked, but not booked yet. Null if unknown or if more is available.
              */
             held: string | null;
+            /** @description The account holder, or null when unassigned. Omitted before 0.110.0. */
+            holder?: components["schemas"]["BudgetAccountHolder"] | null;
             /** Incomes */
             incomes: components["schemas"]["BudgetAnalyticsMoneyIncome"][];
             /**
@@ -5022,6 +5090,16 @@ export interface components {
              * @enum {string}
              */
             status: "available" | "stale" | "unavailable";
+        };
+        /**
+         * BudgetAnalyticsMoneyHolder
+         * @description The totals of one holder's accounts. A joint account is its own group and is never split.
+         */
+        BudgetAnalyticsMoneyHolder: {
+            /** @description Null: the accounts without a holder. */
+            holder: components["schemas"]["BudgetAccountHolder"] | null;
+            /** Totals */
+            totals: components["schemas"]["BudgetAnalyticsMoneyTotal"][];
         };
         /**
          * BudgetAnalyticsMoneyIncome
@@ -12707,6 +12785,93 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["BudgetCreditLimitRequest"];
+            };
+        };
+        responses: {
+            /** @description local control saved; changed=false is a no-op */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAccountSaved"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description missing version, stale conflicting change or SQLite session users required */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"] | components["schemas"]["BudgetConflict"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    setBudgetAccountHolder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetAccountHolderRequest"];
             };
         };
         responses: {

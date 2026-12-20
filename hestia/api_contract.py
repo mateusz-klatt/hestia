@@ -296,7 +296,11 @@ _INACTIVE_ALIASES_NOTE = (
 )
 # 0.109.0: GET /api/budget/analytics/money (#559): balances, card debt and incomes by account. No migration.
 MONEY_VERSION_LABEL = "0.109.0"
-CONTRACT_VERSION = MONEY_VERSION_LABEL
+# 0.110.0: whose account it is (#563): POST /api/budget/account-holder, ``holder`` on the accounts,
+#          ``holder`` and ``holders`` on the money overview. No migration.
+ACCOUNT_HOLDER_VERSION_LABEL = "0.110.0"
+ACCOUNT_HOLDER_VERSION = tuple(int(part) for part in ACCOUNT_HOLDER_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ACCOUNT_HOLDER_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -336,6 +340,7 @@ _P_BUDGET_LIMITS = _P_BUDGET + "limits"
 _P_BUDGET_SELECTION = _P_BUDGET + "account-selection"
 _P_BUDGET_KIND = _P_BUDGET + "account-kind"
 _P_BUDGET_CREDIT_LIMIT = _P_BUDGET + "account-credit-limit"
+_P_BUDGET_HOLDER = _P_BUDGET + "account-holder"
 _P_BUDGET_CONNECTION_STATE = _P_BUDGET + "connection-state"
 _P_BUDGET_BACKGROUND = _P_BUDGET + "background-selection"
 _P_BUDGET_REFRESH = _P_BUDGET + "refresh"
@@ -2011,6 +2016,30 @@ class BudgetCreditLimitRequest(BaseModel):
     expected_version: BudgetVersion
 
 
+def _check_account_holder(value):
+    from .budget.account_holder import parse_holder
+    if parse_holder({"kind": value.kind, "name": value.name}) is None:
+        raise ValueError("a person needs a printable name without outer or repeated spaces; joint has none")
+    return value
+
+
+class BudgetAccountHolderValue(BaseModel):
+    """joint has no name. A person's name is free text that everybody on the ledger reads, not a login."""
+
+    model_config = _STRICT
+    kind: Literal["person", "joint"]
+    name: Annotated[str, Field(min_length=1, max_length=40)] | None
+
+
+class BudgetAccountHolderRequest(BaseModel):
+    """Set or clear whose account it is. A label only: it changes no access and no amount."""
+
+    model_config = _STRICT
+    account_id: BudgetId
+    holder: Annotated[BudgetAccountHolderValue, AfterValidator(_check_account_holder)] | None
+    expected_version: BudgetVersion
+
+
 class BudgetConnectionStateRequest(BaseModel):
     """Pause or resume a local connection; no provider session is created or closed."""
 
@@ -2233,6 +2262,12 @@ class BudgetAccountCreditLimit(BaseModel):
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 
 
+class BudgetAccountHolder(BaseModel):
+    model_config = _READ
+    kind: str = Field(description="person or joint; clients must handle future values.")
+    name: str | None = Field(description="Free text from the owner, null for a joint account.")
+
+
 class BudgetAccount(BaseModel):
     """Owner-visible control metadata; opaque local IDs never reveal bank identities."""
 
@@ -2253,6 +2288,9 @@ class BudgetAccount(BaseModel):
     observed_balance_currencies: list[str] = Field(default_factory=list,
         description="Sorted unique currencies from current stored API balances only; independent of declared display currency.")
     credit_limit: Annotated[BudgetAccountCreditLimit | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    holder: Annotated[BudgetAccountHolder | None, Field(default=None, json_schema_extra=_OMIT, description=(
+        "The account holder, or null when unassigned. "
+        f"Existing routes omit it before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
 
 
 BudgetAttention = Literal["authorization", "invalid_session", "expired_session", "session_mismatch", "configuration"]
@@ -3969,6 +4007,9 @@ class BudgetAnalyticsMoneyAccount(BaseModel):
     credit_limit: BudgetAnalyticsMonthlyBudgetMoney | None
     debt: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
         description="Credit card only: the limit minus what is available, blocked purchases included.")]
+    holder: Annotated[BudgetAccountHolder | None, Field(default=None, json_schema_extra=_OMIT, description=(
+        "The account holder, or null when unassigned. "
+        f"Omitted before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
     fetched_at: float | None
     incomes: list[BudgetAnalyticsMoneyIncome]
     for_later: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
@@ -4002,6 +4043,13 @@ class BudgetAnalyticsMoneyTotal(BaseModel):
                     "month ends is not subtracted.")]
 
 
+class BudgetAnalyticsMoneyHolder(BaseModel):
+    """The totals of one holder's accounts. A joint account is its own group and is never split."""
+    model_config = _READ
+    holder: Annotated[BudgetAccountHolder | None, Field(description="Null: the accounts without a holder.")]
+    totals: list[BudgetAnalyticsMoneyTotal]
+
+
 class BudgetAnalyticsMoney(BaseModel):
     """Balances and incomes on the selected accounts, from the last fetches. Makes no bank request."""
     model_config = _READ
@@ -4011,6 +4059,10 @@ class BudgetAnalyticsMoney(BaseModel):
     income_window: BudgetAnalyticsMonthlyBudgetIncomeWindow | None
     accounts: list[BudgetAnalyticsMoneyAccount]
     totals: list[BudgetAnalyticsMoneyTotal]
+    holders: Annotated[list[BudgetAnalyticsMoneyHolder], Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Joint accounts first, then people, then accounts without a holder. Empty while no account has one. "
+            f"Omitted before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
 
 
 BudgetReceiptMoney = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]
@@ -5424,7 +5476,8 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsMonthlyBudgetCharts, BudgetAnalyticsMoney)
 
 
-_BUDGET_MODELS = (BudgetSelectionRequest, BudgetKindRequest, BudgetCreditLimitRequest, BudgetConnectionStateRequest,
+_BUDGET_MODELS = (BudgetSelectionRequest, BudgetKindRequest, BudgetCreditLimitRequest, BudgetAccountHolderRequest,
+                  BudgetConnectionStateRequest,
                   BudgetBackgroundSelectionRequest, BudgetRefreshRequest,
                   BudgetConsentStartRequest, BudgetConsentFlowRequest, BudgetConsentPending,
                   BudgetConsents, BudgetConsentRenewalReminders, BudgetConsentReconcile,
@@ -5604,6 +5657,7 @@ _PATH_ROLES = {
     ("POST", _P_BUDGET_SELECTION): "admin",
     ("POST", _P_BUDGET_KIND): "admin",
     ("POST", _P_BUDGET_CREDIT_LIMIT): "admin",
+    ("POST", _P_BUDGET_HOLDER): "admin",
     ("POST", _P_BUDGET_CONNECTION_STATE): "admin",
     ("POST", _P_BUDGET_BACKGROUND): "admin",
     ("POST", _P_BUDGET_REFRESH): "admin",
@@ -6868,6 +6922,7 @@ def _budget_paths():
         (_P_BUDGET_SELECTION, "setBudgetAccountSelection", "Select or deselect one owned account", "BudgetSelectionRequest", "BudgetAccountSaved"),
         (_P_BUDGET_KIND, "setBudgetAccountKind", "Explicitly confirm one owned account's kind", "BudgetKindRequest", "BudgetAccountSaved"),
         (_P_BUDGET_CREDIT_LIMIT, "setBudgetAccountCreditLimit", "Set or clear one owned card account's credit limit", "BudgetCreditLimitRequest", "BudgetAccountSaved"),
+        (_P_BUDGET_HOLDER, "setBudgetAccountHolder", "Set or clear whose account it is", "BudgetAccountHolderRequest", "BudgetAccountSaved"),
         (_P_BUDGET_CONNECTION_STATE, "setBudgetConnectionState", "Pause or resume one owned connection locally", "BudgetConnectionStateRequest", "BudgetConnectionSaved"),
         (_P_BUDGET_BACKGROUND, "setBudgetBackgroundSelection", "Opt one owned connection in or out of unattended acquisition", "BudgetBackgroundSelectionRequest", "BudgetConnectionSaved"),
     )

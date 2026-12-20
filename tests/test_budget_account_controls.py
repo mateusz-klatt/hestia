@@ -205,6 +205,58 @@ class BudgetAccountControlTests(AdvancingTime, unittest.TestCase):
         self.assertEqual(account["kind"], "unknown")
         self.assertEqual(self.rows(db.BudgetAccountAudit), [])
 
+    def test_holder_is_a_named_person_or_joint_and_is_audited(self):
+        from hestia.budget.account_holder import load_holders
+
+        joint, anna, jan = ({"kind": "joint", "name": None}, {"kind": "person", "name": "Anna"},
+                            {"kind": "person", "name": "Jan"})
+        self.store.configure(fixtures.configuration())
+        account_id = self.store.accounts("owner")[0]["id"]
+        with self.sessions.begin() as session:
+            self.assertEqual(load_holders(session, []), {})
+        for bad in ("joint", {}, {"kind": "joint"}, {"kind": "joint", "name": "owner"}, {"kind": "person", "name": None},
+                    {"kind": "person", "name": ""}, {"kind": "other", "name": "owner"},
+                    {"kind": "person", "name": " Anna"}, {"kind": "person", "name": "Anna  B"},
+                    {"kind": "person", "name": "A\nB"}, {"kind": "person", "name": "a" * 41}):
+            with self.subTest(bad=bad), self.assertRaises(BudgetStoreError):
+                self.store.set_account_holder("owner", account_id, bad, actor="operator")
+        version = self.store.accounts("owner")[0]["control_version"]
+        nfd_saved = self.store.set_account_holder(
+            "owner", account_id, {"kind": "person", "name": "Jo\u0301zef"}, actor="operator")
+        version += 1
+        self.assertEqual((nfd_saved["holder"], nfd_saved["control_version"]),
+                         ({"kind": "person", "name": "Józef"}, version))
+        for value in (joint, anna, jan):
+            saved = self.store.set_account_holder("owner", account_id, value, actor="operator")
+            version += 1
+            self.assertEqual((saved["holder"], saved["changed"], saved["control_version"]), (value, True, version))
+        self.assertFalse(self.store.set_account_holder("owner", account_id, jan, actor="operator")["changed"])
+        self.assertIsNone(self.store.set_account_holder("owner", account_id, None, actor="operator")["holder"])
+        self.assertFalse(self.store.set_account_holder("owner", account_id, None, actor="operator")["changed"])
+        audits = [(json.loads(row.old_value_json), json.loads(row.new_value_json))
+                  for row in self.rows(db.BudgetAccountAudit) if row.field == "holder"]
+        józef = {"kind": "person", "name": "Józef"}
+        self.assertEqual(audits, [(None, józef), (józef, joint), (joint, anna), (anna, jan), (jan, None)])
+
+        # A label doesn't outlive its account, and a corrupt one is reported.
+        orphan = "budget_account_holder:00000000-0000-4000-8000-000000000099"
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key=orphan, value='{"kind":"joint","name":null}'))
+        self.store.configure(fixtures.configuration())
+        for corrupt_meta in (
+            '{"kind":"joint"}',
+            '{"kind":"joint","kind":"joint","name":null}',
+            '{"kind":"person","name":NaN}',
+            '{"kind":"person","name":"Jo\\u0301zef"}',
+            '{"a":' * 1500 + "1" + "}" * 1500,
+        ):
+            with self.subTest(corrupt_meta=corrupt_meta), self.sessions.begin() as session:
+                self.assertIsNone(session.get(db.AppMeta, orphan))
+                session.merge(db.AppMeta(key=f"budget_account_holder:{account_id}", value=corrupt_meta))
+                session.flush()
+                with self.assertRaises(ValueError):
+                    load_holders(session, [account_id])
+
     def test_credit_limit_lifecycle_validation_zero_amount_audit_and_cli_omission(self):
         from hestia.budget.store import load_credit_limits, parse_credit_limit, prune_orphan_credit_limits
 
