@@ -1,5 +1,7 @@
 """Track committed changes to the inputs of the budget analytics projection (#579).
 
+Recreate the dependent triggers when rebuilding a source table in a later migration.
+
 Revision ID: 0059
 Revises: 0058
 """
@@ -36,32 +38,35 @@ _SOURCES = {
 }
 _OPERATIONS = {"INSERT": ("NEW",), "UPDATE": ("OLD", "NEW"), "DELETE": ("OLD",)}
 # A REPLACE can remove a row without firing its DELETE trigger. Capture the old
-# owner before an insert can displace an input owned by someone else, or remove
+# owner before an insert or key update can displace an input for another owner or remove
 # the uncertainty contributed by a replaced transaction on an excluded account.
 _REPLACED_OWNERS = {
-    "budget_accounts": "SELECT owner FROM budget_accounts WHERE id = NEW.id AND owner <> NEW.owner",
-    "budget_connections": "SELECT owner FROM budget_connections WHERE id = NEW.id AND owner <> NEW.owner",
-    "budget_categories": "SELECT owner FROM budget_categories WHERE id = NEW.id AND owner <> NEW.owner",
-    "budget_rules": "SELECT owner FROM budget_rules WHERE id = NEW.id AND owner <> NEW.owner",
+    "budget_accounts": ("id", "SELECT owner FROM budget_accounts WHERE id = NEW.id AND owner <> NEW.owner"),
+    "budget_connections": ("id", "SELECT owner FROM budget_connections WHERE id = NEW.id AND owner <> NEW.owner"),
+    "budget_categories": ("id", "SELECT owner FROM budget_categories WHERE id = NEW.id AND owner <> NEW.owner"),
+    "budget_rules": ("id", "SELECT owner FROM budget_rules WHERE id = NEW.id AND owner <> NEW.owner"),
     "budget_transfer_decisions": (
-        "SELECT owner FROM budget_transfer_decisions WHERE id = NEW.id AND owner <> NEW.owner"
+        "id", "SELECT owner FROM budget_transfer_decisions WHERE id = NEW.id AND owner <> NEW.owner",
     ),
     "budget_transactions": (
+        "account_id, entry_reference",
         "SELECT a.owner FROM budget_transactions t JOIN budget_accounts a ON a.id = t.account_id "
         "WHERE t.account_id = NEW.account_id AND t.entry_reference = NEW.entry_reference "
-        "AND t.uncertain AND NOT NEW.uncertain AND NOT a.enabled"
+        "AND t.uncertain AND NOT NEW.uncertain AND NOT a.enabled",
     ),
     "budget_import_batches": (
+        "id, fingerprint",
         "SELECT a.owner FROM budget_import_batches b JOIN budget_accounts a ON a.id = b.account_id "
-        "WHERE (b.id = NEW.id OR b.fingerprint = NEW.fingerprint) AND b.account_id <> NEW.account_id"
+        "WHERE (b.id = NEW.id OR b.fingerprint = NEW.fingerprint) AND b.account_id <> NEW.account_id",
     ),
 }
 
 
-def _create_trigger(table: str, timing: str, operation: str, owners: str) -> None:
+def _create_trigger(table: str, timing: str, operation: str, owners: str, *, columns: str | None = None) -> None:
+    event = operation if columns is None else f"{operation} OF {columns}"
     op.execute(f"""
         CREATE TRIGGER trg_projection_{table}_{timing.lower()}_{operation.lower()}
-        {timing} {operation} ON {table} BEGIN
+        {timing} {event} ON {table} BEGIN
             UPDATE {_REVISIONS} SET revision = revision + 1 WHERE owner IN ({owners});
         END
     """)
@@ -85,13 +90,15 @@ def upgrade() -> None:
         for operation, rows in _OPERATIONS.items():
             owners = " UNION ALL ".join(owner_query.format(row=row) for row in rows)
             _create_trigger(table, "AFTER", operation, owners)
-    for table, owners in _REPLACED_OWNERS.items():
+    for table, (columns, owners) in _REPLACED_OWNERS.items():
         _create_trigger(table, "BEFORE", "INSERT", owners)
+        _create_trigger(table, "BEFORE", "UPDATE", owners, columns=columns)
 
 
 def downgrade() -> None:
     for table in _REPLACED_OWNERS:
         op.execute(f"DROP TRIGGER trg_projection_{table}_before_insert")
+        op.execute(f"DROP TRIGGER trg_projection_{table}_before_update")
     for table in _SOURCES:
         for operation in _OPERATIONS:
             op.execute(f"DROP TRIGGER trg_projection_{table}_after_{operation.lower()}")

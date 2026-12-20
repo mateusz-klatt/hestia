@@ -308,6 +308,35 @@ class MemoTests(CacheCase):
         self.assertNotEqual(self.revision(), before)
         self.assertEqual(self.output("shop")["effective"]["kind"], "expense")
 
+    def test_sqlite_update_or_replace_clears_the_displaced_owners_rule(self):
+        source = self.rule(value="shop", kind="excluded")
+        replaced = self.rule(owner="other", value="synthetic", kind="excluded")
+        self.add_transaction("foreign", "entry", amount="17", remittance_information=["Synthetic Merchant"])
+
+        def kind():
+            return self.store.transactions("other", "2026")["transactions"][0]["effective"]["kind"]
+
+        self.assertEqual(kind(), "excluded")
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute("PRAGMA foreign_keys=ON")
+            writer.execute("UPDATE OR REPLACE budget_rules SET id = ? WHERE id = ?", (replaced, source))
+        self.assertEqual(kind(), "expense")
+
+    def test_sqlite_update_or_replace_clears_displaced_uncertainty(self):
+        self.add_transaction("d", "uncertain", amount="7")
+        self.change_transaction("d", "uncertain", uncertain=True)
+        self.select_account("d", False)
+        self.add_transaction("foreign", "replacement", amount="9")
+        self.assertEqual(self.store.overview("owner", "2026")["scope"]["uncertain_count"], 1)
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute("PRAGMA foreign_keys=ON")
+            writer.execute(
+                "UPDATE OR REPLACE budget_transactions SET account_id = ?, entry_reference = ? "
+                "WHERE account_id = ? AND entry_reference = ?",
+                (self.accounts["d"], "uncertain", self.accounts["foreign"], "replacement"),
+            )
+        self.assertEqual(self.store.overview("owner", "2026")["scope"]["uncertain_count"], 0)
+
     def test_owner_and_connection_scope_changes_enter_the_key(self):
         def move(model, key, owner):
             with self.sessions.begin() as session:
