@@ -713,6 +713,20 @@ class NoticeTests(unittest.TestCase):
         self.assertFalse(self.engine.status()["effective_armed"])
         self._assert_sent()
 
+    def test_pairing_a_new_phone_over_an_expired_one_does_not_fire_stale_immediately(self):
+        """A newly paired phone supersedes an un-notified expired enrollment and must not immediately trigger
+        auto_stale at T+0s; it triggers only once the new phone itself stays silent for presence_stale_s."""
+        self._both_home()
+        self._report("away", "spouse", "owner")
+        self.assertTrue(self.engine.status()["effective_armed"])
+        self._expire("spouse-phone")
+        _live_token(self.sessions, "spouse-new", "spouse", self.clock())
+        self.engine.enroll("spouse-new", "spouse")
+        self.assertFalse(self.engine.status()["effective_armed"])
+        self._assert_sent()
+        self._owner_reports_after(DAY + 1)
+        self._assert_sent(STALE)
+
     def test_a_second_phone_that_dies_after_a_withdrawal_blocks_auto_although_it_had_armed(self):
         """The choice for #544: a phone lost while armed holds its member, but one that dies doesn't, because its
         person may have come home with it. The managers are told."""
