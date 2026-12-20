@@ -1661,6 +1661,7 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
+                presence_history.clear_rollback_ignore(session, username, device_id)
                 _phone_reports(session, username)
             # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
             # The daily evaluation notes one that lasts.

@@ -413,17 +413,21 @@ class RecordingTests(unittest.TestCase):
         self.report("anna-1", "away")
         self.assertEqual([row for row in self.spans() if row[0] == "anna-1"],
                          [("anna-1", "away", 0.75 * HOUR, 0.75 * HOUR + DAY)])
-        # Once the clock catches up past 10:00 without a fresh report, ben-1's pre-rollback away report
-        # must NOT reappear and expose pre-consent history to ANNA.
-        self.clock.advance(0.5 * HOUR)  # 10:15 (past original 10:00 report timestamp)
+        # Once the clock reaches the exact original report timestamp (10:00) without a fresh report,
+        # ben-1's pre-rollback away report must NOT reappear and expose pre-consent history to ANNA.
+        self.clock.advance(0.25 * HOUR)  # 10:00 (exact original report timestamp)
         presence_history.settle(self.engine._factory, self.clock)
         self.assertEqual(self.timeline(ANNA, BEN), [])
         self.assertEqual([row for row in self.spans() if row[0] == "ben-1"], [("ben-1", "home", 0.0, 0.5 * HOUR)])
-        # A fresh post-rollback report on ben-1 clears ben-1's invalidation (updating AppMeta while anna-2 stays).
+        # A fresh post-rollback report on ben-1 at the exact repeated timestamp (10:00) clears ben-1's
+        # invalidation (updating AppMeta while anna-2 stays) and is recorded immediately.
         self.report("ben-1", "home")
-        self.clock.advance(0.25 * HOUR)  # 10:30
-        self.assertEqual(self.timeline(ANNA, BEN), [("home", 1.25 * HOUR, 1.5 * HOUR)])
-        # Withdrawing ANNA removes anna-2's invalidation entry and deletes the now-empty AppMeta row.
+        self.clock.advance(0.25 * HOUR)  # 10:15
+        self.assertEqual(self.timeline(ANNA, BEN), [("home", HOUR, 1.25 * HOUR)])
+        # Even if anna-2 is unenrolled before ANNA withdraws, withdrawal still removes ANNA's marker
+        # and deletes the now-empty AppMeta row in the same transaction.
+        with self.sessions.begin() as session:
+            alarm.drop_enrollment(session, "anna-2")
         presence_history.withdraw(self.engine._factory, ANNA, lambda _session: None)
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AppMeta, presence_history._ROLLBACK_IGNORED_KEY))
@@ -1063,6 +1067,12 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
                     "INSERT INTO alarm_presence_spans (username, device_id, state, started_at, ended_at) "
                     f"VALUES ('anna', 'anna-1', '{state}', {base + idx * 100.0}, {base + (idx + 1) * 100.0})"
                 )
+            for idx in range(6):
+                state = "home" if idx % 2 == 0 else "away"
+                conn.exec_driver_sql(
+                    "INSERT INTO alarm_presence_spans (username, device_id, state, started_at, ended_at) "
+                    f"VALUES ('anna', 'anna-2', '{state}', {base + idx * 100.0}, {base + (idx + 1) * 100.0})"
+                )
         prior.dispose()
         engine, sessions = db.init_db(path)
         self.addCleanup(engine.dispose)
@@ -1108,27 +1118,33 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
                 mock.patch.object(presence_history, "_CAP_PRUNE_BATCH", 2), \
                 mock.patch.object(presence_history, "_over_cap_devices_stmt", guarded_over_cap), \
                 mock.patch.object(presence_history, "_writing", counting_writing):
-            # First settle commits Tx 1 (10 -> 9), then hits contention on the 2nd batch.
+            # First settle commits Tx 1 (16 -> 15: anna-1 +1/-2 only; anna-2 is deferred to per-device batches),
+            # then hits contention on the first follow-up batch.
             with self.assertLogs("hestia.presence_history", "ERROR"):
                 presence_history.settle(alarm_engine._factory, clock)
-            self.assertEqual(counts_after_tx, [9])
-            # Even if the phone is unenrolled before the retry, retained spans still compact to the cap.
+            self.assertEqual(counts_after_tx, [15])
+            # Even if anna-1 is unenrolled before the retry, both unenrolled devices compact in separate
+            # bounded per-device batches (<= 2 rows deleted per transaction).
             clock.advance(10)
             with sessions.begin() as session:
                 alarm.drop_enrollment(session, "anna-1")
             presence_history.settle(alarm_engine._factory, clock)
         self.assertFalse(over_cap_under_write)
-        # Tx 1 deletes 2 + inserts 1 (10 -> 9); resumed settle compacts 9 -> 7 -> 5 -> 3 in 2-row batches.
-        self.assertEqual(counts_after_tx, [9, 7, 5, 3])
+        # Tx 1: 16->15 (anna-1 +1/-2); Tx 2: 15->15 (close anna-1 open span);
+        # Tx 3..5: anna-1 15->13->11->9; Tx 6..7: anna-2 9->7->6 (never >2 deletes in any single tx).
+        self.assertEqual(counts_after_tx, [15, 15, 13, 11, 9, 7, 6])
         with sessions() as session:
             remaining = [
-                (row.state, row.started_at - base, row.ended_at - base)
+                (row.device_id, row.state, row.started_at - base, row.ended_at - base)
                 for row in session.scalars(select(db.AlarmPresenceSpan).order_by(db.AlarmPresenceSpan.id))
             ]
         self.assertEqual(remaining, [
-            ("home", 800.0, 900.0),
-            ("away", 900.0, 1000.0),
-            ("away", 2000.0, 2010.0),
+            ("anna-1", "home", 800.0, 900.0),
+            ("anna-1", "away", 900.0, 1000.0),
+            ("anna-2", "away", 300.0, 400.0),
+            ("anna-2", "home", 400.0, 500.0),
+            ("anna-2", "away", 500.0, 600.0),
+            ("anna-1", "away", 2000.0, 2010.0),
         ])
 
 

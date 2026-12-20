@@ -101,19 +101,19 @@ def settle(factory: _Session, clock: "Callable[[], float]") -> None:
     to change, and the clock is read under it, so that a change which waited doesn't look like the past."""
     try:
         with factory()() as session, session.no_autoflush:
-            changed = False
+            reconcile_needed = False
             extra_cap: set[tuple[str, str]] = set()
             if session.scalar(select(AlarmPresenceHistoryConsent.username).limit(1)) is not None:
                 extra_cap = _find_over_cap_targets(session)
                 _reconcile(session, clock())
-                changed = bool(extra_cap or session.new or session.deleted
-                               or any(map(session.is_modified, session.dirty)))
+                reconcile_needed = bool(session.new or session.deleted
+                                        or any(map(session.is_modified, session.dirty)))
             session.rollback()
-        if changed:
+        overflow: set[tuple[str, str]] = set(extra_cap)
+        if reconcile_needed:
             with _writing(factory) as session:
-                overflow = set(_reconcile(session, clock()) or ())
-                if extra_cap:
-                    overflow |= _prune_targets(session, extra_cap - overflow)
+                overflow |= set(_reconcile(session, clock()) or ())
+        if overflow:
             _compact_excess(factory, overflow)
     except Exception as error:
         # Not the whole error: it can name the person and the times, which a withdrawal couldn't delete from a log.
@@ -192,13 +192,13 @@ def _prune_targets(session, targets: Iterable[tuple[str, str]]) -> set[tuple[str
     return overflow
 
 
-def _load_rollback_ignored(session) -> tuple[AppMeta | None, dict[str, float]]:
+def _load_rollback_ignored(session) -> tuple[AppMeta | None, dict[str, dict[str, float]]]:
     row = session.get(AppMeta, _ROLLBACK_IGNORED_KEY)
     return row, ({} if row is None else json.loads(row.value))
 
 
 def _save_rollback_ignored(
-    session, row: AppMeta | None, previous: dict[str, float], current: dict[str, float],
+    session, row: AppMeta | None, previous: dict[str, dict[str, float]], current: dict[str, dict[str, float]],
 ) -> None:
     if current == previous:
         return
@@ -210,6 +210,23 @@ def _save_rollback_ignored(
         session.add(AppMeta(key=_ROLLBACK_IGNORED_KEY, value=encoded))
     else:
         row.value = encoded
+
+
+def clear_rollback_ignore(session, username: str, device_id: str) -> None:
+    """Clear any rollback invalidation for ``device_id`` when a fresh presence report commits."""
+    row, ignored = _load_rollback_ignored(session)
+    owner_devices = ignored.get(username)
+    if owner_devices is None or device_id not in owner_devices:
+        return
+    updated = {
+        owner: devices
+        for owner, devices in (
+            (owner, {dev: ts for dev, ts in devs.items() if owner != username or dev != device_id})
+            for owner, devs in ignored.items()
+        )
+        if devices
+    }
+    _save_rollback_ignored(session, row, ignored, updated)
 
 
 def _sync_consents(session, kept: dict[str, AlarmPresenceHistoryConsent], now: float) -> None:
@@ -230,15 +247,16 @@ def _reconcile(session, now: float) -> set[tuple[str, str]]:
         else min(settings.presence_stale_s, settings.silent_device_threshold_s)
     )
     ignored_row, ignored = _load_rollback_ignored(session)
-    active_ignored: dict[str, float] = {}
+    active_ignored: dict[str, dict[str, float]] = {}
     phones: set[tuple[str, str]] = set()
     touched: set[tuple[str, str]] = set()
     for phone, token in session.execute(
             alarm._presence_enrollments(authz.require_supported_policy_phase(session))).all():
         if phone.username not in kept or phone.state is None:
             continue
-        if phone.reported_at > now or ignored.get(phone.device_id) == phone.reported_at:
-            active_ignored[phone.device_id] = phone.reported_at
+        owner_ignored = ignored.get(phone.username, {})
+        if phone.reported_at > now or owner_ignored.get(phone.device_id) == phone.reported_at:
+            active_ignored.setdefault(phone.username, {})[phone.device_id] = phone.reported_at
             continue
         key = (phone.device_id, phone.username)
         phones.add(key)
@@ -327,10 +345,9 @@ def withdraw(factory: _Session, username: str, check: "Callable[[object], None]"
         check(session)
         session.execute(delete(AlarmPresenceHistoryConsent).where(AlarmPresenceHistoryConsent.username == username))
         row, ignored = _load_rollback_ignored(session)
-        if ignored:
-            device_ids = set(session.scalars(select(AlarmPresence.device_id).where(AlarmPresence.username == username)))
+        if username in ignored:
             _save_rollback_ignored(
-                session, row, ignored, {key: val for key, val in ignored.items() if key not in device_ids}
+                session, row, ignored, {owner: devices for owner, devices in ignored.items() if owner != username}
             )
 
 
