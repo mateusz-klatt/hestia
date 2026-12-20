@@ -598,10 +598,14 @@ def _normalize_debtor_name(metadata: Mapping | None) -> str:
     return " ".join(_CONTROL_RE.sub(" ", unicodedata.normalize("NFC", raw)).split()).casefold()
 
 
-def _clamp_expected_date(day: int, period: str, income_start: str, income_end: str) -> str:
+def _calendar_expected_date(day: int, period: str) -> str:
     year, month = int(period[:4]), int(period[5:7])
     last_day = calendar.monthrange(year, month)[1]
-    expected = date(year, month, min(day, last_day)).isoformat()
+    return date(year, month, min(day, last_day)).isoformat()
+
+
+def _clamp_expected_date(day: int, period: str, income_start: str, income_end: str) -> str:
+    expected = _calendar_expected_date(day, period)
     return min(max(expected, income_start), income_end)
 
 
@@ -757,8 +761,6 @@ def _compute_expected_income(
 def _expected_rent_item(
     category_id: str,
     period: str,
-    income_start: str,
-    income_end: str,
     prior_credits: Sequence[tuple[str, int]],
 ) -> dict | None:
     """One previous-month rent estimate for pass-through covering before actual rent arrives."""
@@ -766,10 +768,7 @@ def _expected_rent_item(
         return None
     amount = _sum_money_checked(credit[0] for credit in prior_credits)
     days = {credit[1] for credit in prior_credits}
-    expected_date = (
-        _clamp_expected_date(next(iter(days)), period, income_start, income_end)
-        if len(days) == 1 else None
-    )
+    expected_date = _calendar_expected_date(next(iter(days)), period) if len(days) == 1 else None
     return {
         "category_id": category_id,
         "amount": amount,
@@ -1361,7 +1360,7 @@ def _evaluate_monthly_budget_core(
     expected_rent_item = None
     if include_expected_rent_pass_through and pass_through_cfg is not None and effective_period == current_month:
         expected_rent_item = _expected_rent_item(
-            pass_through_cfg.rent_category_id, effective_period, income_start, income_end, prior_rent_credits,
+            pass_through_cfg.rent_category_id, effective_period, prior_rent_credits,
         )
         actual_rent = _sum_money_checked(selected_bucket.rent_amounts)
         if expected_rent_item is not None and core.compare_money(actual_rent, _ZERO) <= 0:
