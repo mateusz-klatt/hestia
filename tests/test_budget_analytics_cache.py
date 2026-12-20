@@ -753,6 +753,17 @@ class WarmupTests(CacheCase):
             self.assertTrue(self.store.recurring("owner")["hints"])
             self.assertEqual(self.store.overview("owner", "2026-10")["currencies"][0]["currency"], "PLN")
 
+        # When _cache was populated by an overview() read (no receipt_merchants yet), warm_owner stores _recurring.
+        views.clear_projection_cache()
+        self.store.overview("owner", "2026-10")
+        overview_only = next(iter(views._cache.values()))
+        self.assertNotIn("receipt_merchants", overview_only)
+        self.assertNotIn("_recurring", overview_only)
+        self.assertTrue(self.store.warm_owner("owner"))
+        self.assertIn("receipt_merchants", overview_only)
+        self.assertIn("_recurring", overview_only)
+        self.assertIn("_forecast_recurring", overview_only)
+
         # When _recurring was already populated by a foreground read, warm_owner only fills _forecast_recurring.
         views.clear_projection_cache()
         self.assertTrue(self.store.recurring("owner")["hints"])
@@ -880,6 +891,41 @@ class WarmupTests(CacheCase):
             t_race.join(5)
         self.assertEqual(race_ok, [True])
         self.assertIn("_recurring", next(iter(views._cache.values())))
+
+        # A paused rev-1 cold warmer must never evict a newer rev-2 foreground snapshot, whereas a newer rev-3
+        # warmer upgrades the cached rev-2 snapshot cleanly.
+        views.clear_projection_cache()
+        rev1_built = threading.Event()
+        release_rev1 = threading.Event()
+
+        def pause_rev1_after_build(*args, **kwargs):
+            res = real_projection_snapshot(*args, **kwargs)
+            if threading.current_thread().name == "rev1-warmer":
+                rev1_built.set()
+                release_rev1.wait(5)
+            return res
+
+        with mock.patch.object(views, "projection_snapshot", side_effect=pause_rev1_after_build):
+            rev1_ok = []
+            t_rev1 = threading.Thread(
+                target=lambda: rev1_ok.append(self.store.warm_owner("owner")),
+                name="rev1-warmer",
+            )
+            t_rev1.start()
+            self.assertTrue(rev1_built.wait(5))
+            self.store.create_category("owner", "Synthetic Rev2 Category")
+            self.store.overview("owner", "2026-10")
+            rev2_key = next(iter(views._cache))
+            release_rev1.set()
+            t_rev1.join(5)
+        self.assertEqual(rev1_ok, [False])
+        self.assertEqual(list(views._cache), [rev2_key])
+
+        self.store.create_category("owner", "Synthetic Rev3 Category")
+        self.assertTrue(self.store.warm_owner("owner"))
+        rev3_key = next(iter(views._cache))
+        self.assertGreater(rev3_key[6][1], rev2_key[6][1])
+        self.assertIn("_recurring", views._cache[rev3_key])
 
         views.clear_projection_cache()
         warmer_in_sqlite = threading.Event()

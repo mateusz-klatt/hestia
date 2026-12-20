@@ -1228,26 +1228,44 @@ def _needs_recurring_warmup(existing, merchants, loan_rows) -> tuple[bool, bool]
     return need_recurring, need_forecast
 
 
+def _remember_warm_candidate(key, value):
+    cand_gen, cand_rev = key[6]
+    with _cache_lock:
+        existing = _cache.get(key)
+        if existing is not None:
+            _cache.move_to_end(key)
+            return existing, False
+        same_owner = [item for item in _cache if item[:2] == key[:2]]
+        if any(item[6][0] != cand_gen or item[6][1] >= cand_rev for item in same_owner):
+            return None, False
+        for other in same_owner:
+            del _cache[other]
+        _cache[key] = value
+        while len(_cache) > CACHE_ENTRIES:
+            _cache.popitem(last=False)
+        return value, True
+
+
 def _publish_candidate_snapshot(key, candidate, merchants, loan_rows, stop):
     with _read_lock:
         if _stopped(stop):
             return None
-        live = _cached(key)
-        if live is None:
-            _remember(key, candidate)
-            return candidate
-        live.setdefault("_forecast_loan_rows", loan_rows)
-        live.setdefault("receipt_merchants", merchants)
+        live, inserted = _remember_warm_candidate(key, candidate)
+        if live is not None and not inserted:
+            live.setdefault("_forecast_loan_rows", loan_rows)
+            live.setdefault("receipt_merchants", merchants)
         return live
 
 
-def _publish_warmed_recurring(key, merchants, recurring_hints, forecast_hints, stop) -> bool:
+def _publish_warmed_recurring(key, merchants, loan_rows, recurring_hints, forecast_hints, stop) -> bool:
     with _read_lock:
         if _stopped(stop):
             return False
         live = _cached(key)
         if live is None:
             return False
+        live.setdefault("_forecast_loan_rows", loan_rows)
+        live.setdefault("receipt_merchants", merchants)
         if live.get("receipt_merchants") == merchants:
             if recurring_hints is not None:
                 live.setdefault("_recurring", recurring_hints)
@@ -1302,7 +1320,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         )
         if _stopped(stop):
             return False
-        return _publish_warmed_recurring(key, merchants, recurring_hints, forecast_hints, stop)
+        return _publish_warmed_recurring(key, merchants, loan_rows, recurring_hints, forecast_hints, stop)
 
     def warm_owner(self, owner: str, *, stop=None) -> bool:
         """Materialize and cache the shared ledger and recurring projections for ``owner``."""
