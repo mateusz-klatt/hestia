@@ -914,11 +914,14 @@ class RecordingTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-        # 4. Malformed rollback-marker JSON in AppMeta must never fail alarm.report_presence.
+        # 4. Malformed rollback-marker JSON in AppMeta must never fail alarm.report_presence or log payload values.
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=presence_history._ROLLBACK_IGNORED_KEY, value="{broken"))
-        with self.assertLogs("hestia.alarm", "ERROR"):
+        with self.assertLogs("hestia.alarm", "ERROR") as logs:
             self.engine.report_presence("anna-1", ANNA, "home")
+        self.assertIn("JSONDecodeError", "".join(logs.output))
+        self.assertNotIn("{broken", "".join(logs.output))
+        self.assertNotIn(ANNA, "".join(logs.output))
         self.assertEqual(self.engine.status()["members"][0]["presence"], "home")
 
 

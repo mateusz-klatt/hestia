@@ -312,17 +312,20 @@ def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
 
 
 @contextmanager
-def _optional_step(session, failure: str) -> Iterator[None]:
+def _optional_step(session, failure: str, *, include_exc: bool = True) -> Iterator[None]:
     """Log a failure instead of undoing the caller's change, which may be a revocation."""
     session.flush()  # the caller's own change must succeed on its own
     connection = session.connection().connection.driver_connection
     try:
         with session.begin_nested():
             yield
-    except Exception:
+    except Exception as error:
         if not connection.in_transaction:  # SQLite undid everything (a full disk), so the caller must fail too
             raise
-        log.exception(failure)
+        if include_exc:
+            log.exception(failure)
+        else:
+            log.error("%s: %s", failure, type(error).__name__)
 
 
 def _never() -> bool:
@@ -1665,7 +1668,7 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
-                with _optional_step(session, "alarm presence history rollback marker not cleared"):
+                with _optional_step(session, "alarm presence history rollback marker not cleared", include_exc=False):
                     presence_history.clear_rollback_ignore(session, username, device_id)
                 _phone_reports(session, username)
             # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
