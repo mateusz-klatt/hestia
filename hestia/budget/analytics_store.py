@@ -1002,14 +1002,13 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             self._category(session, owner, value["category_id"])
         return value, row
 
-    def _account_projection(self, session, owner, *, classify=True, rule_key_context=None, source_rows=None):
+    def _account_projection(self, session, owner, *, classify=True, rule_key_context=None):
         # Import after module initialization: the read projection subclasses this store.
         from .analytics_views import projection_snapshot
         if rule_key_context is None:
             rule_key_context = self._rule_key_context(required=False) or (None, None)
         secret, key_id = rule_key_context
-        return projection_snapshot(session, owner, classify=classify, account_secret=secret, account_key_id=key_id,
-                                   source_rows=source_rows)
+        return projection_snapshot(session, owner, classify=classify, account_secret=secret, account_key_id=key_id)
 
     def _snapshot(self, session, owner):
         return self._account_projection(session, owner)

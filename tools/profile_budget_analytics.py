@@ -51,7 +51,7 @@ READS = {
 }
 HOTSPOTS = {
     "projection": ("analytics_views.py", "_projection"),
-    "source_digest": ("analytics_views.py", "_source_digest"),
+    "projection_revision": ("analytics_views.py", "_projection_revision"),
     "account_projection": ("analytics_store.py", "_account_projection"),
     "records": ("analytics_views.py", "_records"),
     "transfer_projection": ("analytics_views.py", "_transfer_projection"),
@@ -265,6 +265,10 @@ async def _measure(args, sessions):
             for operation in READS:
                 elapsed, _ = await sample(operation)
                 timings[operation]["warm"].append(elapsed)
+            for operation in ("monthly-budget", "monthly-budget/charts"):
+                views.clear_projection_cache()
+                elapsed, _ = await sample(operation)
+                timings[operation]["cold"].append(elapsed)
 
         # Profile inside the worker: the actual route runs its synchronous read with asyncio.to_thread.
         read = analytics_api._read
@@ -272,9 +276,9 @@ async def _measure(args, sessions):
         for mode in ("cold", "warm"):
             hotspots = {}
 
-            def profile_read(*values):
+            def profile_read(*values, **keywords):
                 profile = cProfile.Profile()
-                result = profile.runcall(read, *values)
+                result = profile.runcall(read, *values, **keywords)
                 hotspots.update(_profile_stats(profile))
                 if args.profile_dir:
                     profile.dump_stats(args.profile_dir / f"{mode}.pstats")

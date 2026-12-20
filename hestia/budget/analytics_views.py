@@ -243,7 +243,7 @@ def _merchant_snapshot(session, owner, snapshot):
     return plain
 
 
-def _auxiliary(session, owner, accounts, metadata_rows):
+def _auxiliary(session, owner, accounts):
     identities = {account.id: [] for account in accounts}
     identity_state = []
     query = select(db.BudgetAccountIdentity).join(db.BudgetAccount).join(db.BudgetConnection).where(
@@ -253,8 +253,7 @@ def _auxiliary(session, owner, accounts, metadata_rows):
         _identity_pairs(values)
         identities[row.account_id] = values
         identity_state.append([row.account_id, values, row.version])
-    if metadata_rows is None:
-        metadata_rows = session.scalars(_selected_query(db.BudgetTransactionMetadata, owner))
+    metadata_rows = session.scalars(_selected_query(db.BudgetTransactionMetadata, owner))
     metadata = {(row.account_id, row.entry_reference): (row, _json(row.payload_json)) for row in metadata_rows}
     annotations = { (row.account_id, row.entry_reference): row for row in session.scalars(
         _selected_query(db.BudgetAnnotation, owner)) }
@@ -380,7 +379,7 @@ def _scope_counts(session, owner, accounts):
             "excluded_accounts": sum(not account.enabled for account in accounts), **_owner_counts(session, owner)}
 
 
-def projection_snapshot(session, owner, *, classify=True, account_secret=None, account_key_id=None, source_rows=None):
+def projection_snapshot(session, owner, *, classify=True, account_secret=None, account_key_id=None):
     """Shared read/preview snapshot; caller owns the existing SQLite transaction.
 
     ``classify=False`` still parses the ledger and builds the same digest, but skips rule
@@ -390,14 +389,9 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
     BudgetHTTPStore._owner(session, owner)
     accounts = list(session.scalars(select(db.BudgetAccount).join(db.BudgetConnection).where(
         db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner).order_by(db.BudgetAccount.id)))
-    if source_rows is None:
-        ledger = list(session.scalars(select(db.BudgetTransaction).join(db.BudgetAccount).join(db.BudgetConnection).where(
-            db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(
-            db.BudgetTransaction.account_id, db.BudgetTransaction.entry_reference).limit(MAX_ROWS + 1)))
-        metadata_rows = None
-    else:
-        ledger = source_rows[db.BudgetTransaction]
-        metadata_rows = source_rows[db.BudgetTransactionMetadata]
+    ledger = list(session.scalars(select(db.BudgetTransaction).join(db.BudgetAccount).join(db.BudgetConnection).where(
+        db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled).order_by(
+        db.BudgetTransaction.account_id, db.BudgetTransaction.entry_reference).limit(MAX_ROWS + 1)))
     if len(ledger) > MAX_ROWS:
         raise AnalyticsError("budget_analytics_limit", 413)
     categories = [_entity(row) for row in session.scalars(select(db.BudgetCategory).where(
@@ -406,7 +400,7 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
         db.BudgetRule.owner == owner).order_by(db.BudgetRule.priority, db.BudgetRule.id))]
     decisions = [_entity(row) for row in session.scalars(select(db.BudgetTransferDecision).where(
         db.BudgetTransferDecision.owner == owner).order_by(db.BudgetTransferDecision.id))]
-    identities, identity_state, metadata, annotations = _auxiliary(session, owner, accounts, metadata_rows)
+    identities, identity_state, metadata, annotations = _auxiliary(session, owner, accounts)
     selected_accounts = frozenset(row.id for row in accounts if row.enabled)
     selected_card_accounts = frozenset(
         row.id for row in accounts if row.enabled and row.kind == "credit_card" and row.kind_confirmed_at is not None
@@ -1153,68 +1147,11 @@ def _monthly_budget_charts_query(period=None, currency=None, history=None):
         raise AnalyticsError() from None
 
 
-def _source_digest(session, owner, *, account_key_id=None, source_rows=None):
-    """Digest of everything the projection reads for ``owner``: all columns of the rows it loads
-    (equal to or a superset of its own filters) and the owner-wide counts it reports.
-
-    Any committed insert, update or delete in these rows changes the digest. Columns are taken
-    from the table definition, so a column added later enters the key without a code change.
-    Excluded accounts contribute only their account rows and the counts, never their ledger.
-    The selected ledger is bounded by MAX_ROWS before anything else is read, as in the projection.
-    Keep the large selected row sets available to build the projection from this scan on a miss.
-    """
-    selected = (db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled)
-    owned = (db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner)
-    connections = select(db.BudgetAccount.connection_id).where(db.BudgetAccount.owner == owner)
-    # (model, conditions, joined through its account and connection like the projection's own query)
-    sources = (
-        (db.BudgetTransaction, selected, True),
-        (db.BudgetConnection, (or_(db.BudgetConnection.owner == owner, db.BudgetConnection.id.in_(connections)),), False),
-        (db.BudgetAccount, (db.BudgetAccount.owner == owner,), False),
-        (db.BudgetTransactionMetadata, (*selected, db.BudgetTransactionMetadata.owner == owner), True),
-        (db.BudgetAnnotation, (*selected, db.BudgetAnnotation.owner == owner), True),
-        (db.BudgetAccountIdentity, (*owned, db.BudgetAccountIdentity.owner == owner), True),
-        (db.BudgetCategory, (db.BudgetCategory.owner == owner,), False),
-        (db.BudgetRule, (db.BudgetRule.owner == owner,), False),
-        (db.BudgetTransferDecision, (db.BudgetTransferDecision.owner == owner,), False),
-    )
-    digest = hashlib.sha256(b"hestia/budget/analytics/source/v3")
-
-    def put(value):
-        representation = value if type(value) is str else repr(value)
-        data = (type(value).__name__ + ":" + representation).encode("utf-8", "surrogatepass")
-        digest.update(len(data).to_bytes(8, "big"))
-        digest.update(data)
-
-    put(core.CLASSIFICATION_VERSION)
-    put(account_key_id)
-    for model, conditions, joined in sources:
-        table = model.__table__
-        query = select(*table.columns)
-        if joined:
-            query = query.join(db.BudgetAccount, table.c.account_id == db.BudgetAccount.id).join(
-                db.BudgetConnection, db.BudgetAccount.connection_id == db.BudgetConnection.id)
-        query = query.where(*conditions).order_by(*table.primary_key.columns)
-        if model is db.BudgetTransaction:
-            query = query.limit(MAX_ROWS + 1)
-        rows = session.execute(query).all()
-        if model is db.BudgetTransaction and len(rows) > MAX_ROWS:
-            raise AnalyticsError("budget_analytics_limit", 413)
-        if source_rows is not None and model in (db.BudgetTransaction, db.BudgetTransactionMetadata):
-            source_rows[model] = rows
-        put(table.name)
-        put([column.name for column in table.columns])
-        if "payload_json" in table.c:
-            payload_index = table.columns.keys().index("payload_json")
-            for row in rows:
-                values = tuple(row)
-                put(values[:payload_index] + values[payload_index + 1:])
-                put(values[payload_index])
-        else:
-            for row in rows:
-                put(tuple(row))
-    put(sorted(_owner_counts(session, owner).items()))
-    return digest.hexdigest()
+def _projection_revision(session, owner):
+    revision = db.BudgetProjectionRevision
+    return session.execute(
+        select(revision.generation, revision.revision).where(revision.owner == owner)
+    ).one()
 
 
 def clear_projection_cache():
@@ -1245,31 +1182,17 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         BudgetHTTPStore._owner(session, owner)
         context = self._rule_key_context(required=False) or (None, None)
         _secret, key_id = context
-        connection = session.connection()
-        scope = (str(connection.engine.url), owner, MAX_ROWS, MAX_EDGES, key_id, core.CLASSIFICATION_VERSION)
-        # Auth has pinned the SQLite snapshot. data_version covers other connections, total_changes
-        # covers DML on this connection and schema_version covers DDL. The hint follows the
-        # physical connection, since SQLite's data_version values cannot be compared across connections.
-        version = connection.exec_driver_sql(
-            "SELECT data_version, schema_version, total_changes() "
-            "FROM pragma_data_version(), pragma_schema_version()"
-        ).one()
-        revision = (scope, *version)
-        previous, key = connection.info.get("budget_projection", (None, None))
-        if previous == revision:
-            value = _cached(key)
-            if value is not None:
-                return value
-        source_rows = {}
-        key = (*scope, _source_digest(session, owner, account_key_id=key_id, source_rows=source_rows))
+        # Authorization has pinned the SQLite snapshot shared by the revision
+        # and the ledger rows. The engine fences a reopened or replaced file.
+        key = (session.get_bind(), owner, MAX_ROWS, MAX_EDGES, key_id, core.CLASSIFICATION_VERSION,
+               _projection_revision(session, owner))
         value = _cached(key)
         if value is None:
-            # Callers hold _read_lock, so concurrent readers of one state find this result instead of repeating it.
-            value = self._account_projection(session, owner, rule_key_context=context, source_rows=source_rows)
+            # Callers hold _read_lock while the read snapshot is materialized.
+            value = self._account_projection(session, owner, rule_key_context=context)
             _transfer_projection(value)
             del value["_accounts"]  # ORM rows never outlive their session
             _remember(key, value)
-        connection.info["budget_projection"] = revision, key
         return value
 
     def _receipt_links(self, session, owner, device_id=None):
