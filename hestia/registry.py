@@ -34,11 +34,15 @@ def _key(node) -> str:
 KLIMA_KEY = "klima"   # the registry entry of the air conditioning: an IR remote, so it has no node id
 
 
-def is_inactive(registry, key) -> bool:
+def is_inactive(registry, key, *, include_pending: bool = False) -> bool:
     """Whether an admin marked the device (a node id, or :data:`KLIMA_KEY`) as inactive: hidden from the
-    clients, and not controllable."""
+    clients, and not controllable. Pass ``include_pending=True`` to also see a mark whose persistence is
+    still in flight."""
+    key = str(key)
     nodes = getattr(registry, "nodes", None) or {}
-    return nodes.get(str(key), {}).get("inactive") is True
+    if nodes.get(key, {}).get("inactive") is True:
+        return True
+    return include_pending and key in (getattr(registry, "_pending_inactive", None) or ())
 
 
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
@@ -59,6 +63,7 @@ class Registry:
         self.nodes = nodes if nodes is not None else {}
         self.mode = mode if mode in self.MODES else "proxy"   # coerce anything unknown → proxy
         self.dirty = False                          # set on any write, cleared on save
+        self._pending_inactive: frozenset[str] = frozenset()
         # Optional persistence backend: callable(payload_bytes) -> None. Default (None) writes the
         # atomic JSON file below; the SQLite cutover (#57 P3) injects a DB writer that consumes the
         # SAME serialized payload, so all the cancel-safe machinery (_write_and_settle) is reused.
@@ -85,6 +90,26 @@ class Registry:
         snap = self.snapshot()
         snap["mode"] = mode
         return json.dumps(snap, indent=2, ensure_ascii=False).encode("utf-8")
+
+    def payload_for_inactive(self, key) -> bytes:
+        """Serialize the registry AS IF ``key`` were marked inactive, WITHOUT mutating ``self``."""
+        key = str(key)
+        snap = self.snapshot()
+        nodes = dict(snap["nodes"])
+        entry = dict(nodes[key]) if key in nodes else ({} if key == KLIMA_KEY else {"first_seen": _now()})
+        entry["inactive"] = True
+        nodes[key] = entry
+        snap["nodes"] = nodes
+        return json.dumps(snap, indent=2, ensure_ascii=False).encode("utf-8")
+
+    def set_pending_inactive(self, key, pending: bool) -> None:
+        """Track an in-flight inactive mark so alarm settings validation rejects it without affecting
+        committed readers (such as fresh alarm default sensor seeding)."""
+        key = str(key)
+        if pending:
+            self._pending_inactive = self._pending_inactive | {key}
+        else:
+            self._pending_inactive = self._pending_inactive - {key}
 
     def serialize(self) -> bytes:
         """Build the JSON payload synchronously — cheap and atomic in the caller's

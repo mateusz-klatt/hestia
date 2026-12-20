@@ -267,7 +267,7 @@ def load_automations(engine, path, *, writer) -> AutomationStore:
         rows = session.execute(select(Automation).order_by(Automation.position)).scalars().all()
     for row in rows:
         try:
-            rule = Rule.from_dict(json.loads(row.rule_json))
+            rule = Rule.from_dict(json.loads(row.rule_json), allow_legacy_ir_controls=True)
         except ValueError as exc:
             log.warning("automations DB: skipping invalid rule %r (%s)", row.id, exc)
             continue
@@ -373,9 +373,10 @@ def export_to_json(*, registry_path, automations_path, path=None) -> bool:
             nodes = {n.key: json.loads(n.entry_json) for n in session.execute(select(Node)).scalars()}
             rules = [json.loads(r.rule_json)
                      for r in session.execute(select(Automation).order_by(Automation.position)).scalars()]
-        Registry(registry_path, nodes=nodes, mode=read_mode(engine)).save()
+        mode = read_mode(engine)
         out = AutomationStore(automations_path)
-        out.rules = {r["id"]: Rule.from_dict(r) for r in rules}
+        out.rules = {r["id"]: Rule.from_dict(r, allow_legacy_ir_controls=True) for r in rules}
+        Registry(registry_path, nodes=nodes, mode=mode).save()
         out.save()
         return True
     finally:

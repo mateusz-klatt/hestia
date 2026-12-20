@@ -285,6 +285,13 @@ IR_QUEUE_MAX = 16
 KLIMA_IR_PATH = os.environ.get("HESTIA_KLIMA_IR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "klima.ir")
 KLIMA_IR_FILE = os.environ.get("HESTIA_KLIMA_IR_FILE", "/ext/infrared/klima.ir")
+
+
+def _parse_ir_aliases(raw: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+KLIMA_IR_ALIASES = _parse_ir_aliases(os.environ.get("HESTIA_KLIMA_IR_ALIASES", ""))
 _KLIMA_MAX_BYTES = 1_000_000   # cap the import-time read of HESTIA_KLIMA_IR (a regular .ir file is ~KB)
 
 
@@ -1047,8 +1054,9 @@ def _feed_discovery(rt, frame) -> bool:
     identity_changed = False
     for node in affected:
         info = report[node]   # classifier.observe/ingest_roster already added the node
-        if rt.registry.observe(node, info["type"], info["confidence"],
-                               info.get("power"), info.get("battery")):
+        if (rt.registry.observe(node, info["type"], info["confidence"],
+                                info.get("power"), info.get("battery"))
+                and not is_inactive(rt.registry, node)):
             identity_changed = True   # full scan — every node still mirrored
     return identity_changed
 
@@ -1747,7 +1755,7 @@ def _record_klima_state(rt, ir_file: str, button: str) -> None:
     preset / unknown name — ``parse_klima_command`` returns None). ``off`` retains the last mode/temp for
     display context. An unchanged re-send publishes nothing — avoids autosave/SSE churn on a repeat press."""
     klima_file = KLIMA.get("file")
-    if not klima_file or ir_file != klima_file:
+    if not klima_file or not _is_klima_ir_file(ir_file, klima_file):
         return
     parsed = parse_klima_command(button)
     if parsed is None:
@@ -1908,6 +1916,50 @@ ALARM_SENSOR_IN_USE = "alarm_sensor_in_use"
 ALARM_UNAVAILABLE = "alarm_unavailable"
 
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def _canonical_ir_path(path: object) -> "str | None":
+    """Normalize a Flipper Zero Storage VFS / FatFs path for comparison.
+
+    Truncates at an embedded NUL byte (matching Flipper's C-string loader), collapses separators,
+    ``.``/``..`` segments, and leading double slashes, strips FatFs-ignored trailing spaces/dots on
+    each path segment, applies ASCII-only case folding (matching FatFs and the UI), and maps
+    Flipper's ``/any`` storage alias to ``/ext``."""
+    if not isinstance(path, str) or not path:
+        return None
+    replaced = path.split("\x00", 1)[0].replace("\\", "/")
+    absolute = replaced.startswith("/")
+    parts: list[str] = []
+    for raw_segment in replaced.split("/"):
+        if raw_segment in ("", "."):
+            continue
+        if raw_segment == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+            elif not absolute:
+                parts.append("..")
+            continue
+        parts.append(raw_segment.rstrip(" .").translate(_ASCII_LOWER))
+    normalized = ("/" + "/".join(parts)) if absolute else ("/".join(parts) or ".")
+    if normalized == "/any" or normalized.startswith("/any/"):
+        return "/ext" + normalized[4:]
+    return normalized
+
+
+def _is_klima_ir_file(path: object, target: "str | None" = None) -> bool:
+    """Whether ``path`` matches the configured Klima IR file or an explicitly configured alias."""
+    canon_path = _canonical_ir_path(path)
+    if canon_path is None:
+        return False
+    primary = KLIMA_IR_FILE if target is None else target
+    return any(canon_path == _canonical_ir_path(item) for item in (primary, *KLIMA_IR_ALIASES) if item)
+
+
 def active_part(rt, op) -> "dict | None":
     """What is left of a control op or a rule action without inactive devices: ``op`` itself when none is inactive,
     ``None`` when nothing is left. A malformed op is returned as it is, for whoever builds its command to report. A
@@ -1915,9 +1967,7 @@ def active_part(rt, op) -> "dict | None":
     stands at the switch, and in proxy mode the cloud runs it anyway."""
     registry = getattr(rt, "registry", None)
     if op.get("op") == "ir":
-        # The Flipper's SD card ignores the case of a file name.
-        is_klima = str(op.get("file")).casefold() == KLIMA_IR_FILE.casefold()
-        return None if is_klima and is_inactive(registry, KLIMA_KEY) else op
+        return None if _is_klima_ir_file(op.get("file")) and is_inactive(registry, KLIMA_KEY) else op
     try:
         if op.get("op") != "lights":
             return None if is_inactive(registry, _key(op["node"])) else op
@@ -1960,9 +2010,9 @@ async def _control_inactive_set(rt, op):
     target, inactive = op.get("target"), op.get("inactive")
     if not isinstance(inactive, bool):
         raise ValueError(f"inactive_set requires a boolean 'inactive', got {inactive!r}")
-    if not _known_target(rt, target):
-        raise ValueError("unknown device")
     async with rt.inactive_lock:                 # one at a time, so none sees or undoes the half-done change of another
+        if not _known_target(rt, target):
+            raise ValueError("unknown device")
         if inactive and not is_inactive(rt.registry, target):
             error = await _mark_inactive(rt, target)
         else:
@@ -1993,26 +2043,43 @@ async def _mark_inactive(rt, target) -> "str | None":
     error = await _alarm_objection(rt, target)
     if error is not None:
         return error
-    # Asked again with the mark set. The alarm's settings refuse an inactive sensor, so whichever of the two changes
-    # comes second sees the first.
-    rt.registry.set_inactive(target, True)
-    marked = False
-    try:
-        error = await _alarm_objection(rt, target) or await _saved(rt)
-        marked = error is None
-        return error
-    finally:
-        if marked:
+    # Hold save_lock across the pending mark, the second alarm check, and the write so no concurrent _persist can
+    # interleave, explicit alarm settings validation rejects the pending mark while fresh default seeding only sees
+    # committed inactive flags, and a write that lands under cancellation is never rolled back only in memory.
+    async with rt.save_lock:
+        rt.registry.set_pending_inactive(target, True)
+        try:
+            error = await _alarm_objection(rt, target)
+            if error is not None:
+                return error
+            prev_dirty = rt.registry.dirty
+            payload = rt.registry.payload_for_inactive(target)
+            rt.registry.dirty = False
+            try:
+                cancelled = await _write_and_settle(rt.registry.write_payload, payload)
+            except OSError as exc:
+                rt.registry.dirty = rt.registry.dirty or prev_dirty
+                return f"registry save failed: {exc!r}"
+            except asyncio.CancelledError:
+                rt.registry.dirty = rt.registry.dirty or prev_dirty
+                raise
+            post_dirty = rt.registry.dirty
+            rt.registry.set_inactive(target, True)
+            rt.registry.dirty = post_dirty
             rt.cover_confirm.pop(target, None)   # a blind that never answered is not sent its command again
-        else:
-            rt.registry.set_inactive(target, False)
-        rt.event_bus.publish({"type": "discovery_changed"})   # also when undone: a client may have seen the mark
+            rt.event_bus.publish({"type": "discovery_changed"})
+        finally:
+            rt.registry.set_pending_inactive(target, False)
+        if cancelled is not None:
+            raise cancelled
+        return None
 
 
 async def _control_ir(rt, op):
     ir_file, button = op.get("file"), op.get("button")
-    if not (isinstance(ir_file, str) and ir_file and isinstance(button, str) and button):
-        return {"ok": False, "error": "ir requires non-empty 'file' and 'button'"}
+    if not (isinstance(ir_file, str) and ir_file and not _has_control_chars(ir_file)
+            and isinstance(button, str) and button and not _has_control_chars(button)):
+        return {"ok": False, "error": "ir requires non-empty 'file' and 'button' without control characters"}
     _refuse_inactive(rt, op)
     if rt.ir_queue is None:
         return {"ok": False, "error": "flipper IR is disabled"}
