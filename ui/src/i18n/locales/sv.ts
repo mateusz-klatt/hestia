@@ -1532,6 +1532,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Uppskattning överhoppad för: {names} (redan med i prognosen som fast betalning)",
   "budget.forecast.baselineConflictUnnamed": "en annan kategori",
   "budget.forecast.baselineConflictUnknown": "Uppskattning överhoppad för en kategori som redan finns i prognosen som fast betalning",
+  "budget.money.afterCards": "Aktuellt saldo efter avdrag för kortskulder",
+  "budget.money.nextMonthIncomePending": "Fullständiga uppgifter behövs för att dra av nästa månads inkomster från det här saldot.",
   "budget.monthBudget.title": "Månadsbudget",
   "budget.monthBudget.readOnly": "Skrivskyddat",
   "budget.monthBudget.month": "Månad",

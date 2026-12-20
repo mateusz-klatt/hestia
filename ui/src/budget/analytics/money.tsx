@@ -90,10 +90,13 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
 
 function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: string }) {
   const money = (amount: string) => formatAmount(amount, total.currency, locale);
+  const leftNow = total.left_now ?? null;
+  const primaryAmount = leftNow ?? total.after_cards ?? null;
+  const showAfterCards = leftNow === null && primaryAmount !== null;
   const rows = [
     { label: t("budget.money.current"), amount: total.current, always: true },
     { label: t("budget.money.cardDebt"), amount: total.card_debt, always: false },
-    { label: t("budget.money.forLater"), amount: total.for_later, always: false },
+    ...(showAfterCards ? [] : [{ label: t("budget.money.forLater"), amount: total.for_later, always: false }]),
     { label: t("budget.money.savings"), amount: total.savings, always: false },
     { label: t("budget.money.other"), amount: total.other, always: false },
   ].filter((row) => row.always || !isZero(row.amount));
@@ -104,10 +107,15 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
         {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
-        <dt>{t("budget.money.leftNow")}</dt>
-        <dd>{total.left_now === null
-          ? <span className="budget-muted">{t("budget.money.leftUnknown")}</span>
-          : <strong>{money(total.left_now)}</strong>}</dd>
+        <dt>{t(showAfterCards ? "budget.money.afterCards" : "budget.money.leftNow")}</dt>
+        <dd>
+          {primaryAmount === null
+            ? <span className="budget-muted">{t("budget.money.leftUnknown")}</span>
+            : <strong>{money(primaryAmount)}</strong>}
+          {showAfterCards ? (
+            <div className="budget-muted"><small>{t("budget.money.nextMonthIncomePending")}</small></div>
+          ) : null}
+        </dd>
         {rows.map((row) => <Fragment key={row.label}><dt>{row.label}</dt><dd>{money(row.amount)}</dd></Fragment>)}
       </dl>
     </article>

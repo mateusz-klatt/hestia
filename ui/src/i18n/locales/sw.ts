@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Makadirio yamerukwa kwa: {names} (tayari imetabiriwa kama malipo ya kiasi kisichobadilika)",
   "budget.forecast.baselineConflictUnnamed": "kategoria nyingine",
   "budget.forecast.baselineConflictUnknown": "Makadirio yamerukwa kwa kategoria ambayo tayari imetabiriwa kama malipo ya kiasi kisichobadilika",
+  "budget.money.afterCards": "Salio la sasa baada ya kutoa deni la kadi",
+  "budget.money.nextMonthIncomePending": "Data kamili inahitajika ili kutoa mapato ya mwezi ujao kwenye salio hili.",
   "budget.monthBudget.title": "Bajeti ya mwezi",
   "budget.monthBudget.readOnly": "Kusoma tu",
   "budget.monthBudget.month": "Mwezi",

@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Skøn udeladt for: {names} (allerede medregnet som fast betaling)",
   "budget.forecast.baselineConflictUnnamed": "en anden kategori",
   "budget.forecast.baselineConflictUnknown": "Skøn udeladt for en kategori, der allerede indgår som fast betaling i prognosen",
+  "budget.money.afterCards": "Aktuel saldo efter fradrag af kortgæld",
+  "budget.money.nextMonthIncomePending": "Der skal være fuldstændige oplysninger for at trække indkomsten til næste måned fra denne saldo.",
   "budget.monthBudget.title": "Månedsbudget",
   "budget.monthBudget.readOnly": "Skrivebeskyttet",
   "budget.monthBudget.month": "Måned",

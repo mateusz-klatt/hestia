@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Estimare omisă pentru: {names} (deja inclusă în prognoză ca plată fixă)",
   "budget.forecast.baselineConflictUnnamed": "altă categorie",
   "budget.forecast.baselineConflictUnknown": "S-a omis o estimare pentru o categorie deja inclusă în prognoză ca plată fixă",
+  "budget.money.afterCards": "Soldul curent după scăderea datoriilor la carduri",
+  "budget.money.nextMonthIncomePending": "Sunt necesare date complete pentru a scădea din acest sold veniturile aferente lunii următoare.",
   "budget.monthBudget.title": "Buget lunar",
   "budget.monthBudget.readOnly": "Doar citire",
   "budget.monthBudget.month": "Lună",

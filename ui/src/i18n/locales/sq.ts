@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "U anashkalua vlerësimi për: {names} (tashmë i parashikuar si pagesë fikse)",
   "budget.forecast.baselineConflictUnnamed": "një kategori tjetër",
   "budget.forecast.baselineConflictUnknown": "U anashkalua vlerësimi për një kategori tashmë të parashikuar si pagesë fikse",
+  "budget.money.afterCards": "Gjendja aktuale pas zbritjes së borxhit të kartave",
+  "budget.money.nextMonthIncomePending": "Duhen të dhëna të plota për të zbritur nga kjo gjendje të ardhurat për muajin e ardhshëm.",
   "budget.monthBudget.title": "Buxheti mujor",
   "budget.monthBudget.readOnly": "Vetëm për lexim",
   "budget.monthBudget.month": "Muaji",

@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "تم تخطي التقدير لـ: {names} (متوقع بالفعل كدفعة ثابتة)",
   "budget.forecast.baselineConflictUnnamed": "فئة أخرى",
   "budget.forecast.baselineConflictUnknown": "تم تخطي تقدير لفئة متوقعة بالفعل كدفعة ثابتة",
+  "budget.money.afterCards": "الرصيد الحالي بعد خصم مديونية البطاقات",
+  "budget.money.nextMonthIncomePending": "يلزم توفر بيانات كاملة لخصم دخل الشهر المقبل من هذا الرصيد.",
   "budget.monthBudget.title": "الميزانية الشهرية",
   "budget.monthBudget.readOnly": "للقراءة فقط",
   "budget.monthBudget.month": "الشهر",

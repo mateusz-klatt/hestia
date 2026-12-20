@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Sleppti mati fyrir: {names} (þegar talið í spá sem föst greiðsla)",
   "budget.forecast.baselineConflictUnnamed": "annar flokkur",
   "budget.forecast.baselineConflictUnknown": "Sleppti mati fyrir flokk sem er þegar talinn í spá sem föst greiðsla",
+  "budget.money.afterCards": "Núverandi staða eftir frádrátt kortaskulda",
+  "budget.money.nextMonthIncomePending": "Fullnægjandi gögn vantar til að draga tekjur næsta mánaðar frá þessari stöðu.",
   "budget.monthBudget.title": "Mánaðarleg fjárhagsáætlun",
   "budget.monthBudget.readOnly": "Aðeins til skoðunar",
   "budget.monthBudget.month": "Mánuður",

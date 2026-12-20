@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "इनका अनुमान छोड़ा गया: {names} (निश्चित भुगतान के रूप में पहले से पूर्वानुमानित)",
   "budget.forecast.baselineConflictUnnamed": "दूसरी श्रेणी",
   "budget.forecast.baselineConflictUnknown": "निश्चित भुगतान के रूप में पहले से पूर्वानुमानित श्रेणी का अनुमान छोड़ दिया गया",
+  "budget.money.afterCards": "कार्ड का बकाया घटाने के बाद की मौजूदा शेष राशि",
+  "budget.money.nextMonthIncomePending": "इस शेष राशि से अगले महीने की आय घटाने के लिए पूरी जानकारी चाहिए।",
   "budget.monthBudget.title": "मासिक बजट",
   "budget.monthBudget.readOnly": "केवल पढ़ने योग्य",
   "budget.monthBudget.month": "महीना",

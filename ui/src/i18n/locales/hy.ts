@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Գնահատումը բաց է թողնվել՝ {names} (արդեն կանխատեսված է որպես հաստատուն վճարում)",
   "budget.forecast.baselineConflictUnnamed": "այլ կատեգորիա",
   "budget.forecast.baselineConflictUnknown": "Բաց է թողնվել այն կատեգորիայի գնահատումը, որն արդեն կանխատեսված է որպես հաստատուն վճարում",
+  "budget.money.afterCards": "Ընթացիկ մնացորդը՝ քարտերի պարտքը հանելուց հետո",
+  "budget.money.nextMonthIncomePending": "Այս մնացորդից հաջորդ ամսվա համար նախատեսված եկամուտը հանելու համար անհրաժեշտ են ամբողջական տվյալներ։",
   "budget.monthBudget.title": "Ամսական բյուջե",
   "budget.monthBudget.readOnly": "Միայն դիտման համար",
   "budget.monthBudget.month": "Ամիս",

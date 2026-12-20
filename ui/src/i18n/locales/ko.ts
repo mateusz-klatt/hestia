@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "추정 생략: {names}(이미 고정 납부로 예측됨)",
   "budget.forecast.baselineConflictUnnamed": "다른 분류",
   "budget.forecast.baselineConflictUnknown": "이미 고정 납부로 예측된 분류의 추정을 생략했습니다",
+  "budget.money.afterCards": "카드 채무를 뺀 현재 잔액",
+  "budget.money.nextMonthIncomePending": "이 잔액에서 다음 달 몫의 수입을 빼려면 전체 데이터가 필요합니다.",
   "budget.monthBudget.title": "월간 예산",
   "budget.monthBudget.readOnly": "읽기 전용",
   "budget.monthBudget.month": "월",

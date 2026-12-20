@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "האומדן דולג עבור: {names} (כבר נכלל בתחזית כתשלום קבוע)",
   "budget.forecast.baselineConflictUnnamed": "קטגוריה אחרת",
   "budget.forecast.baselineConflictUnknown": "דולג אומדן לקטגוריה שכבר נכללת בתחזית כתשלום קבוע",
+  "budget.money.afterCards": "יתרה נוכחית לאחר הפחתת החוב בכרטיסים",
+  "budget.money.nextMonthIncomePending": "נדרשים נתונים מלאים כדי להפחית מהיתרה הזו את ההכנסות לחודש הבא.",
   "budget.monthBudget.title": "תקציב חודשי",
   "budget.monthBudget.readOnly": "לקריאה בלבד",
   "budget.monthBudget.month": "חודש",
