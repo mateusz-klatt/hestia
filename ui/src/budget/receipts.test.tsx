@@ -257,6 +257,7 @@ interface RenderOpts {
   locale?: string;
   revision?: number;
   actorKey?: string;
+  initialReceiptId?: string;
   transactionSearchSupported?: boolean;
   onAccessLoss?: (result: { ok: boolean; status?: number; error?: string }) => boolean;
 }
@@ -277,6 +278,7 @@ async function renderReceipts(
         certainMatchesSupported={options.certainMatchesSupported}
         transactionSearchSupported={options.transactionSearchSupported}
         actorKey={options.actorKey ?? "owner"}
+        initialReceiptId={options.initialReceiptId}
         accounts={accounts}
         connections={[connection]}
         locale={loc}
@@ -1523,6 +1525,60 @@ describe("ReceiptsView", () => {
     await click(button("Reset filters"));
     expect(host.textContent).not.toContain("Filtering loaded pages only");
     expect(clients.rApi.receiptsList).toHaveBeenLastCalledWith({ limit: 50 });
+  });
+
+  const confirmedLinkedReceipt = receiptDetail({
+    receipt_id: "synthetic-booked-payment",
+    status: "confirmed",
+    receipt_date: "2026-11-14",
+    total_amount: "42.50",
+    currency: "PLN",
+    linked: true,
+    linked_account_id: "local-a",
+    linked_entry_ref: "a".repeat(64),
+    version: 3,
+  });
+  const bookedTransaction = {
+    account_label: "Synthetic Bank",
+    amount: "43.00",
+    currency: "PLN",
+    booking_date: "2026-11-15",
+  };
+
+  it("shows the booked amount and bank date separately from the confirmed document", async () => {
+    const row = receiptSummary({ ...confirmedLinkedReceipt, linked_transaction: bookedTransaction });
+    await renderReceipts(fakeClients([row], confirmedLinkedReceipt));
+    await choose(selectByName("status"), "confirmed");
+    await click(openDetailById(row.receipt_id));
+
+    expect(dialog().querySelector(".budget-receipt-hero-total")?.textContent).toBe("42.50 PLN");
+    const payment = dialog().querySelector(".budget-receipt-linked-tx");
+    expect(payment?.querySelector("strong")?.textContent).toBe("43.00 PLN");
+    expect(payment?.textContent).toContain("2026-11-15");
+    expect(payment?.textContent).not.toContain("2026-11-14");
+  });
+
+  it.each<{ scenario: string; changes: Partial<ReceiptSummary> | null }>([
+    { scenario: "the bank summary is unavailable", changes: { linked_transaction: null } },
+    { scenario: "the receipt version changed", changes: { version: 2 } },
+    { scenario: "the account changed", changes: { linked_account_id: "local-b" } },
+    { scenario: "the receipt was relinked within the same account", changes: { linked_entry_ref: "b".repeat(64) } },
+    { scenario: "the receipt was opened directly without a list row", changes: null },
+  ])("keeps the link note without a date or amount when $scenario", async ({ changes }) => {
+    const receipt = confirmedLinkedReceipt;
+    if (changes === null) {
+      await renderReceipts(fakeClients([], receipt), { initialReceiptId: receipt.receipt_id });
+    } else {
+      const row = receiptSummary({ ...receipt, linked_transaction: bookedTransaction, ...changes });
+      await renderReceipts(fakeClients([row], receipt));
+      await choose(selectByName("status"), "confirmed");
+      await click(openDetailById(receipt.receipt_id));
+    }
+
+    expect(dialog().querySelector(".budget-receipt-hero-total")?.textContent).toBe("42.50 PLN");
+    const payment = dialog().querySelector(".budget-receipt-linked-tx");
+    expect(payment?.textContent).toContain("Linked to this account; bank counterparty details stay on the ledger.");
+    expect(payment?.textContent).not.toMatch(/42\.50 PLN|43\.00 PLN|2026-11-1[45]/);
   });
 
   it("shows link state without GET lookups, hides image preview cleanly on 404, and revokes valid image blobs", async () => {
