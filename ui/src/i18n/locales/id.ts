@@ -1535,7 +1535,7 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflictUnnamed": "kategori lain",
   "budget.forecast.baselineConflictUnknown": "Perkiraan dilewati untuk kategori yang sudah diproyeksikan sebagai pembayaran tetap",
   "budget.money.afterCards": "Saldo saat ini setelah dikurangi utang kartu",
-  "budget.money.nextMonthIncomePending": "Data lengkap diperlukan untuk mengurangi saldo ini dengan penghasilan untuk bulan depan.",
+  "budget.money.nextMonthIncomePending": "Data lengkap diperlukan untuk mengurangi saldo ini dengan pendapatan untuk bulan depan.",
   "budget.monthBudget.title": "Anggaran bulanan",
   "budget.monthBudget.readOnly": "Hanya baca",
   "budget.monthBudget.month": "Bulan",

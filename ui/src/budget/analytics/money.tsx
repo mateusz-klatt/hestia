@@ -90,12 +90,13 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
 
 function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: string }) {
   const money = (amount: string) => formatAmount(amount, total.currency, locale);
-  const primaryAmount = total.left_now ?? total.after_cards;
-  const showAfterCards = total.left_now === null && primaryAmount !== null;
+  const leftNow = total.left_now ?? null;
+  const primaryAmount = leftNow ?? total.after_cards ?? null;
+  const showAfterCards = leftNow === null && primaryAmount !== null;
   const rows = [
     { label: t("budget.money.current"), amount: total.current, always: true },
     { label: t("budget.money.cardDebt"), amount: total.card_debt, always: false },
-    { label: t("budget.money.forLater"), amount: total.for_later, always: false },
+    ...(showAfterCards ? [] : [{ label: t("budget.money.forLater"), amount: total.for_later, always: false }]),
     { label: t("budget.money.savings"), amount: total.savings, always: false },
     { label: t("budget.money.other"), amount: total.other, always: false },
   ].filter((row) => row.always || !isZero(row.amount));

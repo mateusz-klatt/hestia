@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadLocale } from "../../i18n";
+import { currentLocale, loadLocale } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import { MoneyPanel } from "./money";
 import type { MoneyPanelProps } from "./money";
@@ -44,7 +44,7 @@ async function show(
 ): Promise<void> {
   const api = connections === undefined ? { money } : { money, connections };
   await act(async () => {
-    root.render(<MoneyPanel api={api} locale="en" revision={revision} onAccessLoss={onAccessLoss} />);
+    root.render(<MoneyPanel api={api} locale={currentLocale()} revision={revision} onAccessLoss={onAccessLoss} />);
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -85,6 +85,7 @@ describe("MoneyPanel", () => {
     expect(host.querySelector("table")).toBeNull();
     expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income"
       + "Unknown: an account balance, card limit, or up-to-date transaction list is missingCurrent accounts90.00 PLN");
+    expect(host.querySelector("dl dd small")).toBeNull();
 
     await show(ok(moneyOf([], [])), () => false, 1);
     expect(host.textContent).toBe("");
@@ -125,23 +126,61 @@ describe("MoneyPanel", () => {
   });
 
   it.each([
-    ["en", "Current balance after card debt", "Full data is needed to deduct next month's income from this balance."],
-    ["pl", "Saldo po odjęciu zadłużenia kart", "Brakuje pełnych danych, aby odjąć wpływy na następny miesiąc."],
+    ["en", "Current balance after card debt", "There’s not enough data to tell how much of this balance is for next month.",
+      "Incomplete", "Income for the next month", "."],
+    ["pl", "Saldo po odjęciu zadłużenia kart", "Brakuje danych, by ustalić, ile z tego salda przypada na następny miesiąc.",
+      "Niepełne", "Wpływy na następny miesiąc", ","],
   ] as const)("shows the known balance after card debt while next month's income is unknown in %s",
-    async (locale, title, explanation) => {
+    async (locale, title, explanation, partial, futureIncome, decimal) => {
       await loadLocale(locale);
-      await show(ok(moneyOf([], [
-        total({ status: "partial", card_debt: "43", after_cards: "47", left_now: null }),
-        total({ currency: "EUR", status: "partial", card_debt: "90", after_cards: "0", left_now: null }),
+      await show(ok(moneyOf([account({ for_later: "6.25", left_now: "83.75", incomes: [
+        { category_id: "salary", name: "Sample income", source: "income", budget_period: "2027-01",
+          currency: "PLN", amount: "6.25" },
+      ] })], [
+        total({ status: "partial", card_debt: "42.5", after_cards: "47.5", for_later: "6.25", left_now: null }),
+        total({ currency: "EUR", status: "partial", card_debt: "90", after_cards: "0", for_later: "10", left_now: null }),
+        total({ currency: "USD", status: "partial", card_debt: "93.75", after_cards: "-3.75", for_later: "5", left_now: null }),
       ])));
 
-      for (const [currency, expected] of [["PLN", "47.00 PLN"], ["EUR", "0.00 EUR"]] as const) {
+      for (const [currency, expected] of [
+        ["PLN", `47${decimal}50 PLN`], ["EUR", `0${decimal}00 EUR`], ["USD", `−3${decimal}75 USD`],
+      ] as const) {
         const card = host.querySelector(`article[aria-label="${currency}"]`);
+        expect(card?.querySelector(".budget-chip")?.textContent).toBe(partial);
         expect(card?.querySelector("dt")?.textContent).toBe(title);
         expect(card?.querySelector("dd strong")?.textContent).toBe(expected);
         expect(card?.querySelector("dd small")?.textContent).toBe(explanation);
+        expect(card?.textContent).not.toContain(futureIncome);
       }
+      expect(rows()[1]).toContain(`Sample income 6${decimal}25 PLN`);
     });
+
+  it("uses a known zero final balance and handles missing legacy amounts", async () => {
+    const legacy = {
+      currency: "EUR", status: "partial", current: "90", savings: "0", other: "0", card_debt: "0", for_later: "0",
+    } as AnalyticsMoneyTotal;
+    await show(ok(moneyOf([], [
+      total({ after_cards: "90", for_later: "90", left_now: "0" }),
+      legacy,
+      { ...legacy, currency: "USD", after_cards: "90" },
+    ])));
+
+    const known = host.querySelector('article[aria-label="PLN"]');
+    expect(known?.querySelector("dt")?.textContent).toBe("Left without next month's income");
+    expect(known?.querySelector("dd strong")?.textContent).toBe("0.00 PLN");
+    expect(known?.querySelector("dd small")).toBeNull();
+    expect(known?.textContent).toContain("Income for the next month90.00 PLN");
+
+    const unknown = host.querySelector('article[aria-label="EUR"]');
+    expect(unknown?.querySelector("dt")?.textContent).toBe("Left without next month's income");
+    expect(unknown?.querySelector("dd")?.textContent)
+      .toBe("Unknown: an account balance, card limit, or up-to-date transaction list is missing");
+    expect(unknown?.querySelector("dd small")).toBeNull();
+
+    const fallback = host.querySelector('article[aria-label="USD"]');
+    expect(fallback?.querySelector("dt")?.textContent).toBe("Current balance after card debt");
+    expect(fallback?.querySelector("dd strong")?.textContent).toBe("90.00 USD");
+  });
 
   it("totals the money by person and keeps a joint account apart", async () => {
     const joint = { kind: "joint", name: null };

@@ -1535,7 +1535,7 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflictUnnamed": "หมวดหมู่อื่น",
   "budget.forecast.baselineConflictUnknown": "ข้ามการประมาณหมวดหมู่ที่คาดการณ์เป็นการชำระคงที่แล้ว",
   "budget.money.afterCards": "ยอดคงเหลือปัจจุบันหลังหักหนี้บัตร",
-  "budget.money.nextMonthIncomePending": "ต้องมีข้อมูลครบถ้วนจึงจะหักรายได้สำหรับเดือนหน้าจากยอดคงเหลือนี้ได้",
+  "budget.money.nextMonthIncomePending": "ต้องมีข้อมูลครบถ้วนจึงจะหักรายรับสำหรับเดือนหน้าจากยอดคงเหลือนี้ได้",
   "budget.monthBudget.title": "งบประมาณรายเดือน",
   "budget.monthBudget.readOnly": "อ่านอย่างเดียว",
   "budget.monthBudget.month": "เดือน",
