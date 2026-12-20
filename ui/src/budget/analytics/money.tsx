@@ -104,7 +104,8 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
     <article className="budget-total budget-money-total" aria-label={total.currency}>
       <div className="budget-limit-main">
         <h4>{total.currency}</h4>
-        {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
+        {total.status === "partial" && !showAfterCards
+          ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
         <dt>{t(showAfterCards ? "budget.money.afterCards" : "budget.money.leftNow")}</dt>
