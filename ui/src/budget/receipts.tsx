@@ -2547,6 +2547,7 @@ export function ReceiptsView({
             connections={connections}
             locale={locale}
             detailState={detailState}
+            listedReceipt={shownRows[selectedIndex]}
             imageState={imageState}
             actionBusy={drawerActionBusy}
             groupControllerOpen={groupControllerTarget !== null}
@@ -2727,6 +2728,7 @@ interface DrawerProps {
   connections: readonly BudgetConnection[];
   locale: string;
   detailState: DetailState;
+  listedReceipt: ReceiptSummary | undefined;
   imageState: ImageState;
   actionBusy: ReceiptActionKind | null;
   groupControllerOpen: boolean;
@@ -2976,6 +2978,7 @@ function ReceiptDetailDrawer({
   connections,
   locale,
   detailState,
+  listedReceipt,
   imageState,
   actionBusy,
   groupControllerOpen,
@@ -3661,6 +3664,22 @@ function ReceiptDetailDrawer({
           const linkOptions = availableLinkOptions(detail, candidates, draftMethod, matchingChanged);
           const { currentCandidate } = linkOptions;
           const linkedFx = currentCandidate?.fx ?? detail.fx_link;
+          // A list response may predate a relink, and detail routes reached directly may have no list row.
+          const listedPayment = detail.status === "confirmed" && listedReceipt?.status === "confirmed"
+            && listedReceipt.receipt_id === detail.receipt_id && listedReceipt.version === detail.version
+            && listedReceipt.linked && !isReceiptGrouped(listedReceipt)
+            && detail.linked_account_id !== null && listedReceipt.linked_account_id === detail.linked_account_id
+            && detail.linked_entry_ref !== null && listedReceipt.linked_entry_ref === detail.linked_entry_ref
+            ? listedReceipt.linked_transaction : null;
+          const bankDate = currentCandidate === null
+            ? listedPayment?.booking_date || null : candidateDisplayDate(currentCandidate);
+          const listedAmount = listedPayment?.amount != null && listedPayment.currency != null
+            ? formatAmount(listedPayment.amount, listedPayment.currency, locale) : null;
+          const bankAmount = currentCandidate === null ? listedAmount : formatAmount(
+            currentCandidate.amount, currentCandidate.currency, locale, currentCandidate.credit_debit_indicator,
+          );
+          const bankAmountClass = currentCandidate === null ? undefined
+            : currentCandidate.credit_debit_indicator === "DBIT" ? "is-debit" : "is-credit";
           const hasStoredKeepCandidate = storedKeepCandidate !== null;
           const lineAdjustment = activeDraft === null ? null : receiptTotalAdjustment(detail, activeDraft);
           const lineDelta = activeDraft === null || lineAdjustment !== null
@@ -4072,27 +4091,14 @@ function ReceiptDetailDrawer({
                     </div>
                     {linkedFx != null ? (
                       <ReceiptFxDetails fx={linkedFx} ambiguous={currentCandidate?.match_strength === "ambiguous"} locale={locale} />
-                    ) : currentCandidate !== null ? (
+                    ) : bankDate !== null || bankAmount !== null ? (
                       <div className="budget-entry-main">
-                        <span className="budget-muted">
-                          {candidateDisplayDate(currentCandidate) ?? t("budget.receipts.noDate")}
-                        </span>
+                        <span className="budget-muted">{bankDate ?? t("budget.receipts.noDate")}</span>
                         <span className="budget-entry-text">{t("budget.receipts.linkedSummaryNote")}</span>
-                        <strong className={currentCandidate.credit_debit_indicator === "DBIT" ? "is-debit" : "is-credit"}>
-                          {formatAmount(
-                            currentCandidate.amount,
-                            currentCandidate.currency,
-                            locale,
-                            currentCandidate.credit_debit_indicator,
-                          )}
-                        </strong>
+                        {bankAmount === null ? null : <strong className={bankAmountClass}>{bankAmount}</strong>}
                       </div>
                     ) : (
-                      <div className="budget-entry-main">
-                        <span className="budget-muted">{detail.receipt_date ?? t("budget.receipts.noDate")}</span>
-                        <span className="budget-entry-text">{t("budget.receipts.linkedSummaryNote")}</span>
-                        <strong>{receiptTotalDisplay(detail, locale)}</strong>
-                      </div>
+                      <p className="budget-muted">{t("budget.receipts.linkedSummaryNote")}</p>
                     )}
                     {linkedRoundingNote === null ? null : <p className="budget-muted">{linkedRoundingNote}</p>}
                   </div>
