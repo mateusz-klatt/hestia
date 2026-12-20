@@ -3953,11 +3953,13 @@ class BudgetAnalyticsMoneyAccount(BaseModel):
     incomes: list[BudgetAnalyticsMoneyIncome]
     for_later: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
         description="Current account only: income that came in here and belongs to the budget of a later month. "
-                    "Null when transactions are stale or behind the balance fetch.")]
+                    "Null when transactions are not from the same joint refresh, when a quarantined credit or "
+                    "post-reference-date credit could affect it, or when transactions are stale.")]
     left_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
-        description="available minus for_later. Null when available or for_later is unknown. It can include money "
-                    "left over from earlier months, and is too low if the later income was already moved to another "
-                    "account.")]
+        description="available minus for_later. Null when available or for_later is unknown. Same-day separate bank "
+                    "balance and transaction requests carry date-only timestamps without a shared provider snapshot "
+                    "token. It can include money left over from earlier months, and is too low if the later income "
+                    "was already moved to another account.")]
 
 
 class BudgetAnalyticsMoneyTotal(BaseModel):

@@ -154,6 +154,12 @@ class AccountTests(unittest.TestCase):
         ):
             with self.subTest(bad_coverage=bad_coverage), self.assertRaises(month_budget.MonthDataError):
                 evaluate([{**account(), "ledger_coverage": bad_coverage}])
+        for bad_unresolved in (
+            "bad", ["bad"], [{"credit_debit_indicator": "BAD"}],
+            [{"credit_debit_indicator": "CRDT", "booking_date": "bad-date"}],
+        ):
+            with self.subTest(bad_unresolved=bad_unresolved), self.assertRaises(month_budget.MonthDataError):
+                evaluate([{**account(), "unresolved": bad_unresolved}])
         with self.assertRaises(month_budget.MonthLimitError):
             self.one(balances=[balance("ITAV", "9" * 193)])
 
@@ -276,6 +282,11 @@ class IncomeTests(unittest.TestCase):
              "balances": [balance("ITAV", "500", "PLN", "2026-12-19")],
              "ledger_coverage": {"balances_at": late_yesterday, "transactions_at": late_yesterday,
                                  "date_from": "2026-09-21", "date_to": "2026-12-18"}},
+            {"balances": [balance("ITAV", "500", "PLN", "2026-12-17")],
+             "fetched_at": datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp(),
+             "transactions_fetched_at": datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp()},
+            {"unresolved": [{"credit_debit_indicator": "CRDT", "booking_date": "2026-12-19", "value_date": None}]},
+            {"unresolved": [{"credit_debit_indicator": "CRDT", "booking_date": None, "value_date": None}]},
         ):
             with self.subTest(bad_tx_fetch=bad_tx_fetch):
                 base_balances = bad_tx_fetch.get("balances", [balance("ITAV", "500")])
@@ -300,6 +311,15 @@ class IncomeTests(unittest.TestCase):
                 )
                 self.assertEqual((unreserved["accounts"][0]["for_later"], unreserved["accounts"][0]["left_now"],
                                   unreserved["totals"][0]["left_now"]), ("0", "500", "500"))
+        # Quarantined debits or old quarantined credits outside the later-income window do not block left_now.
+        harmless = evaluate(
+            [account("a", balances=[balance("ITAV", "500")], unresolved=[
+                {"credit_debit_indicator": "DBIT", "booking_date": "2026-12-19", "value_date": None},
+                {"credit_debit_indicator": "CRDT", "booking_date": "2026-12-10", "value_date": None},
+            ])],
+            [credit("200", "salary", "2026-12-18"), credit("50", "salary", "2026-12-19")],
+        )
+        self.assertEqual((harmless["accounts"][0]["for_later"], harmless["accounts"][0]["left_now"]), ("250", "250"))
 
     def test_other_rows_are_left_out(self):
         self.assertEqual(self.incomes(
@@ -423,11 +443,15 @@ class StoreTests(ProjectionCase):
         conn_cfg = cfg_mod.ConnectionConfig(conn_id, "owner", bank_name, country, "/unused/s.json", (primary,))
         uid = "00000000-0000-4000-8000-000000000055"
 
-        class MidFlightSalaryClient:
-            def __init__(self):
-                self.posted = False
+        class SyntheticSalaryClient:
+            def __init__(self, *, balance_amount="160.00", balance_ref="2026-12-19", tx_ref="jan-pay"):
+                self.balance_amount = balance_amount
+                self.balance_ref = balance_ref
+                self.tx_ref = tx_ref
+                self.calls = []
 
             def get(self, path, query=None):
+                self.calls.append(path.rsplit("/", 1)[-1])
                 if path.startswith("/sessions/"):
                     return {
                         "status": "AUTHORIZED",
@@ -437,16 +461,14 @@ class StoreTests(ProjectionCase):
                         "accounts_data": [{"uid": uid, "identification_hash": primary, "identification_hashes": [primary]}],
                     }
                 if path.endswith("/balances"):
-                    amt = "160.00" if self.posted else "100.00"
-                    self.posted = True  # Salary posts immediately after balances observation, before transactions!
                     return {"balances": [{"name": "ITAV", "balance_type": "ITAV",
-                                          "balance_amount": {"amount": amt, "currency": "PLN"},
-                                          "reference_date": "2026-12-19"}]}
-                txs = ([{"entry_reference": "jan-pay", "status": "BOOK", "credit_debit_indicator": "CRDT",
-                         "transaction_amount": {"amount": "60.00", "currency": "PLN"},
-                         "booking_date": "2026-12-19", "remittance_information": ["Synthetic salary"]}]
-                       if self.posted else [])
-                return {"transactions": txs}
+                                          "balance_amount": {"amount": self.balance_amount, "currency": "PLN"},
+                                          "reference_date": self.balance_ref}]}
+                return {"transactions": [{
+                    "entry_reference": self.tx_ref, "status": "BOOK", "credit_debit_indicator": "CRDT",
+                    "transaction_amount": {"amount": "60.00", "currency": "PLN"},
+                    "booking_date": "2026-12-19", "remittance_information": ["Synthetic salary"],
+                }]}
 
         env = {month_budget.MONTH_CONFIG_ENV: json.dumps(
             {"owner": {"income_category_ids": [salary], "income_window_start_day": 18}})}
@@ -462,40 +484,60 @@ class StoreTests(ProjectionCase):
             # Balance-only commit when no coverage existed yet keeps left_now withheld.
             bal_only = norm_mod.Snapshot(
                 self.now + 86400,
-                (norm_mod.AccountSnapshot(primary, (balance("ITAV", "160"),), None, None, "provider_error"),),
+                (norm_mod.AccountSnapshot(primary, (balance("ITAV", "100"),), None, None, "provider_error"),),
                 "2026-09-21", "2026-12-19",
             )
             self.store.commit_snapshot(conn_id, bal_only)
             self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
 
-            # Joint fetch_snapshot runs balances BEFORE transactions, so mid-flight salary never overstates left_now.
+            # A standalone transaction pull after an older balance must NOT subtract the newer credit from old balance.
             self.now += 10
-            joint = norm_mod.fetch_snapshot(
-                MidFlightSalaryClient(), "00000000-0000-4000-8000-000000000001", conn_cfg,
+            tx_after_old_balance = norm_mod.fetch_snapshot(
+                SyntheticSalaryClient(balance_amount="100.00"), "00000000-0000-4000-8000-000000000001", conn_cfg,
+                today=dt_date(2026, 12, 19), now=self.now,
+                wanted=lambda _, op: op == "transactions",
+            )
+            self.store.commit_snapshot(conn_id, tx_after_old_balance)
+            self.annotation(account="a", reference="jan-pay", category_id=salary, kind="income")
+            self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
+
+            # A joint pull whose balance reference_date (2026-12-18) predates the 2026-12-19 credit withholds left_now.
+            self.now += 10
+            stale_ref_client = SyntheticSalaryClient(balance_amount="100.00", balance_ref="2026-12-18")
+            stale_ref_joint = norm_mod.fetch_snapshot(
+                stale_ref_client, "00000000-0000-4000-8000-000000000001", conn_cfg,
                 today=dt_date(2026, 12, 19), now=self.now,
             )
-            self.store.commit_snapshot(conn_id, joint)
-            self.annotation(account="a", reference="jan-pay", category_id=salary, kind="income")
-            covered = self.store.money("owner")["totals"][0]
-            self.assertEqual((covered["status"], covered["current"], covered["for_later"], covered["left_now"]),
-                             ("available", "100", "60", "40"))
+            self.assertEqual(stale_ref_client.calls[1:], ["balances", "transactions"])
+            self.store.commit_snapshot(conn_id, stale_ref_joint)
+            self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
+
+            # A joint pull with a quarantined credit (missing entry_reference) withholds left_now instead of overstating.
+            self.now += 10
+            quarantined_joint = norm_mod.fetch_snapshot(
+                SyntheticSalaryClient(balance_amount="220.00", tx_ref=None),
+                "00000000-0000-4000-8000-000000000001", conn_cfg,
+                today=dt_date(2026, 12, 19), now=self.now,
+            )
+            self.store.commit_snapshot(conn_id, quarantined_joint)
+            self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
+
+            # Once the credit arrives with a stable reference in a joint pull, coverage and left_now align cleanly.
+            self.now += 10
+            aligned_joint = norm_mod.fetch_snapshot(
+                SyntheticSalaryClient(balance_amount="160.00", tx_ref="jan-pay"),
+                "00000000-0000-4000-8000-000000000001", conn_cfg,
+                today=dt_date(2026, 12, 19), now=self.now,
+            )
+            self.store.commit_snapshot(conn_id, aligned_joint)
+            aligned = self.store.money("owner")["totals"][0]
+            self.assertEqual((aligned["status"], aligned["current"], aligned["for_later"], aligned["left_now"]),
+                             ("available", "160", "60", "100"))
 
             # Subsequent balance-only partial refresh deletes existing coverage and withholds left_now.
             self.now += 10
             self.store.commit_snapshot(conn_id, bal_only)
             self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
-
-            # Subsequent standalone transaction refresh strictly after balance restores coverage and left_now.
-            self.now += 10
-            tx_recovery = norm_mod.fetch_snapshot(
-                MidFlightSalaryClient(), "00000000-0000-4000-8000-000000000001", conn_cfg,
-                today=dt_date(2026, 12, 19), now=self.now,
-                wanted=lambda _, op: op == "transactions",
-            )
-            self.store.commit_snapshot(conn_id, tx_recovery)
-            restored = self.store.money("owner")["totals"][0]
-            self.assertEqual((restored["status"], restored["current"], restored["for_later"], restored["left_now"]),
-                             ("available", "160", "60", "100"))
 
             # Orphan pruning and corrupt AppMeta ledger coverage handling.
             orphan = f"{LEDGER_COVERAGE_META_PREFIX}00000000-0000-4000-8000-000000000099"

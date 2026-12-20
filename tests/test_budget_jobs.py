@@ -93,8 +93,8 @@ class ManualJobTests(RunnerCase):
         self.assertGreater(done["next_attempt"], self.now)
         self.assertIsNotNone(done["started_at"])
         self.assertEqual(self.paths(), [f"/sessions/{APP}",
-                                        f"/accounts/{ACCOUNT_UID}/transactions", f"/accounts/{ACCOUNT_UID}/balances",
-                                        f"/accounts/{SECOND_UID}/transactions", f"/accounts/{SECOND_UID}/balances"])
+                                        f"/accounts/{ACCOUNT_UID}/balances", f"/accounts/{ACCOUNT_UID}/transactions",
+                                        f"/accounts/{SECOND_UID}/balances", f"/accounts/{SECOND_UID}/transactions"])
         self.assertIsNone(self.runner.step())
         self.assertEqual(len(self.debits()), 4)
         self.factory.assert_called_once_with(APP, FAKE_KEY)
@@ -223,7 +223,7 @@ class ManualJobTests(RunnerCase):
         get = self.bank.get
 
         def crash(path, query=None):
-            if path.endswith("/balances"):
+            if path.endswith("/transactions"):
                 raise SystemExit("simulated process death")
             return get(path, query)
         self.bank.get = crash
@@ -239,7 +239,7 @@ class ManualJobTests(RunnerCase):
         self.assertEqual(len(self.bank.calls), calls)
         self.assertEqual(self.debits(), [("hash-a", "balances"), ("hash-a", "transactions")])
         with self.sessions() as session:
-            lease = session.get(db.BudgetComponent, (self.accounts["hash-a"], "balances")).lease_until
+            lease = session.get(db.BudgetComponent, (self.accounts["hash-a"], "transactions")).lease_until
         self.assertGreater(lease, self.now, "the uncertain request keeps its lease")
 
     def test_shutdown_stops_at_a_request_boundary_and_leaves_other_intents_queued(self):

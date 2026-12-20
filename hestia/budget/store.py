@@ -755,21 +755,14 @@ class BudgetStore:
     @staticmethod
     def _record_ledger_coverage(session, account_id, observation, saved, now, window):
         key = ledger_coverage_meta_key(account_id)
-        if saved["balances"]:
-            if saved["transactions"] and getattr(observation, "transactions_after_balances", False) and window is not None:
-                coverage = {"balances_at": now, "transactions_at": now, "date_from": window[0], "date_to": window[1]}
-                session.merge(AppMeta(key=key, value=_json(coverage)))
-            else:
-                existing = session.get(AppMeta, key)
-                if existing is not None:
-                    session.delete(existing)
-        elif saved["transactions"] and window is not None:
-            balances_component = session.get(Component, (account_id, "balances"))
-            if (balances_component is not None and balances_component.last_success is not None
-                    and now > balances_component.last_success):
-                coverage = {"balances_at": balances_component.last_success, "transactions_at": now,
-                            "date_from": window[0], "date_to": window[1]}
-                session.merge(AppMeta(key=key, value=_json(coverage)))
+        if (saved["balances"] and saved["transactions"]
+                and getattr(observation, "transactions_after_balances", False) and window is not None):
+            coverage = {"balances_at": now, "transactions_at": now, "date_from": window[0], "date_to": window[1]}
+            session.merge(AppMeta(key=key, value=_json(coverage)))
+        elif saved["balances"] or saved["transactions"]:
+            existing = session.get(AppMeta, key)
+            if existing is not None:
+                session.delete(existing)
 
     def _import_account(self, session, account, observation, now, attempt_id, window=None):
         results = [self._apply_component(session, account, observation, operation, now, attempt_id, window)

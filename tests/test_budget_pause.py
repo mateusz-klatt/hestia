@@ -96,10 +96,10 @@ class BudgetPauseTests(AdvancingTime, unittest.TestCase):
                 self.assertGreaterEqual(component.next_attempt, component.last_attempt + 43200)
 
     def assert_late_failure_is_fenced(self, error, *, connection_floor=0):
-        bank = self.pausing_bank("/transactions", resume=True, failure=error)
+        bank = self.pausing_bank("/balances", resume=True, failure=error)
         result, _, _ = self.acquire(bank)
         self.assert_preserved_and_released(result, 1, paused=False, connection_floor=connection_floor)
-        self.assertFalse(any(path.endswith("/balances") for path, _ in bank.calls))
+        self.assertFalse(any(path.endswith("/transactions") for path, _ in bank.calls))
 
     def test_late_authorization_after_pause_resume_does_not_mark_new_generation_unauthorized(self):
         self.seed()
@@ -116,12 +116,12 @@ class BudgetPauseTests(AdvancingTime, unittest.TestCase):
                                                         provider_code="ASPSP_RATE_LIMIT_EXCEEDED",
                                                         retry_at=retry, rate_scope=RateScope.ACCOUNT_ENDPOINT))
         components = {row.operation: row for row in self.rows(db.BudgetComponent)}
-        self.assertEqual(components["transactions"].retry_at, retry)
-        self.assertEqual(components["transactions"].backoff_until, retry)
-        self.assertEqual(components["transactions"].next_attempt, retry)
-        self.assertTrue(components["transactions"].suspended)
-        self.assertIsNone(components["balances"].retry_at)
-        self.assertFalse(components["balances"].suspended)
+        self.assertEqual(components["balances"].retry_at, retry)
+        self.assertEqual(components["balances"].backoff_until, retry)
+        self.assertEqual(components["balances"].next_attempt, retry)
+        self.assertTrue(components["balances"].suspended)
+        self.assertIsNone(components["transactions"].retry_at)
+        self.assertFalse(components["transactions"].suspended)
 
     def test_late_shared_rate_limit_after_pause_resume_keeps_real_connection_floor(self):
         self.seed()
@@ -136,22 +136,22 @@ class BudgetPauseTests(AdvancingTime, unittest.TestCase):
     def test_pause_resume_during_transactions_fences_old_round_without_fetching_balances(self):
         self.seed()
         version = self.store.acquisition_version("bank", "owner")
-        bank = self.pausing_bank("/transactions", resume=True)
+        bank = self.pausing_bank("/balances", resume=True)
         result, _, _ = self.acquire(bank)
         self.assert_preserved_and_released(result, 1, paused=False)
         self.assertEqual(self.rows(db.BudgetConnection)[0].control_version, version + 2)
-        self.assertFalse(any(path.endswith("/balances") for path, _ in bank.calls))
+        self.assertFalse(any(path.endswith("/transactions") for path, _ in bank.calls))
         self.assertEqual(len(self.rows(db.BudgetConnectionAudit)), 2)
         resumed, _, _ = self.acquire(bank)
         self.assertEqual(resumed["results"], [{"connection": "bank", "state": "partial"}])
-        self.assertEqual(sum(path.endswith("/transactions") for path, _ in bank.calls), 1)
         self.assertEqual(sum(path.endswith("/balances") for path, _ in bank.calls), 1)
+        self.assertEqual(sum(path.endswith("/transactions") for path, _ in bank.calls), 1)
         self.assertEqual(len(self.rows(db.BudgetAcquisition)), 2)
-        self.assertEqual([row.entry_reference for row in self.rows(db.BudgetTransaction)], ["seed-only"])
+        self.assertEqual({row.entry_reference for row in self.rows(db.BudgetTransaction)}, {"seed-only", "ref-1"})
 
     def test_pause_resume_during_balances_keeps_both_debits_and_does_not_publish(self):
         self.seed()
-        bank = self.pausing_bank("/balances", resume=True)
+        bank = self.pausing_bank("/transactions", resume=True)
         result, _, _ = self.acquire(bank)
         self.assert_preserved_and_released(result, 2, paused=False)
         self.assertEqual(len(bank.calls), 3)
@@ -193,23 +193,23 @@ class BudgetPauseTests(AdvancingTime, unittest.TestCase):
 
     def test_pause_after_transactions_preserves_data_and_unfetched_balance_is_eligible_on_resume(self):
         self.seed()
-        bank = self.pausing_bank("/transactions")
+        bank = self.pausing_bank("/balances")
         result, _, _ = self.acquire(bank)
         self.assert_preserved_and_released(result, 1)
-        self.assertFalse(any(path.endswith("/balances") for path, _ in bank.calls))
+        self.assertFalse(any(path.endswith("/transactions") for path, _ in bank.calls))
         self.set_paused(False)
         resumed, _, _ = self.acquire(bank)
         self.assertEqual(resumed["results"], [{"connection": "bank", "state": "partial"}])
-        self.assertEqual(sum(path.endswith("/transactions") for path, _ in bank.calls), 1)
         self.assertEqual(sum(path.endswith("/balances") for path, _ in bank.calls), 1)
+        self.assertEqual(sum(path.endswith("/transactions") for path, _ in bank.calls), 1)
         self.assertEqual(len(self.rows(db.BudgetAcquisition)), 2)
         self.assertEqual(self.rows(db.BudgetConnection)[0].next_attempt, 0)
-        self.assertEqual([row.entry_reference for row in self.rows(db.BudgetTransaction)], ["seed-only"])
-        self.assertEqual(json.loads(self.rows(db.BudgetAccount)[0].balances_json)[0]["balance_amount"]["amount"], "-12.345")
+        self.assertEqual({row.entry_reference for row in self.rows(db.BudgetTransaction)}, {"seed-only", "ref-1"})
+        self.assertEqual(json.loads(self.rows(db.BudgetAccount)[0].balances_json)[0]["balance_amount"]["amount"], "777")
 
     def test_pause_after_both_responses_releases_markers_and_keeps_both_consumed_debits(self):
         self.seed()
-        result, _, _ = self.acquire(self.pausing_bank("/balances"))
+        result, _, _ = self.acquire(self.pausing_bank("/transactions"))
         self.assert_preserved_and_released(result, 2)
         self.set_paused(False)
         result, credentials, factory = self.acquire(SyntheticBank(self.config))

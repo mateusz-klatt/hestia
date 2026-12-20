@@ -1822,8 +1822,17 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                    account.closed.is_(False))
             .order_by(account.id)).all()
         try:
-            limits = load_credit_limits(session, [row[0] for row in rows])
-            coverages = load_ledger_coverages(session, [row[0] for row in rows])
+            account_ids = [row[0] for row in rows]
+            limits = load_credit_limits(session, account_ids)
+            coverages = load_ledger_coverages(session, account_ids)
+            unresolved_by_account = defaultdict(list)
+            if account_ids:
+                for acc_id, payload_raw in session.execute(
+                    select(db.BudgetUnresolved.account_id, db.BudgetUnresolved.payload_json)
+                    .where(db.BudgetUnresolved.account_id.in_(account_ids))
+                    .order_by(db.BudgetUnresolved.account_id, db.BudgetUnresolved.ordinal)
+                ):
+                    unresolved_by_account[acc_id].append(json.loads(payload_raw))
             result = []
             for row in rows:
                 label = account_label_mod.account_label(row[7], row[8])
@@ -1832,7 +1841,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "id": row[0], "kind": "unknown" if row[2] is None else row[1], "balances": json.loads(row[3]),
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
                     "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
-                    "ledger_coverage": coverages.get(row[0]),
+                    "ledger_coverage": coverages.get(row[0]), "unresolved": unresolved_by_account[row[0]],
                 })
             return result
         except (BudgetStoreError, ValueError, TypeError):

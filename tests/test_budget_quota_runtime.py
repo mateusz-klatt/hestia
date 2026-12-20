@@ -136,7 +136,7 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
         self.assertEqual(result["results"], [{"connection": "bank", "state": "updated"}])
         self.assertEqual(len(bank.calls), 16)
         self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]],
-                         ["transactions"] * 14 + ["balances"])
+                         ["balances"] + ["transactions"] * 14)
         self.assertTrue(all(right - left >= 1 for left, right in zip(bank.times, bank.times[1:])))
         self.assertEqual(self.clock.sleeps, [1] * 15)
         debits = self.rows(db.BudgetAcquisition)
@@ -219,7 +219,7 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
         bank = PagedBank(self.config, self.clock, failure=fail)
         result = self.acquire(bank)
         self.assertEqual(result["results"], [{"connection": "bank", "state": "partial"}])
-        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]], ["transactions", "balances"])
+        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]], ["balances", "transactions"])
         transactions, balances = self.components()["transactions"], self.components()["balances"]
         self.assertEqual(transactions.retry_at, retry)
         self.assertGreaterEqual(transactions.next_attempt, retry)
@@ -237,16 +237,14 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
 
     def test_unknown_endpoint_429_blocks_later_http_at_connection_scope(self):
         retry = self.clock.time() + 2 * 86400
-        def fail(page):
-            raise BudgetAPIError(429, "rate_limit", True, retry_at=retry)
-        bank = PagedBank(self.config, self.clock, failure=fail)
+        bank = PagedBank(self.config, self.clock, balance_failure=BudgetAPIError(429, "rate_limit", True, retry_at=retry))
         result = self.acquire(bank)
         self.assertEqual(result["results"], [{"connection": "bank", "state": "failed"}])
-        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]], ["transactions"])
+        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]], ["balances"])
         limit = next(row for row in self.rows(db.BudgetRequestLimit) if row.scope == "connection" and row.key == "bank")
         self.assertEqual(limit.retry_at, retry)
         self.assertGreaterEqual(limit.next_attempt, retry)
-        self.assertIsNone(self.components()["balances"].last_attempt)
+        self.assertIsNone(self.components()["transactions"].last_attempt)
         self.assertEqual(len(self.rows(db.BudgetAcquisition)), 1)
 
     def test_session_429_is_persisted_without_debiting_an_endpoint_or_retrying_other_gets(self):
@@ -314,10 +312,9 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
         result = self.acquire(bank)
         expected_state = "failed" if disable_owner else "deferred"
         self.assertEqual(result["results"], [{"connection": "bank", "state": expected_state}])
-        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]], ["transactions"])
+        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in bank.calls[1:]], ["balances", "transactions"])
         self.assertEqual(self.rows(db.BudgetTransaction), [])
-        self.assertEqual(len(self.rows(db.BudgetAcquisition)), 1)
-        self.assertIsNone(self.components()["balances"].last_attempt)
+        self.assertEqual(len(self.rows(db.BudgetAcquisition)), 2)
         if not disable_owner:
             self.assertEqual(result["status"][0]["failures"], 0)
             self.assertIsNone(result["status"][0]["last_error"])
@@ -375,12 +372,10 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
                 self.assertEqual(component["state"], "deferred")
 
     def test_crash_keeps_its_acquisition_debit_and_restart_only_fetches_the_due_sibling(self):
-        def interrupt(page):
-            raise SystemExit("synthetic interrupted page")
-        with self.assertRaisesRegex(SystemExit, "synthetic interrupted page"):
-            self.acquire(PagedBank(self.config, self.clock, failure=interrupt))
-        self.assertEqual([row.operation for row in self.rows(db.BudgetAcquisition)], ["transactions"])
-        old_marker = self.components()["transactions"].attempt_id
+        with self.assertRaisesRegex(SystemExit, "synthetic interrupted balance"):
+            self.acquire(PagedBank(self.config, self.clock, balance_failure=SystemExit("synthetic interrupted balance")))
+        self.assertEqual([row.operation for row in self.rows(db.BudgetAcquisition)], ["balances"])
+        old_marker = self.components()["balances"].attempt_id
         self.assertIsNotNone(old_marker)
         db.reset_engine_cache()
         self.engine, self.sessions = db.init_db(self.path)
@@ -389,12 +384,12 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
         recovery = PagedBank(self.config, self.clock, pages=1)
         result = self.acquire(recovery)
         self.assertEqual(result["results"], [{"connection": "bank", "state": "partial"}])
-        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in recovery.calls[1:]], ["balances"])
-        self.assertEqual(self.components()["transactions"].attempt_id, old_marker)
-        self.assertIsNone(self.components()["transactions"].last_success)
-        self.assertIsNotNone(self.components()["balances"].last_success)
+        self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in recovery.calls[1:]], ["transactions"])
+        self.assertEqual(self.components()["balances"].attempt_id, old_marker)
+        self.assertIsNone(self.components()["balances"].last_success)
+        self.assertIsNotNone(self.components()["transactions"].last_success)
         self.assertEqual(sorted(row.operation for row in self.rows(db.BudgetAcquisition)), ["balances", "transactions"])
-        self.assertEqual(self.rows(db.BudgetTransaction), [])
+        self.assertEqual([row.entry_reference for row in self.rows(db.BudgetTransaction)], ["page-reference-1"])
         self.clock.advance(43200)
         result = self.acquire(PagedBank(self.config, self.clock, pages=1))
         self.assertEqual(result["results"], [{"connection": "bank", "state": "updated"}])
@@ -424,11 +419,11 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
         failure = HTTPError(f"https://api.enablebanking.com/accounts/{ACCOUNT_UID}/transactions", 429,
                             "Synthetic rate limit", headers, BytesIO(b'{"error":"ASPSP_RATE_LIMIT_EXCEEDED"}'))
         self.addCleanup(failure.close)
-        opener = Opener(Response(json.dumps(session).encode()), failure, Response(b'{"balances":[]}'))
+        opener = Opener(Response(json.dumps(session).encode()), Response(b'{"balances":[]}'), failure)
         key = pem(rsa.generate_private_key(public_exponent=65537, key_size=2048))
         client = EnableBankingClient(APP, key, opener=opener, clock=self.clock.time, monotonic=self.clock.monotonic)
         deadline = self.clock.monotonic() + 900
-        expected_retry = self.clock.time() + 1 + 259200
+        expected_retry = self.clock.time() + 2 + 259200
         with mock.patch.object(client, "get", wraps=client.get) as get:
             result = self.acquire(None, factory=mock.Mock(return_value=client))
         self.assertEqual(result["results"], [{"connection": "bank", "state": "partial"}])
@@ -442,14 +437,14 @@ class BudgetQuotaRuntimeTests(unittest.TestCase):
     def test_response_after_round_deadline_is_discarded_without_charging_unvisited_balances(self):
         bank = PagedBank(self.config, self.clock)
         def slow_response(path, query):
-            if path.endswith("/transactions"):
+            if path.endswith("/balances"):
                 self.clock.advance(900)
         bank.after_get = slow_response
         result = self.acquire(bank)
         self.assertEqual(result["results"], [{"connection": "bank", "state": "failed"}])
         self.assertEqual(self.rows(db.BudgetTransaction), [])
-        self.assertEqual(self.components()["transactions"].last_error, "acquisition_timeout")
-        self.assertIsNone(self.components()["balances"].last_attempt)
+        self.assertEqual(self.components()["balances"].last_error, "acquisition_timeout")
+        self.assertIsNone(self.components()["transactions"].last_attempt)
         self.assertEqual(len(self.rows(db.BudgetAcquisition)), 1)
 
 
