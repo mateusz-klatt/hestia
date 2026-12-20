@@ -63,16 +63,25 @@ function canonicalIrPath(path: string): string {
 }
 
 /** The ids of the rules whose trigger, conditions or actions use the target. */
-export function rulesUsing(rules: readonly Rule[], target: InactiveTarget, klimaFile: string | null): string[] {
-  const targetKlima = klimaFile === null ? null : canonicalIrPath(klimaFile);
+export function rulesUsing(
+  rules: readonly Rule[],
+  target: InactiveTarget,
+  klimaFile: string | null,
+  klimaAliases: readonly string[] = [],
+): string[] {
+  const targetKlimas = new Set(
+    [klimaFile, ...klimaAliases]
+      .filter((item): item is string => item !== null && item !== "")
+      .map(canonicalIrPath),
+  );
   const uses = (part: unknown): boolean => {
     const { node, file, channels } = part as { node?: unknown; file?: unknown; channels?: unknown };
     if (target !== "klima") {
       const several = Array.isArray(channels) ? (channels as unknown[]) : [];
       return node === target || several.some((channel) => Array.isArray(channel) && channel[0] === target);
     }
-    return targetKlima !== null && typeof file === "string" && file !== ""
-      && canonicalIrPath(file) === targetKlima;
+    return targetKlimas.size > 0 && typeof file === "string" && file !== ""
+      && targetKlimas.has(canonicalIrPath(file));
   };
   return rules.filter((rule) => [rule.trigger, ...rule.conditions, ...rule.actions].some(uses)).map((rule) => rule.id);
 }
@@ -113,7 +122,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
   container.replaceChildren(heading, description, row, list);
 
   const ruleText = (target: InactiveTarget): string => {
-    const used = rulesUsing(rules, target, hidden?.klima.file ?? null);
+    const used = rulesUsing(rules, target, hidden?.klima.file ?? null, hidden?.klima.aliases ?? []);
     return used.length === 0 ? "" : t("inactive.rules", { rules: used.map(isolated).join(", ") });
   };
 

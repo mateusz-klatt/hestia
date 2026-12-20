@@ -50,7 +50,7 @@ from .budget import consent_api, consent_context, device_token, ingress_credenti
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
-from . import alarm
+from . import alarm, proxy as _proxy
 from .alarm import PATH_ACK as _PATH_ALARM_ACK
 from .alarm import PATH_ACK_ALL as _PATH_ALARM_ACK_ALL
 from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
@@ -1645,9 +1645,12 @@ async def _inactive_devices(request):  # NOSONAR S7503: aiohttp route handlers m
     """GET /api/inactive-devices — the devices that /api/discovery leaves out, and the air conditioning. Admin."""
     rt = _rt(request)
     inactive = is_inactive(rt.registry, KLIMA_KEY)
+    klima = {"available": bool(KLIMA), "inactive": inactive, "file": KLIMA_IR_FILE}
+    if _proxy.KLIMA_IR_ALIASES:
+        klima["aliases"] = list(_proxy.KLIMA_IR_ALIASES)
     return _json(HTTPStatus.OK, {
         "devices": _merged_discovery(rt, inactive=True),
-        "klima": {"available": bool(KLIMA), "inactive": inactive, "file": KLIMA_IR_FILE},
+        "klima": klima,
     })
 
 

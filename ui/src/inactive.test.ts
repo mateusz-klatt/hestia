@@ -296,6 +296,37 @@ describe("renderInactive", () => {
     await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("Back Door"); });
   });
 
+  it("warns about and lists rules targeting configured klima IR aliases", async () => {
+    const aliasRule = rule("shortAlias", {
+      actions: [{ op: "ir", file: "/ext/infrared/living~1.ir.", button: "off" }] as Rule["actions"],
+    });
+    const confirm = vi.fn<(message: string) => boolean>(() => true);
+    let klimaInactive = false;
+    const { root, panel } = mount({
+      fetchInactive: () => Promise.resolve({
+        devices: {},
+        klima: {
+          available: true,
+          inactive: klimaInactive,
+          file: "/ext/infrared/living_room_ac.ir",
+          aliases: ["/ext/infrared/LIVING~1.IR"],
+        },
+      }),
+      fetchRules: () => Promise.resolve([aliasRule]),
+      setInactive: () => {
+        klimaInactive = true;
+        return Promise.resolve("ok");
+      },
+      confirm,
+    });
+    await panel.refresh();
+    q<HTMLSelectElement>(root, "select").value = "klima";
+    q<HTMLButtonElement>(root, ".inactive-pick button").click();
+    await vi.waitFor(() => { expect(confirm).toHaveBeenCalledOnce(); });
+    expect(confirm.mock.calls[0]?.[0]).toContain("shortAlias");
+    await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("shortAlias"); });
+  });
+
   it("has nothing to mark without devices", () => {
     const { root, panel } = mount({ fetchInactive: () => Promise.resolve(null) });
     panel.setDevices({}, true);
@@ -333,6 +364,18 @@ describe("rulesUsing", () => {
       rule("other", { actions: [{ op: "ir", file: "/ext/infrared/tv.ir", button: "off" }] as Rule["actions"] }),
     ];
     expect(rulesUsing(unrelatedRules, "klima", "/ext/infrared/living_room_ac.ir")).toEqual([]);
+    // Configured FAT 8.3 aliases match after normalization without matching unrelated short names.
+    const aliasRules = [
+      rule("aliasShort", { actions: [{ op: "ir", file: "/ext/infrared/living~1.ir.", button: "off" }] as Rule["actions"] }),
+      rule("aliasAny", { actions: [{ op: "ir", file: "/ext/infrared/LI1A2B~5.IR", button: "off" }] as Rule["actions"] }),
+      rule("tvShort", { actions: [{ op: "ir", file: "/ext/infrared/TVREMO~1.IR", button: "off" }] as Rule["actions"] }),
+    ];
+    expect(rulesUsing(
+      aliasRules,
+      "klima",
+      "/ext/infrared/living_room_ac.ir",
+      ["/ext/infrared/LIVING~1.IR", "/any/infrared/LI1A2B~5.IR"],
+    )).toEqual(["aliasShort", "aliasAny"]);
   });
 });
 

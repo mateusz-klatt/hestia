@@ -10181,8 +10181,11 @@ export interface components {
         /**
          * InactiveKlima
          * @description ``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.
+         *     ``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when configured.
          */
         InactiveKlima: {
+            /** Aliases */
+            aliases?: string[];
             /** Available */
             available: boolean;
             /** File */

@@ -611,6 +611,13 @@ class InactiveEndpointTests(_WebTestBase):
         api_contract.InactiveDevices.model_validate(hidden)
         self.assertEqual(hidden["devices"]["5"]["name"], "Lamp")
         self.assertEqual(hidden["klima"], {"available": True, "inactive": True, "file": KLIMA["file"]})
+        with mock.patch.object(proxy, "KLIMA_IR_ALIASES", ("/ext/infrared/LIVING~1.IR",)):
+            aliased = self.read(PATH)
+        api_contract.InactiveDevices.model_validate(aliased)
+        self.assertEqual(
+            aliased["klima"],
+            {"available": True, "inactive": True, "file": KLIMA["file"], "aliases": ["/ext/infrared/LIVING~1.IR"]},
+        )
         status, _, body = _post(self.web.address, "/api/control", {"op": "switch", "node": 5, "on": True})
         self.assertEqual((status, json.loads(body)["error"]), (400, "device_inactive"))
         for target in (5, KLIMA_KEY):

@@ -20219,8 +20219,15 @@
         "type": "object"
       },
       "InactiveKlima": {
-        "description": "``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.",
+        "description": "``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.\n``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when configured.",
         "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
           "available": {
             "title": "Available",
             "type": "boolean"

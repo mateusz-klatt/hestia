@@ -855,12 +855,14 @@ class Discovery(BaseModel):
 
 
 class InactiveKlima(BaseModel):
-    """``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions."""
+    """``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.
+    ``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when configured."""
 
     model_config = _READ
     available: bool
     inactive: bool
     file: str
+    aliases: Annotated[list[str], Field(default=None, json_schema_extra=_OMIT)] = None
 
 
 class InactiveDevices(BaseModel):
