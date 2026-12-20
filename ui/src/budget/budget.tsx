@@ -1393,7 +1393,7 @@ function holderNames(accounts: readonly BudgetAccount[], locale: string): string
     account.holder?.kind === "person" && account.holder.name !== null ? [account.holder.name.normalize("NFC")] : []);
   const seen = new Set<string>();
   const unique: string[] = [];
-  for (const candidate of [...used, t("budget.money.husband"), t("budget.money.wife")]) {
+  for (const candidate of used) {
     const normalized = candidate.normalize("NFC");
     const folded = normalized.toLocaleLowerCase(locale);
     if (!seen.has(folded)) {
@@ -1414,7 +1414,15 @@ function HolderControl({ holder, names, disabled, onHolder }: {
   holder: BudgetAccount["holder"] | null; names: readonly string[]; disabled: boolean; onHolder: RowProps["onHolder"];
 }) {
   const [typed, setTyped] = useState<string | null>(null);
+  const locale = currentLocale();
   const unknownKind = holder != null && holder.kind !== "joint" && holder.kind !== "person";
+  const savedPersonName = holder?.kind === "person" ? holder.name : null;
+  const rowNames = savedPersonName !== null && !names.includes(savedPersonName)
+    ? [
+        savedPersonName,
+        ...names.filter((name) => name.toLocaleLowerCase(locale) !== savedPersonName.toLocaleLowerCase(locale)),
+      ].sort((a, b) => a.localeCompare(b, locale))
+    : names;
   const saved = holder == null
     ? ""
     : holder.kind === "joint"
@@ -1442,7 +1450,7 @@ function HolderControl({ holder, names, disabled, onHolder }: {
           <option value="">{t("budget.money.holderUnset")}</option>
           <option value={JOINT_OPTION}>{t("budget.money.joint")}</option>
           {unknownKind ? <option value={saved}>{holderSummaryLabel(holder)}</option> : null}
-          {names.map((name) => <option key={name} value={PERSON_OPTION + name}>{name}</option>)}
+          {rowNames.map((name) => <option key={name} value={PERSON_OPTION + name}>{name}</option>)}
           <option value={OTHER_OPTION}>{t("budget.money.holderOther")}</option>
         </select>
       </label>

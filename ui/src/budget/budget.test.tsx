@@ -978,21 +978,28 @@ describe("controls", () => {
     expect(api.setSelected).toHaveBeenCalledTimes(1);
   });
 
-  it("saves whose account it is as joint, an offered name, or a typed one", async () => {
-    const api = fakeApi([account({ display, holder: { kind: "person", name: "Junior" } })]);
+  it("saves whose account it is as joint, an existing name, or a typed one", async () => {
+    const api = fakeApi([
+      account({ id: "local-a", display, holder: { kind: "person", name: "Junior" } }),
+      account({ id: "local-b", display, holder: { kind: "person", name: "Anna" } }),
+      account({ id: "local-c", display, holder: { kind: "person", name: "anna" } }),
+    ]);
     api.setHolder.mockImplementation((current, holder) =>
-      ok({ account: account({ display, holder, control_version: current.control_version + 1 }) }));
+      ok({ account: account({ ...current, display, holder, control_version: current.control_version + 1 }) }));
     await render(api);
-    const select = host.querySelector<HTMLSelectElement>('select[name="account_holder"]');
-    if (select === null) throw new Error("holder missing");
+    const selects = [...host.querySelectorAll<HTMLSelectElement>('select[name="account_holder"]')];
+    const select = selects[0];
+    if (select === undefined) throw new Error("holder missing");
     expect([...select.options].map((option) => option.text))
-      .toEqual(["Not set", "Joint", "Husband", "Junior", "Wife", "Someone else…"]);
+      .toEqual(["Not set", "Joint", "Anna", "Junior", "Someone else…"]);
     expect(select.value).toBe("person:Junior");
+    // A second account with a case-variant name still renders its exact saved casing as selected.
+    expect(selects[2]?.value).toBe("person:anna");
     const choose = async (value: string) => {
       await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await Promise.resolve(); });
       await settle();
     };
-    for (const [value, holder] of [["person:Wife", { kind: "person", name: "Wife" }],
+    for (const [value, holder] of [["person:Anna", { kind: "person", name: "Anna" }],
       ["joint", { kind: "joint", name: null }], ["", null]] as const) {
       await choose(value);
       expect(api.setHolder).toHaveBeenLastCalledWith(expect.anything(), holder);
@@ -1037,7 +1044,7 @@ describe("controls", () => {
     delegateApi.capabilities.mockImplementation(() => ok({
       ...authorization,
       own_budget: null,
-      delegated_budget: { permissions: ["budget.view"], can_view: true, can_edit: false, target_owner: "owner" },
+      delegated_budget: { permissions: ["budget.view"], can_view: true, can_use_receipts: false, can_edit: false },
     }));
     delegateApi.connections.mockImplementation(() => ok({
       connections: [connection],

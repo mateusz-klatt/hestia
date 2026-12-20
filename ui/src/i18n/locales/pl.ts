@@ -1585,8 +1585,6 @@ const pl: Partial<Messages> = {
   "budget.money.whose": "Czyje konto",
   "budget.money.joint": "Wspólne",
   "budget.money.holderUnset": "Nie ustawiono",
-  "budget.money.husband": "Mąż",
-  "budget.money.wife": "Żona",
   "budget.money.holderOther": "Ktoś inny…",
   "budget.money.holderName": "Nazwa",
   "budget.money.holderSave": "Zapisz nazwę",

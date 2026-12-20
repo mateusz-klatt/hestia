@@ -1604,8 +1604,6 @@ const en = {
   "budget.money.whose": "Whose account",
   "budget.money.joint": "Joint",
   "budget.money.holderUnset": "Not set",
-  "budget.money.husband": "Husband",
-  "budget.money.wife": "Wife",
   "budget.money.holderOther": "Someone else…",
   "budget.money.holderName": "Name",
   "budget.money.holderSave": "Save name",
