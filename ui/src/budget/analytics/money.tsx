@@ -84,7 +84,7 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
               <TotalCard key={total.currency} total={total} locale={locale} balancesUsable={balancesUsable} />
             ))}
           </div>
-          <HolderTable holders={shown.data.holders ?? []} locale={locale} />
+          <HolderTable holders={shown.data.holders ?? []} locale={locale} balancesUsable={balancesUsable} />
           <AccountTable data={shown.data} title={title} locale={locale} />
           <p className="budget-muted">{t("budget.money.leftNote")}</p>
           <p className="budget-muted">{t("budget.money.note")}</p>
@@ -92,6 +92,10 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
       ) : null}
     </section>
   );
+}
+
+function showPartialBalance(total: AnalyticsMoneyTotal, balancesUsable: boolean): boolean {
+  return total.status === "partial" && !(balancesUsable && total.left_now == null && total.after_cards != null);
 }
 
 function TotalCard({ total, locale, balancesUsable }: {
@@ -112,7 +116,7 @@ function TotalCard({ total, locale, balancesUsable }: {
     <article className="budget-total budget-money-total" aria-label={total.currency}>
       <div className="budget-limit-main">
         <h4>{total.currency}</h4>
-        {total.status === "partial" && !(showAfterCards && balancesUsable)
+        {showPartialBalance(total, balancesUsable)
           ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
@@ -139,7 +143,9 @@ function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
 }
 
 /** Where the money is, by person. A joint account is its own row, because it can't be split. */
-function HolderTable({ holders, locale }: { holders: AnalyticsMoneyHolder[]; locale: string }) {
+function HolderTable({ holders, locale, balancesUsable }: {
+  holders: AnalyticsMoneyHolder[]; locale: string; balancesUsable: boolean;
+}) {
   const rows = holders.flatMap(({ holder, totals }) => totals.map((total) => ({ holder, total })));
   if (rows.length === 0) return null;
   const multiCurrency = new Set(rows.map(({ total }) => total.currency)).size > 1;
@@ -167,7 +173,8 @@ function HolderTable({ holders, locale }: { holders: AnalyticsMoneyHolder[]; loc
               <tr key={`${holder?.kind ?? ""}|${holder?.name ?? ""}|${total.currency}`}>
                 <th scope="row">
                   {label}
-                  {total.status === "partial" ? <> <span className="budget-chip budget-warn">{t("budget.money.partial")}</span></> : null}
+                  {showPartialBalance(total, balancesUsable)
+                    ? <> <span className="budget-chip budget-warn">{t("budget.money.partial")}</span></> : null}
                 </th>
                 <td><strong>{money(total.current)}</strong></td>
                 <td>{money(total.card_debt)}</td>

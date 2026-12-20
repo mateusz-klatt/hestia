@@ -250,6 +250,21 @@ describe("MoneyPanel", () => {
     ]);
   });
 
+  it.each([
+    ["available", "Joint90.00 PLN———"],
+    ["stale", "Joint Incomplete90.00 PLN———"],
+  ] as const)("shows holder balances with %s account data and unknown next-month income", async (status, expected) => {
+    const holder = { kind: "joint", name: null };
+    const subtotal = total({ status: "partial", left_now: null });
+    await show(ok({
+      ...moneyOf([account({ holder, status, for_later: null, left_now: null })], [subtotal]),
+      holders: [{ holder, totals: [subtotal] }],
+    }));
+
+    const row = host.querySelector('[aria-label="Where the money is"] tbody tr');
+    expect(row?.textContent).toBe(expected);
+  });
+
   it("shows no table by person until an account has a holder with totals", async () => {
     await show(ok({ ...moneyOf([account()]), holders: [] }));
     expect(host.querySelector('[aria-label="Where the money is"]')).toBeNull();
