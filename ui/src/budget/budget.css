@@ -932,14 +932,28 @@
   .budget-month-dashboard-table thead th:first-child { min-width: 10.5rem; }
   .budget-chart-data-table th[scope="row"],
   .budget-chart-data-table thead th:first-child { min-width: 8.5rem; max-width: 10.5rem; }
+  .budget-year { display: table; table-layout: fixed; }
+  .budget-year th,
+  .budget-year td {
+    padding-inline: .35rem;
+    vertical-align: top;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .budget-year .budget-link {
+    max-inline-size: 100%;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   /* Preserve table semantics on Year, Limits, Quarantine, and Account detail tables too. */
-  .budget-year,
   .budget-limits-table,
   .budget-transactions { display: block; overflow-x: auto; max-width: 100%; }
   :is(.budget-year, .budget-limits-table, .budget-transactions) thead { display: table-header-group; }
   :is(.budget-year, .budget-limits-table, .budget-transactions) tbody { display: table-row-group; }
   :is(.budget-year, .budget-limits-table, .budget-transactions) tbody tr { display: table-row; border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; border-top: 1px solid var(--border); }
-  :is(.budget-year, .budget-limits-table, .budget-transactions) tbody td { display: table-cell; white-space: nowrap; }
+  :is(.budget-year, .budget-limits-table, .budget-transactions) tbody td { display: table-cell; }
+  :is(.budget-limits-table, .budget-transactions) tbody td { white-space: nowrap; }
   :is(.budget-year, .budget-limits-table, .budget-transactions) tbody td::before { content: none; }
 }
 @media (max-width: 360px) {
