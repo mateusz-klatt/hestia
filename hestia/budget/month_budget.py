@@ -715,6 +715,7 @@ def _expected_income_for_category(
 def _compute_expected_income(
     period: str,
     current_month: str,
+    evaluation_date: str,
     income_start: str,
     income_end: str,
     income_category_ids: tuple[str, ...],
@@ -723,7 +724,7 @@ def _compute_expected_income(
 ) -> dict:
     if period != current_month:
         return {"status": "historical", "total": None, "items": []}
-    if not income_category_ids:
+    if evaluation_date > income_end or not income_category_ids:
         return {"status": "none", "total": _ZERO, "items": []}
 
     any_prior = False
@@ -1413,7 +1414,7 @@ def _evaluate_monthly_budget_core(
     remaining = _sub_money(start_budget, spent)
     summary = {"start_budget": start_budget, "spent": spent, "remaining": remaining}
     expected_income = _compute_expected_income(
-        effective_period, current_month, income_start, income_end,
+        effective_period, current_month, evaluation_date, income_start, income_end,
         settings.income_category_ids, prior_income_by_cat, current_income_by_cat,
     )
     exclude_expected = _ZERO
