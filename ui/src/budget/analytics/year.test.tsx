@@ -85,6 +85,19 @@ describe("year view", () => {
     expect(host.querySelector('table[aria-label="Months EUR"] thead')?.textContent).not.toContain("To classify");
   });
 
+  it("pairs each compact month amount with its label and opens the same month", async () => {
+    const onOpenMonth = await show((period) => Promise.resolve({ ok: true, data: yearOf(period, true) }));
+    const month = host.querySelector('section[aria-label="Months PLN"] li');
+    const button = month?.querySelector<HTMLButtonElement>('button[aria-label="Open January"]');
+    if (!month || !button) throw new Error("Compact month missing");
+
+    expect([...month.querySelectorAll("dl > div")].map((pair) => [pair.querySelector("dt")?.textContent, pair.querySelector("dd")?.textContent]))
+      .toEqual([["Spending", "100.00 PLN"], ["Income", "2,000.00 PLN"], ["To classify", "5.00 PLN"]]);
+    expect(host.querySelector('section[aria-label="Months EUR"] li dl')?.textContent).toBe("Spending—Income—");
+    await click(button);
+    expect(onOpenMonth).toHaveBeenCalledExactlyOnceWith("2026-01");
+  });
+
   it("shows the top categories and the uncategorised link, and expands all categories inline", async () => {
     const organise = vi.fn();
     const onOpenMonth = await show((period) => Promise.resolve({ ok: true, data: {

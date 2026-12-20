@@ -1,6 +1,6 @@
 // The year view (2D): the year's server totals and, per currency, one row per month from the same answer.
 // Choosing a month opens it in the month view; nothing is added up in the browser.
-import { useCallback, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import type { BudgetAccount, BudgetConnection } from "../model";
@@ -40,33 +40,60 @@ export function YearView({ api, accounts, connections = [], locale, revision, on
     data.months.length === 0 ? null : data.currencies.map((total) => {
       const unclassified = data.months.some((item) => item.currencies.some((value) =>
         value.currency === total.currency && !isZero(value.unclassified_credit)));
+      const fields = [
+        ["net_spending", t("budget.year.spending")],
+        ["income", t("budget.year.income")],
+        ["unclassified_credit", t("budget.year.toClassify")],
+      ] as const;
+      const visibleFields = unclassified ? fields : fields.slice(0, 2);
+      const name = t("budget.year.monthsForCurrency", { currency: total.currency });
+      const caption = `${t("budget.year.months")} · ${total.currency}`;
+      const money = (amount: string | undefined) => (amount === undefined ? t("budget.year.noData") : formatAmount(amount, total.currency, locale));
+      const rows = data.months.map(({ month, currencies }) => {
+        const value = currencies.find((entry) => entry.currency === total.currency);
+        const monthLabel = monthName(month, locale);
+        return {
+          month,
+          button: <button type="button" className="budget-link" aria-label={t("budget.year.open", { month: monthLabel })}
+            onClick={() => { onOpenMonth(month); }}>{monthLabel}</button>,
+          amounts: visibleFields.map(([field, label]) => ({ field, label, amount: money(value?.[field]) })),
+        };
+      });
       return (
-        <table key={total.currency} className="budget-year" aria-label={t("budget.year.monthsForCurrency", { currency: total.currency })}>
-          <caption>{t("budget.year.months")} · {total.currency}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("budget.year.month")}</th><th scope="col">{t("budget.year.spending")}</th><th scope="col">{t("budget.year.income")}</th>
-              {unclassified ? <th scope="col">{t("budget.year.toClassify")}</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {data.months.map((item) => {
-              const value = item.currencies.find((entry) => entry.currency === total.currency);
-              const money = (amount: string | undefined) => (amount === undefined ? t("budget.year.noData") : formatAmount(amount, total.currency, locale));
-              const name = monthName(item.month, locale);
-              return (
-                <tr key={item.month}>
-                  <th scope="row">
-                    <button type="button" className="budget-link" aria-label={t("budget.year.open", { month: name })} onClick={() => { onOpenMonth(item.month); }}>{name}</button>
-                  </th>
-                  <td>{money(value?.net_spending)}</td>
-                  <td>{money(value?.income)}</td>
-                  {unclassified ? <td>{money(value?.unclassified_credit)}</td> : null}
+        <Fragment key={total.currency}>
+          <table className="budget-year" aria-label={name}>
+            <caption>{caption}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("budget.year.month")}</th>
+                {visibleFields.map(([field, label]) => <th key={field} scope="col">{label}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ month, button, amounts }) => (
+                <tr key={month}>
+                  <th scope="row">{button}</th>
+                  {amounts.map(({ field, amount }) => <td key={field}>{amount}</td>)}
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
+              ))}
+            </tbody>
+          </table>
+          <section className="budget-year-compact" aria-label={name}>
+            <h4>{caption}</h4>
+            <ul role="list">
+              {rows.map(({ month, button, amounts }) => (
+                <li key={month}>
+                  {button}
+                  <dl>
+                    {amounts.map(({ field, label, amount }) => (
+                      <div key={field}><dt>{label}</dt><dd>{amount}</dd></div>
+                    ))}
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </Fragment>
       );
     })
   ), [locale, onOpenMonth]);
