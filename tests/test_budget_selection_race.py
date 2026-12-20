@@ -129,27 +129,28 @@ class BudgetSelectionRaceTests(AdvancingTime, unittest.TestCase):
     def test_adding_account_during_transactions_defers_with_control_changed_and_subsequent_job_succeeds(self):
         self.seed_first()
         before_version = self.rows(db.BudgetConnection)[0].control_version
-        bank = self.mutating_bank("/transactions", lambda: self.select_account("second", True))
+        bank = self.mutating_bank("/balances", lambda: self.select_account("second", True))
         job = self.run_job(bank, key="selection-race-key-0001")
         self.assert_clean_deferral(job, debit_count=1)
         self.assertEqual(self.rows(db.BudgetConnection)[0].control_version, before_version)
-        self.assertFalse(any(path.endswith("/balances") for path, _ in bank.calls))
+        self.assertFalse(any(path.endswith("/transactions") for path, _ in bank.calls))
 
         # A follow-up refresh runs on the new 2-account selection without refunding the prior debit.
         next_bank = SyntheticBank(self.config)
         resumed = self.run_job(next_bank, key="selection-race-key-0002")
         self.assertEqual((resumed["status"], resumed["error"]), ("partial", None))
         paths = [path for path, _ in next_bank.calls]
-        self.assertNotIn(f"/accounts/{ACCOUNT_UID}/transactions", paths)
-        self.assertIn(f"/accounts/{ACCOUNT_UID}/balances", paths)
-        self.assertIn(f"/accounts/{SECOND_UID}/transactions", paths)
+        self.assertNotIn(f"/accounts/{ACCOUNT_UID}/balances", paths)
+        self.assertIn(f"/accounts/{ACCOUNT_UID}/transactions", paths)
         self.assertIn(f"/accounts/{SECOND_UID}/balances", paths)
+        self.assertIn(f"/accounts/{SECOND_UID}/transactions", paths)
         self.assertEqual(len(self.rows(db.BudgetAcquisition)), 4)
-        self.assertEqual({row.entry_reference for row in self.rows(db.BudgetTransaction)}, {"seed-only", "second-ref"})
+        self.assertEqual({row.entry_reference for row in self.rows(db.BudgetTransaction)},
+                         {"seed-only", "ref-1", "second-ref"})
 
     def test_deselecting_account_during_balances_defers_and_keeps_both_debits(self):
         self.seed_first()
-        bank = self.mutating_bank("/balances", lambda: self.select_account("synthetic-hash", False))
+        bank = self.mutating_bank("/transactions", lambda: self.select_account("synthetic-hash", False))
         job = self.run_job(bank, key="selection-race-key-0003")
         self.assert_clean_deferral(job, debit_count=2)
         self.assertEqual(len(bank.calls), 3)
@@ -260,18 +261,18 @@ class BudgetSelectionRaceTests(AdvancingTime, unittest.TestCase):
     def test_late_provider_errors_after_selection_change_are_fenced_while_preserving_real_rate_limit(self):
         self.seed_first()
         bank_401 = self.mutating_bank(
-            "/transactions", lambda: self.select_account("second", True),
+            "/balances", lambda: self.select_account("second", True),
             failure=BudgetAPIError(401, "authorization"),
         )
         job_401 = self.run_job(bank_401, key="selection-race-key-0006")
         self.assert_clean_deferral(job_401, debit_count=1)
-        self.assertFalse(any(path.endswith("/balances") for path, _ in bank_401.calls))
+        self.assertFalse(any(path.endswith("/transactions") for path, _ in bank_401.calls))
 
-        # Advance 12h so synthetic-hash/transactions is due again, then trigger a 429 + selection toggle.
+        # Advance 12h so synthetic-hash/balances is due again, then trigger a 429 + selection toggle.
         self.now += 43200
         retry = self.now + 864000
         bank_429 = self.mutating_bank(
-            "/transactions", lambda: self.select_account("second", False),
+            "/balances", lambda: self.select_account("second", False),
             failure=BudgetAPIError(
                 429, "rate_limit", True,
                 provider_code="ASPSP_RATE_LIMIT_EXCEEDED",
@@ -282,10 +283,10 @@ class BudgetSelectionRaceTests(AdvancingTime, unittest.TestCase):
         self.assert_clean_deferral(job_429, debit_count=2)
         first_id = self.accounts["synthetic-hash"]
         components = {row.operation: row for row in self.rows(db.BudgetComponent) if row.account_id == first_id}
-        self.assertEqual(components["transactions"].retry_at, retry)
-        self.assertTrue(components["transactions"].suspended)
-        self.assertIsNone(components["balances"].retry_at)
-        self.assertFalse(components["balances"].suspended)
+        self.assertEqual(components["balances"].retry_at, retry)
+        self.assertTrue(components["balances"].suspended)
+        self.assertIsNone(components["transactions"].retry_at)
+        self.assertFalse(components["transactions"].suspended)
 
     def test_connection_control_version_and_open_consent_flow_survive_account_selection_toggle(self):
         consent_store = BudgetConsentStore(self.sessions, clock=lambda: self.now)

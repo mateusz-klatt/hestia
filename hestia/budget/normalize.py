@@ -53,6 +53,7 @@ class AccountSnapshot:
     bank_metadata: BankMetadata | None = None
     balances_diagnostic: ProviderDiagnostic | None = None
     transactions_diagnostic: ProviderDiagnostic | None = None
+    transactions_after_balances: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,16 +334,17 @@ def _component(primary, operation, budget, before_component, fetch, wanted=None)
 
 def _selected_account(client, primary, uid, start, end, budget, before_component, wanted=None, bank_account=None, country=None):
     metadata = MetadataCollector(bank_account, country=country)
+    balances, balances_error, balances_diagnostic = _component(
+        primary, "balances", budget, before_component, lambda: _balances(client, uid, budget), wanted)
     transactions, transactions_error, transactions_diagnostic = _component(
         primary, "transactions", budget, before_component,
         lambda: _transactions(client, uid, start, end, budget, metadata), wanted)
-    balances, balances_error, balances_diagnostic = _component(
-        primary, "balances", budget, before_component, lambda: _balances(client, uid, budget), wanted)
     if transactions is None:
         metadata.rows.clear()
     return AccountSnapshot(primary, balances, transactions, balances_error, transactions_error,
                            metadata.finish(context={"identification_hash": primary}),
-                           balances_diagnostic, transactions_diagnostic)
+                           balances_diagnostic, transactions_diagnostic,
+                           transactions_after_balances=balances is not None and transactions is not None)
 
 
 def fetch_snapshot(client, session_id: str, connection: ConnectionConfig, *, today: date, now=None,

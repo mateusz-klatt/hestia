@@ -182,6 +182,12 @@ TOOLS = {tool.name: tool for tool in (
                  "forecast", {"months": {"type": "integer", "minimum": 1, "maximum": 12,
                                          "description": "Horizon in months (default 3)."},
                               "currency": _CURRENCY}, integers=("months",)),
+    _budget_tool("budget_accounts", "Money on accounts",
+                 "What is available on each bank account now, what is owed on credit cards, the totals, and the income "
+                 "that came in on each account. Balances are as of fetched_at (Unix seconds), because the bank is read "
+                 "at most twice a day. Purchases the bank has not settled yet already lower the available amount, but "
+                 "are not among the transactions.",
+                 analytics_api._MONEY_OP, {}),
     Tool(name="alarm_status", title="Away-alarm status",
          description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
                       "does not count and the last event."),

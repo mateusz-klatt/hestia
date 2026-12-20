@@ -31,10 +31,12 @@ from sqlalchemy import and_, case, delete, func, or_, select, text, tuple_
 from sqlalchemy.orm import aliased
 
 from .. import authz, db
+from . import account_label as account_label_mod
 from . import analytics_core as core
 from . import device_token
 from . import ingress_credential
 from . import forecast as forecast_mod
+from . import money as money_mod
 from . import month_budget as month_budget_mod
 from . import owner_inbox as inbox_mod
 from . import quarantine as quarantine_mod
@@ -46,7 +48,7 @@ from .client import _reject_constant, _unique_error_fields
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
-from .store import BudgetStoreError, load_credit_limits
+from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages
 from .views import BudgetHTTPStore
 
 MAX_ROWS = 100_000
@@ -1799,6 +1801,71 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through,
         )
+
+    @staticmethod
+    def _money_accounts(session, owner):
+        """Every selected account with its stored balances, label and fetch time."""
+        account, display, identity = db.BudgetAccount, db.BudgetAccountDisplay, db.BudgetAccountIdentity
+        fetched_at = select(db.BudgetComponent.last_success).where(
+            db.BudgetComponent.account_id == account.id, db.BudgetComponent.operation == "balances").scalar_subquery()
+        transactions_fetched_at = select(db.BudgetComponent.last_success).where(
+            db.BudgetComponent.account_id == account.id,
+            db.BudgetComponent.operation == "transactions").scalar_subquery()
+        rows = session.execute(
+            select(account.id, account.kind, account.kind_confirmed_at, account.balances_json,
+                   db.BudgetConnection.bank_name, display.product, display.currency, display.masked_suffix,
+                   identity.identities_json, fetched_at, transactions_fetched_at)
+            .join(db.BudgetConnection)
+            .outerjoin(display, display.account_id == account.id)
+            .outerjoin(identity, and_(identity.account_id == account.id, identity.owner == account.owner))
+            .where(account.owner == owner, db.BudgetConnection.owner == owner, account.enabled,
+                   account.closed.is_(False))
+            .order_by(account.id)).all()
+        try:
+            account_ids = [row[0] for row in rows]
+            limits = load_credit_limits(session, account_ids)
+            coverages = load_ledger_coverages(session, account_ids)
+            unresolved_by_account = defaultdict(list)
+            if account_ids:
+                for acc_id, payload_raw in session.execute(
+                    select(db.BudgetUnresolved.account_id, db.BudgetUnresolved.payload_json)
+                    .where(db.BudgetUnresolved.account_id.in_(account_ids))
+                    .order_by(db.BudgetUnresolved.account_id, db.BudgetUnresolved.ordinal)
+                ):
+                    unresolved_by_account[acc_id].append(json.loads(payload_raw))
+            result = []
+            for row in rows:
+                label = account_label_mod.account_label(row[7], row[8])
+                suffix = None if label is None else label[-account_label_mod.SUFFIX_LENGTH:]
+                result.append({
+                    "id": row[0], "kind": "unknown" if row[2] is None else row[1], "balances": json.loads(row[3]),
+                    "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
+                    "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
+                    "ledger_coverage": coverages.get(row[0]), "unresolved": unresolved_by_account[row[0]],
+                })
+            return result
+        except (BudgetStoreError, ValueError, TypeError):
+            raise AnalyticsError(_DATA_ERROR, 500) from None
+
+    def money(self, owner):
+        """The money on the selected accounts and the income that came in, from one read-only snapshot."""
+        try:
+            with _read_lock, self._read(owner) as session:
+                evaluated_at = float(self._now())
+                configs = month_budget_mod.load_month_config()
+                snapshot = self._projection(session, owner)
+                accounts = self._money_accounts(session, owner)
+                return money_mod.evaluate_money(
+                    evaluated_at=evaluated_at, accounts=accounts, transactions=snapshot["transactions"],
+                    categories=snapshot["categories"], settings=None if configs is None else configs.get(owner))
+        except month_budget_mod.MonthLimitError:
+            raise AnalyticsError(_LIMIT_ERROR, 413) from None
+        except month_budget_mod.MonthDataError:
+            raise AnalyticsError(_DATA_ERROR, 500) from None
+        except AnalyticsError as exc:
+            if exc.status == 400:
+                raise AnalyticsError(_DATA_ERROR, 500) from None
+            raise
 
     @staticmethod
     def _inbox_consent_entries(session, owner, evaluated_at):

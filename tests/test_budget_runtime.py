@@ -160,8 +160,8 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
         factory.assert_called_once_with(APP, FAKE_KEY)
         self.assertEqual(repeated["results"], [{"connection": "bank", "state": "deferred"}])
         self.assertEqual([path for path, _ in bank.calls], [f"/sessions/{APP}",
-                         f"/accounts/{ACCOUNT_UID}/transactions", f"/accounts/{ACCOUNT_UID}/balances"])
-        self.assertEqual(bank.calls[1][1], {"date_from": "2025-11-21", "date_to": "2026-11-20"})
+                         f"/accounts/{ACCOUNT_UID}/balances", f"/accounts/{ACCOUNT_UID}/transactions"])
+        self.assertEqual(bank.calls[2][1], {"date_from": "2025-11-21", "date_to": "2026-11-20"})
         account = self.rows(db.BudgetAccount)[0]
         self.assertEqual(json.loads(account.balances_json)[0]["balance_amount"]["amount"], "-12.345")
         self.assertEqual(json.loads(self.rows(db.BudgetTransaction)[0].payload_json)["amount"],
@@ -175,7 +175,7 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
         bank = SyntheticBank(self.config)
         get = bank.get
         def interrupt(path, query=None):
-            if path.endswith("/balances"):
+            if path.endswith("/transactions"):
                 raise SystemExit("simulated interruption")
             return get(path, query)
         bank.get = interrupt

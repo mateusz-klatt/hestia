@@ -508,7 +508,8 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("budget_native_read", features["features"])
         for method, path in sorted(device_token.NATIVE_READ_ALLOWED):
             params = ({"period": "2026-11", "currency": "PLN"}
-                      if path.startswith("/api/budget/analytics/") and not path.endswith("/categories") else None)
+                      if path.startswith("/api/budget/analytics/") and not path.endswith(("/categories", "/money"))
+                      else None)
             read = await self.client.request(method, path, params=params,
                 headers={"Authorization": "Bearer " + result["token"]})
             self.assertEqual(read.status, 200, f"{path}: {await read.text()}")

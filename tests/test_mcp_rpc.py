@@ -129,7 +129,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_BUDGET_HTTP_ENABLED": "1"}):
             names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(len(names), 6)
+        self.assertEqual(len(names), 7)
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         self.assertEqual((await (await self.rpc("tools/list", token=viewer)).json())["result"]["tools"], [])
         with mock.patch.object(mcp_tools, "live_permissions", side_effect=RuntimeError("synthetic")):
@@ -665,8 +665,8 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
 
     async def test_budget_tools(self):
         names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(names[:5], ["budget_overview", "budget_month", "budget_transactions", "budget_recurring",
-                                     "budget_forecast"])
+        self.assertEqual(names[:6], ["budget_overview", "budget_month", "budget_transactions", "budget_recurring",
+                                     "budget_forecast", "budget_accounts"])
         overview = await self.call("budget_overview", {"period": "2026-11"})
         self.assertFalse(overview["isError"], overview)
         page = await self.call("budget_transactions", {"period": "2026", "limit": 1.0})
@@ -681,6 +681,13 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["structuredContent"]["error"]["code"], "invalid_arguments")
         unknown = await self.call("budget_transactions", {"period": "2026", "category_id": "unknown"})
         self.assertTrue(unknown["isError"])
+
+    async def test_the_accounts_tool_returns_balances(self):
+        result = await self.call("budget_accounts")
+        self.assertFalse(result["isError"], result)
+        self.assertTrue(result["structuredContent"]["accounts"])
+        self.assertLessEqual({"available", "debt", "fetched_at", "incomes"},
+                             set(result["structuredContent"]["accounts"][0]))
 
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""

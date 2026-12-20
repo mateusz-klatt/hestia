@@ -122,7 +122,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                   "quarantine": api_contract.BudgetAnalyticsQuarantine,
                   "forecast": api_contract.BudgetAnalyticsForecast,
                   "monthly-budget": api_contract.BudgetAnalyticsMonthlyBudget,
-                  "monthly-budget/charts": api_contract.BudgetAnalyticsMonthlyBudgetCharts}
+                  "monthly-budget/charts": api_contract.BudgetAnalyticsMonthlyBudgetCharts,
+                  "money": api_contract.BudgetAnalyticsMoney}
         self.assertEqual(set(models), set(analytics_api.READS))
         before = len(self.rows(db.BudgetAcquisition))
         with mock.patch.object(config, "load_config", side_effect=AssertionError("No configuration read")), \

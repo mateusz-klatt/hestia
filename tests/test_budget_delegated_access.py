@@ -205,7 +205,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                  "rules": None, "transfers": {"period": PERIOD}, "recurring": None,
                  "spending-limits": {"period": PERIOD}, "mortgages": None,
                  "mortgage-reference-candidates": None, "quarantine": None, "forecast": None,
-                 "monthly-budget": None, "monthly-budget/charts": None, "uncategorised": None}
+                 "monthly-budget": None, "monthly-budget/charts": None, "money": None, "uncategorised": None}
         for operation, params in reads.items():
             response = await self.get(analytics_api.PREFIX + "/" + operation, member, params)
             self.assertEqual(response.status, 200, f"{operation}: {await response.text()}")
@@ -221,6 +221,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                          {json.dumps({"actor": "member", "via": "browser"}, sort_keys=True)})
         self.assertIn("connections", {action for _o, _a, action, _after in rows})
         self.assertIn("analytics/transactions", {action for _o, _a, action, _after in rows})
+        self.assertIn("analytics/money", {action for _o, _a, action, _after in rows})
         count = len(rows)
         await self.get(api.PREFIX + "/connections", member)
         self.assertEqual(len(self.audit_rows()), count)  # throttled inside the 60-second window
@@ -344,7 +345,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         token = self.bearer(issued, api_contract.CONTRACT_VERSION)
         for method, path in sorted(device_token.NATIVE_READ_ALLOWED):
             params = ({"period": PERIOD} if path.startswith(analytics_api.PREFIX)
-                      and not path.endswith("/categories") else None)
+                      and not path.endswith(("/categories", "/money")) else None)
             response = await self.client.request(method, path, params=params, headers=token)
             self.assertEqual(response.status, 200, f"{path}: {await response.text()}")
         page = await (await self.get(analytics_api.PREFIX + "/transactions", token,

@@ -81,6 +81,7 @@ NATIVE_READ_ALLOWED = frozenset({
     ("GET", "/api/budget/status"),
     ("GET", "/api/budget/analytics/monthly-budget"),
     ("GET", "/api/budget/analytics/monthly-budget/charts"),
+    ("GET", "/api/budget/analytics/money"),
     ("GET", "/api/budget/analytics/transactions"),
     ("GET", "/api/budget/analytics/overview"),
     ("GET", "/api/budget/analytics/categories"),

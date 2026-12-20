@@ -447,7 +447,7 @@ class ComponentRuntimeTests(ComponentCase):
         bank = SyntheticBank(self.config)
         get = bank.get
         def fail_second(path, query=None):
-            if path == f"/accounts/{SECOND_UID}/transactions":
+            if path == f"/accounts/{SECOND_UID}/balances":
                 bank.calls.append((path, query))
                 raise BudgetAPIError(401, "authorization")
             return get(path, query)
@@ -458,19 +458,19 @@ class ComponentRuntimeTests(ComponentCase):
         self.assertEqual(self.state()["last_success"], previous_success)
         self.assertEqual(self.state()["last_error"], "authorization")
         self.assertEqual([path for path, _ in bank.calls], [f"/sessions/{APP}",
-                         f"/accounts/{ACCOUNT_UID}/transactions", f"/accounts/{ACCOUNT_UID}/balances",
-                         f"/accounts/{SECOND_UID}/transactions"])
-        attempted_at = {("synthetic-hash", "transactions"): started,
-                        ("synthetic-hash", "balances"): started + 1,
-                        ("second-hash", "transactions"): started + 2}
-        for primary, operations in (("synthetic-hash", OPERATIONS), ("second-hash", ("transactions",))):
+                         f"/accounts/{ACCOUNT_UID}/balances", f"/accounts/{ACCOUNT_UID}/transactions",
+                         f"/accounts/{SECOND_UID}/balances"])
+        attempted_at = {("synthetic-hash", "balances"): started,
+                        ("synthetic-hash", "transactions"): started + 1,
+                        ("second-hash", "balances"): started + 2}
+        for primary, operations in (("synthetic-hash", OPERATIONS), ("second-hash", ("balances",))):
             for operation in operations:
                 part = self.components(primary)[operation]
                 self.assertEqual(part["last_attempt"], attempted_at[(primary, operation)])
                 self.assertEqual(part["last_success"], previous_success)
                 self.assertEqual(part["last_error"], "authorization")
                 self.assertIsNone(part["attempt_id"])
-        unvisited = self.components("second-hash")["balances"]
+        unvisited = self.components("second-hash")["transactions"]
         self.assertEqual(unvisited["last_attempt"], previous_success)
         self.assertIsNone(unvisited["last_error"])
 
@@ -529,16 +529,19 @@ class ComponentRuntimeTests(ComponentCase):
         self.config = configuration(accounts=("synthetic-hash", "second-hash"))
         prepare_selected(self.store, self.config)
         bank = SyntheticBank(self.config)
+        bal_bytes = len(json.dumps(normalize.normalize_balances(
+            bank.get(f"/accounts/{ACCOUNT_UID}/balances"))[0], separators=(",", ":")).encode("utf-8"))
+        bank.calls.clear()
         started = self.now
-        with mock.patch.object(normalize, "MAX_TRANSACTIONS", 1):
+        with mock.patch.object(normalize, "MAX_NORMALIZED_BYTES", bal_bytes):
             result = self.acquire(bank)
         self.assertEqual(result["results"], [{"connection": "bank", "state": "partial"}])
-        self.assertEqual([path for path, _ in bank.calls], [f"/sessions/{APP}", f"/accounts/{ACCOUNT_UID}/transactions"])
+        self.assertEqual([path for path, _ in bank.calls], [f"/sessions/{APP}", f"/accounts/{ACCOUNT_UID}/balances"])
         parts = self.components()
-        self.assertEqual(parts["transactions"]["last_attempt"], started)
-        self.assertEqual(parts["transactions"]["last_success"], self.now)
-        self.assertIsNone(parts["balances"]["last_attempt"])
-        self.assertEqual(parts["balances"]["last_error"], "limit_exceeded")
+        self.assertEqual(parts["balances"]["last_attempt"], started)
+        self.assertEqual(parts["balances"]["last_success"], self.now)
+        self.assertIsNone(parts["transactions"]["last_attempt"])
+        self.assertEqual(parts["transactions"]["last_error"], "limit_exceeded")
         self.assertIsNone(self.account("second-hash").last_attempt)
         self.assertTrue(all(part["last_attempt"] is None for part in self.components("second-hash").values()))
 
@@ -565,9 +568,9 @@ class ComponentRuntimeTests(ComponentCase):
                 operation = path.rsplit("/", 1)[1]
                 part = self.components()[operation]
                 self.assertIsNotNone(part["attempt_id"])
-                self.assertEqual(part["last_attempt"], started if operation == "transactions" else started + 1)
+                self.assertEqual(part["last_attempt"], started if operation == "balances" else started + 1)
                 self.assertEqual(part["lease_until"], part["last_attempt"] + 900)
-            if path.endswith("/balances"):
+            if path.endswith("/transactions"):
                 raise SystemExit("synthetic interruption")
             return get(path, query)
         bank.get = interrupt

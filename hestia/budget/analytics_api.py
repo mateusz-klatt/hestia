@@ -31,6 +31,7 @@ MAX_UNCATEGORISED_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_TRANSACTIONS_BY_KEYS_BYTES = 1048576
 _MONTHLY_BUDGET_OP = "monthly-budget"
 _MONTHLY_BUDGET_CHARTS_OP = "monthly-budget/charts"
+_MONEY_OP = "money"
 _TRANSACTIONS_BY_KEYS_OP = "transactions-by-keys"
 _QUARANTINE_DISMISS_OP = "quarantine-dismiss"
 _QUARANTINE_DISMISS_BATCH_OP = "quarantine-dismiss-batch"
@@ -39,7 +40,7 @@ _MORTGAGE_CANDIDATES_OP = "mortgage-reference-candidates"
 _UNCATEGORISED_OP = "uncategorised"
 READS = ("overview", "transactions", "categories", "rules", "transfers", "recurring", "spending-limits",
          "mortgages", _MORTGAGE_CANDIDATES_OP, "inbox", "quarantine", "forecast",
-         _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _UNCATEGORISED_OP)
+         _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, _UNCATEGORISED_OP)
 WRITES = {
     "category-create": (api_contract.BudgetAnalyticsCategoryCreateRequest, "create_category", "category"),
     "category-update": (api_contract.BudgetAnalyticsCategoryUpdateRequest, "update_category", "category"),
