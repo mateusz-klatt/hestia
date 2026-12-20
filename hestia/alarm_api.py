@@ -96,8 +96,14 @@ def _require_permission(request) -> "web.Response | None":
 
 async def quorum_context(engine):
     """Keep ``engine`` told about withdrawn devices for the lifetime of the HTTP service."""
-    with alarm_mod.watching_quorum(engine):
-        yield
+    try:
+        with alarm_mod.watching_quorum(engine):
+            try:
+                yield
+            finally:
+                await alarm_mod.drain_quorum_writes()
+    finally:
+        await engine.shutdown()
 
 
 def _rt_audit(rt):
@@ -491,7 +497,7 @@ def register(app, read_json_body) -> None:
             return _fail(HTTPStatus.TOO_MANY_REQUESTS, "alarm_rate_limited", retry=wait)
         try:
             # The write may wait for the lock, which must not hold up the loop's alarm timers.
-            since = await asyncio.to_thread(
+            since = await alarm_mod.run_quorum_write(
                 change, _engine(request)._factory, actor, _session_write_check(request))
         except BudgetAccessDenied as exc:
             return _access_withdrawn(exc)

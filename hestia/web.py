@@ -871,7 +871,7 @@ async def _auth_middleware(request, handler):
     ):
         target = request.raw_path.partition("?")[0]
         try:
-            decision = await asyncio.to_thread(
+            decision = await alarm.run_quorum_write(
                 device_token.decide,
                 request.method, target, request.headers, request.cookies, _SESSION_SECRET,
                 _now(), clock=_now,
@@ -1410,7 +1410,7 @@ async def _qr_redeem(request):
     if retry is not None:
         return _auth_error(HTTPStatus.TOO_MANY_REQUESTS, "qr_rate_limited", retry=retry)
     try:
-        result = await asyncio.to_thread(auth_qr.redeem, configured, code, now=_now(), secret=_SESSION_SECRET)
+        result = await alarm.run_quorum_write(auth_qr.redeem, configured, code, now=_now(), secret=_SESSION_SECRET)
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return _incompatible_bridge_response(request)
     if result is None:
@@ -1455,7 +1455,7 @@ async def _device_exchange(request):
     ):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
     try:
-        result = await asyncio.to_thread(
+        result = await alarm.run_quorum_write(
             lambda: device_token.open_store(session_secret=_SESSION_SECRET).exchange(
                 ctx.username, body["device_name"], prior, generation=ctx.generation, jti=ctx.jti,
                 session_expires_at=ctx.expiry,
@@ -1854,14 +1854,12 @@ async def _me_password(request):
         _audit(_rt(request), user, "password", result="invalid")
         return _json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "current password is incorrect"})
     new_hash = await loop.run_in_executor(None, lambda: auth.hash_password(new))
-    wrote = await loop.run_in_executor(
-        None,
-        lambda: store_sql.set_user_password(
-            user,
-            new_hash,
-            expected_hash=snapshot.password_hash,
-            expected_generation=snapshot.generation,
-        ),
+    wrote = await alarm.run_quorum_write(
+        store_sql.set_user_password,
+        user,
+        new_hash,
+        expected_hash=snapshot.password_hash,
+        expected_generation=snapshot.generation,
     )
     if not wrote:                                      # account vanished between verify and write
         return _json(HTTPStatus.CONFLICT, {"ok": False, "error": "account no longer exists"})
@@ -1926,7 +1924,7 @@ async def _users_grants_write(request):
     try:
         if not await _users_backend_ready():
             return _requires_sqlite()
-        result = await asyncio.to_thread(
+        result = await alarm.run_quorum_write(
             store_sql.replace_user_grants,
             username,
             body["grants"],
@@ -1980,8 +1978,7 @@ async def _users_role(request):
         return _json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "you cannot change your own role"})
     if not await _users_backend_ready():
         return _requires_sqlite()
-    outcome = await asyncio.get_running_loop().run_in_executor(
-        None, lambda: store_sql.set_user_role(username, role))
+    outcome = await alarm.run_quorum_write(store_sql.set_user_role, username, role)
     failed = _user_outcome(outcome)
     if failed is not None:
         return failed
@@ -2005,8 +2002,7 @@ async def _users_disabled(request):
         return _json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "you cannot disable your own account"})
     if not await _users_backend_ready():
         return _requires_sqlite()
-    outcome = await asyncio.get_running_loop().run_in_executor(
-        None, lambda: store_sql.set_user_disabled(username, disabled))
+    outcome = await alarm.run_quorum_write(store_sql.set_user_disabled, username, disabled)
     failed = _user_outcome(outcome)
     if failed is not None:
         return failed
@@ -2035,7 +2031,7 @@ async def _users_reset_password(request):
     if not await _users_backend_ready():
         return _requires_sqlite()
     new_hash = await loop.run_in_executor(None, lambda: auth.hash_password(new))
-    wrote = await loop.run_in_executor(None, lambda: store_sql.set_user_password(username, new_hash))
+    wrote = await alarm.run_quorum_write(store_sql.set_user_password, username, new_hash)
     if not wrote:
         return _json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "no such user"})
     _audit(_rt(request), _actor(request), "user_password", target=username)
@@ -2660,8 +2656,10 @@ def make_app(rt):
     from .alarm_push_api import register as register_alarm_push
     alarm_engine = attach_engine(rt, recover=False)
     # Recover the alarm before budget startup launches background SQLite writers.
+    # On teardown, push_context (index 0) exits last after quorum_context (index 1) drains
+    # executor-backed quorum writes and shuts down alarm_engine while push hooks are still installed.
     app.cleanup_ctx.insert(0, lambda _app: push_context(rt, alarm_engine))
-    app.cleanup_ctx.append(lambda _app: quorum_context(alarm_engine))
+    app.cleanup_ctx.insert(1, lambda _app: quorum_context(alarm_engine))
     register_alarm(app, _read_json_body)
     register_alarm_push(app)
     mcp_api.register(app, login_limiter=app[_LOGIN_LIMITER_KEY])
@@ -2746,6 +2744,10 @@ async def start_web(rt, host: str = None, port: int = None):
 async def stop_web(handle: _WebHandle) -> None:
     rt = handle.runner.app[_RT_KEY]
     engine = getattr(rt, "alarm_engine", None)
-    if engine is not None:
-        await engine.shutdown()
-    await handle.runner.cleanup()
+    try:
+        # Drain in-flight HTTP handlers before stopping the alarm history worker so quorum commits
+        # (e.g. credential revocations) finish queueing their final reconciliation.
+        await handle.runner.cleanup()
+    finally:
+        if engine is not None:
+            await engine.shutdown()

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 from pydantic import ValidationError
 
-from .. import auth, authz, store_sql
+from .. import alarm as alarm_mod, auth, authz, store_sql
 from ..api_contract import (BudgetBackgroundSelectionRequest, BudgetConnectionStateRequest,
                             BudgetCreditLimitRequest, BudgetKindRequest, BudgetRefreshRequest, BudgetSelectionRequest)
 from ..db import init_db
@@ -264,7 +264,9 @@ def _executor(request):
 async def _settled_thread(operation):
     """Drain the executor result across repeated cancellations before propagating one."""
     # Run in a copy of this context, so the ingress credential bound for the request reaches the store.
-    worker = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, operation)
+    worker = alarm_mod.track_quorum_write(
+        asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, operation)
+    )
     cancelled = None
     while not worker.done():
         try:

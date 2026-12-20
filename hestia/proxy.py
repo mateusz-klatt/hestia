@@ -2239,13 +2239,14 @@ async def _serve(rt, config, session_factory=_proxy_session) -> None:
             await asyncio.gather(device_srv.serve_forever(), control_srv.serve_forever())
     finally:
         try:
-            engine = getattr(rt, "alarm_engine", None)
-            if engine is not None:
-                await engine.shutdown()
+            if web_handle is not None:
+                await stop_web(web_handle)
+            else:
+                engine = getattr(rt, "alarm_engine", None)
+                if engine is not None:
+                    await engine.shutdown()
         finally:
             rt.event_bus.close()
-            if web_handle is not None:  # pragma: no branch - serving only ends with an exception
-                await stop_web(web_handle)
 
 
 def _resolve_cloud(config) -> "tuple[str, bool]":

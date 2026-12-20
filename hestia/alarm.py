@@ -6,6 +6,7 @@ H1 persists presence and events and publishes SSE + audit. Push fan-out is an
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from collections.abc import AsyncIterator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -215,6 +217,49 @@ def manager_permitted(session, actor: str, permission_id: str) -> bool:
 
 # The running engines, told of every device that joins or leaves the quorum.
 _watching: "list[AlarmEngine]" = []
+_quorum_writes_lock = threading.Lock()
+_quorum_writes: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[asyncio.Future]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def track_quorum_write(worker: asyncio.Future) -> asyncio.Future:
+    """Track an executor-backed write so HTTP shutdown joins it before dropping quorum watchers."""
+    loop = worker.get_loop()
+    with _quorum_writes_lock:
+        bucket = _quorum_writes.setdefault(loop, set())
+        bucket.add(worker)
+
+    def _done(fut: asyncio.Future) -> None:
+        with _quorum_writes_lock:
+            bucket.discard(fut)
+        # Consume any exception so a shielded write whose HTTP handler was cancelled cannot emit
+        # an unhandled-exception log (which may include SQLAlchemy parameters); live callers still receive it.
+        if not fut.cancelled():
+            fut.exception()
+
+    worker.add_done_callback(_done)
+    return worker
+
+
+async def run_quorum_write(operation, /, *args, **kwargs):
+    """Run a blocking quorum-affecting write in the default executor and track it for shutdown drain."""
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    worker = track_quorum_write(loop.run_in_executor(None, lambda: ctx.run(operation, *args, **kwargs)))
+    return await asyncio.shield(worker)
+
+
+async def drain_quorum_writes() -> None:
+    """Wait for tracked executor-backed writes on the current loop before teardown finishes."""
+    loop = asyncio.get_running_loop()
+    while True:
+        with _quorum_writes_lock:
+            pending = tuple(_quorum_writes.get(loop, ()))
+        if not pending:
+            return
+        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)
 
 
 @contextmanager
@@ -267,17 +312,20 @@ def changing_quorum(session, *, clock=None) -> Iterator["bool | None"]:
 
 
 @contextmanager
-def _optional_step(session, failure: str) -> Iterator[None]:
+def _optional_step(session, failure: str, *, include_exc: bool = True) -> Iterator[None]:
     """Log a failure instead of undoing the caller's change, which may be a revocation."""
     session.flush()  # the caller's own change must succeed on its own
     connection = session.connection().connection.driver_connection
     try:
         with session.begin_nested():
             yield
-    except Exception:
+    except Exception as error:
         if not connection.in_transaction:  # SQLite undid everything (a full disk), so the caller must fail too
             raise
-        log.exception(failure)
+        if include_exc:
+            log.exception(failure)
+        else:
+            log.error("%s: %s", failure, type(error).__name__)
 
 
 def _never() -> bool:
@@ -895,20 +943,41 @@ class AlarmEngine:
         self._recovered = False
         self._evaluations: list[asyncio.Task] = []
         self._presence_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+        self._history_lock = threading.Lock()
         self._stopping = False
         self._start_workers()
 
     def _start_workers(self) -> None:
         self._trigger_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hestia-alarm-trigger")
         self._completion_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-alarm-completion")
-        self._history_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-presence-history")
+        with self._history_lock:
+            self._history_worker: ThreadPoolExecutor | None = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="hestia-presence-history",
+            )
+            self._history_queued = False
+            self._history_missed = False
+
+    def _run_history_settle(self, worker: ThreadPoolExecutor) -> None:
+        with self._history_lock:
+            if self._history_worker is worker:
+                self._history_queued = False
+        presence_history.settle(self._factory, self._clock)
 
     def _keep_history(self) -> None:
         """The alarm has committed something. It neither waits for the history nor fails with it."""
-        try:
-            self._history_worker.submit(presence_history.settle, self._factory, self._clock)
-        except Exception:
-            log.exception("the presence history was not told")
+        with self._history_lock:
+            worker = self._history_worker
+            if worker is None:
+                self._history_missed = True
+                return
+            if self._history_queued:
+                return
+            try:
+                worker.submit(self._run_history_settle, worker)
+            except Exception:
+                log.exception("the presence history was not told")
+                return
+            self._history_queued = True
 
     def _factory(self):
         if self._sessions is not None:
@@ -1625,6 +1694,8 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
+                with _optional_step(session, "alarm presence history rollback marker not cleared", include_exc=False):
+                    presence_history.clear_rollback_ignore(session, username, device_id)
                 _phone_reports(session, username)
             # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
             # The daily evaluation notes one that lasts.
@@ -2181,7 +2252,19 @@ class AlarmEngine:
         self._pending.clear()
         self._trigger_workers.shutdown()
         self._completion_worker.shutdown()
-        self._history_worker.shutdown()
+        with self._history_lock:
+            history_worker = self._history_worker
+            self._history_worker = None
+            self._history_queued = False
+        if history_worker is not None:
+            # At most one active + one coalesced trailing settle can exist; drain both so orderly
+            # shutdown does not lose the last committed presence interval.
+            history_worker.shutdown(wait=True)
+        with self._history_lock:
+            missed = self._history_missed
+            self._history_missed = False
+        if missed:
+            presence_history.settle(self._factory, self._clock)
 
     def _cancel_pending_locked(self, session, *, armed: bool) -> list[dict]:
         if armed:
