@@ -1660,7 +1660,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     await real_shutdown()
 
                 async def stop(_handle):
-                    await real_shutdown()
+                    await self.engine.shutdown()
 
                 def complete(*args):
                     result = record(*args)

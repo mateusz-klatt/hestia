@@ -369,6 +369,7 @@ class RecordingTests(unittest.TestCase):
         self.clock.advance(-2 * DAY)
         self.report("anna-1", "home")
         self.assertEqual(self.spans(), [("anna-1", "home", DAY, 2 * DAY)])
+        self.clock.advance(2 * HOUR)
         self.report("anna-2", "home")
         self.clock.advance(-HOUR)
         self.engine.remove_device("anna-2", BEN)  # its span starts later than now
@@ -383,15 +384,69 @@ class RecordingTests(unittest.TestCase):
         self.accept(ANNA)  # accepted at +HOUR
         self.clock.advance(-3 * HOUR)  # stepped back to -2*HOUR
         self.report("anna-1", "home")
-        self.assertEqual([row for row in self.spans() if row[0] == "anna-1"],
-                         [("anna-1", "home", -2 * HOUR, DAY - 2 * HOUR)])
+        # BEN's pre-rollback span [0, 24h] lies past now (-2h) and is dropped on rollback.
+        self.assertEqual(self.spans(), [("anna-1", "home", -2 * HOUR, DAY - 2 * HOUR)])
         # At +0.5*HOUR (still before ANNA's accepted_at at +HOUR), ANNA sees her own post-step-back span
-        # while BEN's pre-consent span [0, 0.5*HOUR] stays hidden because accepted_at is immutable.
+        # while BEN's post-rollback span stays hidden because accepted_at is immutable.
+        self.report("ben-1", "home")
         self.clock.value = self.start + 0.5 * HOUR
         self.assertEqual(self.seen(ANNA)["recorded_since"], self.start + HOUR)
         self.assertEqual(self.timeline(ANNA, ANNA), [("home", -2 * HOUR, 0.5 * HOUR)])
         self.assertEqual(self.timeline(ANNA, BEN), [])
         self.assertEqual(len(self.spans()), 2)
+
+    def test_consent_after_clock_rollback_hides_pre_rollback_peer_spans(self):
+        self.accept(BEN)
+        self.report("ben-1", "home")  # 09:00
+        self.clock.advance(HOUR)
+        self.report("ben-1", "away")  # 10:00 -> closes [09:00, 10:00] and opens [10:00, 10:00+24h]
+        self.clock.advance(-0.5 * HOUR)  # clock rolls back to 09:30
+        self.accept(ANNA)  # first opt-in at repeated 09:30
+        # Pre-rollback future span [10:00, ...] is deleted and [09:00, 10:00] is clamped to 09:30.
+        self.assertEqual(self.spans(), [("ben-1", "home", 0.0, 0.5 * HOUR)])
+        self.clock.advance(0.25 * HOUR)  # 09:45
+        self.assertEqual(self.timeline(ANNA, BEN), [])
+        self.assertEqual(self.timeline(BEN, BEN), [("home", 0.0, 0.5 * HOUR)])
+        # Same-timestamp state flip replaces the span rather than leaving a zero-length row.
+        self.report("anna-1", "home")
+        self.report("anna-1", "away")
+        self.assertEqual([row for row in self.spans() if row[0] == "anna-1"],
+                         [("anna-1", "away", 0.75 * HOUR, 0.75 * HOUR + DAY)])
+
+    def test_accept_succeeds_when_post_commit_compaction_fails(self):
+        self.accept(BEN)
+        for idx in range(10):
+            if idx:
+                self.clock.advance(100)
+            self.report("ben-1", "home" if idx % 2 == 0 else "away")
+        real_writing = presence_history._writing
+        writes = 0
+
+        @contextmanager
+        def fail_second_write(factory):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise OperationalError("BEGIN IMMEDIATE", {}, Exception("busy"))
+            with real_writing(factory) as session:
+                yield session
+
+        with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 3), \
+                mock.patch.object(presence_history, "_CAP_PRUNE_BATCH", 2), \
+                mock.patch.object(presence_history, "_writing", fail_second_write), \
+                self.assertLogs("hestia.presence_history", "ERROR") as logs:
+            accepted_at = self.accept(ANNA)
+        self.assertEqual(accepted_at, self.clock())
+        self.assertIn("OperationalError", "".join(logs.output))
+        self.assertNotIn(ANNA, "".join(logs.output))
+        self.assertEqual(self.seen(ANNA)["recorded_since"], accepted_at)
+        # Background settle finishes compacting the remaining overage on ben-1.
+        with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 3), \
+                mock.patch.object(presence_history, "_CAP_PRUNE_BATCH", 2):
+            presence_history.settle(self.engine._factory, self.clock)
+            # Re-running compaction on an already-compacted device is a clean no-op.
+            presence_history._compact_excess(self.engine._factory, [("ben-1", BEN)])
+        self.assertEqual(len([row for row in self.spans() if row[0] == "ben-1"]), 3)
 
     def test_only_somebody_whose_own_history_is_kept_sees_the_others(self):
         self.report("ben-1", "home")
@@ -527,6 +582,15 @@ class RecordingTests(unittest.TestCase):
                     self.assertIn(expected_index, plan)
                     self.assertNotIn("SCAN alarm_presence_spans", plan)
                     self.assertNotIn("USE TEMP B-TREE", plan)
+            over_cap_sql = str(
+                presence_history._over_cap_devices_stmt(10_000)
+                .compile(dialect=dialect, compile_kwargs={"literal_binds": True})
+            )
+            over_cap_plan = " | ".join(
+                row[3] for row in session.execute(text(f"EXPLAIN QUERY PLAN {over_cap_sql}")).all()
+            )
+            self.assertIn("USING COVERING INDEX ix_alarm_presence_spans_device_id_ended_at", over_cap_plan)
+            self.assertNotIn("USE TEMP B-TREE", over_cap_plan)
 
     def test_device_spans_are_capped_by_evicting_oldest(self):
         self.accept(ANNA)
@@ -694,6 +758,94 @@ class RecordingTests(unittest.TestCase):
         )
         asyncio.run(web.stop_web(handle))
         self.assertEqual(order, ["cleanup", "shutdown"])
+
+    def test_proxy_serve_stops_web_and_joins_quorum_writes_before_alarm_shutdown(self):
+        from hestia import alarm_api, proxy, web
+
+        self.engine.recover()
+        self.accept(ANNA)
+        self.report("anna-1", "home")
+        self.clock.advance(60)
+        entered = threading.Event()
+        release = threading.Event()
+        order: list[str] = []
+
+        async def scenario():
+            # 1. Verify proxy._serve calls stop_web before alarm_engine.shutdown and closes event_bus last.
+            bus = proxy.EventBus()
+            rt_order = proxy.ProxyRuntime(event_bus=bus)
+
+            async def fake_start(*_args):
+                class _Srv:
+                    async def __aenter__(self):
+                        return self
+                    async def __aexit__(self, *_exc):
+                        return None
+                    async def serve_forever(self):
+                        raise asyncio.CancelledError
+                return _Srv(), _Srv()
+
+            async def fake_start_web(*_args):
+                return "handle"
+
+            async def fake_stop_web(_handle):
+                self.assertFalse(bus._closing)
+                order.append("stop_web")
+
+            async def fake_engine_shutdown():
+                order.append("direct_engine_shutdown")
+
+            rt_order.alarm_engine = type("_E", (), {"shutdown": staticmethod(fake_engine_shutdown)})()
+            cfg = proxy.ProxyConfig(listen_host="127.0.0.1", listen_port=0,
+                                    control_host="127.0.0.1", control_port=0)
+            with mock.patch.object(proxy, "_start", side_effect=fake_start), \
+                    mock.patch.object(web, "start_web", side_effect=fake_start_web), \
+                    mock.patch.object(web, "stop_web", side_effect=fake_stop_web):
+                with self.assertRaises(asyncio.CancelledError):
+                    await proxy._serve(rt_order, cfg)
+            self.assertEqual(order, ["stop_web"])
+            self.assertTrue(bus._closing)
+
+            # 2. Verify an in-flight executor-backed quorum write is joined while watching_quorum is still active
+            #    and before engine.shutdown() drains the history worker.
+            ctx = alarm_api.quorum_context(self.engine)
+            await ctx.__anext__()
+
+            def delayed_disable():
+                entered.set()
+                release.wait(5)
+                self.assertIn(self.engine, alarm._watching)
+                self.assertFalse(self.engine._stopping)
+                with self.sessions.begin() as session:
+                    with alarm.changing_quorum(session, clock=self.clock):
+                        session.get(db.User, ANNA).disabled = True
+
+            request_task = asyncio.create_task(alarm.run_quorum_write(delayed_disable))
+            await asyncio.to_thread(entered.wait, 5)
+            # Simulate aiohttp cancelling the HTTP handler after shutdown_timeout while its worker thread runs on.
+            request_task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await request_task
+
+            async def teardown_quorum():
+                await ctx.aclose()
+
+            handle = web._WebHandle(
+                runner=type("_R", (), {
+                    "app": {web._RT_KEY: type("_RT", (), {"alarm_engine": self.engine})()},
+                    "cleanup": staticmethod(teardown_quorum),
+                })(),
+                address=("127.0.0.1", 0),
+            )
+            stopping = asyncio.create_task(web.stop_web(handle))
+            await asyncio.sleep(0.05)
+            self.assertFalse(stopping.done())  # blocked in drain_quorum_writes, before engine.shutdown
+            release.set()
+            await stopping
+
+        asyncio.run(scenario())
+        # The disabled user's open span was closed at +60s by the history worker drained during shutdown.
+        self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 60.0)])
 
 
 class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
@@ -926,7 +1078,10 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
             with self.assertLogs("hestia.presence_history", "ERROR"):
                 presence_history.settle(alarm_engine._factory, clock)
             self.assertEqual(counts_after_tx, [9])
-            # Subsequent settle resumes compaction automatically with NO new presence report.
+            # Even if the phone is unenrolled before the retry, retained spans still compact to the cap.
+            clock.advance(10)
+            with sessions.begin() as session:
+                alarm.drop_enrollment(session, "anna-1")
             presence_history.settle(alarm_engine._factory, clock)
         # Tx 1 deletes 2 + inserts 1 (10 -> 9); resumed settle compacts 9 -> 7 -> 5 -> 3 in 2-row batches.
         self.assertEqual(counts_after_tx, [9, 7, 5, 3])
@@ -938,7 +1093,7 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
         self.assertEqual(remaining, [
             ("home", 800.0, 900.0),
             ("away", 900.0, 1000.0),
-            ("away", 2000.0, 2000.0 + DAY),
+            ("away", 2000.0, 2010.0),
         ])
 
 

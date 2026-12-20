@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 import logging
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 
 from . import alarm, authz
 from .db import AlarmPresence, AlarmPresenceHistoryConsent, AlarmPresenceSpan, AlarmSettings, User
@@ -37,6 +37,14 @@ def _expired_spans_stmt(oldest: float):
 
 def _trim_spans_stmt(oldest: float):
     return select(AlarmPresenceSpan).where(AlarmPresenceSpan.started_at < oldest - _TRIM_S)
+
+
+def _over_cap_devices_stmt(keep: int):
+    return (
+        select(AlarmPresenceSpan.device_id)
+        .group_by(AlarmPresenceSpan.device_id)
+        .having(func.count() > keep)
+    )
 
 
 def _excess_cutoff_stmt(device_id: str, username: str, keep: int):
@@ -137,37 +145,14 @@ def _kept(session) -> dict[str, AlarmPresenceHistoryConsent]:
     }
 
 
-def _reconcile(session, now: float) -> set[tuple[str, str]]:
-    kept = _kept(session)
-    for consent in session.scalars(select(AlarmPresenceHistoryConsent)):
-        if consent.username not in kept:
-            consent.kept_since = None
-        elif consent.kept_since is None or consent.kept_since > now:  # seen again, or the clock went back
-            consent.kept_since = now
-    settings = session.get(AlarmSettings, 1)
-    if settings is None:
-        counted_s = min(alarm.DEFAULT_STALE_S, alarm.DEFAULT_SILENT_DEVICE_S)
-    else:
-        counted_s = min(settings.presence_stale_s, settings.silent_device_threshold_s)
-    phones = set()
-    overflow: set[tuple[str, str]] = set()
-    for phone, token in session.execute(
-            alarm._presence_enrollments(authz.require_supported_policy_phase(session))).all():
-        if phone.username not in kept:
-            continue
-        phones.add((phone.device_id, phone.username))
-        if phone.state is not None:
-            until = phone.reported_at + counted_s
-            if phone.state == alarm.STATE_AWAY:  # counts only while the phone can report back
-                until = min(until, token.expires_at, token.hard_expires_at)
-            _follow(session, phone, max(phone.reported_at, kept[phone.username].kept_since), until, now)
-        if _prune_device_excess(session, phone.device_id, phone.username, keep=_MAX_SPANS_PER_DEVICE):
-            overflow.add((phone.device_id, phone.username))
-    # A removed phone leaves a gap. That isn't taking the agreement back, so what was recorded stays.
+def _close_removed_and_expired(session, phones: set[tuple[str, str]], now: float) -> None:
+    """Close spans for removed/future-reported phones and drop or trim spans past retention."""
+    # A removed phone, or one whose last report lies past a clock rollback, leaves a gap from ``now``.
+    # That isn't taking the agreement back, so what was recorded before ``now`` stays.
     for span in session.scalars(_open_spans_stmt(now)).all():
         if (span.device_id, span.username) in phones:
             continue
-        if span.started_at > now:
+        if span.started_at >= now:
             session.delete(span)
         else:
             span.ended_at = now
@@ -177,7 +162,46 @@ def _reconcile(session, now: float) -> set[tuple[str, str]]:
     for span in session.scalars(_trim_spans_stmt(oldest)).all():
         if span.ended_at >= oldest:
             span.started_at = oldest
+
+
+def _prune_over_cap_devices(session) -> set[tuple[str, str]]:
+    """Evict one bounded batch from each device whose retained spans exceed ``_MAX_SPANS_PER_DEVICE``."""
+    overflow: set[tuple[str, str]] = set()
+    for device_id in session.scalars(_over_cap_devices_stmt(_MAX_SPANS_PER_DEVICE)).all():
+        for username in session.scalars(
+                select(AlarmPresenceSpan.username)
+                .where(AlarmPresenceSpan.device_id == device_id)
+                .distinct()).all():
+            if _prune_device_excess(session, device_id, username, keep=_MAX_SPANS_PER_DEVICE):
+                overflow.add((device_id, username))
     return overflow
+
+
+def _reconcile(session, now: float) -> set[tuple[str, str]]:
+    kept = _kept(session)
+    for consent in session.scalars(select(AlarmPresenceHistoryConsent)):
+        if consent.username not in kept:
+            consent.kept_since = None
+        elif consent.kept_since is None or consent.kept_since > now:  # seen again, or the clock went back
+            consent.kept_since = now
+    settings = session.get(AlarmSettings, 1)
+    counted_s = (
+        min(alarm.DEFAULT_STALE_S, alarm.DEFAULT_SILENT_DEVICE_S)
+        if settings is None
+        else min(settings.presence_stale_s, settings.silent_device_threshold_s)
+    )
+    phones = set()
+    for phone, token in session.execute(
+            alarm._presence_enrollments(authz.require_supported_policy_phase(session))).all():
+        if phone.username not in kept or phone.state is None or phone.reported_at > now:
+            continue
+        phones.add((phone.device_id, phone.username))
+        until = phone.reported_at + counted_s
+        if phone.state == alarm.STATE_AWAY:  # counts only while the phone can report back
+            until = min(until, token.expires_at, token.hard_expires_at)
+        _follow(session, phone, max(phone.reported_at, kept[phone.username].kept_since), until, now)
+    _close_removed_and_expired(session, phones, now)
+    return _prune_over_cap_devices(session)
 
 
 def _follow(session, phone, at: float, until: float, now: float) -> None:
@@ -196,14 +220,17 @@ def _follow(session, phone, at: float, until: float, now: float) -> None:
                 AlarmPresenceSpan.device_id == phone.device_id, AlarmPresenceSpan.username == phone.username,
                 AlarmPresenceSpan.ended_at >= at)
             .order_by(AlarmPresenceSpan.ended_at, AlarmPresenceSpan.id)).all():
-        if span.started_at > max(now, at):
+        if span.started_at > now:
             session.delete(span)  # from before the clock went back
         else:
             last = span
     if last is None:
         add(at)
     elif last.state != phone.state:
-        last.ended_at = max(at, last.started_at)
+        if at <= last.started_at:
+            session.delete(last)
+        else:
+            last.ended_at = at
         add(at)
     elif last.ended_at < now:
         add(now)  # it counts again, because the settings changed
@@ -231,7 +258,12 @@ def accept(
             session.flush()
             overflow = _reconcile(session, now)
         accepted_at = consent.accepted_at
-    _compact_excess(factory, overflow)
+    if overflow:
+        try:
+            _compact_excess(factory, overflow)
+        except Exception as error:
+            # Consent is already committed; the next background settle will finish compacting.
+            log.error("the presence history could not be compacted: %s", type(error).__name__)
     return accepted_at
 
 

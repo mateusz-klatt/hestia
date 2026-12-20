@@ -6,6 +6,7 @@ H1 persists presence and events and publishes SSE + audit. Push fan-out is an
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from collections.abc import AsyncIterator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -215,6 +217,45 @@ def manager_permitted(session, actor: str, permission_id: str) -> bool:
 
 # The running engines, told of every device that joins or leaves the quorum.
 _watching: "list[AlarmEngine]" = []
+_quorum_writes_lock = threading.Lock()
+_quorum_writes: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, set[asyncio.Future]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def track_quorum_write(worker: asyncio.Future) -> asyncio.Future:
+    """Track an executor-backed write so HTTP shutdown joins it before dropping quorum watchers."""
+    loop = worker.get_loop()
+    with _quorum_writes_lock:
+        bucket = _quorum_writes.setdefault(loop, set())
+        bucket.add(worker)
+
+    def _done(fut: asyncio.Future) -> None:
+        with _quorum_writes_lock:
+            bucket.discard(fut)
+
+    worker.add_done_callback(_done)
+    return worker
+
+
+async def run_quorum_write(operation, /, *args, **kwargs):
+    """Run a blocking quorum-affecting write in the default executor and track it for shutdown drain."""
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+    worker = track_quorum_write(loop.run_in_executor(None, lambda: ctx.run(operation, *args, **kwargs)))
+    return await asyncio.shield(worker)
+
+
+async def drain_quorum_writes() -> None:
+    """Wait for tracked executor-backed writes on the current loop before teardown finishes."""
+    loop = asyncio.get_running_loop()
+    while True:
+        with _quorum_writes_lock:
+            pending = tuple(_quorum_writes.get(loop, ()))
+        if not pending:
+            return
+        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)
 
 
 @contextmanager
