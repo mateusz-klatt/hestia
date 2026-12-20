@@ -596,7 +596,8 @@ function ReadyDashboard({ data, series, paceSchedule, categoryMap, categories, l
       <div className="budget-month-basis">
         <span>{t("budget.monthBudget.purchaseDateBasis", { cutoff: data.cutoff })}</span>
         {" · "}
-        <button type="button" className="budget-link" onClick={() => { onOpenMonth(data.period, data.current_month); }}>
+        <button type="button" className="budget-link"
+          onClick={() => { onOpenMonth(data.period, data.current_month, { currency: data.currency }); }}>
           {viewTransactionsText}
         </button>
         {data.coverage.purchase_date_fallback_count > 0 ? (

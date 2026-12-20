@@ -1622,7 +1622,7 @@ describe("MonthBudgetView", () => {
     expect(api.monthlyBudgetCharts).toHaveBeenLastCalledWith("2026-10", "EUR", 12);
 
     await click(button("View transactions"));
-    expect(onOpenMonth).toHaveBeenCalledWith("2026-10", "2026-11");
+    expect(onOpenMonth).toHaveBeenCalledWith("2026-10", "2026-11", { currency: "EUR" });
 
     await click(labelledButton("Next month"));
     expect(api.monthlyBudgetCharts).toHaveBeenLastCalledWith("2026-11", "EUR", 12);
@@ -1655,7 +1655,7 @@ describe("MonthBudgetView", () => {
     const links = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
     expect(links).toHaveLength(2);
     await click(links[0] as HTMLButtonElement);
-    expect(onOpenMonth).toHaveBeenNthCalledWith(1, "2026-10", "2026-11");
+    expect(onOpenMonth).toHaveBeenNthCalledWith(1, "2026-10", "2026-11", { currency: "EUR" });
     await click(links[1] as HTMLButtonElement);
     expect(onOpenMonth).toHaveBeenNthCalledWith(2, "2026-10", "2026-11", {
       currency: "EUR",

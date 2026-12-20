@@ -380,7 +380,8 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
   );
   const provisionalOnly = provisionalKeySet !== null;
   const currencyOptions = useMemo(() => {
-    const extras = [draft.currency, filter.currency].filter((code) => code !== "" && !currencies.includes(code));
+    const extras = [...new Set([draft.currency, filter.currency])]
+      .filter((code) => code !== "" && !currencies.includes(code));
     return extras.length === 0 ? currencies : [...currencies, ...extras].sort((a, b) => a.localeCompare(b));
   }, [currencies, draft.currency, filter.currency]);
   const categoryNames = useMemo(() => new Map(categories.map((item) => [item.id, item.name])), [categories]);
