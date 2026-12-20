@@ -231,6 +231,33 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.get(api.PREFIX + "/connections", self.cookie("owner"))
         self.assertEqual(len(self.audit_rows()), count)  # the owner's own reads are never audited
 
+    async def test_browser_delegate_money_holder_requires_account_holder_contract(self):
+        self.grant("budget.view")
+        holder = {"kind": "person", "name": "Example person"}
+        BudgetStore(self.sessions).set_account_holder("owner", self.owner_account, holder, actor="operator")
+        for version in (None, api_contract.MONEY_VERSION_LABEL, api_contract.ACCOUNT_HOLDER_VERSION_LABEL):
+            with self.subTest(version=version):
+                member = self.cookie("member", version=version)
+                listed = await self.get(api.PREFIX + "/accounts", member)
+                self.assertEqual(listed.status, 200, await listed.text())
+                listed_account, = (await listed.json())["accounts"]
+                self.assertEqual(listed_account["id"], self.owner_account)
+
+                response = await self.get(analytics_api.PREFIX + "/money", member)
+                self.assertEqual(response.status, 200, await response.text())
+                money = await response.json()
+                api_contract.BudgetAnalyticsMoney.model_validate(money)
+                money_account, = money["accounts"]
+                self.assertEqual(money_account["account_id"], self.owner_account)
+                if version == api_contract.ACCOUNT_HOLDER_VERSION_LABEL:
+                    self.assertEqual(listed_account["holder"], holder)
+                    self.assertEqual(money_account["holder"], holder)
+                    self.assertEqual([group["holder"] for group in money["holders"]], [holder])
+                else:
+                    self.assertNotIn("holder", listed_account)
+                    self.assertNotIn("holder", money_account)
+                    self.assertNotIn("holders", money)
+
     async def test_display_resolver_uses_the_delegate_language(self):
         self.grant(*FULL)
         with self.sessions.begin() as session:

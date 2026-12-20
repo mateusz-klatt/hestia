@@ -1607,7 +1607,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whose account it is; null if nobody has said. Available from 0.110.0."
+            "description": "The account holder, or null when unassigned. Existing routes omit it before 0.110.0."
           },
           "id": {
             "title": "Id",
@@ -1740,7 +1740,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whose account it is; null if nobody has said. Available from 0.110.0."
+            "description": "The account holder, or null when unassigned. Existing routes omit it before 0.110.0."
           },
           "id": {
             "title": "Id",
@@ -4602,7 +4602,7 @@
             "type": "string"
           },
           "holders": {
-            "description": "Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Available from 0.110.0.",
+            "description": "Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Omitted before 0.110.0.",
             "items": {
               "$ref": "#/components/schemas/BudgetAnalyticsMoneyHolder"
             },
@@ -4760,7 +4760,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whose account it is; null if nobody has said. Available from 0.110.0."
+            "description": "The account holder, or null when unassigned. Omitted before 0.110.0."
           },
           "incomes": {
             "items": {

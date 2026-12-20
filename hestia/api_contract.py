@@ -299,6 +299,7 @@ MONEY_VERSION_LABEL = "0.109.0"
 # 0.110.0: whose account it is (#563): POST /api/budget/account-holder, ``holder`` on the accounts,
 #          ``holder`` and ``holders`` on the money overview. No migration.
 ACCOUNT_HOLDER_VERSION_LABEL = "0.110.0"
+ACCOUNT_HOLDER_VERSION = tuple(int(part) for part in ACCOUNT_HOLDER_VERSION_LABEL.split("."))
 CONTRACT_VERSION = ACCOUNT_HOLDER_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
@@ -2288,7 +2289,8 @@ class BudgetAccount(BaseModel):
         description="Sorted unique currencies from current stored API balances only; independent of declared display currency.")
     credit_limit: Annotated[BudgetAccountCreditLimit | None, Field(default=None, json_schema_extra=_OMIT)] = None
     holder: Annotated[BudgetAccountHolder | None, Field(default=None, json_schema_extra=_OMIT, description=(
-        f"Whose account it is; null if nobody has said. Available from {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
+        "The account holder, or null when unassigned. "
+        f"Existing routes omit it before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
 
 
 BudgetAttention = Literal["authorization", "invalid_session", "expired_session", "session_mismatch", "configuration"]
@@ -4006,7 +4008,8 @@ class BudgetAnalyticsMoneyAccount(BaseModel):
     debt: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
         description="Credit card only: the limit minus what is available, blocked purchases included.")]
     holder: Annotated[BudgetAccountHolder | None, Field(default=None, json_schema_extra=_OMIT, description=(
-        f"Whose account it is; null if nobody has said. Available from {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
+        "The account holder, or null when unassigned. "
+        f"Omitted before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
     fetched_at: float | None
     incomes: list[BudgetAnalyticsMoneyIncome]
     for_later: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
@@ -4059,7 +4062,7 @@ class BudgetAnalyticsMoney(BaseModel):
     holders: Annotated[list[BudgetAnalyticsMoneyHolder], Field(
         default=None, json_schema_extra=_OMIT, description=(
             "Joint accounts first, then people, then accounts without a holder. Empty while no account has one. "
-            f"Available from {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
+            f"Omitted before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
 
 
 BudgetReceiptMoney = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]

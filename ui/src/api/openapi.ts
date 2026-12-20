@@ -3981,7 +3981,7 @@ export interface components {
             credit_limit?: components["schemas"]["BudgetAccountCreditLimit"] | null;
             /** @default null */
             display: components["schemas"]["BudgetAccountDisplay"] | null;
-            /** @description Whose account it is; null if nobody has said. Available from 0.110.0. */
+            /** @description The account holder, or null when unassigned. Existing routes omit it before 0.110.0. */
             holder?: components["schemas"]["BudgetAccountHolder"] | null;
             /** Id */
             id: string;
@@ -4022,7 +4022,7 @@ export interface components {
             credit_limit?: components["schemas"]["BudgetAccountCreditLimit"] | null;
             /** @default null */
             display: components["schemas"]["BudgetAccountDisplay"] | null;
-            /** @description Whose account it is; null if nobody has said. Available from 0.110.0. */
+            /** @description The account holder, or null when unassigned. Existing routes omit it before 0.110.0. */
             holder?: components["schemas"]["BudgetAccountHolder"] | null;
             /** Id */
             id: string;
@@ -5023,7 +5023,7 @@ export interface components {
             evaluation_date: string;
             /**
              * Holders
-             * @description Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Available from 0.110.0.
+             * @description Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Omitted before 0.110.0.
              */
             holders?: components["schemas"]["BudgetAnalyticsMoneyHolder"][];
             income_window: components["schemas"]["BudgetAnalyticsMonthlyBudgetIncomeWindow"] | null;
@@ -5066,7 +5066,7 @@ export interface components {
              * @description Booked minus available: blocked, but not booked yet. Null if unknown or if more is available.
              */
             held: string | null;
-            /** @description Whose account it is; null if nobody has said. Available from 0.110.0. */
+            /** @description The account holder, or null when unassigned. Omitted before 0.110.0. */
             holder?: components["schemas"]["BudgetAccountHolder"] | null;
             /** Incomes */
             incomes: components["schemas"]["BudgetAnalyticsMoneyIncome"][];
