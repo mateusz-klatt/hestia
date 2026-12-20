@@ -19,6 +19,7 @@ import { ConsentHealthPanel } from "./consent_health";
 import { ForecastView } from "./analytics/forecast";
 import { InboxView } from "./analytics/inbox";
 import { MonthView } from "./analytics/month";
+import { MoneyPanel } from "./analytics/money";
 import { MonthBudgetView } from "./analytics/month_budget";
 import { MortgagesView } from "./analytics/mortgages";
 import { QuarantineView } from "./analytics/quarantine";
@@ -947,6 +948,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
       {shownView === "monthly_budget" ? (
+        <>
+        <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
           onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
             openAuthorizedView("month", () => {
@@ -960,6 +963,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
               });
             });
           }} />
+        </>
       ) : shownView === "inbox" ? (
         <InboxView api={api} connections={connections} consentEnabled={consentEnabled} locale={locale}
           revision={revision} onAccessLoss={barrier}

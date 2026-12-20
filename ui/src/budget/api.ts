@@ -9,7 +9,7 @@ import type { BudgetAccount, BudgetCapabilities, BudgetConnection, BudgetConsent
   BudgetLimit, BudgetOperation, BudgetTransactions, ConsentIntent } from "./model";
 import { idempotencyKey } from "./model";
 import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInboxMarkRequest, AnalyticsInboxMarkSaved,
-  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCharts, AnalyticsMortgages, AnalyticsOverview, AnalyticsQuarantine,
+  AnalyticsMoney, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCharts, AnalyticsMortgages, AnalyticsOverview, AnalyticsQuarantine,
   AnalyticsRecurring, AnalyticsRule, AnalyticsSpendingLimits, AnalyticsTransactions, AnalyticsTransactionsByKeysRequest,
   AnnotationRequest, AnnotationSaved, CategoryCreateRequest, CategorySaved, CategoryUpdateRequest, MortgagePaymentSaved,
   MortgagePaymentSetRequest, MortgageReferenceCandidates, MortgageSaveRequest, MortgageScheduleSaved, RuleCandidate, RulePreview, RuleSaved,
@@ -449,6 +449,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
     readVersionedAnalytics<AnalyticsForecast>(url("analytics/forecast", { months, currency }), MONTH_PACE_EVIDENCE_CONTRACT_HEADERS,
       undefined, FORECAST_LINK_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
+  /** Balances, card debt and incomes on the selected accounts, from the last stored bank fetches. */
+  money: () => call<AnalyticsMoney>(url("analytics/money")),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(

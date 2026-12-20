@@ -556,6 +556,7 @@ describe("MonthBudgetView", () => {
     expect(host.textContent).toContain("5,000.00 PLN");
     expect(host.textContent).toContain("Spent to date (Provisional totals)");
     expect(host.textContent).toContain("Remaining at month end (Provisional totals)");
+    expect(host.textContent).toContain("Remaining (Provisional totals)1,500.00 PLNRemaining at month end");
     expect(host.querySelector("progress")?.value).toBe(70);
 
     const expectedCard = host.querySelector('[aria-label="Expected income"]');

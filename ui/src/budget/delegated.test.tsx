@@ -107,6 +107,8 @@ function install(capabilities: AuthorizationCapabilities): Harness {
       "/api/budget/analytics/forecast": () => forecastOf(),
       "/api/budget/analytics/monthly-budget": () => monthlyBudgetOf(),
       "/api/budget/analytics/monthly-budget/charts": () => monthlyBudgetChartsOf(),
+      "/api/budget/analytics/money": () => ({ evaluated_at: 1, evaluation_date: `${period}-01`, period, income_window: null,
+        accounts: [], totals: [] }),
       "/api/budget/analytics/inbox": () => inboxOf(),
       "/api/budget/receipts/list": () => ({ receipts: [], next_cursor: null }),
       "/api/budget/receipts/device-token/list": () => [],
@@ -291,6 +293,7 @@ describe("delegate Budget view", () => {
     // The views were really read.
     const paths = new Set(harness.calls.map((call) => call.path));
     for (const read of ["/api/budget/connections", "/api/budget/accounts", "/api/budget/analytics/monthly-budget/charts",
+      "/api/budget/analytics/money",
       "/api/budget/analytics/transactions", "/api/budget/analytics/transfers", "/api/budget/analytics/spending-limits",
       "/api/budget/analytics/mortgages", "/api/budget/analytics/rules", "/api/budget/analytics/forecast",
       "/api/budget/receipts/list"]) {

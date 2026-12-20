@@ -834,6 +834,11 @@
 /* Keep category headers readable and let .budget-table-wrap scroll horizontally; only chart data tables stick column 1. */
 .budget-month-dashboard-table { width: 100%; border-collapse: collapse; font-size: .875rem; }
 .budget-chart-data-wrap > .budget-chart-data-table { border-collapse: separate; border-spacing: 0; }
+.budget-month-dashboard-table th[scope="rowgroup"] { text-align: start; }
+.budget-money-total dl { grid-template-columns: minmax(8em, 1fr) minmax(0, auto); }
+.budget-money-total dd .budget-muted { white-space: normal; font-weight: 400; }
+.budget-money-table td .budget-muted,
+.budget-money-table td:nth-child(n+3) { white-space: normal; }
 .budget-month-dashboard-table caption { text-align: start; padding: .45rem .6rem; font-size: .8rem; font-weight: 600; color: var(--fg-soft); }
 .budget-chart-data-table caption {
   position: absolute;
