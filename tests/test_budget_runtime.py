@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -404,6 +405,91 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
                 self.assertEqual(json.loads(output)["results"][0]["state"], expected)
                 self.assertNotIn("SECRET", output)
                 self.assertNotIn("synthetic-hash", output)
+
+    def test_sqlite_contention_retries_and_stage_failure_callback_stay_redacted(self):
+        busy = sqlite3.OperationalError("database is locked")
+        scheduler = runtime.BudgetScheduler(self.store, application_id=self.config.application_id)
+        connection = self.config.connections[0]
+        bank = SyntheticBank(self.config)
+        failures = []
+
+        orig_reserve = scheduler.reserve_component
+        orig_wait = scheduler.request_wait
+        orig_commit = self.store.commit_snapshot
+        counts = {"reserve": 0, "wait": 0, "commit": 0}
+
+        def flaky_reserve(*args, **kwargs):
+            counts["reserve"] += 1
+            if counts["reserve"] == 1:
+                raise busy
+            return orig_reserve(*args, **kwargs)
+
+        def flaky_wait(*args, **kwargs):
+            counts["wait"] += 1
+            if counts["wait"] == 1:
+                raise busy
+            return orig_wait(*args, **kwargs)
+
+        def flaky_commit(*args, **kwargs):
+            counts["commit"] += 1
+            if counts["commit"] <= 2:
+                raise busy
+            return orig_commit(*args, **kwargs)
+
+        with mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+             mock.patch.object(scheduler, "reserve_component", side_effect=flaky_reserve), \
+             mock.patch.object(scheduler, "request_wait", side_effect=flaky_wait), \
+             mock.patch.object(self.store, "commit_snapshot", side_effect=flaky_commit):
+            state, err = runtime.acquire(
+                self.config, connection, self.store, scheduler,
+                lambda *_a: bank, lambda: self.now, self.monotonic, self.sleep,
+                on_failure=lambda *info: failures.append(info),
+            )
+        self.assertEqual((state, err), ("updated", None))
+        self.assertEqual(failures, [])
+        self.assertGreaterEqual(counts["commit"], 3)
+
+        # Exhausted SQLite contention at commit reports ("commit", "OperationalError", "internal_error", True).
+        self.now += 43200
+        with mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+             mock.patch.object(self.store, "commit_snapshot", side_effect=busy):
+            state, err = runtime.acquire(
+                self.config, connection, self.store, scheduler,
+                lambda *_a: SyntheticBank(self.config), lambda: self.now, self.monotonic, self.sleep,
+                on_failure=lambda *info: failures.append(info),
+            )
+        self.assertEqual((state, err), ("failed", "internal_error"))
+        self.assertEqual(failures[-1], ("commit", "OperationalError", "internal_error", True))
+
+        # Stop signal aborts contention retry immediately without sleeping.
+        sleeps_before = len(self.sleeps)
+        with self.assertRaises(sqlite3.OperationalError):
+            runtime._call_with_contention_retry(
+                mock.Mock(side_effect=busy), sleeper=self.sleep, stop=lambda: True,
+            )
+        self.assertEqual(len(self.sleeps), sleeps_before)
+
+        # Setup and fetch failures report their exact stage and never leak secret strings.
+        self.now += 86400
+        with mock.patch.object(runtime, "credentials", side_effect=RuntimeError("SECRET key path")):
+            state, err = runtime.acquire(
+                self.config, connection, self.store, scheduler,
+                lambda *_a: SyntheticBank(self.config), lambda: self.now, self.monotonic, self.sleep,
+                on_failure=lambda *info: failures.append(info),
+            )
+        self.assertEqual((state, err), ("failed", "internal_error"))
+        self.assertEqual(failures[-1], ("setup", "RuntimeError", "internal_error", False))
+
+        self.now += 86400
+        with mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+             mock.patch.object(runtime, "fetch_snapshot", side_effect=RuntimeError("SECRET bank response")):
+            state, err = runtime.acquire(
+                self.config, connection, self.store, scheduler,
+                lambda *_a: SyntheticBank(self.config), lambda: self.now, self.monotonic, self.sleep,
+                on_failure=lambda *info: failures.append(info),
+            )
+        self.assertEqual((state, err), ("failed", "internal_error"))
+        self.assertEqual(failures[-1], ("fetch", "RuntimeError", "internal_error", False))
 
 
 if __name__ == "__main__":

@@ -538,13 +538,32 @@ class AlarmApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_status_reads_while_the_database_is_busy(self):
         self.rt.alarm_engine.status()
-        with db.init_db()[1]() as writer:
+        _, sessions = db.init_db()
+        with sessions.begin() as seeded:
+            seeded.add_all([
+                db.AlarmEventRow(id="busy-expired", node=1, kind="door",
+                                 occurred_at=time.time() - alarm.EVENT_RETENTION_S - 60, state="fired"),
+                db.AlarmEventRow(id="busy-live", node=1, kind="door",
+                                 occurred_at=time.time() - 10, state="fired"),
+            ])
+        with sessions() as writer:
             writer.execute(text("BEGIN IMMEDIATE"))
             started = time.monotonic()
             status = await self.client.get(alarm.PATH_STATUS, headers=self.headers("admin"))
+            events = await self.client.get(alarm.PATH_EVENTS, headers=self.headers("admin"))
             self.assertLess(time.monotonic() - started, 2.5)  # a writer would wait 5 s
             writer.rollback()
         self.assertEqual(status.status, 200)
+        self.assertEqual(events.status, 200)
+        ids = [row["id"] for row in (await events.json())["events"]]
+        self.assertIn("busy-live", ids)
+        self.assertNotIn("busy-expired", ids)
+
+        # Non-contention OperationalError during opportunistic prune still fails closed with 503.
+        io_err = OperationalError("DELETE", {}, sqlite3.OperationalError("disk I/O error"))
+        with mock.patch.object(self.rt.alarm_engine, "_prune_events", side_effect=io_err):
+            failed = await self.client.get(alarm.PATH_EVENTS, headers=self.headers("admin"))
+        self.assertEqual((failed.status, (await failed.json())["error"]), (503, "alarm_unavailable"))
 
     async def test_a_failing_database_is_answered_with_503(self):
         failure = OperationalError("BEGIN", {}, Exception("locked"))

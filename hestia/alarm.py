@@ -1786,33 +1786,55 @@ class AlarmEngine:
     ) -> dict:
         if not 1 <= limit <= 100:
             raise ValueError("alarm_page_invalid")
-        with self._factory().begin() as session:
-            now = self._clock()
-            self._prune_events(session, now)
-            cutoff = now - EVENT_RETENTION_S
-            query = select(AlarmEventRow).where(AlarmEventRow.occurred_at >= cutoff).order_by(
-                AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc(),
-            )
-            if cursor:
-                stamp, sep, event_id = cursor.partition(":")
-                if not sep:
-                    raise ValueError("alarm_page_invalid")
+        parsed_cursor = None
+        if cursor:
+            stamp, sep, event_id = cursor.partition(":")
+            if not sep:
+                raise ValueError("alarm_page_invalid")
+            try:
+                parsed_cursor = (float(stamp), event_id)
+            except ValueError as exc:
+                raise ValueError("alarm_page_invalid") from exc
+        now = self._clock()
+        cutoff = now - EVENT_RETENTION_S
+        with self._factory()() as session:
+            session.execute(text("BEGIN"))
+            try:
+                has_expired = session.scalar(select(1).where(AlarmEventRow.occurred_at < cutoff).limit(1)) is not None
+            finally:
+                session.rollback()
+        if has_expired:
+            with self._factory()() as prune_session:
                 try:
-                    occurred = float(stamp)
-                except ValueError as exc:
-                    raise ValueError("alarm_page_invalid") from exc
-                query = query.where(
-                    (AlarmEventRow.occurred_at < occurred)
-                    | ((AlarmEventRow.occurred_at == occurred) & (AlarmEventRow.id < event_id))
+                    _begin_immediate_or_fail(prune_session)
+                    self._prune_events(prune_session, now)
+                    prune_session.commit()
+                except OperationalError as err:
+                    prune_session.rollback()
+                    if not _is_sqlite_contention(err):
+                        raise
+        with self._factory()() as session:
+            session.execute(text("BEGIN"))
+            try:
+                query = select(AlarmEventRow).where(AlarmEventRow.occurred_at >= cutoff).order_by(
+                    AlarmEventRow.occurred_at.desc(), AlarmEventRow.id.desc(),
                 )
-            rows = session.execute(query.limit(limit + 1)).scalars().all()
-            page, extra = rows[:limit], rows[limit:]
-            next_cursor = None
-            if extra and page:
-                last = page[-1]
-                next_cursor = f"{last.occurred_at}:{last.id}"
-            visible_users = self._journal_users(session, actor, now)
-            events = [event_payload(row, visible_users, include_fire_at=include_fire_at) for row in page]
+                if parsed_cursor is not None:
+                    occurred, event_id = parsed_cursor
+                    query = query.where(
+                        (AlarmEventRow.occurred_at < occurred)
+                        | ((AlarmEventRow.occurred_at == occurred) & (AlarmEventRow.id < event_id))
+                    )
+                rows = session.execute(query.limit(limit + 1)).scalars().all()
+                page, extra = rows[:limit], rows[limit:]
+                next_cursor = None
+                if extra and page:
+                    last = page[-1]
+                    next_cursor = f"{last.occurred_at}:{last.id}"
+                visible_users = self._journal_users(session, actor, now)
+                events = [event_payload(row, visible_users, include_fire_at=include_fire_at) for row in page]
+            finally:
+                session.rollback()
         return {"events": events, "next_cursor": next_cursor}
 
     def ack_event(self, event_id: str, actor: str, check: "Callable[[object], None] | None" = None) -> dict:
