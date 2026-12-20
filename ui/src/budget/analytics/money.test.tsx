@@ -133,10 +133,13 @@ describe("MoneyPanel", () => {
   ] as const)("shows the known balance after card debt while next month's income is unknown in %s",
     async (locale, title, explanation, partial, unknownLabel, futureIncome, decimal) => {
       await loadLocale(locale);
-      await show(ok(moneyOf([account({ for_later: "6.25", left_now: "83.75", incomes: [
-        { category_id: "salary", name: "Sample income", source: "income", budget_period: "2027-01",
-          currency: "PLN", amount: "6.25" },
-      ] })], [
+      await show(ok(moneyOf([
+        account({ for_later: "6.25", left_now: "83.75", incomes: [
+          { category_id: "salary", name: "Sample income", source: "income", budget_period: "2027-01",
+            currency: "PLN", amount: "6.25" },
+        ] }),
+        account({ account_id: "b", kind: "credit_card", currency: "EUR", debt: "0" }),
+      ], [
         total({ status: "partial", card_debt: "42.5", after_cards: "47.5", for_later: "6.25", left_now: null }),
         total({ currency: "EUR", status: "partial", card_debt: "90", after_cards: "0", for_later: "10", left_now: null }),
         total({ currency: "USD", status: "partial", card_debt: "93.75", after_cards: "-3.75", for_later: "5", left_now: null }),
@@ -162,6 +165,26 @@ describe("MoneyPanel", () => {
       expect(rows()[1]).toContain(`Sample income 6${decimal}25 PLN`);
     });
 
+  it.each([
+    ["stale savings", account({ kind: "savings", status: "stale" })],
+    ["unavailable current balance in another currency", account({ currency: "EUR", status: "unavailable" })],
+    ["missing current balance", account({ available: null })],
+    ["missing savings balance", account({ kind: "savings", available: null })],
+    ["missing card debt", account({ kind: "credit_card", debt: null })],
+    ["unknown currency", account({ currency: null })],
+  ] as const)("retains the partial warning with %s", async (_issue, affectedAccount) => {
+    await show(ok(moneyOf([account({ account_id: "b" }), affectedAccount],
+      [total({ status: "partial", left_now: null })])));
+
+    const card = host.querySelector('article[aria-label="PLN"]');
+    expect(card?.querySelector(".budget-chip")?.textContent).toBe("Incomplete");
+    expect(card?.querySelector("dt")?.textContent).toBe("Current balance after card debt");
+    expect(card?.querySelector("dd strong")?.textContent).toBe("90.00 PLN");
+    expect(card?.querySelector("dd small")?.textContent).toBe(
+      "There’s not enough data to tell how much of this balance is for next month.",
+    );
+  });
+
   it("uses a known zero final balance and handles missing legacy amounts", async () => {
     const legacy = {
       currency: "EUR", status: "partial", current: "90", savings: "0", other: "0", card_debt: "0", for_later: "0",
@@ -186,6 +209,7 @@ describe("MoneyPanel", () => {
     expect(unknown?.querySelector("dd small")).toBeNull();
 
     const fallback = host.querySelector('article[aria-label="USD"]');
+    expect(fallback?.querySelector(".budget-chip")?.textContent).toBe("Incomplete");
     expect(fallback?.querySelector("dt")?.textContent).toBe("Current balance after card debt");
     expect(fallback?.querySelector("dd strong")?.textContent).toBe("90.00 USD");
   });

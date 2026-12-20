@@ -65,6 +65,10 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
   }
 
   const title = t("budget.money.title");
+  // Each account exposes one currency, so an incomplete balance can affect any aggregate.
+  const balancesUsable = shown.state === "ready" && shown.data.accounts.length > 0
+    && shown.data.accounts.every((account) => account.status === "available" && account.currency != null
+      && (account.kind === "credit_card" ? account.debt : account.available) != null);
   return (
     <section className="budget-month" aria-label={title}>
       <h4>{title}</h4>
@@ -76,7 +80,9 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
             {t("budget.money.periodNote", { date: shown.data.evaluation_date, month: monthLabel(shown.data.period, locale) })}
           </p>
           <div className="budget-totals">
-            {shown.data.totals.map((total) => <TotalCard key={total.currency} total={total} locale={locale} />)}
+            {shown.data.totals.map((total) => (
+              <TotalCard key={total.currency} total={total} locale={locale} balancesUsable={balancesUsable} />
+            ))}
           </div>
           <HolderTable holders={shown.data.holders ?? []} locale={locale} />
           <AccountTable data={shown.data} title={title} locale={locale} />
@@ -88,7 +94,9 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
   );
 }
 
-function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: string }) {
+function TotalCard({ total, locale, balancesUsable }: {
+  total: AnalyticsMoneyTotal; locale: string; balancesUsable: boolean;
+}) {
   const money = (amount: string) => formatAmount(amount, total.currency, locale);
   const leftNow = total.left_now ?? null;
   const primaryAmount = leftNow ?? total.after_cards ?? null;
@@ -104,7 +112,7 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
     <article className="budget-total budget-money-total" aria-label={total.currency}>
       <div className="budget-limit-main">
         <h4>{total.currency}</h4>
-        {total.status === "partial" && !showAfterCards
+        {total.status === "partial" && !(showAfterCards && balancesUsable)
           ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
