@@ -285,6 +285,9 @@ class IncomeTests(unittest.TestCase):
             {"balances": [balance("ITAV", "500", "PLN", "2026-12-17")],
              "fetched_at": datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp(),
              "transactions_fetched_at": datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc).timestamp()},
+            {"balances": [balance("ITAV", "500", "PLN", None)],
+             "fetched_at": datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc).timestamp(),
+             "transactions_fetched_at": datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc).timestamp()},
             {"unresolved": [{"credit_debit_indicator": "CRDT", "booking_date": "2026-12-19", "value_date": None}]},
             {"unresolved": [{"credit_debit_indicator": "CRDT", "booking_date": None, "value_date": None}]},
         ):
@@ -311,13 +314,15 @@ class IncomeTests(unittest.TestCase):
                 )
                 self.assertEqual((unreserved["accounts"][0]["for_later"], unreserved["accounts"][0]["left_now"],
                                   unreserved["totals"][0]["left_now"]), ("0", "500", "500"))
-        # Quarantined debits or old quarantined credits outside the later-income window do not block left_now.
+        # Quarantined debits, old quarantined credits, or later credits in another currency do not block PLN left_now.
         harmless = evaluate(
-            [account("a", balances=[balance("ITAV", "500")], unresolved=[
+            [account("a", balances=[balance("ITAV", "500", "PLN", "2026-12-18")], unresolved=[
                 {"credit_debit_indicator": "DBIT", "booking_date": "2026-12-19", "value_date": None},
                 {"credit_debit_indicator": "CRDT", "booking_date": "2026-12-10", "value_date": None},
+                {"credit_debit_indicator": "CRDT", "currency": "EUR", "booking_date": "2026-12-19", "value_date": None},
             ])],
-            [credit("200", "salary", "2026-12-18"), credit("50", "salary", "2026-12-19")],
+            [credit("200", "salary", "2026-12-18"), credit("50", "salary", "2026-12-18"),
+             credit("90", "salary", "2026-12-19", currency="EUR")],
         )
         self.assertEqual((harmless["accounts"][0]["for_later"], harmless["accounts"][0]["left_now"]), ("250", "250"))
 
@@ -525,7 +530,7 @@ class StoreTests(ProjectionCase):
             # Once the credit arrives with a stable reference in a joint pull, coverage and left_now align cleanly.
             self.now += 10
             aligned_joint = norm_mod.fetch_snapshot(
-                SyntheticSalaryClient(balance_amount="160.00", tx_ref="jan-pay"),
+                SyntheticSalaryClient(balance_amount="160.00", balance_ref=None, tx_ref="jan-pay"),
                 "00000000-0000-4000-8000-000000000001", conn_cfg,
                 today=dt_date(2026, 12, 19), now=self.now,
             )
@@ -534,6 +539,34 @@ class StoreTests(ProjectionCase):
             self.assertEqual((aligned["status"], aligned["current"], aligned["for_later"], aligned["left_now"]),
                              ("available", "160", "60", "100"))
 
+            # An offline import that adds a later credit without refreshing the balance invalidates coverage and
+            # withholds left_now instead of subtracting the offline credit from the earlier balance.
+            from hestia.budget.import_file import parse_import
+            full_cfg = cfg_mod.BudgetConfig(
+                "00000000-0000-4000-8000-000000000001", "/unused/k.pem", (conn_cfg,),
+            )
+            offline_doc = {
+                "version": 1, "connection_id": conn_id, "aspsp": {"name": bank_name, "country": country},
+                "identification_hash": primary,
+                "fetched_at": datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                "complete": True,
+                "transactions": {"transactions": [{
+                    "entry_reference": "offline-bonus", "status": "BOOK", "credit_debit_indicator": "CRDT",
+                    "transaction_amount": {"amount": "40.00", "currency": "PLN"},
+                    "booking_date": "2026-12-20", "remittance_information": ["Synthetic bonus"],
+                }]},
+            }
+            self.assertEqual(self.store.import_snapshot(full_cfg, parse_import(offline_doc, full_cfg, now=self.now + 86400))["inserted"], 1)
+            self.annotation(account="a", reference="offline-bonus", category_id=salary, kind="income")
+            self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
+
+            # Re-establish joint coverage, then verify balance-only partial refresh also deletes it.
+            self.now += 10
+            self.store.commit_snapshot(conn_id, norm_mod.fetch_snapshot(
+                SyntheticSalaryClient(balance_amount="200.00", balance_ref="2026-12-20", tx_ref="jan-pay"),
+                "00000000-0000-4000-8000-000000000001", conn_cfg,
+                today=dt_date(2026, 12, 20), now=self.now + 86400,
+            ))
             # Subsequent balance-only partial refresh deletes existing coverage and withholds left_now.
             self.now += 10
             self.store.commit_snapshot(conn_id, bal_only)

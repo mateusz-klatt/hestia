@@ -891,6 +891,10 @@ class BudgetStore:
                                                  reason=reason, payload_json=_json(tx)))
                     report["unresolved"] += 1
             batch.report_json = _json(report)
+            if report["inserted"] or report["updated"] or report["unresolved"]:
+                existing_coverage = session.get(AppMeta, ledger_coverage_meta_key(account.id))
+                if existing_coverage is not None:
+                    session.delete(existing_coverage)
             bank = apply_bank_metadata(session, account.id, getattr(snapshot, "bank_metadata", None),
                                        source="offline_import", observed_at=snapshot.fetched_at)
             if bank is not None:

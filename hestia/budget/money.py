@@ -93,15 +93,16 @@ def _covers_balance(coverage, *, raw_fetched_at, raw_tx_fetched_at, fetched_at, 
             or coverage["balances_at"] != coverage["transactions_at"]
             or (evaluated_at - transactions_fetched_at) >= month.STALE_AFTER["transactions"]):
         return False
-    if reference_date is not None and latest_later_income_date is not None and latest_later_income_date > reference_date:
-        return False
     balance_date = month.warsaw_date(fetched_at)[0]
+    cutoff_date = balance_date if reference_date is None else reference_date
+    if latest_later_income_date is not None and latest_later_income_date > cutoff_date:
+        return False
     if reference_date is not None and reference_date > balance_date:
         balance_date = reference_date
     return coverage["date_from"] <= later_window_start and coverage["date_to"] >= balance_date
 
 
-def _has_unresolved_later_credit(entries, *, later_window_start, evaluation_date):
+def _has_unresolved_later_credit(entries, *, later_window_start, evaluation_date, account_currency):
     if entries is None:
         return False
     if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
@@ -114,7 +115,14 @@ def _has_unresolved_later_credit(entries, *, later_window_start, evaluation_date
             posted = core.effective_date(payload)
         except core.AnalyticsError:
             raise month.MonthDataError() from None
-        if payload["credit_debit_indicator"] == "CRDT" and later_window_start is not None:
+        tx_currency = payload.get("currency")
+        relevant_currency = (
+            account_currency is None
+            or not isinstance(tx_currency, str)
+            or not month._CURRENCY_RE.fullmatch(tx_currency)
+            or tx_currency == account_currency
+        )
+        if payload["credit_debit_indicator"] == "CRDT" and later_window_start is not None and relevant_currency:
             if posted is None or later_window_start <= posted <= evaluation_date:
                 blocking = True
     return blocking
@@ -127,7 +135,7 @@ def _card(parsed_limit, available, currency):
     return parsed_limit["amount"], month._max_money(month._sub_money(parsed_limit["amount"], available), _ZERO)
 
 
-def _account(row, *, evaluated_at, evaluation_date, later_window_start, latest_later_income_date):
+def _account(row, *, evaluated_at, evaluation_date, later_window_start, latest_later_by_currency):
     stamp = row["fetched_at"]
     raw_fetched_at = None if stamp is None else month._validate_timestamp(stamp)
     fetched_at = None if raw_fetched_at is None else min(raw_fetched_at, evaluated_at)
@@ -135,8 +143,6 @@ def _account(row, *, evaluated_at, evaluation_date, later_window_start, latest_l
     raw_tx_fetched_at = None if tx_stamp is None else month._validate_timestamp(tx_stamp)
     transactions_fetched_at = None if raw_tx_fetched_at is None else min(raw_tx_fetched_at, evaluated_at)
     coverage = _parse_coverage(row.get("ledger_coverage"))
-    unresolved_blocking = _has_unresolved_later_credit(
-        row.get("unresolved"), later_window_start=later_window_start, evaluation_date=evaluation_date)
     stored_currency = row["currency"]
     if stored_currency is not None and (
             not isinstance(stored_currency, str) or not month._CURRENCY_RE.fullmatch(stored_currency)):
@@ -164,6 +170,10 @@ def _account(row, *, evaluated_at, evaluation_date, later_window_start, latest_l
     if currency is None:
         currency = stored_currency or prefer_currency or (
             next(iter(observed_currencies)) if len(observed_currencies) == 1 else None)
+    unresolved_blocking = _has_unresolved_later_credit(
+        row.get("unresolved"), later_window_start=later_window_start, evaluation_date=evaluation_date,
+        account_currency=currency)
+    latest_later_income_date = None if currency is None else latest_later_by_currency.get(currency)
     if available is None:
         status = "unavailable"
     elif month._is_card_balance_stale(fetched_at, reference_date, evaluation_date, evaluated_at):
@@ -194,7 +204,7 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
     rent = None if settings.pass_through is None else settings.pass_through.rent_category_id
     income = frozenset(settings.income_category_ids)
     grouped = defaultdict(list)
-    latest_later = {}
+    latest_later = defaultdict(dict)
     for row in transactions:
         payload, effective = row["payload"], row["effective"]
         try:
@@ -211,9 +221,10 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
         if category in income:
             budget_period = month._income_period_for_posting_date(posted, settings.income_window_start_day)
             if budget_period > period:
-                prev = latest_later.get(row["account_id"])
+                by_currency = latest_later[row["account_id"]]
+                prev = by_currency.get(currency)
                 if prev is None or posted > prev:
-                    latest_later[row["account_id"]] = posted
+                    by_currency[currency] = posted
         elif rent is not None and category == rent:
             budget_period = posted[:7]  # Rent is set against the mortgage of its calendar month.
         else:
@@ -299,7 +310,7 @@ def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings
     for item in accounts:
         evaluated, currencies, ledger_ready = _account(
             item, evaluated_at=evaluated_at, evaluation_date=evaluation_date, later_window_start=later_window_start,
-            latest_later_income_date=latest_later.get(item["id"]))
+            latest_later_by_currency=latest_later.get(item["id"], {}))
         row = {**evaluated, "incomes": incomes.get(item["id"], [])}
         row["for_later"], row["left_now"] = _later(row, period, ledger_ready=ledger_ready)
         rows.append(row)
