@@ -321,11 +321,20 @@ class BudgetStore:
             raise BudgetStoreError("Bank connection requires an existing enabled admin owner")
 
     def configure(self, config):
+        configured_connections = {item.id for item in config.connections}
+        configured_accounts = {
+            (item.owner, item.id, identity_hash)
+            for item in config.connections
+            for identity_hash in item.accounts
+        }
         with self.transaction() as session:
-            for row in session.scalars(select(Connection)):
-                row.enabled = False
-            for row in session.scalars(select(Account)):
-                row.configured = False
+            # Retire absent rows without invalidating budget projections for unchanged configuration.
+            for row in session.scalars(select(Connection).where(Connection.enabled.is_(True))):
+                if row.id not in configured_connections:
+                    row.enabled = False
+            for row in session.scalars(select(Account).where(Account.configured.is_(True))):
+                if (row.owner, row.connection_id, row.identification_hash) not in configured_accounts:
+                    row.configured = False
             for item in config.connections:
                 self._owner(session, item.owner)
                 row = session.get(Connection, item.id)
