@@ -698,6 +698,7 @@
 .budget-year th[scope="row"],
 .budget-year thead th:first-child { text-align: start; }
 .budget-year thead th { color: var(--fg-soft); font-weight: 600; font-size: .8rem; }
+.budget-year-compact { display: none; }
 .budget-app .budget-link,
 .budget-receipts .budget-link {
   border: none;
@@ -932,29 +933,32 @@
   .budget-month-dashboard-table thead th:first-child { min-width: 10.5rem; }
   .budget-chart-data-table th[scope="row"],
   .budget-chart-data-table thead th:first-child { min-width: 8.5rem; max-width: 10.5rem; }
-  .budget-year { display: table; table-layout: fixed; }
-  .budget-year th,
-  .budget-year td {
-    padding-inline: .35rem;
-    vertical-align: top;
-    white-space: normal;
-    overflow-wrap: anywhere;
+  .budget-year { display: none; }
+  .budget-year-compact {
+    display: block;
+    border: 1px solid var(--border);
+    border-radius: .75rem;
+    background: var(--surface);
+    font-size: .875rem;
   }
-  .budget-year .budget-link {
-    max-inline-size: 100%;
-    text-align: start;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  /* Preserve table semantics on Year, Limits, Quarantine, and Account detail tables too. */
+  .budget-year-compact h4 { padding: .5rem .65rem; }
+  .budget-year-compact ul { margin: 0; padding: 0; list-style: none; }
+  .budget-year-compact li { padding: .2rem .65rem .6rem; border-top: 1px solid var(--border); }
+  .budget-year-compact .budget-link { min-height: 2.75rem; text-align: start; overflow-wrap: anywhere; }
+  .budget-year-compact dl { display: grid; gap: .25rem; margin: 0; }
+  .budget-year-compact dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .65rem; }
+  .budget-year-compact dt,
+  .budget-year-compact dd { max-inline-size: 100%; overflow-wrap: anywhere; }
+  .budget-year-compact dt { color: var(--fg-soft); }
+  .budget-year-compact dd { margin: 0; margin-inline-start: auto; text-align: end; font-variant-numeric: tabular-nums; }
+  /* Preserve table semantics on Limits, Quarantine, and Account detail tables too. */
   .budget-limits-table,
   .budget-transactions { display: block; overflow-x: auto; max-width: 100%; }
-  :is(.budget-year, .budget-limits-table, .budget-transactions) thead { display: table-header-group; }
-  :is(.budget-year, .budget-limits-table, .budget-transactions) tbody { display: table-row-group; }
-  :is(.budget-year, .budget-limits-table, .budget-transactions) tbody tr { display: table-row; border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; border-top: 1px solid var(--border); }
-  :is(.budget-year, .budget-limits-table, .budget-transactions) tbody td { display: table-cell; }
-  :is(.budget-limits-table, .budget-transactions) tbody td { white-space: nowrap; }
-  :is(.budget-year, .budget-limits-table, .budget-transactions) tbody td::before { content: none; }
+  :is(.budget-limits-table, .budget-transactions) thead { display: table-header-group; }
+  :is(.budget-limits-table, .budget-transactions) tbody { display: table-row-group; }
+  :is(.budget-limits-table, .budget-transactions) tbody tr { display: table-row; border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; border-top: 1px solid var(--border); }
+  :is(.budget-limits-table, .budget-transactions) tbody td { display: table-cell; white-space: nowrap; }
+  :is(.budget-limits-table, .budget-transactions) tbody td::before { content: none; }
 }
 @media (max-width: 360px) {
   .budget-chart-data-table th[scope="row"],
