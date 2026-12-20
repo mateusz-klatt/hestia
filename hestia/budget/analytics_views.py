@@ -1184,13 +1184,30 @@ def _stopped(stop) -> bool:
     return stop is not None and bool(stop())
 
 
-def _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints) -> None:
-    if snapshot.get("receipt_merchants") != merchants:
-        return
-    if recurring_hints is not None:
-        snapshot.setdefault("_recurring", recurring_hints)
-    if forecast_hints is not None:
-        snapshot.setdefault("_forecast_recurring", forecast_hints)
+def _load_warm_target(store, owner: str, stop):
+    with _read_lock:
+        if _stopped(stop):
+            return None
+        with store.sessions() as session:
+            session.execute(text("BEGIN"))
+            try:
+                store._owner(session, owner)
+            except (BudgetAccessDenied, BudgetUsersBackendRequired):
+                return False
+            snapshot = store._projection(session, owner)
+            _sync_receipt_merchants(session, owner, snapshot)
+            return snapshot, snapshot.get("receipt_merchants"), _loan_row_preferences(snapshot)
+
+
+def _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints, stop) -> bool:
+    if _stopped(stop):
+        return False
+    if snapshot.get("receipt_merchants") == merchants:
+        if recurring_hints is not None:
+            snapshot.setdefault("_recurring", recurring_hints)
+        if forecast_hints is not None:
+            snapshot.setdefault("_forecast_recurring", forecast_hints)
+    return True
 
 
 class BudgetAnalyticsViews(BudgetAnalyticsStore):
@@ -1215,18 +1232,12 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
     def _warm_owner_unbound(self, owner: str, stop) -> bool:
         if _stopped(stop):
             return False
-        with _read_lock, self.sessions() as session:
-            session.execute(text("BEGIN"))
-            try:
-                self._owner(session, owner)
-            except (BudgetAccessDenied, BudgetUsersBackendRequired):
-                return False
-            snapshot = self._projection(session, owner)
-            _sync_receipt_merchants(session, owner, snapshot)
-            merchants = snapshot.get("receipt_merchants")
-            loan_rows = _loan_row_preferences(snapshot)
-            need_recurring = "_recurring" not in snapshot
-            need_forecast = bool(loan_rows) and "_forecast_recurring" not in snapshot
+        loaded = _load_warm_target(self, owner, stop)
+        if not isinstance(loaded, tuple):
+            return False
+        snapshot, merchants, loan_rows = loaded
+        need_recurring = "_recurring" not in snapshot
+        need_forecast = bool(loan_rows) and "_forecast_recurring" not in snapshot
         if not need_recurring and not need_forecast:
             return True
         if _stopped(stop):
@@ -1243,8 +1254,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         if _stopped(stop):
             return False
         with _read_lock:
-            _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints)
-        return True
+            return _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints, stop)
 
     def warm_owner(self, owner: str, *, stop=None) -> bool:
         """Materialize and cache the shared ledger and recurring projections for ``owner``."""

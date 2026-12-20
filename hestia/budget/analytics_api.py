@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-import functools
 import json
 import logging
 import os
@@ -20,7 +18,7 @@ from .analytics_core import AnalyticsError
 from .delegated_audit import record_delegated_read
 from .ingress_credential import bound_credential, require_request_binding
 from .analytics_views import (CACHE_ENTRIES, BudgetAnalyticsViews, _forecast_query,
-                              _monthly_budget_charts_query, _monthly_budget_query)
+                              _monthly_budget_charts_query, _monthly_budget_query, _stopped)
 from .i18n import DisplayResolver
 from .views import BudgetAccessDenied, BudgetUsersBackendRequired
 
@@ -211,8 +209,18 @@ def _warmup_candidates(session, owners, connections) -> list[str]:
     return list(dict.fromkeys(resolved))
 
 
+def _warm_single_owner(store, owner: str, stop) -> bool:
+    try:
+        return store.warm_owner(owner, stop=stop)
+    except Exception as exc:
+        _log.warning("Budget owner projection warm-up failed (%s)", type(exc).__name__)
+        return False
+
+
 def warm_projections(path=None, *, owners=None, connections=(), stop=None) -> int:
     """Precompute cached ledger and recurring projections for active budget owners (#579)."""
+    if _stopped(stop):
+        return 0
     engine, sessions = init_db(path)
     with sessions() as session:
         store_sql.auth_session_phase(session)
@@ -223,71 +231,72 @@ def warm_projections(path=None, *, owners=None, connections=(), stop=None) -> in
     store = BudgetAnalyticsViews(sessions, cursor_secret=_MAINTENANCE_SECRET)
     warmed = 0
     for owner in candidates:
-        if stop is not None and stop():
+        if _stopped(stop):
             break
-        if store.warm_owner(owner, stop=stop):
+        if _warm_single_owner(store, owner, stop):
             warmed += 1
-            if warmed >= CACHE_ENTRIES:
+            if owners is None and warmed >= CACHE_ENTRIES:
                 break
     return warmed
 
 
 class _ProjectionWarmer:
-    """Single-worker background coalescer for startup, post-sync, and post-write warm-ups."""
+    """Single-daemon-thread background coalescer for startup, post-sync, and post-write warm-ups."""
 
     def __init__(self, runner=warm_projections, *, grace_seconds=WARMER_SHUTDOWN_GRACE_SECONDS):
         self._runner = runner
         self._grace_seconds = grace_seconds
-        self._pending_owners: set[str | None] = {None}
-        self._pending_connections: set[str] = set()
-        self._wake = asyncio.Event()
-        self._wake.set()
+        self._cond = threading.Condition()
+        self._startup_pending = True
+        self._pending_owners: list[str] = []
+        self._pending_connections: list[str] = []
         self.stopping = threading.Event()
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-budget-warm")
-        self._task = asyncio.get_running_loop().create_task(self._loop())
+        self._thread = threading.Thread(target=self._run, name="hestia-budget-warm", daemon=True)
+        self._thread.start()
+
+    def _has_work(self) -> bool:
+        return self._startup_pending or bool(self._pending_owners) or bool(self._pending_connections)
 
     def schedule(self, owner: str) -> None:
-        if not self.stopping.is_set():
-            self._pending_owners.add(owner)
-            self._wake.set()
+        with self._cond:
+            if not self.stopping.is_set() and owner not in self._pending_owners:
+                self._pending_owners.append(owner)
+                self._cond.notify_all()
 
     def schedule_connection(self, connection_id: str) -> None:
-        if not self.stopping.is_set():
-            self._pending_connections.add(connection_id)
-            self._wake.set()
+        with self._cond:
+            if not self.stopping.is_set() and connection_id not in self._pending_connections:
+                self._pending_connections.append(connection_id)
+                self._cond.notify_all()
 
-    async def _call(self, operation):
-        future = asyncio.get_running_loop().run_in_executor(self._pool, operation)
-        # Retrieve a late result even when the awaiting supervisor was cancelled at shutdown.
-        future.add_done_callback(lambda done: done.cancelled() or done.exception())
-        await asyncio.wait({future})
-        return future.result()
-
-    async def _loop(self) -> None:
-        while True:
-            await self._wake.wait()
-            self._wake.clear()
+    def _next_batch(self):
+        with self._cond:
+            while not self.stopping.is_set() and not self._has_work():
+                self._cond.wait()
             if self.stopping.is_set():
-                return
-            owners_batch = tuple(self._pending_owners)
-            connections_batch = tuple(self._pending_connections)
+                return None
+            if self._startup_pending:
+                self._startup_pending = False
+                return None, ()
+            owners = tuple(self._pending_owners)
+            connections = tuple(self._pending_connections)
             self._pending_owners.clear()
             self._pending_connections.clear()
-            owners = None if None in owners_batch else owners_batch
+            return owners, connections
+
+    def _run(self) -> None:
+        while (batch := self._next_batch()) is not None:
+            owners, connections = batch
             try:
-                await self._call(functools.partial(
-                    self._runner, owners=owners, connections=connections_batch, stop=self.stopping.is_set,
-                ))
+                self._runner(owners=owners, connections=connections, stop=self.stopping.is_set)
             except Exception as exc:
                 _log.warning("Budget projection warm-up failed (%s)", type(exc).__name__)
 
     async def stop(self) -> None:
         self.stopping.set()
-        self._wake.set()
-        await asyncio.wait({self._task}, timeout=self._grace_seconds)
-        self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        with self._cond:
+            self._cond.notify_all()
+        await asyncio.to_thread(self._thread.join, self._grace_seconds)
 
 
 class _WarmerSlot:
@@ -469,11 +478,13 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     result = await asyncio.to_thread(_read, owner, operation, values, secret)
                 else:
                     committed_owners: list[str] = []
-                    result = await api._settled_thread(
-                        lambda: _write(owner, operation, values, secret, actor=actor, device_id=device_id,
-                                       on_committed=committed_owners.append)
-                    )
-                    slot.schedule_owners(committed_owners)
+                    try:
+                        result = await api._settled_thread(
+                            lambda: _write(owner, operation, values, secret, actor=actor, device_id=device_id,
+                                           on_committed=committed_owners.append)
+                        )
+                    finally:
+                        slot.schedule_owners(committed_owners)
                     if operation == "mortgage-save" and version < _MORTGAGE_REFERENCES_VERSION:
                         result["schedule"].pop("match_references", None)
             return web.json_response(result, headers=api.PRIVATE_HEADERS)
