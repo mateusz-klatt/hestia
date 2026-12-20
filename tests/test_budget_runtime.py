@@ -413,10 +413,17 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
         bank = SyntheticBank(self.config)
         failures = []
 
+        orig_can_start = scheduler.can_start
         orig_reserve = scheduler.reserve_component
         orig_wait = scheduler.request_wait
         orig_commit = self.store.commit_snapshot
-        counts = {"reserve": 0, "wait": 0, "commit": 0}
+        counts = {"can_start": 0, "reserve": 0, "wait": 0, "commit": 0}
+
+        def flaky_can_start(*args, **kwargs):
+            counts["can_start"] += 1
+            if counts["can_start"] == 1:
+                raise busy
+            return orig_can_start(*args, **kwargs)
 
         def flaky_reserve(*args, **kwargs):
             counts["reserve"] += 1
@@ -437,6 +444,7 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
             return orig_commit(*args, **kwargs)
 
         with mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+             mock.patch.object(scheduler, "can_start", side_effect=flaky_can_start), \
              mock.patch.object(scheduler, "reserve_component", side_effect=flaky_reserve), \
              mock.patch.object(scheduler, "request_wait", side_effect=flaky_wait), \
              mock.patch.object(self.store, "commit_snapshot", side_effect=flaky_commit):
@@ -447,6 +455,7 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
             )
         self.assertEqual((state, err), ("updated", None))
         self.assertEqual(failures, [])
+        self.assertEqual(counts["can_start"], 2)
         self.assertGreaterEqual(counts["commit"], 3)
 
         # Exhausted SQLite contention at commit reports ("commit", "OperationalError", "internal_error", True).
@@ -461,13 +470,134 @@ class BudgetRuntimeTests(AdvancingTime, unittest.TestCase):
         self.assertEqual((state, err), ("failed", "internal_error"))
         self.assertEqual(failures[-1], ("commit", "OperationalError", "internal_error", True))
 
-        # Stop signal aborts contention retry immediately without sleeping.
-        sleeps_before = len(self.sleeps)
-        with self.assertRaises(sqlite3.OperationalError):
-            runtime._call_with_contention_retry(
-                mock.Mock(side_effect=busy), sleeper=self.sleep, stop=lambda: True,
+        # Stop already set when BUSY occurs skips sleep and converts shutdown into ("interrupted", "interrupted").
+        self.now += 43200
+        sleeps_at_commit = []
+        stopping = {"flag": False}
+
+        def busy_then_stopping(*_a, **_kw):
+            sleeps_at_commit.append(len(self.sleeps))
+            stopping["flag"] = True
+            raise busy
+
+        with mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+             mock.patch.object(self.store, "commit_snapshot", side_effect=busy_then_stopping):
+            state, err = runtime.acquire(
+                self.config, connection, self.store, scheduler,
+                lambda *_a: SyntheticBank(self.config), lambda: self.now, self.monotonic, self.sleep,
+                stop=lambda: stopping["flag"],
+                on_failure=lambda *info: failures.append(info),
             )
-        self.assertEqual(len(self.sleeps), sleeps_before)
+        self.assertEqual((state, err), ("interrupted", "interrupted"))
+        self.assertEqual(sleeps_at_commit, [len(self.sleeps)])
+
+        # Stop set during backoff sleep aborts before a second SQLite write and returns ("interrupted", "interrupted").
+        self.now += 43200
+        commit_attempts = {"n": 0}
+        backoff_stop = {"flag": False}
+
+        def count_busy_commit(*_a, **_kw):
+            commit_attempts["n"] += 1
+            raise busy
+
+        def sleep_setting_stop(seconds):
+            self.sleep(seconds)
+            if commit_attempts["n"] >= 1:
+                backoff_stop["flag"] = True
+
+        with mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+             mock.patch.object(self.store, "commit_snapshot", side_effect=count_busy_commit):
+            state, err = runtime.acquire(
+                self.config, connection, self.store, scheduler,
+                lambda *_a: SyntheticBank(self.config), lambda: self.now, self.monotonic, sleep_setting_stop,
+                stop=lambda: backoff_stop["flag"],
+                on_failure=lambda *info: failures.append(info),
+            )
+        self.assertEqual((state, err), ("interrupted", "interrupted"))
+        self.assertEqual(commit_attempts["n"], 1)
+
+        # Reservation and pacing retries recheck guard and deadline after backoff, and recompute remaining budget.
+        guard_paused = {"paused": False}
+        reserve_calls = {"n": 0}
+
+        def pause_verified_guard():
+            if guard_paused["paused"]:
+                raise runtime.BudgetPausedError("paused")
+
+        def busy_reserve(*_a, **_kw):
+            reserve_calls["n"] += 1
+            raise busy
+
+        client_pause = runtime.AcquisitionClient(
+            mock.Mock(), scheduler, connection, "attempt-pause",
+            monotonic=self.monotonic,
+            sleeper=lambda s: (self.sleep(s), guard_paused.__setitem__("paused", True)),
+            guard=pause_verified_guard,
+        )
+        with mock.patch.object(scheduler, "reserve_component", side_effect=busy_reserve), \
+             self.assertRaises(runtime.BudgetPausedError):
+            client_pause.begin_component(connection.accounts[0], "balances")
+        self.assertEqual(reserve_calls["n"], 1)
+
+        # Deadline crossed during begin_component contention backoff returns False without a second reserve_component.
+        reserve_deadline_calls = {"n": 0}
+        client_deadline = runtime.AcquisitionClient(
+            mock.Mock(), scheduler, connection, "attempt-deadline",
+            monotonic=self.monotonic,
+            sleeper=lambda _s: self.sleep(runtime.ACQUISITION_SECONDS + 1),
+        )
+        with mock.patch.object(
+            scheduler, "reserve_component",
+            side_effect=lambda *_a, **_kw: (
+                reserve_deadline_calls.__setitem__("n", reserve_deadline_calls["n"] + 1),
+                (_ for _ in ()).throw(busy),
+            ),
+        ):
+            self.assertFalse(client_deadline.begin_component(connection.accounts[0], "balances"))
+        self.assertEqual(reserve_deadline_calls["n"], 1)
+
+        # Deadline crossed during _request_slot contention backoff raises acquisition_timeout without a second request_wait.
+        wait_deadline_calls = {"n": 0}
+        client_slot_timeout = runtime.AcquisitionClient(
+            mock.Mock(), scheduler, connection, "attempt-slot-timeout",
+            monotonic=self.monotonic,
+            sleeper=lambda _s: self.sleep(runtime.ACQUISITION_SECONDS + 1),
+        )
+        with mock.patch.object(
+            scheduler, "request_wait",
+            side_effect=lambda *_a, **_kw: (
+                wait_deadline_calls.__setitem__("n", wait_deadline_calls["n"] + 1),
+                (_ for _ in ()).throw(busy),
+            ),
+        ), self.assertRaises(runtime.BudgetAPIError) as slot_exc:
+            client_slot_timeout._request_slot()
+        self.assertEqual(slot_exc.exception.code, "acquisition_timeout")
+        self.assertEqual(wait_deadline_calls["n"], 1)
+
+        # Recomputing remaining after request_wait backoff defers when delay >= remaining instead of sleeping past deadline.
+        wait_defer_calls = {"n": 0}
+        pacing_sleeps = []
+
+        def flaky_wait_near_deadline(*_a, **_kw):
+            wait_defer_calls["n"] += 1
+            if wait_defer_calls["n"] == 1:
+                raise busy
+            return 0.4
+
+        def near_deadline_sleeper(seconds):
+            pacing_sleeps.append(seconds)
+            self.sleep(runtime.ACQUISITION_SECONDS - 0.2)
+
+        client_slot_defer = runtime.AcquisitionClient(
+            mock.Mock(), scheduler, connection, "attempt-slot-defer",
+            monotonic=self.monotonic,
+            sleeper=near_deadline_sleeper,
+        )
+        with mock.patch.object(scheduler, "request_wait", side_effect=flaky_wait_near_deadline), \
+             self.assertRaises(runtime.BudgetDeferredError):
+            client_slot_defer._request_slot()
+        self.assertEqual(wait_defer_calls["n"], 2)
+        self.assertEqual(pacing_sleeps, [0.5])
 
         # Setup and fetch failures report their exact stage and never leak secret strings.
         self.now += 86400

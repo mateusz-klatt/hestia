@@ -95,36 +95,37 @@ class AcquisitionClient:
     def begin_component(self, primary, operation):
         if not _wanted(self.target, primary, operation):
             return False
-        self.guard()
         self.primary, self.operation = primary, operation
-        if _monotonic_time(self.monotonic) >= self.deadline:
-            return False
-        return _call_with_contention_retry(
-            lambda: self.scheduler.reserve_component(
+
+        def attempt():
+            self.guard()
+            if _monotonic_time(self.monotonic) >= self.deadline:
+                return False
+            return self.scheduler.reserve_component(
                 self.connection, primary, operation,
                 attempt_id=self.attempt_id, valid_until=self.valid_until,
                 expected_selection=self.expected_selection,
-            ),
-            sleeper=self.sleeper, stop=self.stop,
-        )
+            )
+
+        return _call_with_contention_retry(attempt, sleeper=self.sleeper, stop=self.stop)
 
     def _request_slot(self):
         while True:
-            self.guard()
-            remaining = self.deadline - _monotonic_time(self.monotonic)
-            if remaining <= 0:
-                raise BudgetAPIError(code="acquisition_timeout", retryable=True)
-            delay = _call_with_contention_retry(
-                lambda: self.scheduler.request_wait(
+            def attempt():
+                self.guard()
+                if _monotonic_time(self.monotonic) >= self.deadline:
+                    raise BudgetAPIError(code="acquisition_timeout", retryable=True)
+                return self.scheduler.request_wait(
                     self.connection, primary=self.primary, operation=self.operation,
                     attempt_id=self.attempt_id, valid_until=self.valid_until,
                     target=self.target, expected_selection=self.expected_selection,
-                ),
-                sleeper=self.sleeper, stop=self.stop,
-            )
+                )
+
+            delay = _call_with_contention_retry(attempt, sleeper=self.sleeper, stop=self.stop)
             if not delay:
                 self.guard()
                 return
+            remaining = self.deadline - _monotonic_time(self.monotonic)
             if delay >= remaining:
                 raise BudgetDeferredError()
             self.sleeper(delay)
@@ -169,13 +170,23 @@ def _guard(store, connection, version, stop, selection=None):
                               expected_selection=selection)
 
 
+def _stopped(stop):
+    return stop is not None and bool(stop())
+
+
 def _call_with_contention_retry(operation, *, sleeper, stop):
     retry = 0
     while True:
+        if _stopped(stop):
+            raise BudgetStopRequested()
         try:
             return operation()
         except Exception as exc:
-            if not _is_sqlite_contention(exc) or retry == 2 or (stop is not None and stop()):
+            if not _is_sqlite_contention(exc):
+                raise
+            if _stopped(stop):
+                raise BudgetStopRequested() from None
+            if retry == 2:
                 raise
             retry += 1
             sleeper(0.5 * retry)
@@ -192,7 +203,10 @@ def acquire(config, connection, store, scheduler, client_factory, clock, monoton
     stage = "setup"
     try:
         version = store.acquisition_version(connection.id, connection.owner, expected_version=expected_version)
-        if not scheduler.can_start(connection, target=target):
+        if not _call_with_contention_retry(
+            lambda: scheduler.can_start(connection, target=target),
+            sleeper=sleeper, stop=stop,
+        ):
             return "deferred", None
         chosen = frozenset(store.selected_hashes(connection.id, connection.owner))
         if not chosen:
