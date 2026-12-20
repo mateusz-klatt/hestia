@@ -916,16 +916,39 @@ class WarmupTests(CacheCase):
             self.store.create_category("owner", "Synthetic Rev2 Category")
             self.store.overview("owner", "2026-10")
             rev2_key = next(iter(views._cache))
+            rev2_snapshot = views._cache[rev2_key]
             release_rev1.set()
             t_rev1.join(5)
         self.assertEqual(rev1_ok, [False])
         self.assertEqual(list(views._cache), [rev2_key])
+        self.assertIs(views._cache[rev2_key], rev2_snapshot)
 
         self.store.create_category("owner", "Synthetic Rev3 Category")
         self.assertTrue(self.store.warm_owner("owner"))
         rev3_key = next(iter(views._cache))
+        rev3_snapshot = views._cache[rev3_key]
         self.assertGreater(rev3_key[6][1], rev2_key[6][1])
-        self.assertIn("_recurring", views._cache[rev3_key])
+        self.assertIn("_recurring", rev3_snapshot)
+
+        # Even a higher-revision warm candidate must not evict an existing foreground entry whose non-revision
+        # key fields (such as rotated rule-key ID) or generation differ.
+        rotated_rule_key = self.path.parent / "warmup-rotated-rule.key"
+        rotated_rule_key.write_bytes(b"rotated-synthetic-32byte-rulekey")
+        rotated_rule_key.chmod(0o400)
+        views.clear_projection_cache()
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": str(rotated_rule_key)}):
+            rotated_store = views.BudgetAnalyticsViews(self.sessions, cursor_secret=self.store._cursor_secret)
+            rotated_store.overview("owner", "2026-10")
+            rotated_key = next(iter(views._cache))
+            rotated_snapshot = views._cache[rotated_key]
+        self.store.create_category("owner", "Synthetic Rev4 Under Old Key")
+        self.assertFalse(self.store.warm_owner("owner"))
+        self.assertEqual(list(views._cache), [rotated_key])
+        self.assertIs(views._cache[rotated_key], rotated_snapshot)
+
+        diff_gen_key = (*rotated_key[:6], (rotated_key[6][0] + b"-alt", rotated_key[6][1] + 10))
+        self.assertEqual(views._remember_warm_candidate(diff_gen_key, {"owner": "owner"}), (None, False))
+        self.assertIs(views._cache[rotated_key], rotated_snapshot)
 
         views.clear_projection_cache()
         warmer_in_sqlite = threading.Event()

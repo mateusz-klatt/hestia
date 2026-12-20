@@ -1236,7 +1236,7 @@ def _remember_warm_candidate(key, value):
             _cache.move_to_end(key)
             return existing, False
         same_owner = [item for item in _cache if item[:2] == key[:2]]
-        if any(item[6][0] != cand_gen or item[6][1] >= cand_rev for item in same_owner):
+        if any(item[:-1] != key[:-1] or item[6][0] != cand_gen or item[6][1] >= cand_rev for item in same_owner):
             return None, False
         for other in same_owner:
             del _cache[other]
