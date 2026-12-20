@@ -676,13 +676,17 @@ def _loan_remittance_preference(row):
     return None
 
 
+def _compute_loan_rows(transactions):
+    return {
+        (row["account_id"], row["entry_reference"]): preference
+        for row in transactions if (preference := _loan_remittance_preference(row)) is not None
+    }
+
+
 def _loan_row_preferences(snapshot):
     rows = snapshot.get("_forecast_loan_rows")
     if rows is None:
-        rows = snapshot["_forecast_loan_rows"] = {
-            (row["account_id"], row["entry_reference"]): preference
-            for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
-        }
+        rows = snapshot["_forecast_loan_rows"] = _compute_loan_rows(snapshot["transactions"])
     return rows
 
 
@@ -1185,29 +1189,71 @@ def _stopped(stop) -> bool:
 
 
 def _load_warm_target(store, owner: str, stop):
+    with store.sessions() as session:
+        session.execute(text("BEGIN"))
+        if _stopped(stop):
+            return None
+        try:
+            store._owner(session, owner)
+        except (BudgetAccessDenied, BudgetUsersBackendRequired):
+            return False
+        context = store._rule_key_context(required=False) or (None, None)
+        _secret, key_id = context
+        key = (session.get_bind(), owner, MAX_ROWS, MAX_EDGES, key_id, core.CLASSIFICATION_VERSION,
+               _projection_revision(session, owner))
+        existing = _cached(key)
+        candidate = None
+        if existing is None:
+            if _stopped(stop):
+                return None
+            candidate = store._account_projection(session, owner, rule_key_context=context)
+            _transfer_projection(candidate)
+            del candidate["_accounts"]
+        base = candidate if existing is None else existing
+        fingerprints = {
+            (row["account_id"], row["entry_reference"]): row["financial_fp"] for row in base["transactions"]
+        }
+        merchants = _unambiguous_receipt_merchants(_receipt_merchant_rows(session, owner), fingerprints)
+        loan_rows = _compute_loan_rows(base["transactions"])
+        if candidate is not None:
+            candidate["receipt_merchants"] = merchants
+            candidate["_forecast_loan_rows"] = loan_rows
+        return key, existing, candidate, merchants, loan_rows
+
+
+def _needs_recurring_warmup(existing, merchants, loan_rows) -> tuple[bool, bool]:
+    same_merchants = existing is not None and existing.get("receipt_merchants") == merchants
+    need_recurring = not same_merchants or "_recurring" not in existing
+    need_forecast = bool(loan_rows) and (not same_merchants or "_forecast_recurring" not in existing)
+    return need_recurring, need_forecast
+
+
+def _publish_candidate_snapshot(key, candidate, merchants, loan_rows, stop):
     with _read_lock:
         if _stopped(stop):
             return None
-        with store.sessions() as session:
-            session.execute(text("BEGIN"))
-            try:
-                store._owner(session, owner)
-            except (BudgetAccessDenied, BudgetUsersBackendRequired):
-                return False
-            snapshot = store._projection(session, owner)
-            _sync_receipt_merchants(session, owner, snapshot)
-            return snapshot, snapshot.get("receipt_merchants"), _loan_row_preferences(snapshot)
+        live = _cached(key)
+        if live is None:
+            _remember(key, candidate)
+            return candidate
+        live.setdefault("_forecast_loan_rows", loan_rows)
+        live.setdefault("receipt_merchants", merchants)
+        return live
 
 
-def _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints, stop) -> bool:
-    if _stopped(stop):
-        return False
-    if snapshot.get("receipt_merchants") == merchants:
-        if recurring_hints is not None:
-            snapshot.setdefault("_recurring", recurring_hints)
-        if forecast_hints is not None:
-            snapshot.setdefault("_forecast_recurring", forecast_hints)
-    return True
+def _publish_warmed_recurring(key, merchants, recurring_hints, forecast_hints, stop) -> bool:
+    with _read_lock:
+        if _stopped(stop):
+            return False
+        live = _cached(key)
+        if live is None:
+            return False
+        if live.get("receipt_merchants") == merchants:
+            if recurring_hints is not None:
+                live.setdefault("_recurring", recurring_hints)
+            if forecast_hints is not None:
+                live.setdefault("_forecast_recurring", forecast_hints)
+        return True
 
 
 class BudgetAnalyticsViews(BudgetAnalyticsStore):
@@ -1235,14 +1281,17 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         loaded = _load_warm_target(self, owner, stop)
         if not isinstance(loaded, tuple):
             return False
-        snapshot, merchants, loan_rows = loaded
-        need_recurring = "_recurring" not in snapshot
-        need_forecast = bool(loan_rows) and "_forecast_recurring" not in snapshot
+        key, existing, candidate, merchants, loan_rows = loaded
+        if candidate is not None:
+            existing = _publish_candidate_snapshot(key, candidate, merchants, loan_rows, stop)
+            if existing is None:
+                return False
+        need_recurring, need_forecast = _needs_recurring_warmup(existing, merchants, loan_rows)
         if not need_recurring and not need_forecast:
             return True
         if _stopped(stop):
             return False
-        detached = {**snapshot, "receipt_merchants": merchants}
+        detached = {**existing, "receipt_merchants": merchants}
         recurring_hints = (
             _recurring_hints(detached, _remittance_preferences(loan_rows), revive_rules=False)
             if need_recurring else None
@@ -1253,8 +1302,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         )
         if _stopped(stop):
             return False
-        with _read_lock:
-            return _store_warmed_recurring(snapshot, merchants, recurring_hints, forecast_hints, stop)
+        return _publish_warmed_recurring(key, merchants, recurring_hints, forecast_hints, stop)
 
     def warm_owner(self, owner: str, *, stop=None) -> bool:
         """Materialize and cache the shared ledger and recurring projections for ``owner``."""

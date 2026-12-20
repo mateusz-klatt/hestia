@@ -768,6 +768,8 @@ class WarmupTests(CacheCase):
 
         def mutate_merchants(snapshot_view, *args, **kwargs):
             result = original_hints(snapshot_view, *args, **kwargs)
+            if not views._cache:
+                self.store.overview("owner", "2026-10")
             live = next(iter(views._cache.values()))
             live["receipt_merchants"] = {("c", "shop"): "Concurrent Invoice Shop"}
             return result
@@ -778,33 +780,36 @@ class WarmupTests(CacheCase):
         self.assertNotIn("_recurring", raced_snapshot)
         self.assertNotIn("_forecast_recurring", raced_snapshot)
 
-        # Cooperative stop: entry, Phase 1 lock boundary, post-Phase-1, mid-Phase-2, pre-lock, and Phase 3 lock boundary.
+        # If an existing cached entry is evicted while Phase 2 runs (candidate is None and live is None), return False.
+        views.clear_projection_cache()
+        self.store.overview("owner", "2026-10")
+
+        def evict_during_phase2(snapshot_view, *args, **kwargs):
+            result = original_hints(snapshot_view, *args, **kwargs)
+            views.clear_projection_cache()
+            return result
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=evict_during_phase2):
+            self.assertFalse(self.store.warm_owner("owner"))
+        self.assertEqual(len(views._cache), 0)
+
+        # Cooperative stop at every checkpoint: entry, after BEGIN, before cold projection, candidate publish,
+        # post-publish, mid-recurring, pre-recurring-publish, and under _read_lock at recurring publish time.
         views.clear_projection_cache()
         self.assertFalse(self.store.warm_owner("owner", stop=lambda: True))
         self.assertEqual(len(views._cache), 0)
 
-        # Real multi-threaded Phase 1 _read_lock boundary stop race: stop flips while waiting for _read_lock.
-        phase1_stop = threading.Event()
-        entered_wait = threading.Event()
-        phase1_result = []
+        for false_prefix in (1, 2, 3):
+            views.clear_projection_cache()
+            checks = iter([False] * false_prefix + [True])
+            self.assertFalse(self.store.warm_owner("owner", stop=lambda it=checks: next(it)))
+            self.assertEqual(len(views._cache), 0)
 
-        def run_phase1_waiter():
-            entered_wait.set()
-            phase1_result.append(self.store.warm_owner("owner", stop=phase1_stop.is_set))
-
-        with views._read_lock:
-            t_p1 = threading.Thread(target=run_phase1_waiter)
-            t_p1.start()
-            self.assertTrue(entered_wait.wait(5))
-            time.sleep(0.02)
-            phase1_stop.set()
-        t_p1.join(5)
-        self.assertEqual(phase1_result, [False])
-        self.assertEqual(len(views._cache), 0)
-
-        stop_after_phase1 = iter([False, False, True])
-        self.assertFalse(self.store.warm_owner("owner", stop=lambda: next(stop_after_phase1)))
-        self.assertNotIn("_recurring", next(iter(views._cache.values())))
+        for false_prefix in (4, 6):
+            views.clear_projection_cache()
+            checks = iter([False] * false_prefix + [True])
+            self.assertFalse(self.store.warm_owner("owner", stop=lambda it=checks: next(it)))
+            self.assertNotIn("_recurring", next(iter(views._cache.values())))
 
         views.clear_projection_cache()
         stop_after_first_pass = False
@@ -818,11 +823,6 @@ class WarmupTests(CacheCase):
         with mock.patch.object(views, "_recurring_hints", side_effect=trip_stop_in_first_pass) as mocked_hints:
             self.assertFalse(self.store.warm_owner("owner", stop=lambda: stop_after_first_pass))
             self.assertEqual(mocked_hints.call_count, 1)
-        self.assertNotIn("_recurring", next(iter(views._cache.values())))
-
-        views.clear_projection_cache()
-        stop_before_phase3_lock = iter([False, False, False, False, True])
-        self.assertFalse(self.store.warm_owner("owner", stop=lambda: next(stop_before_phase3_lock)))
         self.assertNotIn("_recurring", next(iter(views._cache.values())))
 
         # Real multi-threaded Phase 3 _read_lock boundary stop race: stop flips while waiting to publish hints.
@@ -852,6 +852,67 @@ class WarmupTests(CacheCase):
         self.assertEqual(phase3_result, [False])
         self.assertNotIn("_recurring", next(iter(views._cache.values())))
 
+        # Warmer stalled in SQLite never holds _read_lock: concurrent foreground reads in asyncio.run's default
+        # executor complete immediately, asyncio.run() teardown exits within grace_seconds, and if a foreground
+        # reader populated _cache while a cold warmer was in SQLite, _publish_candidate_snapshot reuses live.
+        import asyncio
+        from hestia.budget import analytics_api
+
+        views.clear_projection_cache()
+        real_projection_snapshot = views.projection_snapshot
+        raced_once = False
+
+        def populate_live_during_cold_build(*args, **kwargs):
+            nonlocal raced_once
+            res = real_projection_snapshot(*args, **kwargs)
+            if threading.current_thread().name == "cold-race-worker" and not raced_once:
+                raced_once = True
+                self.store.overview("owner", "2026-10")
+            return res
+
+        with mock.patch.object(views, "projection_snapshot", side_effect=populate_live_during_cold_build):
+            race_ok = []
+            t_race = threading.Thread(
+                target=lambda: race_ok.append(self.store.warm_owner("owner")),
+                name="cold-race-worker",
+            )
+            t_race.start()
+            t_race.join(5)
+        self.assertEqual(race_ok, [True])
+        self.assertIn("_recurring", next(iter(views._cache.values())))
+
+        views.clear_projection_cache()
+        warmer_in_sqlite = threading.Event()
+        release_sqlite = threading.Event()
+
+        def stall_warmer_sqlite(*args, **kwargs):
+            if threading.current_thread().name == "hestia-budget-warm":
+                warmer_in_sqlite.set()
+                release_sqlite.wait(5)
+            return real_projection_snapshot(*args, **kwargs)
+
+        async def run_with_stalled_warmer():
+            stalled = analytics_api._ProjectionWarmer(
+                runner=lambda **kw: analytics_api.warm_projections(self.path, **kw),
+                grace_seconds=0.05,
+            )
+            self.assertTrue(await asyncio.to_thread(warmer_in_sqlite.wait, 5))
+            fg = await asyncio.to_thread(self.store.overview, "owner", "2026-10")
+            self.assertEqual(fg["currencies"][0]["currency"], "PLN")
+            await stalled.stop()
+            return stalled
+
+        stalled_warmer = None
+        try:
+            with mock.patch.object(views, "projection_snapshot", side_effect=stall_warmer_sqlite):
+                t0 = time.monotonic()
+                stalled_warmer = asyncio.run(run_with_stalled_warmer())
+                self.assertLess(time.monotonic() - t0, 1.0)
+        finally:
+            release_sqlite.set()
+            if stalled_warmer is not None:
+                stalled_warmer._thread.join(5)
+
     def test_foreground_overview_does_not_wait_for_detached_recurring_warmup(self):
         self._seed_recurring_and_loans()
         in_recurring = threading.Event()
@@ -867,15 +928,17 @@ class WarmupTests(CacheCase):
         with mock.patch.object(views, "_recurring_hints", side_effect=slow_recurring):
             warmer_thread = threading.Thread(target=lambda: self.store.warm_owner("owner"))
             warmer_thread.start()
-            self.assertTrue(in_recurring.wait(10))
-            t0 = time.monotonic()
-            foreground = self.store.overview("owner", "2026-10")
-            elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 2.0)
-            self.assertEqual(self.computed, 1)
-            self.assertEqual(foreground["currencies"][0]["currency"], "PLN")
-            release_recurring.set()
-            warmer_thread.join(10)
+            try:
+                self.assertTrue(in_recurring.wait(10))
+                t0 = time.monotonic()
+                foreground = self.store.overview("owner", "2026-10")
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual(self.computed, 1)
+                self.assertEqual(foreground["currencies"][0]["currency"], "PLN")
+            finally:
+                release_recurring.set()
+                warmer_thread.join(10)
         self.assertFalse(warmer_thread.is_alive())
 
     def test_warm_projections_bounds_owners_resolves_connections_and_honors_stop(self):
