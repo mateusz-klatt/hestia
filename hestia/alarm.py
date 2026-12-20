@@ -233,6 +233,10 @@ def track_quorum_write(worker: asyncio.Future) -> asyncio.Future:
     def _done(fut: asyncio.Future) -> None:
         with _quorum_writes_lock:
             bucket.discard(fut)
+        # Consume any exception so a shielded write whose HTTP handler was cancelled cannot emit
+        # an unhandled-exception log (which may include SQLAlchemy parameters); live callers still receive it.
+        if not fut.cancelled():
+            fut.exception()
 
     worker.add_done_callback(_done)
     return worker
@@ -1661,7 +1665,8 @@ class AlarmEngine:
                 verify_request_binding(session, token.owner, PERMISSION_REPORT)
                 row.state = state
                 row.reported_at = now
-                presence_history.clear_rollback_ignore(session, username, device_id)
+                with _optional_step(session, "alarm presence history rollback marker not cleared"):
+                    presence_history.clear_rollback_ignore(session, username, device_id)
                 _phone_reports(session, username)
             # A silence that this report ends is not noted: the notice would be untrue by the time it is read.
             # The daily evaluation notes one that lasts.

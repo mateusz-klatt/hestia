@@ -871,6 +871,56 @@ class RecordingTests(unittest.TestCase):
         # The disabled user's open span was closed at +60s by the history worker drained during shutdown.
         self.assertEqual(self.spans(), [("anna-1", "home", 0.0, 60.0)])
 
+    def test_cancelled_quorum_write_failure_does_not_leak_and_corrupt_marker_does_not_block_report(self):
+        import gc
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            unhandled: list[dict] = []
+            loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+
+            # 1. Live caller still receives exceptions from run_quorum_write.
+            def fail_live():
+                raise ValueError("live-failure")
+
+            with self.assertRaisesRegex(ValueError, "live-failure"):
+                await alarm.run_quorum_write(fail_live)
+
+            # 2. A shielded write that fails after its HTTP handler was cancelled must not trigger
+            #    "Future exception was never retrieved" (which could log SQLAlchemy parameters).
+            entered = threading.Event()
+            release = threading.Event()
+
+            def fail_after_cancel():
+                entered.set()
+                release.wait(5)
+                raise RuntimeError("synthetic-sql-param")
+
+            task = asyncio.create_task(alarm.run_quorum_write(fail_after_cancel))
+            await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            release.set()
+            await alarm.drain_quorum_writes()
+
+            # 3. Directly cancelled tracked futures clean up cleanly without raising in _done.
+            cancelled_fut = alarm.track_quorum_write(loop.create_future())
+            cancelled_fut.cancel()
+            await asyncio.sleep(0)
+
+            gc.collect()
+            self.assertEqual(unhandled, [])
+
+        asyncio.run(scenario())
+
+        # 4. Malformed rollback-marker JSON in AppMeta must never fail alarm.report_presence.
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=presence_history._ROLLBACK_IGNORED_KEY, value="{broken"))
+        with self.assertLogs("hestia.alarm", "ERROR"):
+            self.engine.report_presence("anna-1", ANNA, "home")
+        self.assertEqual(self.engine.status()["members"][0]["presence"], "home")
+
 
 class HistoryApiTests(unittest.IsolatedAsyncioTestCase):
     # Reuse the alarm API fixture without importing the TestCase (unittest would run it twice).
