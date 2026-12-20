@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from . import analytics_core as core
 from . import month_budget as month
 from .config import BudgetConfigError
-from .store import BudgetStoreError, parse_credit_limit
+from .store import BudgetStoreError, parse_credit_limit, parse_ledger_coverage
 
 _ZERO = "0"
 _TOTAL_KINDS = {"current": "current", "savings": "savings"}
@@ -75,6 +75,29 @@ def _parse_limit(limit):
         raise month.MonthDataError() from None
 
 
+def _parse_coverage(coverage):
+    if coverage is None:
+        return None
+    try:
+        return parse_ledger_coverage(coverage)
+    except BudgetStoreError:
+        raise month.MonthDataError() from None
+
+
+def _covers_balance(coverage, *, raw_fetched_at, raw_tx_fetched_at, fetched_at, transactions_fetched_at,
+                    reference_date, later_window_start, evaluated_at):
+    if later_window_start is None:
+        return True
+    if (coverage is None or fetched_at is None or transactions_fetched_at is None
+            or coverage["balances_at"] != raw_fetched_at or coverage["transactions_at"] != raw_tx_fetched_at
+            or (evaluated_at - transactions_fetched_at) >= month.STALE_AFTER["transactions"]):
+        return False
+    balance_date = month.warsaw_date(fetched_at)[0]
+    if reference_date is not None and reference_date > balance_date:
+        balance_date = reference_date
+    return coverage["date_from"] <= later_window_start and coverage["date_to"] >= balance_date
+
+
 def _card(parsed_limit, available, currency):
     """``(limit, debt)`` of a credit card, or two ``None`` without a usable limit."""
     if parsed_limit is None or available is None or parsed_limit["currency"] != currency:
@@ -82,11 +105,14 @@ def _card(parsed_limit, available, currency):
     return parsed_limit["amount"], month._max_money(month._sub_money(parsed_limit["amount"], available), _ZERO)
 
 
-def _account(row, *, evaluated_at, evaluation_date):
+def _account(row, *, evaluated_at, evaluation_date, later_window_start):
     stamp = row["fetched_at"]
-    fetched_at = None if stamp is None else min(month._validate_timestamp(stamp), evaluated_at)
+    raw_fetched_at = None if stamp is None else month._validate_timestamp(stamp)
+    fetched_at = None if raw_fetched_at is None else min(raw_fetched_at, evaluated_at)
     tx_stamp = row.get("transactions_fetched_at")
-    transactions_fetched_at = None if tx_stamp is None else min(month._validate_timestamp(tx_stamp), evaluated_at)
+    raw_tx_fetched_at = None if tx_stamp is None else month._validate_timestamp(tx_stamp)
+    transactions_fetched_at = None if raw_tx_fetched_at is None else min(raw_tx_fetched_at, evaluated_at)
+    coverage = _parse_coverage(row.get("ledger_coverage"))
     stored_currency = row["currency"]
     if stored_currency is not None and (
             not isinstance(stored_currency, str) or not month._CURRENCY_RE.fullmatch(stored_currency)):
@@ -116,27 +142,24 @@ def _account(row, *, evaluated_at, evaluation_date):
             next(iter(observed_currencies)) if len(observed_currencies) == 1 else None)
     if available is None:
         status = "unavailable"
-        affected = set(itav) | set(itbd)
     elif month._is_card_balance_stale(fetched_at, reference_date, evaluation_date, evaluated_at):
         status = "stale"
-        affected = set(itav)
     else:
         status = "available"
-        affected = set(itav)
+    affected = set(itav) | set(itbd)
     if currency is not None:
         affected.add(currency)
     if prefer_currency is not None:
         affected.add(prefer_currency)
-    ledger_fresh = (
-        transactions_fetched_at is not None
-        and fetched_at is not None
-        and transactions_fetched_at >= fetched_at
-        and (evaluated_at - transactions_fetched_at) < month.STALE_AFTER["transactions"]
+    ledger_ready = _covers_balance(
+        coverage, raw_fetched_at=raw_fetched_at, raw_tx_fetched_at=raw_tx_fetched_at,
+        fetched_at=fetched_at, transactions_fetched_at=transactions_fetched_at,
+        reference_date=reference_date, later_window_start=later_window_start, evaluated_at=evaluated_at,
     )
     return ({"account_id": row["id"], "kind": kind, "bank_name": row["bank_name"], "product": row["product"],
              "masked_suffix": row["masked_suffix"], "currency": currency, "status": status, "available": amount,
              "booked": booked, "held": held, "credit_limit": limit, "debt": debt, "fetched_at": fetched_at},
-            affected, ledger_fresh)
+            affected, ledger_ready)
 
 
 def _incomes(transactions, *, settings, names, period, evaluation_date):
@@ -233,12 +256,20 @@ def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings
         if configured - names.keys():
             raise BudgetConfigError("Invalid monthly budget configuration")
     incomes = _incomes(transactions, settings=settings, names=names, period=period, evaluation_date=evaluation_date)
+    later_window_start = (
+        f"{period}-{settings.income_window_start_day:02d}"
+        if (settings is not None
+            and bool(settings.income_category_ids)
+            and month._income_period_for_posting_date(evaluation_date, settings.income_window_start_day) > period)
+        else None
+    )
     rows = []
     affected = {}
     for item in accounts:
-        evaluated, currencies, ledger_fresh = _account(item, evaluated_at=evaluated_at, evaluation_date=evaluation_date)
+        evaluated, currencies, ledger_ready = _account(
+            item, evaluated_at=evaluated_at, evaluation_date=evaluation_date, later_window_start=later_window_start)
         row = {**evaluated, "incomes": incomes.get(item["id"], [])}
-        row["for_later"], row["left_now"] = _later(row, period, ledger_ready=settings is None or ledger_fresh)
+        row["for_later"], row["left_now"] = _later(row, period, ledger_ready=ledger_ready)
         rows.append(row)
         affected[row["account_id"]] = currencies
     window = None

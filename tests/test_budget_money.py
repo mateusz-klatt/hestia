@@ -28,9 +28,19 @@ def balance(kind, amount, currency="PLN", reference_date=None):
 
 def account(identifier="a", kind="current", balances=(), **changes):
     fetched_at = changes.get("fetched_at", NOW - 3600)
+    tx_fetched_at = changes.get("transactions_fetched_at", fetched_at)
+    default_coverage = (
+        {"balances_at": float(fetched_at), "transactions_at": float(tx_fetched_at),
+         "date_from": "2026-09-21", "date_to": "2026-12-19"}
+        if (isinstance(fetched_at, (int, float)) and not isinstance(fetched_at, bool)
+            and isinstance(tx_fetched_at, (int, float)) and not isinstance(tx_fetched_at, bool)
+            and tx_fetched_at >= fetched_at)
+        else None
+    )
     return {"id": identifier, "kind": kind, "balances": list(balances), "bank_name": "Example Bank", "product": None,
             "currency": "PLN", "masked_suffix": "0001", "fetched_at": fetched_at,
-            "transactions_fetched_at": fetched_at, "credit_limit": None, **changes}
+            "transactions_fetched_at": tx_fetched_at, "ledger_coverage": default_coverage,
+            "credit_limit": None, **changes}
 
 
 def credit(amount, category, posted, *, account_id="a", currency="PLN", kind="income", direction="CRDT"):
@@ -97,11 +107,18 @@ class AccountTests(unittest.TestCase):
             self.assertEqual((inferred["status"], inferred["available"], inferred["booked"], inferred["currency"]),
                              ("unavailable", None, "10", "EUR"))
         eur_ready = account("eur", balances=[balance("ITAV", "200", "EUR")], currency="EUR")
-        conflicting_itbd = account("conflict", balances=[balance("ITBD", "10", "EUR", "2026-12-19")], currency="PLN")
-        conflict_totals = {row["currency"]: row for row in evaluate([eur_ready, conflicting_itbd])["totals"]}
-        self.assertEqual((conflict_totals["EUR"]["status"], conflict_totals["EUR"]["after_cards"],
-                          conflict_totals["EUR"]["left_now"]), ("partial", None, None))
-        self.assertNotIn("PLN", conflict_totals)
+        for extra_balances in (
+            [balance("ITBD", "10", "EUR", "2026-12-19")],
+            [balance("ITAV", "50", "PLN"), balance("ITBD", "10", "EUR", "2026-12-19")],
+        ):
+            conflicting = account("conflict", balances=extra_balances, currency="PLN")
+            conflict_totals = {row["currency"]: row for row in evaluate([eur_ready, conflicting])["totals"]}
+            self.assertEqual((conflict_totals["EUR"]["status"], conflict_totals["EUR"]["after_cards"],
+                              conflict_totals["EUR"]["left_now"]), ("partial", None, None))
+        only_itbd_totals = {row["currency"]: row for row in evaluate(
+            [eur_ready, account("conflict", balances=[balance("ITBD", "10", "EUR", "2026-12-19")], currency="PLN")]
+        )["totals"]}
+        self.assertNotIn("PLN", only_itbd_totals)
         ambiguous_booked = self.one(balances=[balance("ITAV", "1", "PLN"), balance("ITAV", "2", "EUR"),
                                               balance("ITBD", "10", "EUR")], currency=None)
         self.assertEqual((ambiguous_booked["available"], ambiguous_booked["booked"], ambiguous_booked["currency"]),
@@ -131,6 +148,12 @@ class AccountTests(unittest.TestCase):
         for bad_currency in ("pln", "", 123):
             with self.subTest(bad_currency=bad_currency), self.assertRaises(month_budget.MonthDataError):
                 evaluate([{**account(), "currency": bad_currency}])
+        for bad_coverage in (
+            "bad", {}, {"balances_at": True, "transactions_at": 1.0, "date_from": "2026-12-01", "date_to": "2026-12-19"},
+            {"balances_at": 1.0, "transactions_at": 1.0, "date_from": "2026-12-20", "date_to": "2026-12-19"},
+        ):
+            with self.subTest(bad_coverage=bad_coverage), self.assertRaises(month_budget.MonthDataError):
+                evaluate([{**account(), "ledger_coverage": bad_coverage}])
         with self.assertRaises(month_budget.MonthLimitError):
             self.one(balances=[balance("ITAV", "9" * 193)])
 
@@ -240,24 +263,43 @@ class IncomeTests(unittest.TestCase):
     def test_left_now_is_withheld_when_transactions_are_missing_stale_or_behind_the_balance(self):
         card = account("e", "credit_card", [balance("ITAV", "970")],
                        credit_limit={"amount": "1000", "currency": "PLN"})
+        late_yesterday = datetime(2026, 12, 18, 22, 30, tzinfo=timezone.utc).timestamp()
         for bad_tx_fetch in (
             {"transactions_fetched_at": None},
             {"fetched_at": NOW - 60, "transactions_fetched_at": NOW - 3600},
             {"fetched_at": NOW - 130000, "transactions_fetched_at": NOW - 130000},
             {"fetched_at": None, "transactions_fetched_at": NOW - 60},
+            {"ledger_coverage": None},
+            {"ledger_coverage": {"balances_at": NOW - 3600, "transactions_at": NOW - 3600,
+                                 "date_from": "2026-12-19", "date_to": "2026-12-19"}},
+            {"fetched_at": late_yesterday, "transactions_fetched_at": late_yesterday,
+             "balances": [balance("ITAV", "500", "PLN", "2026-12-19")],
+             "ledger_coverage": {"balances_at": late_yesterday, "transactions_at": late_yesterday,
+                                 "date_from": "2026-09-21", "date_to": "2026-12-18"}},
         ):
             with self.subTest(bad_tx_fetch=bad_tx_fetch):
-                result = evaluate([account("a", balances=[balance("ITAV", "500")], **bad_tx_fetch), card],
+                base_balances = bad_tx_fetch.get("balances", [balance("ITAV", "500")])
+                changes = {k: v for k, v in bad_tx_fetch.items() if k != "balances"}
+                result = evaluate([account("a", balances=base_balances, **changes), card],
                                   [credit("200", "salary", "2026-12-18")])
                 first = result["accounts"][0]
                 self.assertEqual((first["available"], first["for_later"], first["left_now"]), ("500", None, None))
                 total = result["totals"][0]
                 self.assertEqual((total["status"], total["after_cards"], total["for_later"], total["left_now"]),
                                  ("partial", "470", "0", None))
-        unconfigured = evaluate([account("a", balances=[balance("ITAV", "500")], transactions_fetched_at=None)],
-                                settings=None)
-        self.assertEqual((unconfigured["accounts"][0]["for_later"], unconfigured["accounts"][0]["left_now"],
-                          unconfigured["totals"][0]["left_now"]), ("0", "500", "500"))
+        for non_reserving_settings in (
+            None,
+            month_budget.MonthBudgetSettings(income_category_ids=(), income_window_start_day=18),
+            month_budget.MonthBudgetSettings(income_category_ids=("salary",), income_window_start_day=1),
+            month_budget.MonthBudgetSettings(income_category_ids=("salary",), income_window_start_day=20),
+        ):
+            with self.subTest(settings=non_reserving_settings):
+                unreserved = evaluate(
+                    [account("a", balances=[balance("ITAV", "500")], transactions_fetched_at=None)],
+                    settings=non_reserving_settings,
+                )
+                self.assertEqual((unreserved["accounts"][0]["for_later"], unreserved["accounts"][0]["left_now"],
+                                  unreserved["totals"][0]["left_now"]), ("0", "500", "500"))
 
     def test_other_rows_are_left_out(self):
         self.assertEqual(self.incomes(
@@ -302,7 +344,14 @@ class StoreTests(ProjectionCase):
                         masked_suffix="bad", observed_at=self.now, imported_at=self.now, digest="synthetic-b"))
         self.identities("b", [identity("123456789012")])
         self.store.set_account_credit_limit("owner", self.accounts["b"], {"amount": "1000", "currency": "PLN"}, actor="owner")
-        config = {month_budget.MONTH_CONFIG_ENV: json.dumps({"owner": {"income_category_ids": [salary]}})}
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(
+                key=f"budget_account_ledger_coverage:{self.accounts['a']}",
+                value=json.dumps({"balances_at": self.now - 60, "transactions_at": self.now - 60,
+                                  "date_from": "2026-09-21", "date_to": "2026-12-19"}),
+            ))
+        config = {month_budget.MONTH_CONFIG_ENV: json.dumps(
+            {"owner": {"income_category_ids": [salary], "income_window_start_day": 18}})}
         with mock.patch.dict(os.environ, config):
             result = self.store.money("owner")
             api_contract.BudgetAnalyticsMoney.model_validate(result)
@@ -328,6 +377,11 @@ class StoreTests(ProjectionCase):
             with self.sessions.begin() as session:
                 session.merge(db.BudgetComponent(account_id=self.accounts["a"], operation="transactions",
                                                  last_success=self.now - 10))
+                session.merge(db.AppMeta(
+                    key=f"budget_account_ledger_coverage:{self.accounts['a']}",
+                    value=json.dumps({"balances_at": self.now - 10, "transactions_at": self.now - 10,
+                                      "date_from": "2026-09-21", "date_to": "2026-12-19"}),
+                ))
             self.store.set_account_closed("owner", self.accounts["c"], True, actor="owner")
             without_closed = self.store.money("owner")
             self.assertEqual({row["account_id"] for row in without_closed["accounts"]},
@@ -350,6 +404,111 @@ class StoreTests(ProjectionCase):
                                side_effect=self.store._projection.__func__.__globals__["AnalyticsError"](
                                    "budget_analytics_limit", 413)):
             self.assert_invalid(lambda: self.store.money("owner"), code="budget_analytics_limit", status=413)
+
+    def test_joint_acquisition_fetches_balances_before_transactions_and_tracks_ledger_coverage(self):
+        from datetime import date as dt_date
+        from hestia.budget import config as cfg_mod, normalize as norm_mod
+        from hestia.budget.store import LEDGER_COVERAGE_META_PREFIX, prune_orphan_credit_limits
+
+        salary = self.store.create_category("owner", "Synthetic salary")["id"]
+        with self.sessions.begin() as session:
+            for name in ("b", "c", "d"):
+                session.get(db.BudgetAccount, self.accounts[name]).enabled = False
+            row_a = session.get(db.BudgetAccount, self.accounts["a"])
+            row_a.kind, row_a.kind_confirmed_at = "current", self.now
+            primary = row_a.identification_hash
+            conn_row = session.get(db.BudgetConnection, row_a.connection_id)
+            conn_id, bank_name, country = conn_row.id, conn_row.bank_name, conn_row.country
+
+        conn_cfg = cfg_mod.ConnectionConfig(conn_id, "owner", bank_name, country, "/unused/s.json", (primary,))
+        uid = "00000000-0000-4000-8000-000000000055"
+
+        class MidFlightSalaryClient:
+            def __init__(self):
+                self.posted = False
+
+            def get(self, path, query=None):
+                if path.startswith("/sessions/"):
+                    return {
+                        "status": "AUTHORIZED",
+                        "aspsp": {"name": bank_name, "country": country},
+                        "access": {"valid_until": "2027-01-01T00:00:00Z"},
+                        "accounts": [uid],
+                        "accounts_data": [{"uid": uid, "identification_hash": primary, "identification_hashes": [primary]}],
+                    }
+                if path.endswith("/balances"):
+                    amt = "160.00" if self.posted else "100.00"
+                    self.posted = True  # Salary posts immediately after balances observation, before transactions!
+                    return {"balances": [{"name": "ITAV", "balance_type": "ITAV",
+                                          "balance_amount": {"amount": amt, "currency": "PLN"},
+                                          "reference_date": "2026-12-19"}]}
+                txs = ([{"entry_reference": "jan-pay", "status": "BOOK", "credit_debit_indicator": "CRDT",
+                         "transaction_amount": {"amount": "60.00", "currency": "PLN"},
+                         "booking_date": "2026-12-19", "remittance_information": ["Synthetic salary"]}]
+                       if self.posted else [])
+                return {"transactions": txs}
+
+        env = {month_budget.MONTH_CONFIG_ENV: json.dumps(
+            {"owner": {"income_category_ids": [salary], "income_window_start_day": 18}})}
+        with mock.patch.dict(os.environ, env):
+            # Transaction-only commit before any balance exists leaves coverage unset.
+            tx_only_early = norm_mod.Snapshot(
+                self.now + 86400, (norm_mod.AccountSnapshot(primary, None, ()),), "2026-09-21", "2026-12-19")
+            self.store.commit_snapshot(conn_id, tx_only_early)
+            # Both components skipped/empty leaves coverage unset.
+            empty_snap = norm_mod.Snapshot(
+                self.now + 86400, (norm_mod.AccountSnapshot(primary, None, None),), "2026-09-21", "2026-12-19")
+            self.store.commit_snapshot(conn_id, empty_snap)
+            # Balance-only commit when no coverage existed yet keeps left_now withheld.
+            bal_only = norm_mod.Snapshot(
+                self.now + 86400,
+                (norm_mod.AccountSnapshot(primary, (balance("ITAV", "160"),), None, None, "provider_error"),),
+                "2026-09-21", "2026-12-19",
+            )
+            self.store.commit_snapshot(conn_id, bal_only)
+            self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
+
+            # Joint fetch_snapshot runs balances BEFORE transactions, so mid-flight salary never overstates left_now.
+            self.now += 10
+            joint = norm_mod.fetch_snapshot(
+                MidFlightSalaryClient(), "00000000-0000-4000-8000-000000000001", conn_cfg,
+                today=dt_date(2026, 12, 19), now=self.now,
+            )
+            self.store.commit_snapshot(conn_id, joint)
+            self.annotation(account="a", reference="jan-pay", category_id=salary, kind="income")
+            covered = self.store.money("owner")["totals"][0]
+            self.assertEqual((covered["status"], covered["current"], covered["for_later"], covered["left_now"]),
+                             ("available", "100", "60", "40"))
+
+            # Subsequent balance-only partial refresh deletes existing coverage and withholds left_now.
+            self.now += 10
+            self.store.commit_snapshot(conn_id, bal_only)
+            self.assertIsNone(self.store.money("owner")["totals"][0]["left_now"])
+
+            # Subsequent standalone transaction refresh strictly after balance restores coverage and left_now.
+            self.now += 10
+            tx_recovery = norm_mod.fetch_snapshot(
+                MidFlightSalaryClient(), "00000000-0000-4000-8000-000000000001", conn_cfg,
+                today=dt_date(2026, 12, 19), now=self.now,
+                wanted=lambda _, op: op == "transactions",
+            )
+            self.store.commit_snapshot(conn_id, tx_recovery)
+            restored = self.store.money("owner")["totals"][0]
+            self.assertEqual((restored["status"], restored["current"], restored["for_later"], restored["left_now"]),
+                             ("available", "160", "60", "100"))
+
+            # Orphan pruning and corrupt AppMeta ledger coverage handling.
+            orphan = f"{LEDGER_COVERAGE_META_PREFIX}00000000-0000-4000-8000-000000000099"
+            with self.sessions.begin() as session:
+                session.add(db.AppMeta(key=orphan, value='{"balances_at":1,"transactions_at":1,"date_from":"2026-12-01","date_to":"2026-12-19"}'))
+                session.flush()
+                self.assertEqual(prune_orphan_credit_limits(session, LEDGER_COVERAGE_META_PREFIX), 1)
+                session.flush()
+                self.assertIsNone(session.get(db.AppMeta, orphan))
+            for corrupt in ("{", '{"balances_at":-1,"transactions_at":1,"date_from":"2026-12-01","date_to":"2026-12-19"}'):
+                with self.sessions.begin() as session:
+                    session.merge(db.AppMeta(key=f"{LEDGER_COVERAGE_META_PREFIX}{self.accounts['a']}", value=corrupt))
+                self.assert_invalid(lambda: self.store.money("owner"), code="budget_analytics_data_error", status=500)
 
 
 if __name__ == "__main__":

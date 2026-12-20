@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 import json
+import math
 import re
 import time
 from types import MappingProxyType
@@ -33,6 +34,7 @@ STALE_AFTER = {"transactions": 129600, "balances": 86400}
 MAX_CREDIT_LIMIT = "10000000"
 MAX_CREDIT_LIMIT_CHARS = 80
 CREDIT_LIMIT_META_PREFIX = "budget_account_credit_limit:"
+LEDGER_COVERAGE_META_PREFIX = "budget_account_ledger_coverage:"
 _ACCOUNT_ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.ASCII)
 _CREDIT_LIMIT_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?\Z", re.ASCII)
 _CREDIT_LIMIT_CURRENCY_RE = re.compile(r"[A-Z]{3}\Z", re.ASCII)
@@ -124,6 +126,54 @@ def load_credit_limits(session, account_ids) -> dict[str, dict[str, str]]:
     return {keys[row.key]: _decode_credit_limit_meta(row.value) for row in rows}
 
 
+def ledger_coverage_meta_key(account_id: str) -> str:
+    """AppMeta key storing evidence that an account's transaction window covers its stored balance."""
+    return LEDGER_COVERAGE_META_PREFIX + account_id
+
+
+def _finite_stamp(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise BudgetStoreError("Invalid ledger coverage")
+    return float(value)
+
+
+def parse_ledger_coverage(value: object) -> dict[str, float | str]:
+    """Validate ``{"balances_at": float, "transactions_at": float, "date_from": str, "date_to": str}``."""
+    if not isinstance(value, dict) or set(value) != {"balances_at", "transactions_at", "date_from", "date_to"}:
+        raise BudgetStoreError("Invalid ledger coverage")
+    date_from = _iso_date(value["date_from"])
+    date_to = _iso_date(value["date_to"])
+    if date_from > date_to:
+        raise BudgetStoreError("Invalid ledger coverage")
+    return {
+        "balances_at": _finite_stamp(value["balances_at"]),
+        "transactions_at": _finite_stamp(value["transactions_at"]),
+        "date_from": date_from,
+        "date_to": date_to,
+    }
+
+
+def _decode_ledger_coverage_meta(raw: str) -> dict[str, float | str]:
+    try:
+        parsed = json.loads(raw, object_pairs_hook=_unique_error_fields, parse_constant=_reject_constant)
+    except (ValueError, TypeError, RecursionError):
+        raise BudgetStoreError("Corrupted ledger coverage") from None
+    try:
+        return parse_ledger_coverage(parsed)
+    except BudgetStoreError:
+        raise BudgetStoreError("Corrupted ledger coverage") from None
+
+
+def load_ledger_coverages(session, account_ids) -> dict[str, dict[str, float | str]]:
+    """Batch-load validated balance-to-ledger coverage windows for the given account IDs."""
+    ids = list(account_ids)
+    if not ids:
+        return {}
+    keys = {ledger_coverage_meta_key(account_id): account_id for account_id in ids}
+    rows = session.scalars(select(AppMeta).where(AppMeta.key.in_(keys))).all()
+    return {keys[row.key]: _decode_ledger_coverage_meta(row.value) for row in rows}
+
+
 def observed_balance_currencies(account: Account, *, balance_type: str | None = None) -> list[str]:
     """Return sorted distinct currency codes present in an account's stored balances."""
     return sorted({
@@ -133,15 +183,13 @@ def observed_balance_currencies(account: Account, *, balance_type: str | None = 
     })
 
 
-def prune_orphan_credit_limits(session) -> int:
-    """Remove persisted AppMeta credit limit entries whose valid account ID no longer exists."""
+def prune_orphan_credit_limits(session, prefix=CREDIT_LIMIT_META_PREFIX) -> int:
+    """Remove persisted AppMeta entries of one account setting whose valid account ID no longer exists."""
     active_ids = set(session.scalars(select(Account.id)))
     removed = 0
-    prefix_rows = session.scalars(
-        select(AppMeta).where(func.substr(AppMeta.key, 1, len(CREDIT_LIMIT_META_PREFIX)) == CREDIT_LIMIT_META_PREFIX)
-    )
+    prefix_rows = session.scalars(select(AppMeta).where(func.substr(AppMeta.key, 1, len(prefix)) == prefix))
     for row in prefix_rows:
-        account_id = row.key[len(CREDIT_LIMIT_META_PREFIX):]
+        account_id = row.key[len(prefix):]
         if _ACCOUNT_ID_RE.fullmatch(account_id) and account_id not in active_ids:
             session.delete(row)
             removed += 1
@@ -293,6 +341,7 @@ class BudgetStore:
                 for identity_hash in item.accounts:
                     self._configure_account(session, item, identity_hash)
             prune_orphan_credit_limits(session)
+            prune_orphan_credit_limits(session, LEDGER_COVERAGE_META_PREFIX)
 
     @staticmethod
     def _configure_account(session, item, identity_hash):
@@ -703,9 +752,30 @@ class BudgetStore:
         component.attempt_id, component.lease_until = None, None
         return 1, 0
 
+    @staticmethod
+    def _record_ledger_coverage(session, account_id, observation, saved, now, window):
+        key = ledger_coverage_meta_key(account_id)
+        if saved["balances"]:
+            if saved["transactions"] and getattr(observation, "transactions_after_balances", False) and window is not None:
+                coverage = {"balances_at": now, "transactions_at": now, "date_from": window[0], "date_to": window[1]}
+                session.merge(AppMeta(key=key, value=_json(coverage)))
+            else:
+                existing = session.get(AppMeta, key)
+                if existing is not None:
+                    session.delete(existing)
+        elif saved["transactions"] and window is not None:
+            balances_component = session.get(Component, (account_id, "balances"))
+            if (balances_component is not None and balances_component.last_success is not None
+                    and now > balances_component.last_success):
+                coverage = {"balances_at": balances_component.last_success, "transactions_at": now,
+                            "date_from": window[0], "date_to": window[1]}
+                session.merge(AppMeta(key=key, value=_json(coverage)))
+
     def _import_account(self, session, account, observation, now, attempt_id, window=None):
         results = [self._apply_component(session, account, observation, operation, now, attempt_id, window)
                    for operation in OPERATIONS]
+        saved = {operation: good == 1 for operation, (good, _) in zip(OPERATIONS, results)}
+        self._record_ledger_coverage(session, account.id, observation, saved, now, window)
         completed = sum(good for good, _ in results)
         errors = sum(bad for _, bad in results)
         if completed or errors:

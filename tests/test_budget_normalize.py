@@ -216,8 +216,8 @@ class FetchSnapshotTests(unittest.TestCase):
         self.assertIsNone(result.accounts[0].balances_error)
         self.assertIsNone(result.accounts[0].transactions_error)
         self.assertEqual(self.client.calls, [("/sessions/" + SESSION, None),
-            ("/accounts/" + ACCOUNT + "/transactions", {"date_from": result.date_from, "date_to": result.date_to}),
-            ("/accounts/" + ACCOUNT + "/balances", None)])
+            ("/accounts/" + ACCOUNT + "/balances", None),
+            ("/accounts/" + ACCOUNT + "/transactions", {"date_from": result.date_from, "date_to": result.date_to})])
         with self.assertRaises(FrozenInstanceError):
             result.valid_until = 0
         with self.assertRaises(FrozenInstanceError):
@@ -237,7 +237,7 @@ class FetchSnapshotTests(unittest.TestCase):
         self.client.balances[uid], self.client.pages[uid], self.client.positions[uid] = {"balances": []}, [{"transactions": []}], 0
         result = self.fetch()
         self.assertEqual(result.accounts[0].identification_hash, PRIMARY)
-        self.assertEqual(self.client.calls[-2][0], "/accounts/" + uid + "/transactions")
+        self.assertEqual(self.client.calls[-1][0], "/accounts/" + uid + "/transactions")
 
     def test_expired_invalid_or_other_bank_session_fails_before_account_http(self):
         variants = [{"status": "EXPIRED"}, {"status": None}, {"aspsp": {"name": "Other Bank", "country": "PL"}},
@@ -382,16 +382,18 @@ class FetchSnapshotTests(unittest.TestCase):
         self.client = FakeClient()
         self.client.pages[ACCOUNT] = [{"transactions": [transaction()] * 3}]
         with mock.patch.object(normalize, "MAX_TRANSACTIONS", 2):
-            self.assert_failed_transactions("limit_exceeded", balances_code="limit_exceeded")
+            self.assert_failed_transactions("limit_exceeded")
         self.client = FakeClient()
         self.connection = replace(self.connection, accounts=(PRIMARY, "unselected"))
         self.client.pages[OTHER] = [{"transactions": [transaction("second-account")]}]
         with mock.patch.object(normalize, "MAX_TRANSACTIONS", 1):
             snapshot = self.fetch()
         self.assertEqual(len(snapshot.accounts), 1)
+        self.assertEqual(snapshot.accounts[0].balances, normalize_balances({"balances": [balance()]}))
+        self.assertIsNone(snapshot.accounts[0].balances_error)
         self.assertEqual(snapshot.accounts[0].transactions, (normalize_transaction(transaction()),))
-        self.assertIsNone(snapshot.accounts[0].balances)
-        self.assertEqual(snapshot.accounts[0].balances_error, "limit_exceeded")
+        self.assertIsNone(snapshot.accounts[0].transactions_error)
+        self.assertTrue(snapshot.accounts[0].transactions_after_balances)
         self.assertEqual(snapshot.errors, (AccountFailure("unselected", "limit_exceeded"),))
         self.client = FakeClient()
         result = self.fetch()
@@ -423,7 +425,7 @@ class FetchSnapshotTests(unittest.TestCase):
                         self.assertEqual(getattr(account, operation), expected)
                         self.assertIsNone(getattr(account, operation + "_error"))
                 self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in self.client.calls[1:]],
-                                 ["transactions", "balances"])
+                                 ["balances", "transactions"])
 
     def test_malformed_balances_keep_complete_transactions_and_safe_error(self):
         self.client.balances[ACCOUNT] = {"balances": [balance(balance_amount={"amount": "PRIVATE", "currency": "PLN"})]}
@@ -441,14 +443,14 @@ class FetchSnapshotTests(unittest.TestCase):
                 callback = mock.Mock(side_effect=lambda primary, operation: operation not in skipped)
                 result = self.fetch(before_component=callback)
                 self.assertEqual(callback.call_args_list,
-                                 [mock.call(PRIMARY, "transactions"), mock.call(PRIMARY, "balances")])
+                                 [mock.call(PRIMARY, "balances"), mock.call(PRIMARY, "transactions")])
                 self.assertEqual(result.errors, ())
                 account = result.accounts[0]
-                for operation in ("transactions", "balances"):
+                for operation in ("balances", "transactions"):
                     self.assertIsNone(getattr(account, operation + "_error"))
                     self.assertEqual(getattr(account, operation) is None, operation in skipped)
                 self.assertEqual([path.rsplit("/", 1)[-1] for path, _ in self.client.calls[1:]],
-                                 [operation for operation in ("transactions", "balances") if operation not in skipped])
+                                 [operation for operation in ("balances", "transactions") if operation not in skipped])
 
     def test_callback_reserves_once_per_component_not_per_continuation_page(self):
         self.client.pages[ACCOUNT] = [{"transactions": [transaction()], "continuation_key": "more"},
@@ -457,7 +459,7 @@ class FetchSnapshotTests(unittest.TestCase):
         result = self.fetch(before_component=callback)
         self.assertEqual(len(result.accounts[0].transactions), 2)
         self.assertEqual(callback.call_args_list,
-                         [mock.call(PRIMARY, "transactions"), mock.call(PRIMARY, "balances")])
+                         [mock.call(PRIMARY, "balances"), mock.call(PRIMARY, "transactions")])
         self.assertEqual(len(self.client.calls), 4)
 
     def test_session_and_mapping_validation_precede_component_callback(self):
@@ -472,7 +474,7 @@ class FetchSnapshotTests(unittest.TestCase):
             self.assertEqual(self.client.calls, [("/sessions/" + SESSION, None)])
 
     def test_callback_owner_change_is_fatal_before_corresponding_component_request(self):
-        for denied in ("transactions", "balances"):
+        for denied in ("balances", "transactions"):
             self.client = FakeClient()
             failure = BudgetStoreError("Owner or selection changed")
             def authorize(primary, operation):
@@ -485,8 +487,8 @@ class FetchSnapshotTests(unittest.TestCase):
                 self.fetch(before_component=callback)
             self.assertIs(caught.exception, failure)
             operations = [path.rsplit("/", 1)[-1] for path, _ in self.client.calls[1:]]
-            self.assertEqual(operations, [] if denied == "transactions" else ["transactions"])
-            self.assertEqual(callback.call_count, 1 if denied == "transactions" else 2)
+            self.assertEqual(operations, [] if denied == "balances" else ["balances"])
+            self.assertEqual(callback.call_count, 1 if denied == "balances" else 2)
 
     def test_late_401_on_second_account_is_fatal_despite_prior_complete_components(self):
         self.connection = replace(self.connection, accounts=(PRIMARY, "unselected"))
@@ -496,35 +498,43 @@ class FetchSnapshotTests(unittest.TestCase):
         with self.assertRaises(BudgetAPIError) as caught:
             self.fetch(before_component=callback)
         self.assertIs(caught.exception, failure)
-        self.assertEqual(callback.call_args_list, [mock.call(PRIMARY, "transactions"), mock.call(PRIMARY, "balances"),
-                                                  mock.call("unselected", "transactions"), mock.call("unselected", "balances")])
-        self.assertEqual(len(self.client.calls), 5)
+        self.assertEqual(callback.call_args_list, [mock.call(PRIMARY, "balances"), mock.call(PRIMARY, "transactions"),
+                                                  mock.call("unselected", "balances")])
+        self.assertEqual(len(self.client.calls), 4)
 
     def test_exact_row_or_byte_limit_stops_balances_and_later_accounts_before_reservation(self):
         self.connection = replace(self.connection, accounts=(PRIMARY, "unselected"))
-        tx_bytes = len(json.dumps(normalize_transaction(transaction()), separators=(",", ":")).encode("utf-8"))
-        for constant, limit in (("MAX_TRANSACTIONS", 1), ("MAX_NORMALIZED_BYTES", tx_bytes)):
-            self.client = FakeClient()
-            callback = mock.Mock(return_value=True)
-            with self.subTest(constant=constant), mock.patch.object(normalize, constant, limit):
-                result = self.fetch(before_component=callback)
-            self.assertEqual(result.accounts[0].transactions, (normalize_transaction(transaction()),))
-            self.assertIsNone(result.accounts[0].transactions_error)
-            self.assertIsNone(result.accounts[0].balances)
-            self.assertEqual(result.accounts[0].balances_error, "limit_exceeded")
-            self.assertEqual(result.errors, (AccountFailure("unselected", "limit_exceeded"),))
-            callback.assert_called_once_with(PRIMARY, "transactions")
-            self.assertEqual(len(self.client.calls), 2)
+        bal_bytes = len(json.dumps(normalize_balances({"balances": [balance()]})[0], separators=(",", ":")).encode("utf-8"))
+        self.client = FakeClient()
+        callback = mock.Mock(return_value=True)
+        with mock.patch.object(normalize, "MAX_NORMALIZED_BYTES", bal_bytes):
+            result = self.fetch(before_component=callback)
+        self.assertEqual(result.accounts[0].balances, normalize_balances({"balances": [balance()]}))
+        self.assertIsNone(result.accounts[0].balances_error)
+        self.assertIsNone(result.accounts[0].transactions)
+        self.assertEqual(result.accounts[0].transactions_error, "limit_exceeded")
+        self.assertFalse(result.accounts[0].transactions_after_balances)
+        self.assertEqual(result.errors, (AccountFailure("unselected", "limit_exceeded"),))
+        callback.assert_called_once_with(PRIMARY, "balances")
+        self.assertEqual(len(self.client.calls), 2)
+        self.client = FakeClient()
+        callback = mock.Mock(return_value=True)
+        with mock.patch.object(normalize, "MAX_TRANSACTIONS", 1):
+            tx_result = self.fetch(before_component=callback)
+        self.assertEqual(tx_result.accounts[0].transactions, (normalize_transaction(transaction()),))
+        self.assertEqual(tx_result.errors, (AccountFailure("unselected", "limit_exceeded"),))
+        self.assertEqual(callback.call_args_list, [mock.call(PRIMARY, "balances"), mock.call(PRIMARY, "transactions")])
 
     def test_exhausted_budget_during_paging_prevents_further_http_and_partial_transactions(self):
         self.client.pages[ACCOUNT] = [{"transactions": [transaction()], "continuation_key": "not-requested"}]
         callback = mock.Mock(return_value=True)
         with mock.patch.object(normalize, "MAX_TRANSACTIONS", 1):
             result = self.fetch(before_component=callback)
-        self.assertEqual(result.accounts, (AccountSnapshot(PRIMARY, None, None, "limit_exceeded", "limit_exceeded"),))
+        self.assertEqual(result.accounts, (AccountSnapshot(
+            PRIMARY, normalize_balances({"balances": [balance()]}), None, None, "limit_exceeded"),))
         self.assertEqual(result.errors, ())
-        callback.assert_called_once_with(PRIMARY, "transactions")
-        self.assertEqual(len(self.client.calls), 2)
+        self.assertEqual(callback.call_args_list, [mock.call(PRIMARY, "balances"), mock.call(PRIMARY, "transactions")])
+        self.assertEqual(len(self.client.calls), 3)
 
     def test_initially_exhausted_budget_skips_whole_accounts_without_callback_or_http(self):
         self.connection = replace(self.connection, accounts=(PRIMARY, "unselected"))
@@ -550,7 +560,7 @@ class FetchSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.accounts[0].balances_error, "provider_error")
         self.assertEqual(snapshot.accounts[1].transactions, ())
         self.assertEqual(snapshot.accounts[1].balances, ())
-        self.assertEqual(self.client.calls[1][0], "/accounts/" + ACCOUNT + "/transactions")
+        self.assertEqual(self.client.calls[1][0], "/accounts/" + ACCOUNT + "/balances")
         self.assertNotIn("private-bank", repr(snapshot))
 
     def test_401_on_balance_or_later_page_invalidates_connection_before_other_accounts(self):
@@ -572,9 +582,10 @@ class FetchSnapshotTests(unittest.TestCase):
         self.client.pages[ACCOUNT] = [{"transactions": [transaction(), transaction("second")]}]
         with mock.patch.object(normalize, "MAX_TRANSACTIONS", 1):
             snapshot = self.fetch()
-        self.assertEqual(snapshot.accounts, (AccountSnapshot(PRIMARY, None, None, "limit_exceeded", "limit_exceeded"),))
+        self.assertEqual(snapshot.accounts, (AccountSnapshot(
+            PRIMARY, normalize_balances({"balances": [balance()]}), None, None, "limit_exceeded"),))
         self.assertEqual(snapshot.errors, (AccountFailure("unselected", "limit_exceeded"),))
-        self.assertEqual(len(self.client.calls), 2)
+        self.assertEqual(len(self.client.calls), 3)
         self.assertFalse(any(OTHER in path for path, _ in self.client.calls))
 
     def test_normalized_byte_limit_includes_balances_and_stops_remaining_accounts(self):
@@ -583,22 +594,22 @@ class FetchSnapshotTests(unittest.TestCase):
         balance_bytes = len(json.dumps(normalize_balances({"balances": [balance()]})[0], separators=(",", ":")).encode("utf-8"))
         with mock.patch.object(normalize, "MAX_NORMALIZED_BYTES", tx_bytes + balance_bytes):
             self.assertEqual(len(self.fetch().accounts), 1)
-        for limit in (tx_bytes - 1, tx_bytes + balance_bytes - 1):
+        for limit in (balance_bytes - 1, balance_bytes + tx_bytes - 1):
             with self.subTest(limit=limit):
                 self.client = FakeClient()
                 self.connection = replace(self.connection, accounts=(PRIMARY, "unselected"))
                 with mock.patch.object(normalize, "MAX_NORMALIZED_BYTES", limit):
                     result = self.fetch()
                 self.assertEqual(len(result.accounts), 1)
-                self.assertIsNone(result.accounts[0].balances)
-                self.assertEqual(result.accounts[0].balances_error, "limit_exceeded")
-                if limit < tx_bytes:
-                    self.assertIsNone(result.accounts[0].transactions)
-                    self.assertEqual(result.accounts[0].transactions_error, "limit_exceeded")
+                self.assertIsNone(result.accounts[0].transactions)
+                self.assertEqual(result.accounts[0].transactions_error, "limit_exceeded")
+                if limit < balance_bytes:
+                    self.assertIsNone(result.accounts[0].balances)
+                    self.assertEqual(result.accounts[0].balances_error, "limit_exceeded")
                     self.assertEqual(len(self.client.calls), 2)
                 else:
-                    self.assertEqual(result.accounts[0].transactions, (normalize_transaction(transaction()),))
-                    self.assertIsNone(result.accounts[0].transactions_error)
+                    self.assertEqual(result.accounts[0].balances, normalize_balances({"balances": [balance()]}))
+                    self.assertIsNone(result.accounts[0].balances_error)
                     self.assertEqual(len(self.client.calls), 3)
                 self.assertEqual(result.errors, (AccountFailure("unselected", "limit_exceeded"),))
                 self.assertFalse(any(OTHER in path for path, _ in self.client.calls))

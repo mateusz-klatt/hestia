@@ -48,7 +48,7 @@ from .client import _reject_constant, _unique_error_fields
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
-from .store import BudgetStoreError, load_credit_limits
+from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages
 from .views import BudgetHTTPStore
 
 MAX_ROWS = 100_000
@@ -1823,6 +1823,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             .order_by(account.id)).all()
         try:
             limits = load_credit_limits(session, [row[0] for row in rows])
+            coverages = load_ledger_coverages(session, [row[0] for row in rows])
             result = []
             for row in rows:
                 label = account_label_mod.account_label(row[7], row[8])
@@ -1831,6 +1832,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "id": row[0], "kind": "unknown" if row[2] is None else row[1], "balances": json.loads(row[3]),
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
                     "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
+                    "ledger_coverage": coverages.get(row[0]),
                 })
             return result
         except (BudgetStoreError, ValueError, TypeError):
