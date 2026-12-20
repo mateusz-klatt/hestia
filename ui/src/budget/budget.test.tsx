@@ -1345,7 +1345,9 @@ describe("analytics views", () => {
     expect(button("Month").getAttribute("aria-pressed")).toBe("true");
     expect(api.overview).toHaveBeenLastCalledWith("2026-11");
     expect(api.analyticsTransactions).toHaveBeenLastCalledWith("2026-11", { currency: "EUR", category: "", kind: "", query: "" });
-    expect(host.querySelector<HTMLSelectElement>('select[name="currency"]')?.value).toBe("EUR");
+    const transactionCurrency = host.querySelector<HTMLSelectElement>('select[name="currency"]');
+    expect(transactionCurrency?.value).toBe("EUR");
+    expect(transactionCurrency?.querySelectorAll('option[value="EUR"]')).toHaveLength(1);
 
     // Malformed server current_month falls back cleanly without breaking Month view navigation.
     await click(button("Monthly budget"));
