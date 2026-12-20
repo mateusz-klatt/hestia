@@ -1317,21 +1317,35 @@ describe("analytics views", () => {
     expect(host.textContent).toContain("Synthetic Current ••0001");
   });
 
-  it("defaults to Monthly budget and links directly to Month view for the same month", async () => {
+  it("opens Month transactions for the period and currency shown in Monthly budget", async () => {
     const api = fakeApi();
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
-    api.monthlyBudgetCharts.mockImplementation(() => ok(monthlyBudgetChartsOf({
+    api.monthlyBudgetCharts.mockImplementation((_period, currency = "PLN") => ok(monthlyBudgetChartsOf({
       period: "2026-11",
       current_month: "2026-11",
       cutoff: "2026-11-22",
+      currency,
+      available_currencies: ["PLN", "EUR"],
       summary: { start_budget: "5000", spent: "320.5", remaining: "4679.5" },
     })));
     await render(api);
     expect(button("Monthly budget").getAttribute("aria-pressed")).toBe("true");
     expect(host.textContent).toContain("5,000.00 PLN");
+    const currencySelect = host.querySelector<HTMLSelectElement>('.budget-month-dashboard select[name="currency"]');
+    if (currencySelect === null) throw new Error("Monthly budget currency control missing");
+    await act(async () => {
+      currencySelect.value = "EUR";
+      currencySelect.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(host.textContent).toContain("5,000.00 EUR");
+
     await click(button("View transactions"));
     expect(button("Month").getAttribute("aria-pressed")).toBe("true");
     expect(api.overview).toHaveBeenLastCalledWith("2026-11");
+    expect(api.analyticsTransactions).toHaveBeenLastCalledWith("2026-11", { currency: "EUR", category: "", kind: "", query: "" });
+    expect(host.querySelector<HTMLSelectElement>('select[name="currency"]')?.value).toBe("EUR");
 
     // Malformed server current_month falls back cleanly without breaking Month view navigation.
     await click(button("Monthly budget"));
