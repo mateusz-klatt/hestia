@@ -4,16 +4,21 @@ It connects to a standalone hestia on this machine, reports a synthetic home and
 the real gateway does (``docs/PROTOCOL.md``), so every device control works without any hardware. It also plays
 the infrared transmitter on a pseudo-terminal, so the A/C controls work too.
 
-Run it beside hestia, with the same environment::
+Run it beside a demo hestia on a dedicated port (never production's default ``8925``)::
 
-    HESTIA_DEMO=1 HESTIA_FLIPPER_DEV=/tmp/demo-ir python -m tools.demo.gateway
+    HESTIA_DEMO=1 HESTIA_LISTEN_PORT=18925 HESTIA_FLIPPER_DEV=/tmp/demo-ir python -m tools.demo.gateway
 
-``HESTIA_DEMO=1`` is required: a real home's hestia listens on the same port and would take these devices for
-its own. hestia itself also needs ``HESTIA_MODE=standalone`` and ``HESTIA_FLIPPER=1``.
+``HESTIA_DEMO=1`` is required and production's default port ``8925`` is refused: a real home's hestia listens
+on ``8925`` and would take these devices for its own. hestia itself also needs ``HESTIA_MODE=standalone``,
+``HESTIA_LISTEN_PORT=18925`` (or another dedicated port), and ``HESTIA_FLIPPER=1``.
 """
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+import errno
+import fcntl
 import logging
 import os
 import signal
@@ -27,9 +32,23 @@ from hestia.state import tlv_value
 log = logging.getLogger("hestia.demo.gateway")
 
 HOST = "127.0.0.1"
+PRODUCTION_PORT = 8925
+DEFAULT_DEMO_PORT = 18925
 SERIAL = b"DEMO00000001"
 RETRY_SECS = 1.0
 REPORT_SECS = 300.0      # repeat all reports, so that no device looks silent
+
+
+def _validate_demo_port(port: int) -> int:
+    """Refuse production Hestia's default device port so the demo cannot attach to a real home."""
+    if port == PRODUCTION_PORT:
+        raise ValueError(
+            f"refusing port {PRODUCTION_PORT}: that is Hestia's production device port; "
+            f"run the demo Hestia on a dedicated port (e.g. HESTIA_LISTEN_PORT={DEFAULT_DEMO_PORT})."
+        )
+    if not 1 <= port <= 65535:
+        raise ValueError(f"invalid demo listen port: {port}")
+    return port
 
 
 def _switch(on: bool) -> bytes:
@@ -104,9 +123,11 @@ def commands_in(frame: Frame) -> "list[tuple[int, bytes]]":
     found, rest = [], tlv_value(frame, 0x005A) or b""
     while len(rest) >= 4:                                   # <idx> 01 <length> <node> <attribute>
         end = 4 + rest[2]
+        if end > len(rest):
+            return []
         found.append((rest[3], rest[4:end]))
         rest = rest[end:]
-    return found
+    return found if not rest else []
 
 
 class DemoGateway:
@@ -176,6 +197,7 @@ class DemoGateway:
 
     async def connect(self, port: int, report_secs: float = REPORT_SECS) -> None:
         """One connection, until hestia closes it."""
+        _validate_demo_port(port)
         reader, writer = await asyncio.open_connection(HOST, port)
         log.info("connected to hestia on port %d", port)
         reports = None
@@ -199,6 +221,7 @@ class DemoGateway:
 
     async def run(self, port: int, retry_secs: float = RETRY_SECS) -> None:
         """Stay connected: hestia may start later than this, and may restart."""
+        _validate_demo_port(port)
         while True:
             try:
                 await self.connect(port)
@@ -206,6 +229,20 @@ class DemoGateway:
             except OSError as exc:
                 log.info("hestia isn't reachable: %s", exc)
             await asyncio.sleep(retry_secs)
+
+
+def _is_dangling_symlink(path: str) -> bool:
+    """True only when ``path`` is a symlink whose target is definitively absent (ENOENT / ENOTDIR).
+
+    Other errors (such as ``EACCES`` or ``ELOOP``) are treated as protected so an unreadable live
+    symlink is never replaced."""
+    if not os.path.islink(path):
+        return False
+    try:
+        os.stat(path)
+        return False
+    except OSError as exc:
+        return exc.errno in (errno.ENOENT, errno.ENOTDIR)
 
 
 class DemoTransmitter:
@@ -217,31 +254,66 @@ class DemoTransmitter:
         self.link = link
         self._buf = bytearray()
         self._rpc = False
+        self._pty_path: str | None = None
+
+    @contextmanager
+    def _dir_lock(self) -> Iterator[None]:
+        parent = os.path.dirname(os.path.abspath(self.link))
+        fd = os.open(parent, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _unlink_owned_locked(self) -> None:
+        try:
+            if self._pty_path is not None and os.readlink(self.link) == self._pty_path:
+                os.unlink(self.link)
+        except OSError:
+            pass
 
     def open(self) -> None:
-        """Create the terminal and link it at ``link``. Replaces an old link, but never a real file or device."""
-        if os.path.lexists(self.link) and not os.path.islink(self.link):
-            raise FileExistsError(self.link)
-        self._master, self._slave = os.openpty()             # keep both ends: reads fail when no one holds the slave
-        try:
-            tty.setraw(self._slave)
-            if os.path.islink(self.link):
-                os.unlink(self.link)
-            os.symlink(os.ttyname(self._slave), self.link)
-            asyncio.get_running_loop().add_reader(self._master, self._on_readable)
-        except BaseException:
-            os.close(self._master)
-            os.close(self._slave)
-            raise
+        """Create the terminal and link it at ``link``.
+
+        Refuses to replace a real file, device, or live symlink (such as real hardware or another running
+        demo instance); replaces only a dangling symlink left behind by a crashed run.
+        """
+        with self._dir_lock():
+            if os.path.lexists(self.link) and not _is_dangling_symlink(self.link):
+                raise FileExistsError(self.link)
+            self._master, self._slave = os.openpty()         # keep both ends: reads fail when no one holds the slave
+            linked = False
+            try:
+                tty.setraw(self._slave)
+                self._pty_path = os.ttyname(self._slave)
+                if os.path.islink(self.link):
+                    os.unlink(self.link)
+                os.symlink(self._pty_path, self.link)
+                linked = True
+                asyncio.get_running_loop().add_reader(self._master, self._on_readable)
+            except BaseException:
+                if linked:
+                    self._unlink_owned_locked()
+                try:
+                    os.close(self._master)
+                finally:
+                    os.close(self._slave)
+                raise
 
     def close(self) -> None:
-        asyncio.get_running_loop().remove_reader(self._master)
         try:
-            os.unlink(self.link)
-        except FileNotFoundError:
-            pass
-        os.close(self._master)
-        os.close(self._slave)
+            asyncio.get_running_loop().remove_reader(self._master)
+            try:
+                with self._dir_lock():
+                    self._unlink_owned_locked()
+            except FileNotFoundError:
+                pass
+        finally:
+            try:
+                os.close(self._master)
+            finally:
+                os.close(self._slave)
 
     def _on_readable(self) -> None:
         if reply := self.feed(os.read(self._master, 4096)):
@@ -274,6 +346,10 @@ async def main(env=os.environ) -> None:
     if env.get("HESTIA_DEMO") != "1":
         sys.exit("refusing: set HESTIA_DEMO=1, and only beside a demo hestia. "
                  "This adds made-up devices to the hestia on this machine.")
+    try:
+        port = _validate_demo_port(int(env.get("HESTIA_LISTEN_PORT", str(DEFAULT_DEMO_PORT))))
+    except ValueError as exc:
+        sys.exit(str(exc))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     link = env.get("HESTIA_FLIPPER_DEV")
     transmitter = DemoTransmitter(link) if link else None
@@ -289,7 +365,7 @@ async def main(env=os.environ) -> None:
         except (NotImplementedError, RuntimeError):
             pass
     try:
-        await DemoGateway().run(int(env.get("HESTIA_LISTEN_PORT", "8925")))
+        await DemoGateway().run(port)
     finally:
         if sigterm_installed:
             loop.remove_signal_handler(signal.SIGTERM)
