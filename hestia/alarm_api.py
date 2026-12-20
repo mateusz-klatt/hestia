@@ -96,11 +96,14 @@ def _require_permission(request) -> "web.Response | None":
 
 async def quorum_context(engine):
     """Keep ``engine`` told about withdrawn devices for the lifetime of the HTTP service."""
-    with alarm_mod.watching_quorum(engine):
-        try:
-            yield
-        finally:
-            await alarm_mod.drain_quorum_writes()
+    try:
+        with alarm_mod.watching_quorum(engine):
+            try:
+                yield
+            finally:
+                await alarm_mod.drain_quorum_writes()
+    finally:
+        await engine.shutdown()
 
 
 def _rt_audit(rt):

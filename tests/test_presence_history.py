@@ -400,6 +400,7 @@ class RecordingTests(unittest.TestCase):
         self.report("ben-1", "home")  # 09:00
         self.clock.advance(HOUR)
         self.report("ben-1", "away")  # 10:00 -> closes [09:00, 10:00] and opens [10:00, 10:00+24h]
+        self.report("anna-2", "away")  # 10:00 -> future report on anna's second phone too
         self.clock.advance(-0.5 * HOUR)  # clock rolls back to 09:30
         self.accept(ANNA)  # first opt-in at repeated 09:30
         # Pre-rollback future span [10:00, ...] is deleted and [09:00, 10:00] is clamped to 09:30.
@@ -412,6 +413,20 @@ class RecordingTests(unittest.TestCase):
         self.report("anna-1", "away")
         self.assertEqual([row for row in self.spans() if row[0] == "anna-1"],
                          [("anna-1", "away", 0.75 * HOUR, 0.75 * HOUR + DAY)])
+        # Once the clock catches up past 10:00 without a fresh report, ben-1's pre-rollback away report
+        # must NOT reappear and expose pre-consent history to ANNA.
+        self.clock.advance(0.5 * HOUR)  # 10:15 (past original 10:00 report timestamp)
+        presence_history.settle(self.engine._factory, self.clock)
+        self.assertEqual(self.timeline(ANNA, BEN), [])
+        self.assertEqual([row for row in self.spans() if row[0] == "ben-1"], [("ben-1", "home", 0.0, 0.5 * HOUR)])
+        # A fresh post-rollback report on ben-1 clears ben-1's invalidation (updating AppMeta while anna-2 stays).
+        self.report("ben-1", "home")
+        self.clock.advance(0.25 * HOUR)  # 10:30
+        self.assertEqual(self.timeline(ANNA, BEN), [("home", 1.25 * HOUR, 1.5 * HOUR)])
+        # Withdrawing ANNA removes anna-2's invalidation entry and deletes the now-empty AppMeta row.
+        presence_history.withdraw(self.engine._factory, ANNA, lambda _session: None)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, presence_history._ROLLBACK_IGNORED_KEY))
 
     def test_accept_succeeds_when_post_commit_compaction_fails(self):
         self.accept(BEN)
@@ -419,6 +434,11 @@ class RecordingTests(unittest.TestCase):
             if idx:
                 self.clock.advance(100)
             self.report("ben-1", "home" if idx % 2 == 0 else "away")
+        # Queue one unsettled report on ben-1 so accept(ANNA) adds a new span for ben-1 and hits overflow.
+        self.clock.advance(100)
+        with mock.patch.object(presence_history, "settle"):
+            self.engine.report_presence("ben-1", BEN, "home")
+            self.flush()
         real_writing = presence_history._writing
         writes = 0
 
@@ -1055,17 +1075,30 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
             alarm_engine.report_presence("anna-1", ANNA, "away")
             alarm_engine._history_worker.submit(lambda: None).result(timeout=10)
         real_writing = presence_history._writing
+        real_over_cap = presence_history._over_cap_devices_stmt
         counts_after_tx: list[int] = []
         fail_once = True
+        in_write = False
+        over_cap_under_write = False
+
+        def guarded_over_cap(keep: int):
+            nonlocal over_cap_under_write
+            if in_write:
+                over_cap_under_write = True
+            return real_over_cap(keep)
 
         @contextmanager
         def counting_writing(factory):
-            nonlocal fail_once
+            nonlocal fail_once, in_write
             if len(counts_after_tx) == 1 and fail_once:
                 fail_once = False
                 raise OperationalError("BEGIN IMMEDIATE", {}, Exception("busy"))
             with real_writing(factory) as session:
-                yield session
+                in_write = True
+                try:
+                    yield session
+                finally:
+                    in_write = False
                 session.flush()
                 counts_after_tx.append(
                     session.execute(text("SELECT count(*) FROM alarm_presence_spans")).scalar_one()
@@ -1073,6 +1106,7 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
 
         with mock.patch.object(presence_history, "_MAX_SPANS_PER_DEVICE", 3), \
                 mock.patch.object(presence_history, "_CAP_PRUNE_BATCH", 2), \
+                mock.patch.object(presence_history, "_over_cap_devices_stmt", guarded_over_cap), \
                 mock.patch.object(presence_history, "_writing", counting_writing):
             # First settle commits Tx 1 (10 -> 9), then hits contention on the 2nd batch.
             with self.assertLogs("hestia.presence_history", "ERROR"):
@@ -1083,6 +1117,7 @@ class PresenceHistory0058MigrationTests(unittest.TestCase):
             with sessions.begin() as session:
                 alarm.drop_enrollment(session, "anna-1")
             presence_history.settle(alarm_engine._factory, clock)
+        self.assertFalse(over_cap_under_write)
         # Tx 1 deletes 2 + inserts 1 (10 -> 9); resumed settle compacts 9 -> 7 -> 5 -> 3 in 2-row batches.
         self.assertEqual(counts_after_tx, [9, 7, 5, 3])
         with sessions() as session:

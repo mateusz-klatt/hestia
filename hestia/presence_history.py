@@ -9,12 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+import json
 import logging
 
 from sqlalchemy import delete, func, select, text
 
 from . import alarm, authz
-from .db import AlarmPresence, AlarmPresenceHistoryConsent, AlarmPresenceSpan, AlarmSettings, User
+from .db import AlarmPresence, AlarmPresenceHistoryConsent, AlarmPresenceSpan, AlarmSettings, AppMeta, User
 
 log = logging.getLogger("hestia.presence_history")
 
@@ -23,6 +24,7 @@ RETENTION_S = RETENTION_DAYS * 86400.0
 _TRIM_S = 3600.0  # a stay longer than the retention is cut once an hour, not at every look
 _MAX_SPANS_PER_DEVICE = 10_000  # bound table size per device under flapping geofences
 _CAP_PRUNE_BATCH = 250  # max excess spans evicted per write transaction to keep lock holds short
+_ROLLBACK_IGNORED_KEY = "alarm_presence_history_rollback_ignored"
 
 _Session = Callable[[], object]
 
@@ -100,14 +102,19 @@ def settle(factory: _Session, clock: "Callable[[], float]") -> None:
     try:
         with factory()() as session, session.no_autoflush:
             changed = False
+            extra_cap: set[tuple[str, str]] = set()
             if session.scalar(select(AlarmPresenceHistoryConsent.username).limit(1)) is not None:
+                extra_cap = _find_over_cap_targets(session)
                 _reconcile(session, clock())
-                changed = bool(session.new or session.deleted or any(map(session.is_modified, session.dirty)))
+                changed = bool(extra_cap or session.new or session.deleted
+                               or any(map(session.is_modified, session.dirty)))
             session.rollback()
         if changed:
             with _writing(factory) as session:
-                overflow = _reconcile(session, clock())
-            _compact_excess(factory, overflow or ())
+                overflow = set(_reconcile(session, clock()) or ())
+                if extra_cap:
+                    overflow |= _prune_targets(session, extra_cap - overflow)
+            _compact_excess(factory, overflow)
     except Exception as error:
         # Not the whole error: it can name the person and the times, which a withdrawal couldn't delete from a log.
         log.error("the presence history could not be written: %s", type(error).__name__)
@@ -164,55 +171,101 @@ def _close_removed_and_expired(session, phones: set[tuple[str, str]], now: float
             span.started_at = oldest
 
 
-def _prune_over_cap_devices(session) -> set[tuple[str, str]]:
-    """Evict one bounded batch from each device whose retained spans exceed ``_MAX_SPANS_PER_DEVICE``."""
-    overflow: set[tuple[str, str]] = set()
+def _find_over_cap_targets(session) -> set[tuple[str, str]]:
+    """Discover retained (device_id, username) pairs on devices above ``_MAX_SPANS_PER_DEVICE`` outside the lock."""
+    targets: set[tuple[str, str]] = set()
     for device_id in session.scalars(_over_cap_devices_stmt(_MAX_SPANS_PER_DEVICE)).all():
         for username in session.scalars(
                 select(AlarmPresenceSpan.username)
                 .where(AlarmPresenceSpan.device_id == device_id)
                 .distinct()).all():
-            if _prune_device_excess(session, device_id, username, keep=_MAX_SPANS_PER_DEVICE):
-                overflow.add((device_id, username))
+            targets.add((device_id, username))
+    return targets
+
+
+def _prune_targets(session, targets: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Evict one bounded batch from each candidate (device_id, username); return those still over cap."""
+    overflow: set[tuple[str, str]] = set()
+    for device_id, username in sorted(set(targets)):
+        if _prune_device_excess(session, device_id, username, keep=_MAX_SPANS_PER_DEVICE):
+            overflow.add((device_id, username))
     return overflow
 
 
-def _reconcile(session, now: float) -> set[tuple[str, str]]:
-    kept = _kept(session)
+def _load_rollback_ignored(session) -> tuple[AppMeta | None, dict[str, float]]:
+    row = session.get(AppMeta, _ROLLBACK_IGNORED_KEY)
+    return row, ({} if row is None else json.loads(row.value))
+
+
+def _save_rollback_ignored(
+    session, row: AppMeta | None, previous: dict[str, float], current: dict[str, float],
+) -> None:
+    if current == previous:
+        return
+    if not current:
+        session.delete(row)
+        return
+    encoded = json.dumps(current, sort_keys=True)
+    if row is None:
+        session.add(AppMeta(key=_ROLLBACK_IGNORED_KEY, value=encoded))
+    else:
+        row.value = encoded
+
+
+def _sync_consents(session, kept: dict[str, AlarmPresenceHistoryConsent], now: float) -> None:
     for consent in session.scalars(select(AlarmPresenceHistoryConsent)):
         if consent.username not in kept:
             consent.kept_since = None
         elif consent.kept_since is None or consent.kept_since > now:  # seen again, or the clock went back
             consent.kept_since = now
+
+
+def _reconcile(session, now: float) -> set[tuple[str, str]]:
+    kept = _kept(session)
+    _sync_consents(session, kept, now)
     settings = session.get(AlarmSettings, 1)
     counted_s = (
         min(alarm.DEFAULT_STALE_S, alarm.DEFAULT_SILENT_DEVICE_S)
         if settings is None
         else min(settings.presence_stale_s, settings.silent_device_threshold_s)
     )
-    phones = set()
+    ignored_row, ignored = _load_rollback_ignored(session)
+    active_ignored: dict[str, float] = {}
+    phones: set[tuple[str, str]] = set()
+    touched: set[tuple[str, str]] = set()
     for phone, token in session.execute(
             alarm._presence_enrollments(authz.require_supported_policy_phase(session))).all():
-        if phone.username not in kept or phone.state is None or phone.reported_at > now:
+        if phone.username not in kept or phone.state is None:
             continue
-        phones.add((phone.device_id, phone.username))
+        if phone.reported_at > now or ignored.get(phone.device_id) == phone.reported_at:
+            active_ignored[phone.device_id] = phone.reported_at
+            continue
+        key = (phone.device_id, phone.username)
+        phones.add(key)
         until = phone.reported_at + counted_s
         if phone.state == alarm.STATE_AWAY:  # counts only while the phone can report back
             until = min(until, token.expires_at, token.hard_expires_at)
-        _follow(session, phone, max(phone.reported_at, kept[phone.username].kept_since), until, now)
+        if _follow(session, phone, max(phone.reported_at, kept[phone.username].kept_since), until, now):
+            touched.add(key)
+    _save_rollback_ignored(session, ignored_row, ignored, active_ignored)
     _close_removed_and_expired(session, phones, now)
-    return _prune_over_cap_devices(session)
+    return _prune_targets(session, touched)
 
 
-def _follow(session, phone, at: float, until: float, now: float) -> None:
+def _follow(session, phone, at: float, until: float, now: float) -> bool:
     """Have the spans of ``phone`` say what its last report says, from ``at`` and for as long as the alarm counts it.
 
-    What lies before ``now`` stays as it was recorded, also when the settings change."""
+    What lies before ``now`` stays as it was recorded, also when the settings change. Returns whether a new span
+    was added."""
+    added = False
+
     def add(start: float) -> None:
+        nonlocal added
         if until > max(start, now):
             session.add(AlarmPresenceSpan(
                 username=phone.username, device_id=phone.device_id, state=phone.state,
                 started_at=start, ended_at=until))
+            added = True
 
     last = None
     for span in session.scalars(
@@ -236,6 +289,7 @@ def _follow(session, phone, at: float, until: float, now: float) -> None:
         add(now)  # it counts again, because the settings changed
     else:
         last.ended_at = max(until, now)
+    return added
 
 
 def accept(
@@ -272,6 +326,12 @@ def withdraw(factory: _Session, username: str, check: "Callable[[object], None]"
     with _writing(factory) as session:
         check(session)
         session.execute(delete(AlarmPresenceHistoryConsent).where(AlarmPresenceHistoryConsent.username == username))
+        row, ignored = _load_rollback_ignored(session)
+        if ignored:
+            device_ids = set(session.scalars(select(AlarmPresence.device_id).where(AlarmPresence.username == username)))
+            _save_rollback_ignored(
+                session, row, ignored, {key: val for key, val in ignored.items() if key not in device_ids}
+            )
 
 
 def read(factory: _Session, viewer: str, now: float, days: int) -> dict:
