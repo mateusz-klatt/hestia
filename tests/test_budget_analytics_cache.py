@@ -689,6 +689,629 @@ class SnapshotAndClockTests(CacheCase):
         self.assertEqual(categories(self.store.overview("owner", "2026")), {None, category["id"]})
 
 
+class WarmupTests(CacheCase):
+    def _seed_recurring_and_loans(self):
+        rule_key = self.path.parent / "warmup-rule.key"
+        rule_key.write_bytes(b"synthetic-warmup-32-byte-rule-key")
+        rule_key.chmod(0o400)
+        env = mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": str(rule_key)})
+        env.start()
+        self.addCleanup(env.stop)
+        preview = self.store.preview_rule("owner", {
+            "rule_id": None, "expected_version": 0, "field": "description", "operator": "contains",
+            "value": "SPŁATA KREDYTU", "category_id": None,
+            "kind": "excluded", "priority": 10, "enabled": True,
+        })
+        self.store.save_rule("owner", preview["preview_id"])
+        for idx, month in enumerate(("2026-08", "2026-09", "2026-10")):
+            self.add_transaction(
+                "c", f"sub-{idx}", amount="29.99", booking_date=f"{month}-10",
+                remittance_information=["Synthetic Streaming Subscription"],
+            )
+            self.add_transaction(
+                "c", f"mtg-{idx}", amount="1500.00", booking_date=f"{month}-05",
+                remittance_information=["Synthetic mortgage instalment"],
+            )
+            self.add_transaction(
+                "c", f"bank-loan-{idx}", amount="400.00", booking_date=f"{month}-12",
+                remittance_information=["SPŁATA KREDYTU 1234567890"],
+            )
+        views.clear_projection_cache()
+        self.computed = 0
+
+    def test_warm_owner_populates_ledger_and_recurring_outside_read_lock_and_skips_repeat(self):
+        from hestia.budget import ingress_credential, recurring as recurring_mod
+
+        self._seed_recurring_and_loans()
+        with self.sessions.begin() as session:
+            session.add(db.User(username="viewer", password_hash="unused", role="viewer"))
+
+        self.assertFalse(self.store.warm_owner("viewer"))
+        self.assertFalse(self.store.warm_owner("missing-user"))
+
+        # Even if called inside an MCP-restricted context, warm_owner runs in a clean unbound Context.
+        restricted = ingress_credential.IngressCredential(
+            username="owner", generation=0, owner="owner", mcp_ceiling=frozenset({"budget.view"}),
+        )
+        token = ingress_credential._BOUND.set(restricted)
+        try:
+            self.assertTrue(self.store.warm_owner("owner"))
+        finally:
+            ingress_credential._BOUND.reset(token)
+
+        self.assertEqual(self.computed, 1)
+        self.assertEqual(len(views._cache), 1)
+        cached_snapshot = next(iter(views._cache.values()))
+        self.assertIn("_recurring", cached_snapshot)
+        self.assertIn("_forecast_recurring", cached_snapshot)
+
+        # Subsequent repeat warm_owner and foreground recurring/overview reads do zero rebuilds.
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("unexpected ledger scan")), \
+                mock.patch.object(recurring_mod, "detect_recurring_charges",
+                                  side_effect=AssertionError("unexpected recurring scan")):
+            self.assertTrue(self.store.warm_owner("owner"))
+            self.assertTrue(self.store.recurring("owner")["hints"])
+            self.assertEqual(self.store.overview("owner", "2026-10")["currencies"][0]["currency"], "PLN")
+
+        # When _cache was populated by an overview() read (no receipt_merchants yet), warm_owner stores _recurring.
+        views.clear_projection_cache()
+        self.store.overview("owner", "2026-10")
+        overview_only = next(iter(views._cache.values()))
+        self.assertNotIn("receipt_merchants", overview_only)
+        self.assertNotIn("_recurring", overview_only)
+        self.assertTrue(self.store.warm_owner("owner"))
+        self.assertIn("receipt_merchants", overview_only)
+        self.assertIn("_recurring", overview_only)
+        self.assertIn("_forecast_recurring", overview_only)
+
+        # When _recurring was already populated by a foreground read, warm_owner only fills _forecast_recurring.
+        views.clear_projection_cache()
+        self.assertTrue(self.store.recurring("owner")["hints"])
+        partial_snapshot = next(iter(views._cache.values()))
+        self.assertIn("_recurring", partial_snapshot)
+        self.assertNotIn("_forecast_recurring", partial_snapshot)
+        self.assertTrue(self.store.warm_owner("owner"))
+        self.assertIn("_forecast_recurring", partial_snapshot)
+
+        # If receipt_merchants changes concurrently while Phase 2 runs outside _read_lock, stale hints are discarded.
+        views.clear_projection_cache()
+        original_hints = views._recurring_hints
+
+        def mutate_merchants(snapshot_view, *args, **kwargs):
+            result = original_hints(snapshot_view, *args, **kwargs)
+            if not views._cache:
+                self.store.overview("owner", "2026-10")
+            live = next(iter(views._cache.values()))
+            live["receipt_merchants"] = {("c", "shop"): "Concurrent Invoice Shop"}
+            return result
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=mutate_merchants):
+            self.assertTrue(self.store.warm_owner("owner"))
+        raced_snapshot = next(iter(views._cache.values()))
+        self.assertNotIn("_recurring", raced_snapshot)
+        self.assertNotIn("_forecast_recurring", raced_snapshot)
+
+        # If an existing cached entry is evicted while Phase 2 runs (candidate is None and live is None), return False.
+        views.clear_projection_cache()
+        self.store.overview("owner", "2026-10")
+
+        def evict_during_phase2(snapshot_view, *args, **kwargs):
+            result = original_hints(snapshot_view, *args, **kwargs)
+            views.clear_projection_cache()
+            return result
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=evict_during_phase2):
+            self.assertFalse(self.store.warm_owner("owner"))
+        self.assertEqual(len(views._cache), 0)
+
+        # Cooperative stop at every checkpoint: entry, after BEGIN, before cold projection, candidate publish,
+        # post-publish, mid-recurring, pre-recurring-publish, and under _read_lock at recurring publish time.
+        views.clear_projection_cache()
+        self.assertFalse(self.store.warm_owner("owner", stop=lambda: True))
+        self.assertEqual(len(views._cache), 0)
+
+        for false_prefix in (1, 2, 3):
+            views.clear_projection_cache()
+            checks = iter([False] * false_prefix + [True])
+            self.assertFalse(self.store.warm_owner("owner", stop=lambda it=checks: next(it)))
+            self.assertEqual(len(views._cache), 0)
+
+        for false_prefix in (4, 6):
+            views.clear_projection_cache()
+            checks = iter([False] * false_prefix + [True])
+            self.assertFalse(self.store.warm_owner("owner", stop=lambda it=checks: next(it)))
+            self.assertNotIn("_recurring", next(iter(views._cache.values())))
+
+        views.clear_projection_cache()
+        stop_after_first_pass = False
+
+        def trip_stop_in_first_pass(snapshot_view, *args, **kwargs):
+            nonlocal stop_after_first_pass
+            result = original_hints(snapshot_view, *args, **kwargs)
+            stop_after_first_pass = True
+            return result
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=trip_stop_in_first_pass) as mocked_hints:
+            self.assertFalse(self.store.warm_owner("owner", stop=lambda: stop_after_first_pass))
+            self.assertEqual(mocked_hints.call_count, 1)
+        self.assertNotIn("_recurring", next(iter(views._cache.values())))
+
+        # Real multi-threaded Phase 3 _read_lock boundary stop race: stop flips while waiting to publish hints.
+        views.clear_projection_cache()
+        in_phase2 = threading.Event()
+        release_phase2 = threading.Event()
+        phase3_stop = threading.Event()
+        phase3_result = []
+
+        def gated_hints(snapshot_view, *args, **kwargs):
+            in_phase2.set()
+            if not release_phase2.wait(5):
+                raise TimeoutError("phase 2 not released")
+            return original_hints(snapshot_view, *args, **kwargs)
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=gated_hints):
+            t_p3 = threading.Thread(target=lambda: phase3_result.append(
+                self.store.warm_owner("owner", stop=phase3_stop.is_set)
+            ))
+            t_p3.start()
+            self.assertTrue(in_phase2.wait(5))
+            with views._read_lock:
+                release_phase2.set()
+                time.sleep(0.02)
+                phase3_stop.set()
+            t_p3.join(5)
+        self.assertEqual(phase3_result, [False])
+        self.assertNotIn("_recurring", next(iter(views._cache.values())))
+
+        # Warmer stalled in SQLite never holds _read_lock: concurrent foreground reads in asyncio.run's default
+        # executor complete immediately, asyncio.run() teardown exits within grace_seconds, and if a foreground
+        # reader populated _cache while a cold warmer was in SQLite, _publish_candidate_snapshot reuses live.
+        import asyncio
+        from hestia.budget import analytics_api
+
+        views.clear_projection_cache()
+        real_projection_snapshot = views.projection_snapshot
+        raced_once = False
+
+        def populate_live_during_cold_build(*args, **kwargs):
+            nonlocal raced_once
+            res = real_projection_snapshot(*args, **kwargs)
+            if threading.current_thread().name == "cold-race-worker" and not raced_once:
+                raced_once = True
+                self.store.overview("owner", "2026-10")
+            return res
+
+        with mock.patch.object(views, "projection_snapshot", side_effect=populate_live_during_cold_build):
+            race_ok = []
+            t_race = threading.Thread(
+                target=lambda: race_ok.append(self.store.warm_owner("owner")),
+                name="cold-race-worker",
+            )
+            t_race.start()
+            t_race.join(5)
+        self.assertEqual(race_ok, [True])
+        self.assertIn("_recurring", next(iter(views._cache.values())))
+
+        # A paused rev-1 cold warmer must never evict a newer rev-2 foreground snapshot, whereas a newer rev-3
+        # warmer upgrades the cached rev-2 snapshot cleanly.
+        views.clear_projection_cache()
+        rev1_built = threading.Event()
+        release_rev1 = threading.Event()
+
+        def pause_rev1_after_build(*args, **kwargs):
+            res = real_projection_snapshot(*args, **kwargs)
+            if threading.current_thread().name == "rev1-warmer":
+                rev1_built.set()
+                release_rev1.wait(5)
+            return res
+
+        with mock.patch.object(views, "projection_snapshot", side_effect=pause_rev1_after_build):
+            rev1_ok = []
+            t_rev1 = threading.Thread(
+                target=lambda: rev1_ok.append(self.store.warm_owner("owner")),
+                name="rev1-warmer",
+            )
+            t_rev1.start()
+            self.assertTrue(rev1_built.wait(5))
+            self.store.create_category("owner", "Synthetic Rev2 Category")
+            self.store.overview("owner", "2026-10")
+            rev2_key = next(iter(views._cache))
+            rev2_snapshot = views._cache[rev2_key]
+            release_rev1.set()
+            t_rev1.join(5)
+        self.assertEqual(rev1_ok, [False])
+        self.assertEqual(list(views._cache), [rev2_key])
+        self.assertIs(views._cache[rev2_key], rev2_snapshot)
+
+        self.store.create_category("owner", "Synthetic Rev3 Category")
+        self.assertTrue(self.store.warm_owner("owner"))
+        rev3_key = next(iter(views._cache))
+        rev3_snapshot = views._cache[rev3_key]
+        self.assertGreater(rev3_key[6][1], rev2_key[6][1])
+        self.assertIn("_recurring", rev3_snapshot)
+
+        # Even a higher-revision warm candidate must not evict an existing foreground entry whose non-revision
+        # key fields (such as rotated rule-key ID) or generation differ.
+        rotated_rule_key = self.path.parent / "warmup-rotated-rule.key"
+        rotated_rule_key.write_bytes(b"rotated-synthetic-32byte-rulekey")
+        rotated_rule_key.chmod(0o400)
+        views.clear_projection_cache()
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_RULE_KEY_FILE": str(rotated_rule_key)}):
+            rotated_store = views.BudgetAnalyticsViews(self.sessions, cursor_secret=self.store._cursor_secret)
+            rotated_store.overview("owner", "2026-10")
+            rotated_key = next(iter(views._cache))
+            rotated_snapshot = views._cache[rotated_key]
+        self.store.create_category("owner", "Synthetic Rev4 Under Old Key")
+        self.assertFalse(self.store.warm_owner("owner"))
+        self.assertEqual(list(views._cache), [rotated_key])
+        self.assertIs(views._cache[rotated_key], rotated_snapshot)
+
+        diff_gen_key = (*rotated_key[:6], (rotated_key[6][0] + b"-alt", rotated_key[6][1] + 10))
+        self.assertEqual(views._remember_warm_candidate(diff_gen_key, {"owner": "owner"}), (None, False))
+        self.assertIs(views._cache[rotated_key], rotated_snapshot)
+
+        views.clear_projection_cache()
+        warmer_in_sqlite = threading.Event()
+        release_sqlite = threading.Event()
+
+        def stall_warmer_sqlite(*args, **kwargs):
+            if threading.current_thread().name == "hestia-budget-warm":
+                warmer_in_sqlite.set()
+                release_sqlite.wait(5)
+            return real_projection_snapshot(*args, **kwargs)
+
+        async def run_with_stalled_warmer():
+            stalled = analytics_api._ProjectionWarmer(
+                runner=lambda **kw: analytics_api.warm_projections(self.path, **kw),
+                grace_seconds=0.05,
+            )
+            self.assertTrue(await asyncio.to_thread(warmer_in_sqlite.wait, 5))
+            fg = await asyncio.to_thread(self.store.overview, "owner", "2026-10")
+            self.assertEqual(fg["currencies"][0]["currency"], "PLN")
+            await stalled.stop()
+            return stalled
+
+        stalled_warmer = None
+        try:
+            with mock.patch.object(views, "projection_snapshot", side_effect=stall_warmer_sqlite):
+                t0 = time.monotonic()
+                stalled_warmer = asyncio.run(run_with_stalled_warmer())
+                self.assertLess(time.monotonic() - t0, 1.0)
+        finally:
+            release_sqlite.set()
+            if stalled_warmer is not None:
+                stalled_warmer._thread.join(5)
+
+    def test_foreground_overview_does_not_wait_for_detached_recurring_warmup(self):
+        self._seed_recurring_and_loans()
+        in_recurring = threading.Event()
+        release_recurring = threading.Event()
+        original_hints = views._recurring_hints
+
+        def slow_recurring(*args, **kwargs):
+            in_recurring.set()
+            if not release_recurring.wait(10):
+                raise TimeoutError("recurring warmup was not released")
+            return original_hints(*args, **kwargs)
+
+        with mock.patch.object(views, "_recurring_hints", side_effect=slow_recurring):
+            warmer_thread = threading.Thread(target=lambda: self.store.warm_owner("owner"))
+            warmer_thread.start()
+            try:
+                self.assertTrue(in_recurring.wait(10))
+                t0 = time.monotonic()
+                foreground = self.store.overview("owner", "2026-10")
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual(self.computed, 1)
+                self.assertEqual(foreground["currencies"][0]["currency"], "PLN")
+            finally:
+                release_recurring.set()
+                warmer_thread.join(10)
+        self.assertFalse(warmer_thread.is_alive())
+
+    def test_warm_projections_bounds_owners_resolves_connections_and_honors_stop(self):
+        import logging
+        from hestia.budget import analytics_api
+        from hestia.budget.analytics_core import AnalyticsError
+
+        with mock.patch.object(analytics_api.store_sql, "is_users_db_authoritative", return_value=False):
+            self.assertEqual(analytics_api.warm_projections(self.path), 0)
+
+        with mock.patch.object(analytics_api, "init_db", side_effect=AssertionError("unexpected db init")):
+            self.assertEqual(analytics_api.warm_projections(self.path, stop=lambda: True), 0)
+
+        self.assertEqual(
+            analytics_api.warm_projections(self.path, owners=(), connections=("bank",), stop=lambda: False),
+            1,
+        )
+
+        views.clear_projection_cache()
+        targeted_owners = []
+        with self.sessions.begin() as session:
+            session.add(db.User(username="aa-viewer", password_hash="unused", role="viewer"))
+            for idx in range(views.CACHE_ENTRIES + 1):
+                uname = f"extra-owner-{idx}"
+                targeted_owners.append(uname)
+                session.add(db.User(username=uname, password_hash="unused",
+                                    role="admin", budget_owner=True))
+        # Startup (owners=None) caps warmed budget owners at CACHE_ENTRIES.
+        self.assertEqual(analytics_api.warm_projections(self.path), views.CACHE_ENTRIES)
+        self.assertEqual(len(views._cache), views.CACHE_ENTRIES)
+
+        # Mid-batch cooperative stop exits between owners.
+        views.clear_projection_cache()
+        warmed_seen = 0
+        orig_warm = views.BudgetAnalyticsViews.warm_owner
+
+        def count_and_stop(store_self, owner, *, stop=None):
+            nonlocal warmed_seen
+            ok = orig_warm(store_self, owner, stop=stop)
+            if ok:
+                warmed_seen += 1
+            return ok
+
+        with mock.patch.object(views.BudgetAnalyticsViews, "warm_owner", autospec=True, side_effect=count_and_stop):
+            self.assertEqual(
+                analytics_api.warm_projections(self.path, owners=tuple(targeted_owners), stop=lambda: warmed_seen >= 1),
+                1,
+            )
+
+        # Targeted batch does NOT drop owners past CACHE_ENTRIES, and isolates per-owner failures.
+        views.clear_projection_cache()
+
+        def fail_first_owner(store_self, owner, *, stop=None):
+            if owner == targeted_owners[0]:
+                raise AnalyticsError("budget_analytics_limit", 413)
+            return orig_warm(store_self, owner, stop=stop)
+
+        with self.assertLogs("hestia.budget.analytics_api", logging.WARNING) as logs, \
+                mock.patch.object(views.BudgetAnalyticsViews, "warm_owner", autospec=True, side_effect=fail_first_owner):
+            self.assertEqual(
+                analytics_api.warm_projections(
+                    self.path, owners=("owner", *targeted_owners),
+                ),
+                len(targeted_owners),
+            )
+        self.assertIn("Budget owner projection warm-up failed (AnalyticsError)", "".join(logs.output))
+        self.assertNotIn(targeted_owners[0], "".join(logs.output))
+        cached_owners = {key[1] for key in views._cache}
+        self.assertIn(targeted_owners[-1], cached_owners)
+
+
+class WarmerLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_post_write_connection_schedule_failure_logging_and_shutdown(self):
+        import asyncio
+        import logging
+        from aiohttp import web as aio_web
+        from aiohttp.test_utils import TestClient, TestServer
+        from hestia import auth, store_sql, web
+        from hestia.budget import analytics_api, api as budget_api
+        from tests import test_budget_store as store_fixture
+
+        views.clear_projection_cache()
+        self.addCleanup(views.clear_projection_cache)
+        self.addCleanup(db.reset_engine_cache)
+
+        # Bare app without analytics_api.register and JSON-mode app are safe no-ops for schedule_connection_warmup.
+        bare = aio_web.Application()
+        analytics_api.schedule_connection_warmup(bare, "bank")
+
+        json_app = aio_web.Application()
+        with mock.patch.dict(os.environ, {analytics_api.FLAG: "1", "HESTIA_PERSIST": "json"}):
+            analytics_api.register(json_app, lambda *_a, **_kw: None, auth_enabled=True, session_secret=b"s" * 32)
+            client_json = TestClient(TestServer(json_app))
+            await client_json.start_server()
+            analytics_api.schedule_connection_warmup(json_app, "bank")
+            await client_json.close()
+
+        # Direct unit test of _ProjectionWarmer error logging, deterministic coalescing, and post-stop no-ops.
+        calls = []
+        startup_entered = asyncio.Event()
+        release_startup = threading.Event()
+        batch_ran = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        def failing_then_recording(*, owners=None, connections=(), stop=None):
+            calls.append((owners, connections, stop()))
+            if len(calls) == 1:
+                loop.call_soon_threadsafe(startup_entered.set)
+                release_startup.wait(5)
+                raise RuntimeError("PRIVATE path detail")
+            loop.call_soon_threadsafe(batch_ran.set)
+            return 1
+
+        with self.assertLogs("hestia.budget.analytics_api", logging.WARNING) as logs:
+            warmer = analytics_api._ProjectionWarmer(runner=failing_then_recording)
+            self.assertTrue(warmer._thread.daemon)
+            await asyncio.wait_for(startup_entered.wait(), 5)
+            warmer.schedule("alice")
+            warmer.schedule("alice")
+            warmer.schedule("bob")
+            warmer.schedule_connection("conn-1")
+            warmer.schedule_connection("conn-1")
+            warmer.schedule_connection("conn-2")
+            release_startup.set()
+            await asyncio.wait_for(batch_ran.wait(), 5)
+            await warmer.stop()
+        self.assertIn("Budget projection warm-up failed (RuntimeError)", "".join(logs.output))
+        self.assertNotIn("PRIVATE", "".join(logs.output))
+        self.assertEqual(calls[0][:2], (None, ()))
+        self.assertEqual(calls[1][:2], (("alice", "bob"), ("conn-1", "conn-2")))
+        warmer.schedule("ignored-after-stop")
+        warmer.schedule_connection("ignored-conn-after-stop")
+
+        # Held-owner + saturated 1-worker default executor shutdown regression:
+        # stop() completes within grace_seconds purely on the event loop even when the default executor is saturated,
+        # and late daemon-thread exit after loop.close() suppresses RuntimeError cleanly.
+        from concurrent.futures import ThreadPoolExecutor
+
+        def check_saturated_default_executor_stop():
+            isolated = asyncio.new_event_loop()
+            one_worker = ThreadPoolExecutor(max_workers=1)
+            isolated.set_default_executor(one_worker)
+            exec_started = threading.Event()
+            release_exec = threading.Event()
+            held_started = threading.Event()
+            release_held = threading.Event()
+
+            def saturate_executor():
+                exec_started.set()
+                release_exec.wait(5)
+
+            def held_runner(*, owners=None, connections=(), stop=None):
+                held_started.set()
+                release_held.wait(5)
+                return 0
+
+            async def scenario():
+                _bg_exec = isolated.run_in_executor(None, saturate_executor)
+                self.assertTrue(exec_started.wait(5))
+                held_warmer = analytics_api._ProjectionWarmer(runner=held_runner, grace_seconds=0.05)
+                self.assertTrue(held_started.wait(5))
+                t0 = time.monotonic()
+                await asyncio.wait_for(held_warmer.stop(), 0.25)
+                self.assertLess(time.monotonic() - t0, 0.25)
+                self.assertTrue(held_warmer.stopping.is_set())
+                return held_warmer, _bg_exec
+
+            held_warmer = None
+            try:
+                held_warmer, _ = isolated.run_until_complete(scenario())
+            finally:
+                release_exec.set()
+                one_worker.shutdown(wait=True)
+                isolated.close()
+                release_held.set()
+                if held_warmer is not None:
+                    held_warmer._thread.join(5)
+
+        await asyncio.to_thread(check_saturated_default_executor_stop)
+
+        # Full aiohttp app lifecycle: startup warm-up + projection write vs non-projection write + slot-cleared write.
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "web-warm.db"
+            secret_bytes = b"synthetic-session-secret-for-warmup-test"
+            origin = "https://hestia.example.test"
+            rule_key = Path(tmp) / "rule.key"
+            rule_key.write_bytes(b"synthetic-32-byte-rule-key-value")
+            rule_key.chmod(0o400)
+            env = {
+                "HESTIA_PERSIST": "sqlite",
+                "HESTIA_DB": str(db_file),
+                "HESTIA_BUDGET_HTTP_ENABLED": "1",
+                "HESTIA_BUDGET_ANALYTICS_ENABLED": "1",
+                "HESTIA_BUDGET_PUBLIC_ORIGIN": origin,
+                "HESTIA_PUBLIC_ORIGIN": origin,
+                "HESTIA_BUDGET_RULE_KEY_FILE": str(rule_key),
+                "HESTIA_BUDGET_JOBS_ENABLED": "0",
+                "HESTIA_BUDGET_POLLER_ENABLED": "0",
+            }
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(web, "_AUTH_ENABLED", True), \
+                    mock.patch.object(web, "_SESSION_SECRET", secret_bytes), \
+                    mock.patch.object(auth, "load_users", return_value={"alice": "unused"}):
+                engine, sessions = db.init_db(db_file)
+                store_sql.cutover_users(engine, {"alice": "unused"})
+                store_sql.activate_catalog_compat(path=db_file)
+                store_sql.activate_sessions_v2(path=db_file)
+                with sessions.begin() as s:
+                    s.get(db.User, "alice").budget_owner = True
+                store = views.BudgetAnalyticsViews(sessions, cursor_secret=secret_bytes)
+                store_fixture.prepare_selected(store, store_fixture.configuration(owner="alice"))
+                views.clear_projection_cache()
+
+                from types import SimpleNamespace
+                from tests.test_budget_api import quiet_startup
+                app = web.make_app(SimpleNamespace())
+                client = TestClient(TestServer(app))
+                with quiet_startup():
+                    await client.start_server()
+                try:
+                    for _ in range(50):
+                        if len(views._cache) == 1:
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertEqual(len(views._cache), 1)
+                    initial_rev = next(iter(views._cache))[6]
+
+                    cookie = auth.make_session(
+                        "alice", now=web._now(), secret=secret_bytes, generation=0,
+                        purpose=auth.SESSION_PURPOSE_BROWSER,
+                    )
+                    headers = {
+                        "Cookie": f"hestia_session={cookie}",
+                        "Origin": origin,
+                        "Content-Type": "application/json",
+                    }
+                    # Projection-mutating write schedules an automatic background re-warm of the new revision.
+                    resp = await client.post(
+                        "/api/budget/analytics/category-create",
+                        data=json.dumps({"name": "Synthetic Warm Category"}),
+                        headers=headers,
+                    )
+                    self.assertEqual(resp.status, 200)
+                    cat_id = (await resp.json())["category"]["id"]
+                    for _ in range(50):
+                        if views._cache and next(iter(views._cache))[6] != initial_rev:
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertNotEqual(next(iter(views._cache))[6], initial_rev)
+
+                    # Non-projection write (spending-limit-save) succeeds without scheduling a warm-up.
+                    limit_resp = await client.post(
+                        "/api/budget/analytics/spending-limit-save",
+                        data=json.dumps({
+                            "category_id": cat_id, "currency": "PLN", "monthly_limit": "500.00",
+                            "warning_percent": 80, "enabled": True, "expected_version": 0,
+                        }),
+                        headers=headers,
+                    )
+                    self.assertEqual(limit_resp.status, 200)
+
+                    # Connection warm-up schedule while slot is active.
+                    analytics_api.schedule_connection_warmup(app, "bank")
+
+                    # Request cancellation after _write commits still schedules warm-up via finally block.
+                    pre_cancel_rev = next(iter(views._cache))[6]
+                    real_settled = budget_api._settled_thread
+
+                    async def commit_then_cancel(fn):
+                        await real_settled(fn)
+                        raise asyncio.CancelledError
+
+                    import aiohttp
+                    with mock.patch.object(budget_api, "_settled_thread", side_effect=commit_then_cancel), \
+                            self.assertRaises(aiohttp.ClientError):
+                        await client.post(
+                            "/api/budget/analytics/category-create",
+                            data=json.dumps({"name": "Synthetic Cancelled-After-Commit Category"}),
+                            headers=headers,
+                        )
+                    for _ in range(50):
+                        if views._cache and next(iter(views._cache))[6] != pre_cancel_rev:
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertNotEqual(next(iter(views._cache))[6], pre_cancel_rev)
+
+                    # Write when warmer slot is None (e.g. disabled) still succeeds cleanly.
+                    active_warmer = app[analytics_api._WARMER_SLOT].warmer
+                    app[analytics_api._WARMER_SLOT].warmer = None
+                    try:
+                        resp2 = await client.post(
+                            "/api/budget/analytics/category-create",
+                            data=json.dumps({"name": "Synthetic Second Category"}),
+                            headers=headers,
+                        )
+                        self.assertEqual(resp2.status, 200)
+                    finally:
+                        app[analytics_api._WARMER_SLOT].warmer = active_warmer
+                finally:
+                    await client.close()
+
+
 class ProductionShapeTests(ProjectionCase):
     def test_panel_and_projection_match_master_on_the_profile_fixture(self):
         views.clear_projection_cache()

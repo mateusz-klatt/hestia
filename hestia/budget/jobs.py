@@ -153,10 +153,11 @@ class BudgetJobService:
     """Asyncio supervisor: wake on enqueue, poll on a jittered cadence, drain off-loop."""
 
     def __init__(self, runner, *, poller=False, poll_seconds=POLL_SECONDS, jitter_seconds=JITTER_SECONDS,
-                 jitter=random.random, grace_seconds=SHUTDOWN_GRACE_SECONDS):
+                 jitter=random.random, grace_seconds=SHUTDOWN_GRACE_SECONDS, on_job_finished=None):
         self.runner, self.poller = runner, poller
         self.poll_seconds, self.jitter_seconds, self.jitter = poll_seconds, jitter_seconds, jitter
         self.grace_seconds = grace_seconds
+        self._on_job_finished = on_job_finished
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hestia-budget-jobs")
         self._wake = asyncio.Event()
         self._task = None
@@ -182,8 +183,9 @@ class BudgetJobService:
         if self.poller and loop.time() >= next_poll:
             await self._call(self.runner.poll)
             next_poll = loop.time() + self.poll_seconds + self.jitter() * self.jitter_seconds
-        while not self.runner.stopping.is_set() and await self._call(self.runner.step) is not None:
-            pass
+        while not self.runner.stopping.is_set() and (done := await self._call(self.runner.step)) is not None:
+            if self._on_job_finished is not None and done["status"] in ("updated", "partial"):
+                self._on_job_finished(done)
         return next_poll
 
     async def _loop(self):
@@ -226,7 +228,7 @@ def _flag(name):
     return os.environ.get(name) == "1"
 
 
-def build_service(*, auth_enabled, path=None):
+def build_service(*, auth_enabled, path=None, on_job_finished=None):
     """Return a started-ready service, or None when disabled or a prerequisite is missing."""
     from ..db import db_path
 
@@ -246,7 +248,7 @@ def build_service(*, auth_enabled, path=None):
         # Never let an optional financial feature abort the home-automation web server's startup.
         log.error("Budget jobs disabled (%s)", type(exc).__name__)
         return None
-    return BudgetJobService(runner, poller=runner.poller)
+    return BudgetJobService(runner, poller=runner.poller, on_job_finished=on_job_finished)
 
 
 class ServiceSlot:
@@ -261,7 +263,12 @@ def register(app, key, *, auth_enabled):
     app[key] = slot
 
     async def lifecycle(_app):
-        service = await asyncio.to_thread(build_service, auth_enabled=auth_enabled)
+        from . import analytics_api
+
+        service = await asyncio.to_thread(
+            build_service, auth_enabled=auth_enabled,
+            on_job_finished=lambda done: analytics_api.schedule_connection_warmup(app, done["connection_id"]),
+        )
         slot.service = service
         if service is not None:
             service.start()

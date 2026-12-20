@@ -596,6 +596,96 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(service.start.call_count, int(enabled))
                 self.assertEqual(service.stop.await_count, int(enabled))
 
+    async def test_completed_job_schedules_non_blocking_projection_warmup(self):
+        from hestia.budget import analytics_api, analytics_views
+
+        analytics_views.clear_projection_cache()
+        self.addCleanup(analytics_views.clear_projection_cache)
+        self.addCleanup(db.reset_engine_cache)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / "jobs-warm.db"
+            rule_key = Path(tmp) / "rule.key"
+            rule_key.write_bytes(b"synthetic-32-byte-rule-key-value")
+            rule_key.chmod(0o400)
+            cfg = configuration(accounts=("hash-a",))
+            bank = SyntheticBank(cfg)
+            now = datetime(2026, 11, 20, 12, tzinfo=timezone.utc).timestamp()
+            env = {
+                "HESTIA_PERSIST": "sqlite",
+                "HESTIA_DB": str(db_file),
+                analytics_api.FLAG: "1",
+                jobs.JOBS_FLAG: "1",
+                jobs.POLLER_FLAG: "0",
+                "HESTIA_BUDGET_RULE_KEY_FILE": str(rule_key),
+            }
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
+                    mock.patch.object(BudgetJobRunner, "_config", return_value=cfg):
+                _, sessions = db.init_db(db_file)
+                with sessions.begin() as s:
+                    s.add(db.User(username="owner", password_hash="unused", role="admin", budget_owner=True))
+                    s.add(db.AppMeta(key="users_authoritative", value="1"))
+                store = BudgetJobStore(sessions, clock=lambda: now)
+                prepare_selected(store, cfg)
+
+                key = aioweb.AppKey("synthetic_jobs_warm", object)
+                app = aioweb.Application()
+                analytics_api.register(app, lambda *_a, **_kw: None, auth_enabled=True, session_secret=b"s" * 32)
+                jobs.register(app, key, auth_enabled=lambda: True)
+                client = TestClient(TestServer(app))
+                await client.start_server()
+                try:
+                    adv = AdvancingTime()
+                    adv.now = now
+                    app[key].service.runner.clock = lambda: adv.now
+                    app[key].service.runner.monotonic = adv.monotonic
+                    app[key].service.runner.sleeper = adv.sleep
+                    app[key].service.runner.client_factory = lambda *_a: bank
+                    for _ in range(50):
+                        if len(analytics_views._cache) == 1:
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertEqual(len(analytics_views._cache), 1)
+                    initial_rev = next(iter(analytics_views._cache))[6]
+
+                    # Enqueue and execute a bank sync job that imports transactions -> bumps revision -> auto-warms!
+                    with sessions() as s:
+                        ctrl_v1 = s.get(db.BudgetConnection, "bank").control_version
+                    first_job = app[key].service.runner.enqueue_refresh(
+                        "owner", "bank", expected_version=ctrl_v1, idempotency_key=KEY,
+                    )
+                    app[key].service.wake()
+                    for _ in range(100):
+                        with sessions() as s:
+                            j_row = s.get(db.BudgetJob, first_job["id"])
+                        if j_row.status != "queued" and j_row.status != "running" and (
+                            analytics_views._cache and next(iter(analytics_views._cache))[6] != initial_rev
+                        ):
+                            break
+                        await asyncio.sleep(0.02)
+                    with sessions() as s:
+                        self.assertEqual(s.get(db.BudgetJob, first_job["id"]).status, "updated")
+                    self.assertNotEqual(next(iter(analytics_views._cache))[6], initial_rev)
+
+                    # A second immediate refresh is deferred (not due) and does not invoke on_job_finished.
+                    with sessions() as s:
+                        ctrl_v2 = s.get(db.BudgetConnection, "bank").control_version
+                    deferred_job = app[key].service.runner.enqueue_refresh(
+                        "owner", "bank", expected_version=ctrl_v2,
+                        idempotency_key="synthetic-runner-key-0002",
+                    )
+                    app[key].service.wake()
+                    for _ in range(50):
+                        with sessions() as s:
+                            if s.get(db.BudgetJob, deferred_job["id"]).status == "deferred":
+                                break
+                        await asyncio.sleep(0.02)
+                    with sessions() as s:
+                        self.assertEqual(s.get(db.BudgetJob, deferred_job["id"]).status, "deferred")
+                finally:
+                    await client.close()
+
 
 if __name__ == "__main__":
     unittest.main()

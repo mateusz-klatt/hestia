@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 from calendar import monthrange
 from collections import Counter, OrderedDict, defaultdict
+import contextvars
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -50,7 +51,7 @@ from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_referen
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
 from .receipt_parser import redact_digit_field
 from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages
-from .views import BudgetHTTPStore
+from .views import BudgetAccessDenied, BudgetHTTPStore, BudgetUsersBackendRequired
 
 MAX_ROWS = 100_000
 MAX_EDGES = 100_000
@@ -632,11 +633,14 @@ def _recurring_hints(snapshot, loan_rows=None, *, revive_rules=False):
     return hints
 
 
+def _remittance_preferences(loan_rows):
+    return {key: True for key, prefer in loan_rows.items() if prefer}
+
+
 def _snapshot_recurring(snapshot):
     hints = snapshot.get("_recurring")
     if hints is None:
-        remittance = {key: True for key, prefer in _loan_row_preferences(snapshot).items() if prefer}
-        hints = _recurring_hints(snapshot, remittance, revive_rules=False)
+        hints = _recurring_hints(snapshot, _remittance_preferences(_loan_row_preferences(snapshot)), revive_rules=False)
         snapshot["_recurring"] = hints
     return hints
 
@@ -672,13 +676,17 @@ def _loan_remittance_preference(row):
     return None
 
 
+def _compute_loan_rows(transactions):
+    return {
+        (row["account_id"], row["entry_reference"]): preference
+        for row in transactions if (preference := _loan_remittance_preference(row)) is not None
+    }
+
+
 def _loan_row_preferences(snapshot):
     rows = snapshot.get("_forecast_loan_rows")
     if rows is None:
-        rows = snapshot["_forecast_loan_rows"] = {
-            (row["account_id"], row["entry_reference"]): preference
-            for row in snapshot["transactions"] if (preference := _loan_remittance_preference(row)) is not None
-        }
+        rows = snapshot["_forecast_loan_rows"] = _compute_loan_rows(snapshot["transactions"])
     return rows
 
 
@@ -1176,6 +1184,96 @@ def _remember(key, value):
             _cache.popitem(last=False)
 
 
+def _stopped(stop) -> bool:
+    return stop is not None and bool(stop())
+
+
+def _load_warm_target(store, owner: str, stop):
+    with store.sessions() as session:
+        session.execute(text("BEGIN"))
+        if _stopped(stop):
+            return None
+        try:
+            store._owner(session, owner)
+        except (BudgetAccessDenied, BudgetUsersBackendRequired):
+            return False
+        context = store._rule_key_context(required=False) or (None, None)
+        _secret, key_id = context
+        key = (session.get_bind(), owner, MAX_ROWS, MAX_EDGES, key_id, core.CLASSIFICATION_VERSION,
+               _projection_revision(session, owner))
+        existing = _cached(key)
+        candidate = None
+        if existing is None:
+            if _stopped(stop):
+                return None
+            candidate = store._account_projection(session, owner, rule_key_context=context)
+            _transfer_projection(candidate)
+            del candidate["_accounts"]
+        base = candidate if existing is None else existing
+        fingerprints = {
+            (row["account_id"], row["entry_reference"]): row["financial_fp"] for row in base["transactions"]
+        }
+        merchants = _unambiguous_receipt_merchants(_receipt_merchant_rows(session, owner), fingerprints)
+        loan_rows = _compute_loan_rows(base["transactions"])
+        if candidate is not None:
+            candidate["receipt_merchants"] = merchants
+            candidate["_forecast_loan_rows"] = loan_rows
+        return key, existing, candidate, merchants, loan_rows
+
+
+def _needs_recurring_warmup(existing, merchants, loan_rows) -> tuple[bool, bool]:
+    same_merchants = existing is not None and existing.get("receipt_merchants") == merchants
+    need_recurring = not same_merchants or "_recurring" not in existing
+    need_forecast = bool(loan_rows) and (not same_merchants or "_forecast_recurring" not in existing)
+    return need_recurring, need_forecast
+
+
+def _remember_warm_candidate(key, value):
+    cand_gen, cand_rev = key[6]
+    with _cache_lock:
+        existing = _cache.get(key)
+        if existing is not None:
+            _cache.move_to_end(key)
+            return existing, False
+        same_owner = [item for item in _cache if item[:2] == key[:2]]
+        if any(item[:-1] != key[:-1] or item[6][0] != cand_gen or item[6][1] >= cand_rev for item in same_owner):
+            return None, False
+        for other in same_owner:
+            del _cache[other]
+        _cache[key] = value
+        while len(_cache) > CACHE_ENTRIES:
+            _cache.popitem(last=False)
+        return value, True
+
+
+def _publish_candidate_snapshot(key, candidate, merchants, loan_rows, stop):
+    with _read_lock:
+        if _stopped(stop):
+            return None
+        live, inserted = _remember_warm_candidate(key, candidate)
+        if live is not None and not inserted:
+            live.setdefault("_forecast_loan_rows", loan_rows)
+            live.setdefault("receipt_merchants", merchants)
+        return live
+
+
+def _publish_warmed_recurring(key, merchants, loan_rows, recurring_hints, forecast_hints, stop) -> bool:
+    with _read_lock:
+        if _stopped(stop):
+            return False
+        live = _cached(key)
+        if live is None:
+            return False
+        live.setdefault("_forecast_loan_rows", loan_rows)
+        live.setdefault("receipt_merchants", merchants)
+        if live.get("receipt_merchants") == merchants:
+            if recurring_hints is not None:
+                live.setdefault("_recurring", recurring_hints)
+            if forecast_hints is not None:
+                live.setdefault("_forecast_recurring", forecast_hints)
+        return True
+
+
 class BudgetAnalyticsViews(BudgetAnalyticsStore):
     def _projection(self, session, owner):
         """Shared, read-only projection for this transaction's committed state; callers never mutate it."""
@@ -1194,6 +1292,39 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             del value["_accounts"]  # ORM rows never outlive their session
             _remember(key, value)
         return value
+
+    def _warm_owner_unbound(self, owner: str, stop) -> bool:
+        if _stopped(stop):
+            return False
+        loaded = _load_warm_target(self, owner, stop)
+        if not isinstance(loaded, tuple):
+            return False
+        key, existing, candidate, merchants, loan_rows = loaded
+        if candidate is not None:
+            existing = _publish_candidate_snapshot(key, candidate, merchants, loan_rows, stop)
+            if existing is None:
+                return False
+        need_recurring, need_forecast = _needs_recurring_warmup(existing, merchants, loan_rows)
+        if not need_recurring and not need_forecast:
+            return True
+        if _stopped(stop):
+            return False
+        detached = {**existing, "receipt_merchants": merchants}
+        recurring_hints = (
+            _recurring_hints(detached, _remittance_preferences(loan_rows), revive_rules=False)
+            if need_recurring else None
+        )
+        forecast_hints = (
+            _recurring_hints(detached, loan_rows, revive_rules=True)
+            if need_forecast and not _stopped(stop) else None
+        )
+        if _stopped(stop):
+            return False
+        return _publish_warmed_recurring(key, merchants, loan_rows, recurring_hints, forecast_hints, stop)
+
+    def warm_owner(self, owner: str, *, stop=None) -> bool:
+        """Materialize and cache the shared ledger and recurring projections for ``owner``."""
+        return contextvars.Context().run(self._warm_owner_unbound, owner, stop)
 
     def _receipt_links(self, session, owner, device_id=None):
         """Whether to project linked receipts; a yes adds ``budget.receipts.match`` to the
