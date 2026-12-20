@@ -346,6 +346,18 @@ describe("budget api", () => {
     expect(await budgetApi.monthlyBudgetCharts()).toEqual({ ok: true, data: {} });
     expect([2, 3, 4].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.89.0", "0.80.0", null]);
+
+    fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
+    expect(await budgetApi.money()).toEqual({ ok: true, data: {} });
+    expect([5, 6, 7].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.110.0", "0.109.0", null]);
+
+    fetchMock.mockImplementationOnce(() => Promise.resolve(
+      new Response(JSON.stringify({ error: "budget_contract_version_invalid" }), { status: 400 }),
+    ));
+    expect(await budgetApi.accounts()).toEqual({ ok: true, data: {} });
+    expect([8, 9].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.110.0", null]);
   });
 
   it("sends every control with the entity's current version", async () => {
@@ -354,6 +366,7 @@ describe("budget api", () => {
     await budgetApi.setKind(account({ control_version: 8 }), "savings");
     await budgetApi.setCreditLimit(account({ control_version: 9 }), { amount: "10000", currency: "PLN" });
     await budgetApi.setCreditLimit(account({ control_version: 10 }), null);
+    await budgetApi.setHolder(account({ control_version: 11 }), { kind: "joint", name: null });
     await budgetApi.setPaused(connection, true);
     await budgetApi.setBackground(connection, true);
     const bodies = fetchMock.mock.calls.map((_, index) => JSON.parse(sent(fetchMock, index).init.body as string) as unknown);
@@ -362,6 +375,7 @@ describe("budget api", () => {
       { account_id: "local-a", kind: "savings", expected_version: 8 },
       { account_id: "local-a", credit_limit: { amount: "10000", currency: "PLN" }, expected_version: 9 },
       { account_id: "local-a", credit_limit: null, expected_version: 10 },
+      { account_id: "local-a", holder: { kind: "joint", name: null }, expected_version: 11 },
       { connection_id: "bank", paused: true, expected_version: 4 },
       { connection_id: "bank", enabled: true, expected_version: 4 },
     ]);
@@ -369,21 +383,21 @@ describe("budget api", () => {
     await budgetApi.jobs();
     await budgetApi.balances("local-a");
     await budgetApi.limits();
-    expect(sent(fetchMock, 9).url.pathname).toMatch(/\/api\/budget\/limits$/);
+    expect(sent(fetchMock, 10).url.pathname).toMatch(/\/api\/budget\/limits$/);
     await budgetApi.consentStatus();
     await budgetApi.consentPending();
     await budgetApi.consentRenewalReminders();
     await budgetApi.consentReconcile();
     await budgetApi.consentStart(connection, "renew");
     await budgetApi.consentCancel("flow-1");
-    expect([10, 11, 12, 13, 14, 15].map((index) => sent(fetchMock, index).url.pathname.replace(/.*\/api\/budget\//, "")))
+    expect([11, 12, 13, 14, 15, 16].map((index) => sent(fetchMock, index).url.pathname.replace(/.*\/api\/budget\//, "")))
       .toEqual(["consent/status", "consent/pending", "consent/renewal-reminders", "consent/reconcile", "consent/start", "consent/cancel"]);
-    expect(sent(fetchMock, 12).url.search).toBe("");
     expect(sent(fetchMock, 13).url.search).toBe("");
-    expect(JSON.parse(sent(fetchMock, 14).init.body as string)).toEqual({ connection_id: "bank", expected_version: 4, intent: "renew" });
-    expect(JSON.parse(sent(fetchMock, 15).init.body as string)).toEqual({ flow_id: "flow-1" });
-    expect(sent(fetchMock, 6).url.searchParams.get("connection_id")).toBe("bank");
-    expect(sent(fetchMock, 7).url.search).toBe("");
+    expect(sent(fetchMock, 14).url.search).toBe("");
+    expect(JSON.parse(sent(fetchMock, 15).init.body as string)).toEqual({ connection_id: "bank", expected_version: 4, intent: "renew" });
+    expect(JSON.parse(sent(fetchMock, 16).init.body as string)).toEqual({ flow_id: "flow-1" });
+    expect(sent(fetchMock, 7).url.searchParams.get("connection_id")).toBe("bank");
+    expect(sent(fetchMock, 8).url.search).toBe("");
   });
 
   it("treats an unreadable or incomplete success as an unknown outcome", async () => {

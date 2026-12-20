@@ -83,6 +83,7 @@ function fakeApi(accounts: BudgetAccount[] = [account({ display })]) {
     setSelected: vi.fn<BudgetApi["setSelected"]>(),
     setKind: vi.fn<BudgetApi["setKind"]>(),
     setCreditLimit: vi.fn<BudgetApi["setCreditLimit"]>(),
+    setHolder: vi.fn<BudgetApi["setHolder"]>(),
     setPaused: vi.fn<BudgetApi["setPaused"]>(),
     setBackground: vi.fn<BudgetApi["setBackground"]>(),
     refresh: vi.fn<BudgetApi["refresh"]>(),
@@ -975,6 +976,83 @@ describe("controls", () => {
     await click(background);
     expect(api.setBackground).toHaveBeenCalledWith(expect.objectContaining({ control_version: 5 }), true);
     expect(api.setSelected).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves whose account it is as joint, an existing name, or a typed one", async () => {
+    const api = fakeApi([
+      account({ id: "local-a", display, holder: { kind: "person", name: "Junior" } }),
+      account({ id: "local-b", display, holder: { kind: "person", name: "Anna" } }),
+      account({ id: "local-c", display, holder: { kind: "person", name: "anna" } }),
+    ]);
+    api.setHolder.mockImplementation((current, holder) =>
+      ok({ account: account({ ...current, display, holder, control_version: current.control_version + 1 }) }));
+    await render(api);
+    const selects = [...host.querySelectorAll<HTMLSelectElement>('select[name="account_holder"]')];
+    const select = selects[0];
+    if (select === undefined) throw new Error("holder missing");
+    expect([...select.options].map((option) => option.text))
+      .toEqual(["Not set", "Joint", "Anna", "Junior", "Someone else…"]);
+    expect(select.value).toBe("person:Junior");
+    // A second account with a case-variant name still renders its exact saved casing as selected.
+    expect(selects[2]?.value).toBe("person:anna");
+    const choose = async (value: string) => {
+      await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await Promise.resolve(); });
+      await settle();
+    };
+    for (const [value, holder] of [["person:Anna", { kind: "person", name: "Anna" }],
+      ["joint", { kind: "joint", name: null }], ["", null]] as const) {
+      await choose(value);
+      expect(api.setHolder).toHaveBeenLastCalledWith(expect.anything(), holder);
+      expect(select.value).toBe(value);
+    }
+    await choose("other");
+    expect(api.setHolder).toHaveBeenCalledTimes(3);
+    expect(button("Save name").disabled).toBe(true);
+    const name = host.querySelector<HTMLInputElement>('input[name="account_holder_name"]');
+    if (name === null) throw new Error("name missing");
+    const typeName = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, value);
+        name.dispatchEvent(new Event("input", { bubbles: true }));
+        await Promise.resolve();
+      });
+    };
+    await typeName("Anna  B");
+    expect(button("Save name").disabled).toBe(true);
+    await typeName(" Grandma ");
+    expect(button("Save name").disabled).toBe(false);
+    // A failed save keeps the typed draft mounted so the owner does not lose what they typed.
+    api.setHolder.mockImplementationOnce(() => Promise.resolve({ ok: false, status: 409, error: "budget_version_conflict" }));
+    await click(button("Save name"));
+    expect(host.querySelector<HTMLInputElement>('input[name="account_holder_name"]')?.value).toBe(" Grandma ");
+    await click(button("Save name"));
+    expect(api.setHolder).toHaveBeenLastCalledWith(expect.objectContaining({ control_version: 4 }), { kind: "person", name: "Grandma" });
+    expect(select.value).toBe("person:Grandma");
+    expect(host.querySelector('input[name="account_holder_name"]')).toBeNull();
+  });
+
+  it("offers no holder on a server that can't store it, and shows read-only holder labels to delegates and unknown kinds", async () => {
+    await render(fakeApi([account({ display })]));
+    expect(host.querySelector('select[name="account_holder"]')).toBeNull();
+
+    const unknownApi = fakeApi([account({ display, holder: { kind: "trust", name: "Family Trust" } })]);
+    await render(unknownApi);
+    const unknownSelect = host.querySelector<HTMLSelectElement>('select[name="account_holder"]');
+    expect(unknownSelect?.value).toBe("unknown:trust:Family Trust");
+
+    const delegateApi = fakeApi([account({ display, holder: { kind: "person", name: "Junior" } })]);
+    delegateApi.capabilities.mockImplementation(() => ok({
+      ...authorization,
+      own_budget: null,
+      delegated_budget: { permissions: ["budget.view"], can_view: true, can_use_receipts: false, can_edit: false },
+    }));
+    delegateApi.connections.mockImplementation(() => ok({
+      connections: [connection],
+      capabilities: { ...capabilities, account_controls: false },
+    }));
+    await render(delegateApi);
+    expect(host.querySelector('select[name="account_holder"]')).toBeNull();
+    expect(host.querySelector(".budget-account")?.textContent).toContain("Junior");
   });
 
   it("shows, validates, saves, and clears credit limit only for confirmed credit_card accounts", async () => {

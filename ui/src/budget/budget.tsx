@@ -12,7 +12,7 @@ import { ACTIVE_JOB, KINDS, accountLabel, defaultCreditLimitCurrency, effectiveS
   hasActiveJob, idempotencyKey, isAccessLoss, isComponentLimit, isSessionUpgradeRequired, latestJob, limitState, newer,
   normalizeCreditCurrencyInput, normalizeCreditLimitInput, otherObservedCurrencies, presetRange, OPEN_FLOW, READY_FLOW,
   consentIntent, safeAuthorizationUrl, transactionDate, transactionText, validRange, when } from "./model";
-import type { BudgetAccount, BudgetBalances, BudgetCapabilities, BudgetConnection, BudgetCreditLimitValue, BudgetJob,
+import type { BudgetAccount, BudgetAccountHolderValue, BudgetBalances, BudgetCapabilities, BudgetConnection, BudgetCreditLimitValue, BudgetJob,
   BudgetKind, BudgetConsent, BudgetConsentFlow, BudgetLimit, BudgetSharedLimit, BudgetTransaction, DateRange,
   LimitState } from "./model";
 import { ConsentHealthPanel } from "./consent_health";
@@ -686,12 +686,16 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
   }, [api, run, barrier]);
 
-  const saveAccount = useCallback(async (key: string, action: () => Promise<BudgetResult<{ account: BudgetAccount }>>) => {
+  const saveAccount = useCallback(async (
+    key: string,
+    action: () => Promise<BudgetResult<{ account: BudgetAccount }>>,
+  ): Promise<boolean> => {
     const result = await run(key, action);
-    if (result?.ok !== true) return;
+    if (result?.ok !== true) return false;
     const saved = result.data.account;
     setAccounts((current) => current.map((item) =>
       (item.id === saved.id && saved.control_version >= item.control_version ? { ...item, ...saved } : item)));
+    return true;
   }, [run]);
 
   // Consent state is read after every completed reload while the consent feature is available.
@@ -1090,6 +1094,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
                     onOpen={() => { authorizeView(() => { setDetail(account.id); }); }}
                     onSelect={(selected) => { void saveAccount(`select:${account.id}`, () => api.setSelected(account, selected)); }}
                     onKind={(kind) => { void saveAccount(`kind:${account.id}`, () => api.setKind(account, kind)); }}
+                    holderNames={holderNames(accounts, locale)}
+                    onHolder={(holder) => saveAccount(`holder:${account.id}`, () => api.setHolder(account, holder))}
                     onCreditLimit={(limit) => { void saveAccount(`credit-limit:${account.id}`, () => api.setCreditLimit(account, limit)); }} />
                 ))}
               </ul>
@@ -1362,9 +1368,113 @@ interface RowProps {
   readOnly?: boolean;
   onOpen: () => void; onSelect: (selected: boolean) => void; onKind: (kind: BudgetKind) => void;
   onCreditLimit: (limit: BudgetCreditLimitValue | null) => void;
+  /** Names to offer: those in use on other accounts, and the usual two. */
+  holderNames: readonly string[];
+  onHolder: (holder: BudgetAccountHolderValue | null) => Promise<boolean>;
 }
 
-function AccountRow({ account, index, busy, readOnly = false, onOpen, onSelect, onKind, onCreditLimit }: RowProps) {
+function normalizeHolderName(raw: string): string | null {
+  const normalized = raw.normalize("NFC").trim();
+  if (normalized.length === 0 || normalized.length > 40 || normalized.includes("  ")) return null;
+  if (/[\p{C}\p{Zl}\p{Zp}]|[^\S ]/u.test(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
+function holderSummaryLabel(holder: NonNullable<BudgetAccount["holder"]>): string {
+  if (holder.kind === "joint") return t("budget.money.joint");
+  if (holder.kind === "person") return holder.name ?? t("budget.money.holderUnset");
+  return holder.name ?? holder.kind;
+}
+
+function holderNames(accounts: readonly BudgetAccount[], locale: string): string[] {
+  const used = accounts.flatMap((account) =>
+    account.holder?.kind === "person" && account.holder.name !== null ? [account.holder.name.normalize("NFC")] : []);
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const candidate of used) {
+    const normalized = candidate.normalize("NFC");
+    const folded = normalized.toLocaleLowerCase(locale);
+    if (!seen.has(folded)) {
+      seen.add(folded);
+      unique.push(normalized);
+    }
+  }
+  return unique.sort((a, b) => a.localeCompare(b, locale));
+}
+
+const JOINT_OPTION = "joint";
+const OTHER_OPTION = "other";
+const PERSON_OPTION = "person:";
+const UNKNOWN_OPTION = "unknown:";
+
+/** Whose account it is. The name is plain text, so everybody on the ledger reads the same word. */
+function HolderControl({ holder, names, disabled, onHolder }: {
+  holder: BudgetAccount["holder"] | null; names: readonly string[]; disabled: boolean; onHolder: RowProps["onHolder"];
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const locale = currentLocale();
+  const unknownKind = holder != null && holder.kind !== "joint" && holder.kind !== "person";
+  const savedPersonName = holder?.kind === "person" ? holder.name : null;
+  const rowNames = savedPersonName !== null && !names.includes(savedPersonName)
+    ? [
+        savedPersonName,
+        ...names.filter((name) => name.toLocaleLowerCase(locale) !== savedPersonName.toLocaleLowerCase(locale)),
+      ].sort((a, b) => a.localeCompare(b, locale))
+    : names;
+  const saved = holder == null
+    ? ""
+    : holder.kind === "joint"
+      ? JOINT_OPTION
+      : unknownKind
+        ? `${UNKNOWN_OPTION}${holder.kind}:${holder.name ?? ""}`
+        : PERSON_OPTION + (holder.name ?? "");
+  const choose = (option: string) => {
+    if (option === OTHER_OPTION) {
+      setTyped("");
+      return;
+    }
+    setTyped(null);
+    if (option === saved || option.startsWith(UNKNOWN_OPTION)) return;
+    if (option === JOINT_OPTION) void onHolder({ kind: "joint", name: null });
+    else void onHolder(option === "" ? null : { kind: "person", name: option.slice(PERSON_OPTION.length) });
+  };
+  const validTyped = typed === null ? null : normalizeHolderName(typed);
+  return (
+    <div className="budget-account-holder">
+      <label className="budget-kind">
+        <span>{t("budget.money.whose")}</span>{" "}
+        <select name="account_holder" value={typed === null ? saved : OTHER_OPTION} disabled={disabled}
+          onChange={(event) => { choose(event.currentTarget.value); }}>
+          <option value="">{t("budget.money.holderUnset")}</option>
+          <option value={JOINT_OPTION}>{t("budget.money.joint")}</option>
+          {unknownKind ? <option value={saved}>{holderSummaryLabel(holder)}</option> : null}
+          {rowNames.map((name) => <option key={name} value={PERSON_OPTION + name}>{name}</option>)}
+          <option value={OTHER_OPTION}>{t("budget.money.holderOther")}</option>
+        </select>
+      </label>
+      {typed === null ? null : (
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (validTyped === null) return;
+          void onHolder({ kind: "person", name: validTyped }).then((ok) => {
+            if (ok) setTyped(null);
+          });
+        }}>
+          <input name="account_holder_name" aria-label={t("budget.money.holderName")} maxLength={40} value={typed} disabled={disabled}
+            onChange={(event) => { setTyped(event.currentTarget.value); }} />
+          <button type="submit" disabled={disabled || validTyped === null}>{t("budget.money.holderSave")}</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function AccountRow({
+  account, index, busy, readOnly = false, onOpen, onSelect, onKind, onCreditLimit, holderNames: names, onHolder,
+}: RowProps) {
+  const holder = account.holder ?? null;
   const kind = account.kind_confirmed_at === null ? "" : account.kind;
   const serverLimit = account.credit_limit?.amount ?? "";
   const serverCurrency = defaultCreditLimitCurrency(account);
@@ -1414,6 +1524,7 @@ function AccountRow({ account, index, busy, readOnly = false, onOpen, onSelect, 
         <span className="budget-muted">
           {account.selected ? null : <>{t("budget.main.excluded")} · </>}
           {kind === "" ? t("budget.main.kindUnknown") : labelOf(MAIN_KIND_KEYS, kind)}
+          {holder === null ? null : <> · {holderSummaryLabel(holder)}</>}
           {isConfirmedCard && account.credit_limit
             ? <> · {t("budget.main.creditLimit")}: {formatAmount(account.credit_limit.amount, account.credit_limit.currency, currentLocale())}</>
             : null}
@@ -1432,6 +1543,9 @@ function AccountRow({ account, index, busy, readOnly = false, onOpen, onSelect, 
           {KINDS.map((item) => <option key={item} value={item}>{labelOf(MAIN_KIND_KEYS, item)}</option>)}
         </select>
       </label>
+      {account.holder === undefined ? null : (
+        <HolderControl holder={holder} names={names} disabled={busy.has(`holder:${account.id}`)} onHolder={onHolder} />
+      )}
       {isConfirmedCard ? (
         <div className="budget-account-limit">
           <label className="budget-kind">

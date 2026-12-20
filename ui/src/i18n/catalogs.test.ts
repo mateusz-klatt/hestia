@@ -42,6 +42,13 @@ const englishFallbackKeys: ReadonlySet<string> = new Set([
   "budget.money.forLater",
   "budget.money.leftWithoutLater",
   "budget.money.leftNote",
+  "budget.money.whose",
+  "budget.money.joint",
+  "budget.money.holderUnset",
+  "budget.money.holderOther",
+  "budget.money.holderName",
+  "budget.money.holderSave",
+  "budget.money.byHolder",
   "budget.money.note",
 ]);
 const pluralBases = [...new Set(sourceKeys.flatMap((key) => {
