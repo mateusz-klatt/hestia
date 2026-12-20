@@ -20219,9 +20219,10 @@
         "type": "object"
       },
       "InactiveKlima": {
-        "description": "``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.\n``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when configured.",
+        "description": "``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.\n``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when negotiated and configured.",
         "properties": {
           "aliases": {
+            "description": "Additional Flipper IR paths configured via HESTIA_KLIMA_IR_ALIASES that also match the air conditioning. Omitted before 0.108.0 or when unconfigured.",
             "items": {
               "type": "string"
             },
@@ -22460,7 +22461,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.107.0"
+    "version": "0.108.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -38160,8 +38161,20 @@
     },
     "/api/inactive-devices": {
       "get": {
-        "description": "Requires the admin role. Available from 0.105.0.",
+        "description": "Requires the admin role. Available from 0.105.0. From 0.108.0, X-Hestia-Contract-Version adds klima.aliases when HESTIA_KLIMA_IR_ALIASES is configured.",
         "operationId": "getInactiveDevices",
+        "parameters": [
+          {
+            "description": "From 0.108.0, adds klima.aliases when HESTIA_KLIMA_IR_ALIASES is configured. Earlier versions or an omitted header omit the key.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -38172,6 +38185,16 @@
               }
             },
             "description": "the inactive devices and the air conditioning"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid contract version"
           }
         },
         "summary": "The devices that discovery leaves out because they are marked as inactive",

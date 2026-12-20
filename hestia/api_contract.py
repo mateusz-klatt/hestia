@@ -286,7 +286,15 @@ PRESENCE_HISTORY_VERSION_LABEL = "0.106.0"
 PRESENCE_HISTORY_VERSION = tuple(int(part) for part in PRESENCE_HISTORY_VERSION_LABEL.split("."))
 # 0.107.0: credential_ends_at and credential_ending on the presence devices (#541), and the alarm_push delivery row of
 #          the warning that a phone must be paired again (negotiated). No migration.
-CONTRACT_VERSION = ALARM_CREDENTIAL_VERSION_LABEL
+# 0.108.0: optional klima.aliases on GET /api/inactive-devices (#574), negotiated via X-Hestia-Contract-Version
+#          when HESTIA_KLIMA_IR_ALIASES is configured. No migration.
+INACTIVE_KLIMA_ALIASES_VERSION_LABEL = "0.108.0"
+INACTIVE_KLIMA_ALIASES_VERSION = tuple(int(part) for part in INACTIVE_KLIMA_ALIASES_VERSION_LABEL.split("."))
+_INACTIVE_ALIASES_NOTE = (
+    f" From {INACTIVE_KLIMA_ALIASES_VERSION_LABEL}, X-Hestia-Contract-Version adds klima.aliases "
+    "when HESTIA_KLIMA_IR_ALIASES is configured."
+)
+CONTRACT_VERSION = INACTIVE_KLIMA_ALIASES_VERSION_LABEL
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -856,13 +864,23 @@ class Discovery(BaseModel):
 
 class InactiveKlima(BaseModel):
     """``available`` is false when hestia has no klima.ir. ``file`` is the one that rules name in their actions.
-    ``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when configured."""
+    ``aliases`` lists any additional IR paths from ``HESTIA_KLIMA_IR_ALIASES`` when negotiated and configured."""
 
     model_config = _READ
     available: bool
     inactive: bool
     file: str
-    aliases: Annotated[list[str], Field(default=None, json_schema_extra=_OMIT)] = None
+    aliases: Annotated[
+        list[str],
+        Field(
+            default=None,
+            json_schema_extra=_OMIT,
+            description=(
+                "Additional Flipper IR paths configured via HESTIA_KLIMA_IR_ALIASES that also match the air "
+                f"conditioning. Omitted before {INACTIVE_KLIMA_ALIASES_VERSION_LABEL} or when unconfigured."
+            ),
+        ),
+    ] = None
 
 
 class InactiveDevices(BaseModel):
@@ -5746,10 +5764,19 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "getInactiveDevices",
                     "summary": "The devices that discovery leaves out because they are marked as inactive",
-                    "description": f"{_ADMIN_ROLE_DESC} Available from {INACTIVE_DEVICES_VERSION_LABEL}.",
+                    "description": f"{_ADMIN_ROLE_DESC} Available from {INACTIVE_DEVICES_VERSION_LABEL}."
+                                   f"{_INACTIVE_ALIASES_NOTE}",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "schema": contract_version_schema,
+                        "description": f"From {INACTIVE_KLIMA_ALIASES_VERSION_LABEL}, adds klima.aliases when "
+                                       "HESTIA_KLIMA_IR_ALIASES is configured. Earlier versions or an omitted "
+                                       "header omit the key.",
+                    }],
                     "responses": {
                         "200": {"description": "the inactive devices and the air conditioning",
                                 "content": {_APP_JSON: {"schema": _ref("InactiveDevices")}}},
+                        "400": invalid_contract_err,
                     },
                 },
                 "post": {

@@ -593,8 +593,8 @@ class InactiveEndpointTests(_WebTestBase):
             klima.start()
             self.addCleanup(klima.stop)
 
-    def read(self, path):
-        status, _, body = _get(self.web.address, path)
+    def read(self, path, headers=None):
+        status, _, body = _get(self.web.address, path, headers=headers)
         self.assertEqual(status, 200)
         return json.loads(body)
 
@@ -612,12 +612,22 @@ class InactiveEndpointTests(_WebTestBase):
         self.assertEqual(hidden["devices"]["5"]["name"], "Lamp")
         self.assertEqual(hidden["klima"], {"available": True, "inactive": True, "file": KLIMA["file"]})
         with mock.patch.object(proxy, "KLIMA_IR_ALIASES", ("/ext/infrared/LIVING~1.IR",)):
-            aliased = self.read(PATH)
-        api_contract.InactiveDevices.model_validate(aliased)
+            # Unversioned and legacy contract requests omit klima.aliases even when configured.
+            unversioned = self.read(PATH)
+            legacy = self.read(PATH, headers={"X-Hestia-Contract-Version": api_contract.ALARM_CREDENTIAL_VERSION_LABEL})
+            opted_in = self.read(
+                PATH, headers={"X-Hestia-Contract-Version": api_contract.INACTIVE_KLIMA_ALIASES_VERSION_LABEL}
+            )
+            bad_status, _, bad_body = _get(self.web.address, PATH, headers={"X-Hestia-Contract-Version": "0.999.0"})
+        for payload in (unversioned, legacy, opted_in):
+            api_contract.InactiveDevices.model_validate(payload)
+        self.assertEqual(unversioned["klima"], {"available": True, "inactive": True, "file": KLIMA["file"]})
+        self.assertEqual(legacy["klima"], {"available": True, "inactive": True, "file": KLIMA["file"]})
         self.assertEqual(
-            aliased["klima"],
+            opted_in["klima"],
             {"available": True, "inactive": True, "file": KLIMA["file"], "aliases": ["/ext/infrared/LIVING~1.IR"]},
         )
+        self.assertEqual((bad_status, json.loads(bad_body)), (400, {"ok": False, "error": "contract_version_invalid"}))
         status, _, body = _post(self.web.address, "/api/control", {"op": "switch", "node": 5, "on": True})
         self.assertEqual((status, json.loads(body)["error"]), (400, "device_inactive"))
         for target in (5, KLIMA_KEY):

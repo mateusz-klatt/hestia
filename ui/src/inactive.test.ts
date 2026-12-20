@@ -394,6 +394,16 @@ describe("the client", () => {
     expect(await fetchInactive()).toBeNull();
     answer(200, none());
     expect(await fetchInactive()).toEqual(none());
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: "contract_version_invalid" }), { status: 400 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(none()), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchInactive()).toEqual(none());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ "X-Hestia-Contract-Version": "0.108.0" });
+    expect(fetchMock.mock.calls[1]?.[1]).toBeUndefined();
+    answer(400, { ok: false, error: "other" });
+    expect(await fetchInactive()).toBeNull();
     vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new Error("offline"))));
     expect(await setInactive(5, true)).toBe("failed");
     expect(await fetchInactive()).toBeNull();

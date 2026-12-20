@@ -1643,10 +1643,14 @@ _WHOLE_HOME_FIELDS = {"node", "exclude", "ep"}   # allowlist for POST /api/whole
 
 async def _inactive_devices(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
     """GET /api/inactive-devices — the devices that /api/discovery leaves out, and the air conditioning. Admin."""
+    try:
+        version = _contract_version(request)
+    except ValueError as exc:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
     rt = _rt(request)
     inactive = is_inactive(rt.registry, KLIMA_KEY)
     klima = {"available": bool(KLIMA), "inactive": inactive, "file": KLIMA_IR_FILE}
-    if _proxy.KLIMA_IR_ALIASES:
+    if version >= api_contract.INACTIVE_KLIMA_ALIASES_VERSION and _proxy.KLIMA_IR_ALIASES:
         klima["aliases"] = list(_proxy.KLIMA_IR_ALIASES)
     return _json(HTTPStatus.OK, {
         "devices": _merged_discovery(rt, inactive=True),

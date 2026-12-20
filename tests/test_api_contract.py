@@ -67,6 +67,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertIn("a limit of active drafts is reached", parse_limit["description"])
         parse_limit["description"] = parse_limit["description"].replace(
             "a limit of active drafts is reached", "the owner already has 20 active drafts")
+        # 0.108.0 (#574): optional klima.aliases on GET /api/inactive-devices.
+        inactive_klima = schemas["InactiveKlima"]
+        self.assertNotIn("aliases", inactive_klima["required"])
+        aliases_field = inactive_klima["properties"].pop("aliases")
+        self.assertIn(api_contract.INACTIVE_KLIMA_ALIASES_VERSION_LABEL, aliases_field["description"])
+        self.assertNotIn("default", aliases_field)
+        inactive_get = paths["/api/inactive-devices"]["get"]
+        self.assertTrue(inactive_get["description"].endswith(api_contract._INACTIVE_ALIASES_NOTE))
+        header, = inactive_get["parameters"]
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+        self.assertIn("400", inactive_get["responses"])
         # 0.107.0 (#541): when a presence device's credential ends.
         device = schemas["AlarmPresenceDevice"]
         for name in ("credential_ends_at", "credential_ending"):
