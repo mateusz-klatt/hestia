@@ -65,6 +65,10 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
   }
 
   const title = t("budget.money.title");
+  // Each account exposes one currency, so an incomplete balance can affect any aggregate.
+  const balancesUsable = shown.state === "ready" && shown.data.accounts.length > 0
+    && shown.data.accounts.every((account) => account.status === "available" && account.currency != null
+      && (account.kind === "credit_card" ? account.debt : account.available) != null);
   return (
     <section className="budget-month" aria-label={title}>
       <h4>{title}</h4>
@@ -76,9 +80,11 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
             {t("budget.money.periodNote", { date: shown.data.evaluation_date, month: monthLabel(shown.data.period, locale) })}
           </p>
           <div className="budget-totals">
-            {shown.data.totals.map((total) => <TotalCard key={total.currency} total={total} locale={locale} />)}
+            {shown.data.totals.map((total) => (
+              <TotalCard key={total.currency} total={total} locale={locale} balancesUsable={balancesUsable} />
+            ))}
           </div>
-          <HolderTable holders={shown.data.holders ?? []} locale={locale} />
+          <HolderTable holders={shown.data.holders ?? []} locale={locale} balancesUsable={balancesUsable} />
           <AccountTable data={shown.data} title={title} locale={locale} />
           <p className="budget-muted">{t("budget.money.leftNote")}</p>
           <p className="budget-muted">{t("budget.money.note")}</p>
@@ -88,7 +94,13 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
   );
 }
 
-function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: string }) {
+function showPartialBalance(total: AnalyticsMoneyTotal, balancesUsable: boolean): boolean {
+  return total.status === "partial" && !(balancesUsable && total.left_now == null && total.after_cards != null);
+}
+
+function TotalCard({ total, locale, balancesUsable }: {
+  total: AnalyticsMoneyTotal; locale: string; balancesUsable: boolean;
+}) {
   const money = (amount: string) => formatAmount(amount, total.currency, locale);
   const leftNow = total.left_now ?? null;
   const primaryAmount = leftNow ?? total.after_cards ?? null;
@@ -104,7 +116,8 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
     <article className="budget-total budget-money-total" aria-label={total.currency}>
       <div className="budget-limit-main">
         <h4>{total.currency}</h4>
-        {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
+        {showPartialBalance(total, balancesUsable)
+          ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
         <dt>{t(showAfterCards ? "budget.money.afterCards" : "budget.money.leftNow")}</dt>
@@ -130,7 +143,9 @@ function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
 }
 
 /** Where the money is, by person. A joint account is its own row, because it can't be split. */
-function HolderTable({ holders, locale }: { holders: AnalyticsMoneyHolder[]; locale: string }) {
+function HolderTable({ holders, locale, balancesUsable }: {
+  holders: AnalyticsMoneyHolder[]; locale: string; balancesUsable: boolean;
+}) {
   const rows = holders.flatMap(({ holder, totals }) => totals.map((total) => ({ holder, total })));
   if (rows.length === 0) return null;
   const multiCurrency = new Set(rows.map(({ total }) => total.currency)).size > 1;
@@ -158,7 +173,8 @@ function HolderTable({ holders, locale }: { holders: AnalyticsMoneyHolder[]; loc
               <tr key={`${holder?.kind ?? ""}|${holder?.name ?? ""}|${total.currency}`}>
                 <th scope="row">
                   {label}
-                  {total.status === "partial" ? <> <span className="budget-chip budget-warn">{t("budget.money.partial")}</span></> : null}
+                  {showPartialBalance(total, balancesUsable)
+                    ? <> <span className="budget-chip budget-warn">{t("budget.money.partial")}</span></> : null}
                 </th>
                 <td><strong>{money(total.current)}</strong></td>
                 <td>{money(total.card_debt)}</td>

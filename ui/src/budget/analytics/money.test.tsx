@@ -127,40 +127,70 @@ describe("MoneyPanel", () => {
 
   it.each([
     ["en", "Current balance after card debt", "There’s not enough data to tell how much of this balance is for next month.",
-      "Incomplete", "Income for the next month", "."],
+      "Incomplete", "Unknown:", "Income for the next month", "."],
     ["pl", "Saldo po odjęciu zadłużenia kart", "Brakuje danych, by ustalić, ile z tego salda przypada na następny miesiąc.",
-      "Niepełne", "Wpływy na następny miesiąc", ","],
+      "Niepełne", "Nie wiadomo:", "Wpływy na następny miesiąc", ","],
   ] as const)("shows the known balance after card debt while next month's income is unknown in %s",
-    async (locale, title, explanation, partial, futureIncome, decimal) => {
+    async (locale, title, explanation, partial, unknownLabel, futureIncome, decimal) => {
       await loadLocale(locale);
-      await show(ok(moneyOf([account({ for_later: "6.25", left_now: "83.75", incomes: [
-        { category_id: "salary", name: "Sample income", source: "income", budget_period: "2027-01",
-          currency: "PLN", amount: "6.25" },
-      ] })], [
+      await show(ok(moneyOf([
+        account({ for_later: "6.25", left_now: "83.75", incomes: [
+          { category_id: "salary", name: "Sample income", source: "income", budget_period: "2027-01",
+            currency: "PLN", amount: "6.25" },
+        ] }),
+        account({ account_id: "b", kind: "credit_card", currency: "EUR", debt: "0" }),
+      ], [
         total({ status: "partial", card_debt: "42.5", after_cards: "47.5", for_later: "6.25", left_now: null }),
         total({ currency: "EUR", status: "partial", card_debt: "90", after_cards: "0", for_later: "10", left_now: null }),
         total({ currency: "USD", status: "partial", card_debt: "93.75", after_cards: "-3.75", for_later: "5", left_now: null }),
+        total({ currency: "GBP", status: "partial", after_cards: null, left_now: null }),
       ])));
 
       for (const [currency, expected] of [
         ["PLN", `47${decimal}50 PLN`], ["EUR", `0${decimal}00 EUR`], ["USD", `−3${decimal}75 USD`],
       ] as const) {
         const card = host.querySelector(`article[aria-label="${currency}"]`);
-        expect(card?.querySelector(".budget-chip")?.textContent).toBe(partial);
         expect(card?.querySelector("dt")?.textContent).toBe(title);
         expect(card?.querySelector("dd strong")?.textContent).toBe(expected);
         expect(card?.querySelector("dd small")?.textContent).toBe(explanation);
+        expect(card?.querySelector(".budget-chip")).toBeNull();
+        expect(card?.textContent).not.toContain(partial);
+        expect(card?.textContent).not.toContain(unknownLabel);
         expect(card?.textContent).not.toContain(futureIncome);
       }
+      const unknown = host.querySelector('article[aria-label="GBP"]');
+      expect(unknown?.querySelector(".budget-chip")?.textContent).toBe(partial);
+      expect(unknown?.querySelector("dd")?.textContent).toContain(unknownLabel);
+      expect(unknown?.querySelector("dd small")).toBeNull();
       expect(rows()[1]).toContain(`Sample income 6${decimal}25 PLN`);
     });
+
+  it.each([
+    ["stale savings", account({ kind: "savings", status: "stale" })],
+    ["unavailable current balance in another currency", account({ currency: "EUR", status: "unavailable" })],
+    ["missing current balance", account({ available: null })],
+    ["missing savings balance", account({ kind: "savings", available: null })],
+    ["missing card debt", account({ kind: "credit_card", debt: null })],
+    ["unknown currency", account({ currency: null })],
+  ] as const)("retains the partial warning with %s", async (_issue, affectedAccount) => {
+    await show(ok(moneyOf([account({ account_id: "b" }), affectedAccount],
+      [total({ status: "partial", left_now: null })])));
+
+    const card = host.querySelector('article[aria-label="PLN"]');
+    expect(card?.querySelector(".budget-chip")?.textContent).toBe("Incomplete");
+    expect(card?.querySelector("dt")?.textContent).toBe("Current balance after card debt");
+    expect(card?.querySelector("dd strong")?.textContent).toBe("90.00 PLN");
+    expect(card?.querySelector("dd small")?.textContent).toBe(
+      "There’s not enough data to tell how much of this balance is for next month.",
+    );
+  });
 
   it("uses a known zero final balance and handles missing legacy amounts", async () => {
     const legacy = {
       currency: "EUR", status: "partial", current: "90", savings: "0", other: "0", card_debt: "0", for_later: "0",
     } as AnalyticsMoneyTotal;
     await show(ok(moneyOf([], [
-      total({ after_cards: "90", for_later: "90", left_now: "0" }),
+      total({ status: "partial", after_cards: "90", for_later: "90", left_now: "0" }),
       legacy,
       { ...legacy, currency: "USD", after_cards: "90" },
     ])));
@@ -169,6 +199,7 @@ describe("MoneyPanel", () => {
     expect(known?.querySelector("dt")?.textContent).toBe("Left without next month's income");
     expect(known?.querySelector("dd strong")?.textContent).toBe("0.00 PLN");
     expect(known?.querySelector("dd small")).toBeNull();
+    expect(known?.querySelector(".budget-chip")?.textContent).toBe("Incomplete");
     expect(known?.textContent).toContain("Income for the next month90.00 PLN");
 
     const unknown = host.querySelector('article[aria-label="EUR"]');
@@ -178,6 +209,7 @@ describe("MoneyPanel", () => {
     expect(unknown?.querySelector("dd small")).toBeNull();
 
     const fallback = host.querySelector('article[aria-label="USD"]');
+    expect(fallback?.querySelector(".budget-chip")?.textContent).toBe("Incomplete");
     expect(fallback?.querySelector("dt")?.textContent).toBe("Current balance after card debt");
     expect(fallback?.querySelector("dd strong")?.textContent).toBe("90.00 USD");
   });
@@ -216,6 +248,21 @@ describe("MoneyPanel", () => {
       "Example Bank · Synthetic …0001",
       "Example Bank · Synthetic …0001Family Trust",
     ]);
+  });
+
+  it.each([
+    ["available", "Joint90.00 PLN———"],
+    ["stale", "Joint Incomplete90.00 PLN———"],
+  ] as const)("shows holder balances with %s account data and unknown next-month income", async (status, expected) => {
+    const holder = { kind: "joint", name: null };
+    const subtotal = total({ status: "partial", left_now: null });
+    await show(ok({
+      ...moneyOf([account({ holder, status, for_later: null, left_now: null })], [subtotal]),
+      holders: [{ holder, totals: [subtotal] }],
+    }));
+
+    const row = host.querySelector('[aria-label="Where the money is"] tbody tr');
+    expect(row?.textContent).toBe(expected);
   });
 
   it("shows no table by person until an account has a holder with totals", async () => {
