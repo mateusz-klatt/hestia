@@ -1577,7 +1577,7 @@ const pl: Partial<Messages> = {
   "budget.money.partial": "Niepełne",
   "budget.money.countsFor": "liczy się na: {month}",
   "budget.money.leftNow": "Zostaje bez wpływów na następny miesiąc",
-  "budget.money.leftUnknown": "Nie wiadomo: brakuje salda konta lub limitu karty",
+  "budget.money.leftUnknown": "Nie wiadomo: brakuje salda konta, limitu karty lub aktualnej listy transakcji",
   "budget.money.forLater": "Wpływy na następny miesiąc",
   "budget.money.leftWithoutLater": "{amount} bez wpływów na następny miesiąc",
   "budget.money.leftNote": "To, co zostaje, to konta bieżące minus zadłużenie kart i wpływy, które przyszły już na następny miesiąc. Są w tym też pieniądze z wcześniejszych miesięcy. Wydatki do końca miesiąca trzeba z tego jeszcze pokryć.",

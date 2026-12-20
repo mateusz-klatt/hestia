@@ -75,7 +75,7 @@ describe("MoneyPanel", () => {
     expect(host.textContent).toContain("Incomplete");
     expect(host.querySelector("table")).toBeNull();
     expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income"
-      + "Unknown: an account balance or card limit is missingCurrent accounts90.00 PLN");
+      + "Unknown: an account balance, card limit, or up-to-date transaction list is missingCurrent accounts90.00 PLN");
 
     await show(ok(moneyOf([], [])), () => false, 1);
     expect(host.textContent).toBe("");

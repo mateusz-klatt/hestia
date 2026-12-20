@@ -1596,7 +1596,7 @@ const en = {
   "budget.money.partial": "Incomplete",
   "budget.money.countsFor": "counts for {month}",
   "budget.money.leftNow": "Left without next month's income",
-  "budget.money.leftUnknown": "Unknown: an account balance or card limit is missing",
+  "budget.money.leftUnknown": "Unknown: an account balance, card limit, or up-to-date transaction list is missing",
   "budget.money.forLater": "Income for the next month",
   "budget.money.leftWithoutLater": "{amount} without next month's income",
   "budget.money.leftNote": "What is left is the current accounts minus card debt and income that already came in for the next month. It includes money from earlier months. Spending until the month ends still has to come out of it.",
