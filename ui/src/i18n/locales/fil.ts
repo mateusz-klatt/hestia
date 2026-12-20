@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Nilaktawan ang pagtataya para sa: {names} (naitaya na bilang nakapirming bayad)",
   "budget.forecast.baselineConflictUnnamed": "ibang kategorya",
   "budget.forecast.baselineConflictUnknown": "Nilaktawan ang pagtataya para sa kategoryang naitaya na bilang nakapirming bayad",
+  "budget.money.afterCards": "Kasalukuyang balanse pagkatapos ibawas ang utang sa mga card",
+  "budget.money.nextMonthIncomePending": "Kailangan ang kumpletong datos para maibawas sa balanseng ito ang kita para sa susunod na buwan.",
   "budget.monthBudget.title": "Buwanang badyet",
   "budget.monthBudget.readOnly": "Pagbasa lamang",
   "budget.monthBudget.month": "Buwan",

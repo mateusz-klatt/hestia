@@ -1532,6 +1532,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Stima omessa per: {names} (già previsto come pagamento fisso)",
   "budget.forecast.baselineConflictUnnamed": "un’altra categoria",
   "budget.forecast.baselineConflictUnknown": "Stima omessa per una categoria già prevista come pagamento fisso",
+  "budget.money.afterCards": "Saldo attuale al netto dei debiti delle carte",
+  "budget.money.nextMonthIncomePending": "Servono dati completi per sottrarre da questo saldo le entrate destinate al prossimo mese.",
   "budget.monthBudget.title": "Budget mensile",
   "budget.monthBudget.readOnly": "Sola lettura",
   "budget.monthBudget.month": "Mese",

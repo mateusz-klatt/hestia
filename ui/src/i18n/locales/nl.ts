@@ -1532,6 +1532,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Schatting overgeslagen voor: {names} (al voorspeld als vaste betaling)",
   "budget.forecast.baselineConflictUnnamed": "een andere categorie",
   "budget.forecast.baselineConflictUnknown": "Schatting overgeslagen voor een categorie die al als vaste betaling is voorspeld",
+  "budget.money.afterCards": "Huidig saldo na aftrek van kaartschulden",
+  "budget.money.nextMonthIncomePending": "Er zijn volledige gegevens nodig om de inkomsten voor volgende maand van dit saldo af te trekken.",
   "budget.monthBudget.title": "Maandbudget",
   "budget.monthBudget.readOnly": "Alleen-lezen",
   "budget.monthBudget.month": "Maand",

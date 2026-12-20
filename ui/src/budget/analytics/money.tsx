@@ -90,6 +90,8 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
 
 function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: string }) {
   const money = (amount: string) => formatAmount(amount, total.currency, locale);
+  const primaryAmount = total.left_now ?? total.after_cards;
+  const showAfterCards = total.left_now === null && primaryAmount !== null;
   const rows = [
     { label: t("budget.money.current"), amount: total.current, always: true },
     { label: t("budget.money.cardDebt"), amount: total.card_debt, always: false },
@@ -104,10 +106,15 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
         {total.status === "partial" ? <span className="budget-chip budget-warn">{t("budget.money.partial")}</span> : null}
       </div>
       <dl>
-        <dt>{t("budget.money.leftNow")}</dt>
-        <dd>{total.left_now === null
-          ? <span className="budget-muted">{t("budget.money.leftUnknown")}</span>
-          : <strong>{money(total.left_now)}</strong>}</dd>
+        <dt>{t(showAfterCards ? "budget.money.afterCards" : "budget.money.leftNow")}</dt>
+        <dd>
+          {primaryAmount === null
+            ? <span className="budget-muted">{t("budget.money.leftUnknown")}</span>
+            : <strong>{money(primaryAmount)}</strong>}
+          {showAfterCards ? (
+            <div className="budget-muted"><small>{t("budget.money.nextMonthIncomePending")}</small></div>
+          ) : null}
+        </dd>
         {rows.map((row) => <Fragment key={row.label}><dt>{row.label}</dt><dd>{money(row.amount)}</dd></Fragment>)}
       </dl>
     </article>

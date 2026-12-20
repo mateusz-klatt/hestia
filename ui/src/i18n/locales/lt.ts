@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Praleistas įvertis: {names} (jau prognozuota kaip fiksuotas mokėjimas)",
   "budget.forecast.baselineConflictUnnamed": "kita kategorija",
   "budget.forecast.baselineConflictUnknown": "Praleistas kategorijos, kuri jau prognozuota kaip fiksuotas mokėjimas, įvertis",
+  "budget.money.afterCards": "Dabartinis likutis atskaičius kortelių skolas",
+  "budget.money.nextMonthIncomePending": "Norint iš šio likučio atimti kitam mėnesiui skirtas pajamas, reikia išsamių duomenų.",
   "budget.monthBudget.title": "Mėnesio biudžetas",
   "budget.monthBudget.readOnly": "Tik skaityti",
   "budget.monthBudget.month": "Mėnuo",

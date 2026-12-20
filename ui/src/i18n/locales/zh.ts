@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "已跳过以下估算：{names}（已作为固定付款预测）",
   "budget.forecast.baselineConflictUnnamed": "其他类别",
   "budget.forecast.baselineConflictUnknown": "已跳过某类别的估算，该类别已作为固定付款预测",
+  "budget.money.afterCards": "扣除卡片欠款后的当前余额",
+  "budget.money.nextMonthIncomePending": "需要完整数据，才能从这笔余额中扣除预留给下个月的收入。",
   "budget.monthBudget.title": "月度预算",
   "budget.monthBudget.readOnly": "只读",
   "budget.monthBudget.month": "月",

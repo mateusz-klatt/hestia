@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Bỏ qua ước tính cho: {names} (đã được dự báo là khoản thanh toán cố định)",
   "budget.forecast.baselineConflictUnnamed": "danh mục khác",
   "budget.forecast.baselineConflictUnknown": "Bỏ qua ước tính cho danh mục đã được dự báo là khoản thanh toán cố định",
+  "budget.money.afterCards": "Số dư hiện tại sau khi trừ nợ thẻ",
+  "budget.money.nextMonthIncomePending": "Cần có dữ liệu đầy đủ để trừ thu nhập dành cho tháng sau khỏi số dư này.",
   "budget.monthBudget.title": "Ngân sách tháng",
   "budget.monthBudget.readOnly": "Chỉ đọc",
   "budget.monthBudget.month": "Tháng",

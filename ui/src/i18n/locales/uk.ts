@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Оцінку пропущено для: {names} (уже враховано в прогнозі як фіксований платіж)",
   "budget.forecast.baselineConflictUnnamed": "інша категорія",
   "budget.forecast.baselineConflictUnknown": "Пропущено оцінку для категорії, уже врахованої в прогнозі як фіксований платіж",
+  "budget.money.afterCards": "Поточний залишок після вирахування боргу за картками",
+  "budget.money.nextMonthIncomePending": "Щоб відняти від цього залишку надходження на наступний місяць, потрібні повні дані.",
   "budget.monthBudget.title": "Місячний бюджет",
   "budget.monthBudget.readOnly": "Лише перегляд",
   "budget.monthBudget.month": "Місяць",

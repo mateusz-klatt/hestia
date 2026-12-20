@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "推定を省略：{names}（固定支払いとして予測済み）",
   "budget.forecast.baselineConflictUnnamed": "別のカテゴリ",
   "budget.forecast.baselineConflictUnknown": "固定支払いとして予測済みのカテゴリの推定を省略しました",
+  "budget.money.afterCards": "カード債務を差し引いた現在の残高",
+  "budget.money.nextMonthIncomePending": "この残高から翌月分の収入を差し引くには、完全なデータが必要です。",
   "budget.monthBudget.title": "月間予算",
   "budget.monthBudget.readOnly": "読み取り専用",
   "budget.monthBudget.month": "月",

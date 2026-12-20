@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Kihagyott becslés: {names} (már szerepel rögzített fizetésként az előrejelzésben)",
   "budget.forecast.baselineConflictUnnamed": "másik kategória",
   "budget.forecast.baselineConflictUnknown": "Kimaradt egy olyan kategória becslése, amely már rögzített fizetésként szerepel az előrejelzésben",
+  "budget.money.afterCards": "Aktuális egyenleg a kártyatartozás levonása után",
+  "budget.money.nextMonthIncomePending": "A következő hónapra szánt bevétel levonásához teljes adatokra van szükség.",
   "budget.monthBudget.title": "Havi költségvetés",
   "budget.monthBudget.readOnly": "Csak olvasható",
   "budget.monthBudget.month": "Hónap",

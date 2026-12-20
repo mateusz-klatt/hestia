@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Arvio ohitettiin: {names} (jo ennustettu kiinteänä maksuna)",
   "budget.forecast.baselineConflictUnnamed": "toinen luokka",
   "budget.forecast.baselineConflictUnknown": "Arvio ohitettiin luokalta, joka on jo ennustettu kiinteänä maksuna",
+  "budget.money.afterCards": "Nykyinen saldo korttivelkojen vähentämisen jälkeen",
+  "budget.money.nextMonthIncomePending": "Ensi kuun tulojen vähentäminen tästä saldosta edellyttää täydellisiä tietoja.",
   "budget.monthBudget.title": "Kuukausibudjetti",
   "budget.monthBudget.readOnly": "Vain luku",
   "budget.monthBudget.month": "Kuukausi",

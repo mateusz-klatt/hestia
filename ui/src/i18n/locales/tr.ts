@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Şunlar için tahmin atlandı: {names} (zaten sabit ödeme olarak öngörüye dahil)",
   "budget.forecast.baselineConflictUnnamed": "başka bir kategori",
   "budget.forecast.baselineConflictUnknown": "Zaten sabit ödeme olarak öngörüye dahil olan bir kategori için tahmin atlandı",
+  "budget.money.afterCards": "Kart borçları düşüldükten sonraki güncel bakiye",
+  "budget.money.nextMonthIncomePending": "Gelecek aya ayrılan geliri bu bakiyeden düşmek için verilerin eksiksiz olması gerekir.",
   "budget.monthBudget.title": "Aylık bütçe",
   "budget.monthBudget.readOnly": "Salt okunur",
   "budget.monthBudget.month": "Ay",

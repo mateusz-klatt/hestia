@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "از برآورد این موارد صرف‌نظر شد: {names} (قبلاً به‌عنوان پرداخت ثابت پیش‌بینی شده‌اند)",
   "budget.forecast.baselineConflictUnnamed": "دسته‌ای دیگر",
   "budget.forecast.baselineConflictUnknown": "از برآورد دسته‌ای که قبلاً به‌عنوان پرداخت ثابت پیش‌بینی شده صرف‌نظر شد",
+  "budget.money.afterCards": "موجودی فعلی پس از کسر بدهی کارت‌ها",
+  "budget.money.nextMonthIncomePending": "برای کسر درآمد ماه آینده از این موجودی، داده‌های کامل لازم است.",
   "budget.monthBudget.title": "بودجهٔ ماهانه",
   "budget.monthBudget.readOnly": "فقط خواندنی",
   "budget.monthBudget.month": "ماه",

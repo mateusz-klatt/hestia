@@ -124,6 +124,25 @@ describe("MoneyPanel", () => {
     expect(barrierOnRevoke).toHaveBeenCalledWith({ ok: false, status: 403, error: "budget_forbidden" });
   });
 
+  it.each([
+    ["en", "Current balance after card debt", "Full data is needed to deduct next month's income from this balance."],
+    ["pl", "Saldo po odjęciu zadłużenia kart", "Brakuje pełnych danych, aby odjąć wpływy na następny miesiąc."],
+  ] as const)("shows the known balance after card debt while next month's income is unknown in %s",
+    async (locale, title, explanation) => {
+      await loadLocale(locale);
+      await show(ok(moneyOf([], [
+        total({ status: "partial", card_debt: "43", after_cards: "47", left_now: null }),
+        total({ currency: "EUR", status: "partial", card_debt: "90", after_cards: "0", left_now: null }),
+      ])));
+
+      for (const [currency, expected] of [["PLN", "47.00 PLN"], ["EUR", "0.00 EUR"]] as const) {
+        const card = host.querySelector(`article[aria-label="${currency}"]`);
+        expect(card?.querySelector("dt")?.textContent).toBe(title);
+        expect(card?.querySelector("dd strong")?.textContent).toBe(expected);
+        expect(card?.querySelector("dd small")?.textContent).toBe(explanation);
+      }
+    });
+
   it("totals the money by person and keeps a joint account apart", async () => {
     const joint = { kind: "joint", name: null };
     const anna = { kind: "person", name: "anna" };

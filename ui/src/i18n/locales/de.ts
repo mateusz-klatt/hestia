@@ -1532,6 +1532,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Schätzung übersprungen für: {names} (bereits als feste Zahlung prognostiziert)",
   "budget.forecast.baselineConflictUnnamed": "eine andere Kategorie",
   "budget.forecast.baselineConflictUnknown": "Schätzung für eine Kategorie übersprungen, die bereits als feste Zahlung prognostiziert wird",
+  "budget.money.afterCards": "Aktueller Saldo nach Abzug der Kartenschulden",
+  "budget.money.nextMonthIncomePending": "Um das Einkommen für den nächsten Monat von diesem Saldo abzuziehen, sind vollständige Daten erforderlich.",
   "budget.monthBudget.title": "Monatsbudget",
   "budget.monthBudget.readOnly": "Schreibgeschützt",
   "budget.monthBudget.month": "Monat",

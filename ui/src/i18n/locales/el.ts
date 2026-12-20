@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Παραλείφθηκε η εκτίμηση για: {names} (έχει ήδη προβλεφθεί ως σταθερή πληρωμή)",
   "budget.forecast.baselineConflictUnnamed": "άλλη κατηγορία",
   "budget.forecast.baselineConflictUnknown": "Παραλείφθηκε εκτίμηση για κατηγορία που έχει ήδη προβλεφθεί ως σταθερή πληρωμή",
+  "budget.money.afterCards": "Τρέχον υπόλοιπο μετά την αφαίρεση των οφειλών από κάρτες",
+  "budget.money.nextMonthIncomePending": "Χρειάζονται πλήρη στοιχεία για να αφαιρεθεί από αυτό το υπόλοιπο το εισόδημα για τον επόμενο μήνα.",
   "budget.monthBudget.title": "Μηνιαίος προϋπολογισμός",
   "budget.monthBudget.readOnly": "Μόνο για ανάγνωση",
   "budget.monthBudget.month": "Μήνας",

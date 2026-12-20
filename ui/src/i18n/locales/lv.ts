@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Izlaista aplēse: {names} (jau prognozēts kā fiksēts maksājums)",
   "budget.forecast.baselineConflictUnnamed": "cita kategorija",
   "budget.forecast.baselineConflictUnknown": "Izlaista aplēse kategorijai, kas jau prognozēta kā fiksēts maksājums",
+  "budget.money.afterCards": "Pašreizējais atlikums pēc karšu parāda atskaitīšanas",
+  "budget.money.nextMonthIncomePending": "Lai no šā atlikuma atskaitītu nākamajam mēnesim paredzētos ienākumus, vajadzīgi pilnīgi dati.",
   "budget.monthBudget.title": "Mēneša budžets",
   "budget.monthBudget.readOnly": "Tikai lasāms",
   "budget.monthBudget.month": "Mēnesis",

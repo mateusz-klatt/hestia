@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "ခန့်မှန်းချက် ကျော်ထားသော: {names} (ပုံသေပေးချေမှုအဖြစ် ခန့်မှန်းထားပြီး)",
   "budget.forecast.baselineConflictUnnamed": "အခြားအမျိုးအစား",
   "budget.forecast.baselineConflictUnknown": "ပုံသေပေးချေမှုအဖြစ် ခန့်မှန်းထားပြီးသော အမျိုးအစားအတွက် ခန့်မှန်းချက်ကို ကျော်ထားသည်",
+  "budget.money.afterCards": "ကတ်ကြွေးမြီနုတ်ပြီးနောက် လက်ရှိလက်ကျန်",
+  "budget.money.nextMonthIncomePending": "နောက်လအတွက် ဝင်ငွေကို ဤလက်ကျန်မှ နုတ်ရန် အချက်အလက် ပြည့်စုံဖို့ လိုအပ်သည်။",
   "budget.monthBudget.title": "လစဉ်ဘတ်ဂျက်",
   "budget.monthBudget.readOnly": "ဖတ်ရှုရုံသာ",
   "budget.monthBudget.month": "လ",

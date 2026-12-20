@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Preskočena procjena za: {names} (već prognozirano kao fiksno plaćanje)",
   "budget.forecast.baselineConflictUnnamed": "druga kategorija",
   "budget.forecast.baselineConflictUnknown": "Preskočena je procjena kategorije koja je već prognozirana kao fiksno plaćanje",
+  "budget.money.afterCards": "Trenutno stanje nakon odbitka duga po karticama",
+  "budget.money.nextMonthIncomePending": "Za odbitak prihoda za sljedeći mjesec od ovog stanja potrebni su potpuni podaci.",
   "budget.monthBudget.title": "Mjesečni budžet",
   "budget.monthBudget.readOnly": "Samo za čitanje",
   "budget.monthBudget.month": "Mjesec",

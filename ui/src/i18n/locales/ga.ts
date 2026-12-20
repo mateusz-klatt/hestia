@@ -1534,6 +1534,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Fágadh an meastachán ar lár do: {names} (réamhaisnéisithe cheana mar íocaíocht sheasta)",
   "budget.forecast.baselineConflictUnnamed": "catagóir eile",
   "budget.forecast.baselineConflictUnknown": "Fágadh meastachán ar lár do chatagóir atá réamhaisnéisithe cheana mar íocaíocht sheasta",
+  "budget.money.afterCards": "An t-iarmhéid reatha tar éis fiachas cártaí a bhaint",
+  "budget.money.nextMonthIncomePending": "Tá sonraí iomlána ag teastáil chun ioncam na míosa seo chugainn a bhaint den iarmhéid seo.",
   "budget.monthBudget.title": "Buiséad míosúil",
   "budget.monthBudget.readOnly": "Inléite amháin",
   "budget.monthBudget.month": "Mí",

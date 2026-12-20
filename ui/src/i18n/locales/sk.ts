@@ -1533,6 +1533,8 @@ const messages: Partial<Messages> = {
   "budget.forecast.baselineConflict": "Vynechaný odhad pre: {names} (už zahrnuté ako pevná platba)",
   "budget.forecast.baselineConflictUnnamed": "inú kategóriu",
   "budget.forecast.baselineConflictUnknown": "Vynechaný odhad kategórie, ktorá je už zahrnutá ako pevná platba",
+  "budget.money.afterCards": "Aktuálny zostatok po odpočítaní dlhu z kariet",
+  "budget.money.nextMonthIncomePending": "Na odpočítanie príjmov určených na budúci mesiac od tohto zostatku sú potrebné úplné údaje.",
   "budget.monthBudget.title": "Mesačný rozpočet",
   "budget.monthBudget.readOnly": "Iba na čítanie",
   "budget.monthBudget.month": "Mesiac",
