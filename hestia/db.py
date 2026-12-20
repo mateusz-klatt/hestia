@@ -707,8 +707,18 @@ class BudgetMortgagePayment(Base):
     marked_at: Mapped[float]
 
 
+class BudgetProjectionRevision(Base):
+    """Owner-scoped input generation of the classified analytics projection."""
+
+    __tablename__ = "budget_projection_revisions"
+    owner: Mapped[str] = mapped_column(ForeignKey("users.username", ondelete="CASCADE", onupdate="CASCADE"),
+                                       primary_key=True)
+    generation: Mapped[bytes] = mapped_column(server_default=text("(randomblob(16))"))
+    revision: Mapped[int] = mapped_column(server_default=text("0"))
+
+
 class BudgetOwnerInboxState(Base):
-    """Monotonic per-owner inbox read-marker revision for anti-ABA CAS (outside _source_digest)."""
+    """Monotonic per-owner read-marker revision, independent of the analytics projection."""
 
     __tablename__ = "budget_owner_inbox_state"
     __table_args__ = (

@@ -1,6 +1,7 @@
 """Synthetic proof that memoised analytics reads always equal a fresh projection of the current state."""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import os
@@ -11,7 +12,7 @@ import unittest
 from unittest import mock
 import uuid
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, event, select
 
 from hestia import db
 from hestia.budget import analytics_core, analytics_views as views
@@ -61,11 +62,11 @@ class CacheCase(ProjectionCase):
         self.assertEqual(cached, self.fresh())
         return cached
 
-    def digest(self, session=None):
+    def revision(self, session=None):
         if session is not None:
-            return views._source_digest(session, "owner")
+            return views._projection_revision(session, "owner")
         with self.sessions() as current:
-            return views._source_digest(current, "owner")
+            return views._projection_revision(current, "owner")
 
 
 class MemoTests(CacheCase):
@@ -76,13 +77,36 @@ class MemoTests(CacheCase):
         self.assertEqual(self.computed, 1)
         self.assertEqual(len(views._cache), 1)
 
-    def test_unchanged_revision_skips_the_ledger_digest_for_shared_reads(self):
+    def test_unchanged_revision_skips_the_ledger_for_shared_reads(self):
         self.now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc).timestamp()
         expected = self.store.uncategorised("owner")
         self.assertTrue(expected["groups"])
-        with mock.patch.object(views, "_source_digest", side_effect=AssertionError("scanned unchanged ledger")):
+        with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("scanned unchanged ledger")):
             self.assertEqual(self.store.uncategorised("owner"), expected)
             self.reads()
+        self.assertEqual(self.computed, 1)
+
+    def test_unrelated_writes_and_new_connections_do_not_read_the_ledger_again(self):
+        expected = self.store.overview("owner", "2026")
+        before = self.revision()
+        statements = []
+
+        def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement)
+
+        with self.engine.connect():  # Hold the first reader's connection outside the pool.
+            with self.sessions.begin() as writer:
+                writer.add(db.AppMeta(key="synthetic_unrelated", value="unrelated"))
+            self.store.create_category("other", "Synthetic Other")
+            self.assertEqual(self.revision(), before)
+            event.listen(self.engine, "before_cursor_execute", capture)
+            try:
+                self.assertEqual(self.store.overview("owner", "2026"), expected)
+            finally:
+                event.remove(self.engine, "before_cursor_execute", capture)
+
+        self.assertTrue(statements)
+        self.assertFalse(any("budget_transactions" in statement for statement in statements))
         self.assertEqual(self.computed, 1)
 
     def test_revision_detects_a_write_on_the_same_pooled_connection(self):
@@ -96,6 +120,62 @@ class MemoTests(CacheCase):
         self.assertIs(physical_connection(), connection)
         self.assertEqual(self.output("shop")["amount"], "14.00")
         self.assertEqual(self.computed, 2)
+
+    def test_reopening_the_same_path_does_not_reuse_the_previous_engine_cache(self):
+        expected = self.store.overview("owner", "2026")
+        before = self.revision()
+        db.reset_engine_cache()
+        engine, sessions = db.init_db(self.path)
+        self.assertIsNot(engine, self.engine)
+        with sessions() as session:
+            self.assertEqual(views._projection_revision(session, "owner"), before)
+        reopened = views.BudgetAnalyticsViews(sessions, clock=lambda: self.now, cursor_secret=b"synthetic-only",
+                                             rule_key_file=str(self.rule_key_file))
+        self.assertEqual(reopened.overview("owner", "2026"), expected)
+        self.assertEqual(self.computed, 2)
+
+    def test_recreating_an_owner_starts_a_new_projection_generation(self):
+        with self.sessions.begin() as session:
+            user = db.User(username="synthetic", password_hash="unused", role="admin")
+            session.add(user)
+            session.flush()
+            before = views._projection_revision(session, user.username)
+            session.delete(user)
+            session.flush()
+            session.add(db.User(username="synthetic", password_hash="unused", role="admin"))
+            session.flush()
+            after = views._projection_revision(session, "synthetic")
+        self.assertNotEqual(before.generation, after.generation)
+        self.assertEqual((before.revision, after.revision), (0, 0))
+
+    def test_raw_owner_delete_insert_and_rename_refresh_the_generation(self):
+        original, target = "synthetic-original", "synthetic-target"
+        insert = "INSERT INTO users (username, password_hash) VALUES (?, 'unused')"
+
+        def revision(writer, owner):
+            return writer.execute(
+                "SELECT generation, revision FROM budget_projection_revisions WHERE owner = ?", (owner,),
+            ).fetchone()
+
+        for foreign_keys in ("OFF", "ON"):
+            with self.subTest(foreign_keys=foreign_keys), closing(sqlite3.connect(self.path)) as writer, writer:
+                writer.execute(f"PRAGMA foreign_keys={foreign_keys}")
+                writer.execute(insert, (original,))
+                initial = revision(writer, original)
+                writer.execute("DELETE FROM users WHERE username = ?", (original,))
+                self.assertIsNone(revision(writer, original))
+
+                writer.execute(insert, (original,))
+                recreated = revision(writer, original)
+                self.assertNotEqual(recreated, initial)
+                writer.execute(insert, (target,))
+                replaced = revision(writer, target)
+                writer.execute("UPDATE OR REPLACE users SET username = ? WHERE username = ?", (target, original))
+                self.assertIsNone(revision(writer, original))
+                renamed = revision(writer, target)
+                self.assertIsNotNone(renamed)
+                self.assertNotIn(renamed, (recreated, replaced))
+                writer.execute("DELETE FROM users WHERE username = ?", (target,))
 
     def test_every_source_change_yields_a_new_projection_equal_to_a_fresh_one(self):
         def metadata():
@@ -148,13 +228,13 @@ class MemoTests(CacheCase):
             ("import uncertainty", imported),
         ]
         self.assert_current()
-        previous = self.digest()
+        previous = self.revision()
         for name, change in changes:
             with self.subTest(change=name):
                 change()
-                digest = self.digest()
-                self.assertNotEqual(digest, previous)
-                previous = digest
+                revision = self.revision()
+                self.assertNotEqual(revision, previous)
+                previous = revision
                 self.assert_current()
 
     def test_every_column_of_every_source_row_enters_the_key(self):
@@ -176,7 +256,7 @@ class MemoTests(CacheCase):
             session.add(db.BudgetImportUnresolved(batch_id="batch", ordinal=0, reason="synthetic", payload_json="{}"))
         models = (db.BudgetConnection, db.BudgetAccount, db.BudgetTransaction, db.BudgetTransactionMetadata,
                   db.BudgetAccountIdentity, db.BudgetAnnotation, db.BudgetCategory, db.BudgetRule,
-                  db.BudgetTransferDecision)
+                  db.BudgetTransferDecision, db.BudgetImportBatch)
         exercised = 0
         with self.sessions() as session:
             for model in models:
@@ -194,20 +274,20 @@ class MemoTests(CacheCase):
                     changed = (not value if isinstance(value, bool) else value + 1 if isinstance(value, (int, float))
                                else value + " " if isinstance(value, str) else None)
                     with self.subTest(table=table.name, column=column.name):
-                        before = self.digest(session)
+                        before = self.revision(session)
                         nested = session.begin_nested()
                         session.execute(table.update().where(keys).values({column.name: changed}))
-                        self.assertNotEqual(self.digest(session), before)
+                        self.assertNotEqual(self.revision(session), before)
                         nested.rollback()
-                        self.assertEqual(self.digest(session), before)
+                        self.assertEqual(self.revision(session), before)
                         exercised += 1
-            # The projection only counts unresolved observations, so their presence is what enters the key.
+            # The projection only counts unresolved observations, so deleting them changes its revision.
             for model in (db.BudgetUnresolved, db.BudgetImportUnresolved):
                 with self.subTest(table=model.__table__.name):
-                    before = self.digest(session)
+                    before = self.revision(session)
                     nested = session.begin_nested()
                     session.execute(model.__table__.delete())
-                    self.assertNotEqual(self.digest(session), before)
+                    self.assertNotEqual(self.revision(session), before)
                     nested.rollback()
         self.assertGreater(exercised, 35)
 
@@ -215,13 +295,76 @@ class MemoTests(CacheCase):
         self.add_transaction("d", "excluded", amount="7")
         self.select_account("d", False)
         self.assert_current()
-        before = self.digest()
+        before = self.revision()
         self.change_transaction("d", "excluded", amount="8")
         self.add_transaction("d", "excluded-2", amount="9")
-        self.assertEqual(self.digest(), before)  # the projection never reads these payloads
+        self.assertEqual(self.revision(), before)  # the projection never reads these payloads
         self.change_transaction("d", "excluded", uncertain=True)
-        self.assertNotEqual(self.digest(), before)  # but it does count owner-wide uncertainty
+        self.assertNotEqual(self.revision(), before)  # but it does count owner-wide uncertainty
         self.assertEqual(self.assert_current()["overview"]["scope"]["uncertain_count"], 1)
+
+    def test_sqlite_replace_refreshes_uncertainty_on_an_excluded_account(self):
+        self.add_transaction("d", "uncertain", amount="7")
+        self.change_transaction("d", "uncertain", uncertain=True)
+        self.select_account("d", False)
+        self.assertEqual(self.store.overview("owner", "2026")["scope"]["uncertain_count"], 1)
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute(
+                "INSERT OR REPLACE INTO budget_transactions "
+                "(account_id, entry_reference, payload_json, observed_at, uncertain, source, api_observed_at) "
+                "SELECT account_id, entry_reference, payload_json, observed_at, 0, source, api_observed_at "
+                "FROM budget_transactions WHERE account_id = ? AND entry_reference = ?",
+                (self.accounts["d"], "uncertain"),
+            )
+        self.assertEqual(self.store.overview("owner", "2026")["scope"]["uncertain_count"], 0)
+        self.assertEqual(self.computed, 2)
+
+    def test_sqlite_replace_revises_both_owners_after_a_rule_moves(self):
+        rule = self.rule(value="shop", kind="excluded")
+        self.assertEqual(self.output("shop")["effective"]["kind"], "excluded")
+        with self.sessions() as session:
+            other_before = views._projection_revision(session, "other")
+        before = self.revision()
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute(
+                "INSERT OR REPLACE INTO budget_rules "
+                "(id, owner, field, operator, value, category_id, kind, priority, enabled, version, created_at, updated_at) "
+                "SELECT id, ?, field, operator, value, category_id, kind, priority, enabled, version, created_at, updated_at "
+                "FROM budget_rules WHERE id = ?", ("other", rule),
+            )
+        with self.sessions() as session:
+            self.assertNotEqual(views._projection_revision(session, "other"), other_before)
+        self.assertNotEqual(self.revision(), before)
+        self.assertEqual(self.output("shop")["effective"]["kind"], "expense")
+
+    def test_sqlite_update_or_replace_clears_the_displaced_owners_rule(self):
+        source = self.rule(value="shop", kind="excluded")
+        replaced = self.rule(owner="other", value="synthetic", kind="excluded")
+        self.add_transaction("foreign", "entry", amount="17", remittance_information=["Synthetic Merchant"])
+
+        def kind():
+            return self.store.transactions("other", "2026")["transactions"][0]["effective"]["kind"]
+
+        self.assertEqual(kind(), "excluded")
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute("PRAGMA foreign_keys=ON")
+            writer.execute("UPDATE OR REPLACE budget_rules SET id = ? WHERE id = ?", (replaced, source))
+        self.assertEqual(kind(), "expense")
+
+    def test_sqlite_update_or_replace_clears_displaced_uncertainty(self):
+        self.add_transaction("d", "uncertain", amount="7")
+        self.change_transaction("d", "uncertain", uncertain=True)
+        self.select_account("d", False)
+        self.add_transaction("foreign", "replacement", amount="9")
+        self.assertEqual(self.store.overview("owner", "2026")["scope"]["uncertain_count"], 1)
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute("PRAGMA foreign_keys=ON")
+            writer.execute(
+                "UPDATE OR REPLACE budget_transactions SET account_id = ?, entry_reference = ? "
+                "WHERE account_id = ? AND entry_reference = ?",
+                (self.accounts["d"], "uncertain", self.accounts["foreign"], "replacement"),
+            )
+        self.assertEqual(self.store.overview("owner", "2026")["scope"]["uncertain_count"], 0)
 
     def test_owner_and_connection_scope_changes_enter_the_key(self):
         def move(model, key, owner):
@@ -236,15 +379,15 @@ class MemoTests(CacheCase):
                              ("account to other owner", lambda: move(db.BudgetAccount, self.accounts["c"], "other")),
                              ("account back", lambda: move(db.BudgetAccount, self.accounts["c"], "owner"))):
             with self.subTest(change=name):
-                before = self.digest()
+                before = self.revision()
                 change()
-                self.assertNotEqual(self.digest(), before)
+                self.assertNotEqual(self.revision(), before)
                 self.assert_current()
 
     def test_row_limit_is_enforced_before_any_projection_work(self):
         self.reads()
         with mock.patch.object(views, "MAX_ROWS", 2), \
-                mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("projected")):
+                mock.patch.object(views, "_records", side_effect=AssertionError("classified")):
             for read in (lambda: self.store.overview("owner", "2026"), lambda: self.store.transactions("owner", "2026"),
                          lambda: self.store.transfers("owner", "2026")):
                 self.assert_invalid(read, code="budget_analytics_limit", status=413)
@@ -408,15 +551,15 @@ class MemoTests(CacheCase):
 
 
 class SnapshotAndClockTests(CacheCase):
-    def test_digest_and_projection_come_from_one_read_snapshot(self):
+    def test_revision_and_projection_come_from_one_read_snapshot(self):
         with self.store._read("owner") as session:
-            before = views._source_digest(session, "owner")
+            before = views._projection_revision(session, "owner")
             self.change_transaction("c", "shop", amount="99")  # another connection commits meanwhile
-            self.assertEqual(views._source_digest(session, "owner"), before)
+            self.assertEqual(views._projection_revision(session, "owner"), before)
             amounts = {row["entry_reference"]: row["payload"]["amount"]
                        for row in views.projection_snapshot(session, "owner")["transactions"]}
             self.assertEqual(amounts["shop"], "12.30")
-        self.assertNotEqual(self.digest(), before)
+        self.assertNotEqual(self.revision(), before)
         self.assertEqual(self.output("shop")["amount"], "99")
 
     def test_worker_commit_preserves_open_snapshot_and_refreshes_next_read(self):
@@ -533,7 +676,7 @@ class ProductionShapeTests(ProjectionCase):
             # covers rule priority, effective kinds, fingerprints, exclusions and transfer state.
             self.assertEqual(synthetic._projection_digest(self.sessions),
                              "c7a1beb0c20b1b2c82c19fcf45b438c98f965010b738969efa3766375e30f754")
-            with mock.patch.object(views, "_source_digest", side_effect=AssertionError("scanned unchanged ledger")):
+            with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("scanned unchanged ledger")):
                 panel = store.uncategorised(synthetic.OWNER)
             # The panel now groups eligible debits by merchant and currency.
             self.assertEqual(synthetic._digest(panel),
