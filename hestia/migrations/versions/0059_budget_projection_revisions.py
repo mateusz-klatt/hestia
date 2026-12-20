@@ -15,7 +15,18 @@ branch_labels = None
 depends_on = None
 
 _REVISIONS = "budget_projection_revisions"
-_USER_TRIGGER = "trg_budget_projection_user_insert"
+_RESET_OWNER = f"""
+    INSERT INTO {_REVISIONS} (owner) VALUES (NEW.username)
+    ON CONFLICT(owner) DO UPDATE SET generation = excluded.generation, revision = excluded.revision;
+"""
+_DELETE_OWNER = f"DELETE FROM {_REVISIONS} WHERE owner = OLD.username;"
+_USER_TRIGGERS = {
+    "trg_budget_projection_user_insert": ("INSERT ON users", _RESET_OWNER),
+    "trg_budget_projection_user_delete": ("DELETE ON users", _DELETE_OWNER),
+    "trg_budget_projection_user_rename": (
+        "UPDATE OF username ON users WHEN NEW.username <> OLD.username", _DELETE_OWNER + _RESET_OWNER,
+    ),
+}
 _DIRECT_OWNER = "SELECT {row}.owner"
 _ACCOUNT_OWNER = "SELECT owner FROM budget_accounts WHERE id = {row}.account_id"
 _CONNECTED_OWNERS = "SELECT owner FROM budget_accounts WHERE connection_id = {row}.id"
@@ -81,11 +92,10 @@ def upgrade() -> None:
         sa.Column("revision", sa.Integer(), server_default=sa.text("0"), nullable=False),
     )
     op.execute(f"INSERT INTO {_REVISIONS} (owner) SELECT username FROM users")
-    op.execute(f"""
-        CREATE TRIGGER {_USER_TRIGGER} AFTER INSERT ON users BEGIN
-            INSERT INTO {_REVISIONS} (owner) VALUES (NEW.username);
-        END
-    """)
+    # Keep generations tied to owners even for standalone SQLite connections
+    # that have not enabled foreign keys.
+    for trigger, (event, statements) in _USER_TRIGGERS.items():
+        op.execute(f"CREATE TRIGGER {trigger} AFTER {event} BEGIN {statements} END")
     for table, owner_query in _SOURCES.items():
         for operation, rows in _OPERATIONS.items():
             owners = " UNION ALL ".join(owner_query.format(row=row) for row in rows)
@@ -102,5 +112,6 @@ def downgrade() -> None:
     for table in _SOURCES:
         for operation in _OPERATIONS:
             op.execute(f"DROP TRIGGER trg_projection_{table}_after_{operation.lower()}")
-    op.execute(f"DROP TRIGGER {_USER_TRIGGER}")
+    for trigger in _USER_TRIGGERS:
+        op.execute(f"DROP TRIGGER {trigger}")
     op.drop_table(_REVISIONS)

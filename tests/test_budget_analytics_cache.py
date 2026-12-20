@@ -148,6 +148,35 @@ class MemoTests(CacheCase):
         self.assertNotEqual(before.generation, after.generation)
         self.assertEqual((before.revision, after.revision), (0, 0))
 
+    def test_raw_owner_delete_insert_and_rename_refresh_the_generation(self):
+        original, target = "synthetic-original", "synthetic-target"
+        insert = "INSERT INTO users (username, password_hash) VALUES (?, 'unused')"
+
+        def revision(writer, owner):
+            return writer.execute(
+                "SELECT generation, revision FROM budget_projection_revisions WHERE owner = ?", (owner,),
+            ).fetchone()
+
+        for foreign_keys in ("OFF", "ON"):
+            with self.subTest(foreign_keys=foreign_keys), closing(sqlite3.connect(self.path)) as writer, writer:
+                writer.execute(f"PRAGMA foreign_keys={foreign_keys}")
+                writer.execute(insert, (original,))
+                initial = revision(writer, original)
+                writer.execute("DELETE FROM users WHERE username = ?", (original,))
+                self.assertIsNone(revision(writer, original))
+
+                writer.execute(insert, (original,))
+                recreated = revision(writer, original)
+                self.assertNotEqual(recreated, initial)
+                writer.execute(insert, (target,))
+                replaced = revision(writer, target)
+                writer.execute("UPDATE OR REPLACE users SET username = ? WHERE username = ?", (target, original))
+                self.assertIsNone(revision(writer, original))
+                renamed = revision(writer, target)
+                self.assertIsNotNone(renamed)
+                self.assertNotIn(renamed, (recreated, replaced))
+                writer.execute("DELETE FROM users WHERE username = ?", (target,))
+
     def test_every_source_change_yields_a_new_projection_equal_to_a_fresh_one(self):
         def metadata():
             with self.sessions.begin() as session:
