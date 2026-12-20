@@ -5,7 +5,7 @@ import { apiUrl } from "../api/client";
 import { budgetAccess } from "./access";
 import type { components } from "../api/openapi";
 import type { BudgetAccount, BudgetCapabilities, BudgetConnection, BudgetConsent, BudgetConsentFlow,
-  BudgetConsentReconcile, BudgetConsentRenewalReminders, BudgetCreditLimitValue, BudgetJob, BudgetKind, BudgetBalances,
+  BudgetConsentReconcile, BudgetConsentRenewalReminders, BudgetCreditLimitValue, BudgetAccountHolderValue, BudgetJob, BudgetKind, BudgetBalances,
   BudgetLimit, BudgetOperation, BudgetTransactions, ConsentIntent } from "./model";
 import { idempotencyKey } from "./model";
 import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInboxMarkRequest, AnalyticsInboxMarkSaved,
@@ -80,6 +80,8 @@ export const DELEGATED_BUDGET_CONTRACT_VERSION = "0.95.0";
 export const DELEGATED_READ_CONTRACT_VERSION = "0.87.0";
 const DELEGATED_BUDGET_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: DELEGATED_BUDGET_CONTRACT_VERSION } as const;
 const DELEGATED_READ_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: DELEGATED_READ_CONTRACT_VERSION } as const;
+export const ACCOUNT_HOLDER_CONTRACT_VERSION = "0.110.0";
+const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOLDER_CONTRACT_VERSION } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -366,7 +368,18 @@ export function createBudgetApi(expectedActor: string | null = null) {
   }, true),
   connections: () => call<ConnectionsData>(url("connections")),
   accounts: (connectionId?: string) =>
-    call<{ accounts: BudgetAccount[] }>(url("accounts", { connection_id: connectionId })),
+    runGated<{ accounts: BudgetAccount[] }>(
+      url("accounts", { connection_id: connectionId }),
+      { headers: ACCOUNT_HOLDER_CONTRACT_HEADERS },
+      false,
+      async (finalTarget, finalInit) => {
+        const result = await request<{ accounts: BudgetAccount[] }>(finalTarget, finalInit);
+        if (result.ok || result.status !== 400 || finalInit.signal?.aborted) return result;
+        const headers = new Headers(finalInit.headers);
+        headers.delete(RECEIPT_CONTRACT_HEADER);
+        return request<{ accounts: BudgetAccount[] }>(finalTarget, { ...finalInit, headers });
+      },
+    ),
   transactions: (accountId: string,
     options: { cursor?: string | undefined; dateFrom?: string; dateTo?: string; limit?: number } = {}) =>
     call<BudgetTransactions>(url("transactions", {
@@ -450,7 +463,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
       undefined, FORECAST_LINK_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MORTGAGE_REFERENCES_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Balances, card debt and incomes on the selected accounts, from the last stored bank fetches. */
-  money: () => call<AnalyticsMoney>(url("analytics/money")),
+  money: () => readVersionedAnalytics<AnalyticsMoney>(
+    url("analytics/money"), ACCOUNT_HOLDER_CONTRACT_HEADERS, undefined, "0.109.0"),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
@@ -554,13 +568,20 @@ export function createBudgetApi(expectedActor: string | null = null) {
   payslipUnlink: (body: PayslipVersionedRequest) => post<PayslipResult>("payslips/unlink", body),
   setSelected: (account: BudgetAccount, selected: boolean) =>
     post<{ account: BudgetAccount }>("account-selection",
-      { account_id: account.id, selected, expected_version: account.control_version }),
+      { account_id: account.id, selected, expected_version: account.control_version },
+      account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS),
   setKind: (account: BudgetAccount, kind: BudgetKind) =>
     post<{ account: BudgetAccount }>("account-kind",
-      { account_id: account.id, kind, expected_version: account.control_version }),
+      { account_id: account.id, kind, expected_version: account.control_version },
+      account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS),
   setCreditLimit: (account: BudgetAccount, creditLimit: BudgetCreditLimitValue | null) =>
     post<{ account: BudgetAccount }>("account-credit-limit",
-      { account_id: account.id, credit_limit: creditLimit, expected_version: account.control_version }),
+      { account_id: account.id, credit_limit: creditLimit, expected_version: account.control_version },
+      account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS),
+  setHolder: (account: BudgetAccount, holder: BudgetAccountHolderValue | null) =>
+    post<{ account: BudgetAccount }>("account-holder",
+      { account_id: account.id, holder, expected_version: account.control_version },
+      ACCOUNT_HOLDER_CONTRACT_HEADERS),
   setPaused: (connection: BudgetConnection, paused: boolean) =>
     post<{ connection: BudgetConnection }>("connection-state",
       { connection_id: connection.id, paused, expected_version: connection.control_version }),

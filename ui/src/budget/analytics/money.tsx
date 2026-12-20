@@ -4,7 +4,7 @@ import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, when } from "../model";
 import { isZero, monthLabel } from "./model";
-import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyTotal } from "./model";
+import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyHolder, AnalyticsMoneyTotal } from "./model";
 
 type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
 
@@ -78,6 +78,7 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
           <div className="budget-totals">
             {shown.data.totals.map((total) => <TotalCard key={total.currency} total={total} locale={locale} />)}
           </div>
+          <HolderTable holders={shown.data.holders ?? []} locale={locale} />
           <AccountTable data={shown.data} title={title} locale={locale} />
           <p className="budget-muted">{t("budget.money.leftNote")}</p>
           <p className="budget-muted">{t("budget.money.note")}</p>
@@ -110,6 +111,57 @@ function TotalCard({ total, locale }: { total: AnalyticsMoneyTotal; locale: stri
         {rows.map((row) => <Fragment key={row.label}><dt>{row.label}</dt><dd>{money(row.amount)}</dd></Fragment>)}
       </dl>
     </article>
+  );
+}
+
+function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
+  if (holder === null) return t("budget.money.holderUnset");
+  if (holder.kind === "joint") return t("budget.money.joint");
+  if (holder.kind === "person") return holder.name ?? t("budget.money.holderUnset");
+  return holder.name ?? holder.kind;
+}
+
+/** Where the money is, by person. A joint account is its own row, because it can't be split. */
+function HolderTable({ holders, locale }: { holders: AnalyticsMoneyHolder[]; locale: string }) {
+  const rows = holders.flatMap(({ holder, totals }) => totals.map((total) => ({ holder, total })));
+  if (rows.length === 0) return null;
+  const multiCurrency = new Set(rows.map(({ total }) => total.currency)).size > 1;
+  const title = t("budget.money.byHolder");
+  return (
+    <div className="budget-table-wrap" role="region" aria-label={title} tabIndex={0}>
+      <table className="budget-month-dashboard-table budget-money-table">
+        <thead>
+          <tr>
+            <th scope="col">{t("budget.money.whose")}</th>
+            <th scope="col">{t("budget.money.current")}</th>
+            <th scope="col">{t("budget.money.cardDebt")}</th>
+            <th scope="col">{t("budget.money.savings")}</th>
+            <th scope="col">{t("budget.money.other")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ holder, total }) => {
+            const money = (amount: string) => isZero(amount) ? "—" : formatAmount(amount, total.currency, locale);
+            const name = holderName(holder);
+            const allZero = isZero(total.current) && isZero(total.card_debt)
+              && isZero(total.savings) && isZero(total.other);
+            const label = multiCurrency || allZero ? `${name} (${total.currency})` : name;
+            return (
+              <tr key={`${holder?.kind ?? ""}|${holder?.name ?? ""}|${total.currency}`}>
+                <th scope="row">
+                  {label}
+                  {total.status === "partial" ? <> <span className="budget-chip budget-warn">{t("budget.money.partial")}</span></> : null}
+                </th>
+                <td><strong>{money(total.current)}</strong></td>
+                <td>{money(total.card_debt)}</td>
+                <td>{money(total.savings)}</td>
+                <td>{money(total.other)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -152,7 +204,9 @@ function AccountRow({ account, period, locale }: { account: AnalyticsMoneyAccoun
   const suffix = account.masked_suffix === null ? "" : ` …${account.masked_suffix}`;
   return (
     <tr>
-      <th scope="row">{account.bank_name} · {account.product ?? t("budget.money.account")}{suffix}</th>
+      <th scope="row">{account.bank_name} · {account.product ?? t("budget.money.account")}{suffix}
+        {account.holder == null ? null : <div className="budget-muted">{holderName(account.holder)}</div>}
+      </th>
       <td>
         {available === null ? <span className="budget-muted">{t("budget.money.unavailable")}</span> : <strong>{money(available)}</strong>}
         {held === null || isZero(held) ? null : <div className="budget-muted">{t("budget.money.held", { amount: money(held) })}</div>}

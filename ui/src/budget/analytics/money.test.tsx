@@ -124,6 +124,50 @@ describe("MoneyPanel", () => {
     expect(barrierOnRevoke).toHaveBeenCalledWith({ ok: false, status: 403, error: "budget_forbidden" });
   });
 
+  it("totals the money by person and keeps a joint account apart", async () => {
+    const joint = { kind: "joint", name: null };
+    const anna = { kind: "person", name: "anna" };
+    const trust = { kind: "trust", name: "Family Trust" };
+    await show(ok({ ...moneyOf([
+      account({ holder: joint }),
+      account({ account_id: "b", holder: anna }),
+      account({ account_id: "c", holder: null }),
+      account({ account_id: "d", holder: trust }),
+    ]),
+      holders: [
+        { holder: joint, totals: [total()] },
+        { holder: anna, totals: [
+          total({ currency: "EUR", current: "0", savings: "12", other: "3" }),
+          total({ current: "5", savings: "7", other: "4", card_debt: "2", status: "partial" }),
+        ] },
+        { holder: trust, totals: [total({ current: "15" })] },
+        { holder: null, totals: [total({ current: "0" })] },
+      ] }));
+    const region = host.querySelector('[aria-label="Where the money is"]');
+    expect([...region?.querySelectorAll("tbody tr") ?? []].map((row) => row.textContent)).toEqual([
+      "Joint (PLN)90.00 PLN———",
+      "anna (EUR)——12.00 EUR3.00 EUR",
+      "anna (PLN) Incomplete5.00 PLN2.00 PLN7.00 PLN4.00 PLN",
+      "Family Trust (PLN)15.00 PLN———",
+      "Not set (PLN)————",
+    ]);
+    const accounts = [...host.querySelectorAll('[role="region"][aria-label="Money on accounts"] tbody th[scope="row"]')].map((cell) => cell.textContent);
+    expect(accounts).toEqual([
+      "Example Bank · Synthetic …0001Joint",
+      "Example Bank · Synthetic …0001anna",
+      "Example Bank · Synthetic …0001",
+      "Example Bank · Synthetic …0001Family Trust",
+    ]);
+  });
+
+  it("shows no table by person until an account has a holder with totals", async () => {
+    await show(ok({ ...moneyOf([account()]), holders: [] }));
+    expect(host.querySelector('[aria-label="Where the money is"]')).toBeNull();
+    await show(ok({ ...moneyOf([account({ holder: { kind: "joint", name: null } })]),
+      holders: [{ holder: { kind: "joint", name: null }, totals: [] }] }), () => false, 1);
+    expect(host.querySelector('[aria-label="Where the money is"]')).toBeNull();
+  });
+
   it("reports loading and failure, and stops when access is lost", async () => {
     await show(() => new Promise(() => undefined));
     expect(host.querySelector('[role="status"]')?.textContent).toBe("Loading account balances…");

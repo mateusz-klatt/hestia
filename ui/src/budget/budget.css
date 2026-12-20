@@ -185,6 +185,8 @@
 }
 .budget-kind { display: inline-flex; align-items: center; gap: .45rem; font-size: .85rem; color: var(--fg-soft); min-width: 0; }
 .budget-account-limit { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.budget-account-holder { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.budget-account-holder form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 .budget-account-limit input { width: 9rem; }
 .budget-account-limit input[name="credit_limit_currency"] { width: 4.8rem; text-transform: uppercase; }
 

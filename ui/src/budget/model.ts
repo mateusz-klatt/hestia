@@ -14,6 +14,7 @@ export type BudgetBalance = Schemas["BudgetBalance"];
 export type BudgetJob = Schemas["BudgetJob"];
 export type BudgetKind = Schemas["BudgetKindRequest"]["kind"];
 export type BudgetCreditLimit = Schemas["BudgetAccountCreditLimit"];
+export type BudgetAccountHolderValue = Schemas["BudgetAccountHolderValue"];
 export type BudgetCreditLimitValue = Schemas["BudgetCreditLimitValue"];
 export type BudgetSharedLimit = Schemas["BudgetSharedLimit"];
 export type BudgetComponentLimit = Schemas["BudgetComponentLimit"];
