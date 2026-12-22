@@ -1462,7 +1462,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             verified_owner = self._owner(
                 read_session, resolved_owner, permission, require_same_target=True, write=False,
             )
-            yield read_session, verified_owner, now
+            yield read_session, verified_owner, self._now()
 
     def _purge(self, session, owner, now):
         query = select(Receipt).where(self._expired_draft_clause(now))

@@ -3942,7 +3942,7 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
             _, fx_tx = make_tx("tx-fx-pln", "408.00", "2026-11-21", "Example Hosting")
             _, round_tx = make_tx("tx-round", "20.00", "2026-11-25", "Piekarnia Testowa - Platnosc karta 1234")
             _, sim_tx = make_tx("tx-sim", "201.50", "2026-11-27", "Przelew Apteka Sloneczna")
-            host_payload, host_tx = make_tx("tx-host", "37.42", "2026-04-15", "Sklep Alfa")
+            host_payload, host_tx = make_tx("tx-host", "37.42", "2026-04-15", "PayU")
             hostless_payload, hostless_tx = make_tx("tx-hostless", "52.10", "2026-05-16", "Ksiegarnia Beta")
             session.add_all([fx_tx, round_tx, sim_tx, host_tx, hostless_tx])
             session.flush()
@@ -3966,10 +3966,10 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
             add_doc(fx_id, shop="Example Hosting", day="2026-11-21", amount="100.00", currency="EUR")
             add_doc(round_id, shop="Piekarnia Testowa", day="2026-11-25", amount="19.30")
             add_doc(sim_id, shop="Apteka Sloneczna", day="2026-11-27", amount="200.00", payment="unknown")
-            add_doc(host_target_id, shop="Sklep Alfa", day="2026-04-15", amount="37.42", status="confirmed",
+            add_doc(host_target_id, shop="Quenvale", day="2026-04-15", amount="37.42", status="confirmed",
                     linked_ref="tx-host", linked_fp=financial_fingerprint(host_payload))
-            add_doc(host_source_id, shop="Sklep Alfa", day="2026-04-15", amount="37.42", payment=None,
-                    gateway="PayU", payee_host="alfa.example.test", doc_kind="payment_confirmation")
+            add_doc(host_source_id, shop="PayU", day="2026-04-15", amount="37.42", payment=None,
+                    gateway="PayU", payee_host="quenvale.test", doc_kind="payment_confirmation")
             add_doc(hostless_target_id, shop="Ksiegarnia Beta", day="2026-05-18", amount="52.10", status="confirmed",
                     linked_ref="tx-hostless", linked_fp=financial_fingerprint(hostless_payload))
             add_doc(hostless_source_id, shop="Ksiegarnia Beta", day="2026-05-15", amount="52.10", payment=None,
@@ -3982,15 +3982,31 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
                     status="draft", created=expired_ts)
             add_doc(str(uuid.uuid4()), shop="Apteka Sloneczna", day="2026-11-27", amount="201.50",
                     status="draft", created=expired_ts, payment="unknown")
-            add_doc(str(uuid.uuid4()), shop="Sklep Alfa", day="2026-04-15", amount="37.42",
-                    status="draft", created=expired_ts, gateway="PayU", payee_host="alfa.example.test")
+            add_doc(str(uuid.uuid4()), shop="PayU", day="2026-04-15", amount="37.42",
+                    status="draft", created=expired_ts, gateway="PayU", payee_host="quenvale.test")
             add_doc(str(uuid.uuid4()), shop="Ksiegarnia Beta", day="2026-05-17", amount="52.10",
                     status="draft", created=expired_ts)
+            boundary_draft_id = str(uuid.uuid4())
+            add_doc(boundary_draft_id, shop="Boundary Draft", day="2026-11-28", amount="11.00",
+                    status="draft", created=now - RECEIPT_DRAFT_TTL_SECONDS + 5)
+
+        # While the competing quenvale.test draft is still live, it blocks _host_evidence_matches.
+        early_clock = expired_ts + RECEIPT_DRAFT_TTL_SECONDS - 10
+        early_store = BudgetReceiptStore(self.sessions, clock=lambda: early_clock, cursor_secret=b"r2-early")
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            host_while_peer_live = early_store.detail("alice", host_source_id, include_evidence_target=True)
+            writer.rollback()
+        self.assertNotIn("evidence_target", host_while_peer_live)
 
         fx_store = BudgetReceiptStore(self.sessions, clock=lambda: now, cursor_secret=b"r2-fx")
         ext_store = BudgetReceiptStore(
             self.sessions, clock=lambda: now, cursor_secret=b"r2-ext",
             extended_matching=True, similar_amount_matching=True,
+        )
+        ticks = iter([now, now + 10, now + 10])
+        boundary_store = BudgetReceiptStore(
+            self.sessions, clock=lambda: next(ticks, now + 10), cursor_secret=b"r2-boundary",
         )
         with self.sessions() as writer:
             writer.execute(text("BEGIN IMMEDIATE"))
@@ -3999,6 +4015,7 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
             sim_locked = ext_store.detail("alice", sim_id)
             host_locked = fx_store.detail("alice", host_source_id, include_evidence_target=True)
             hostless_locked = fx_store.detail("alice", hostless_source_id, include_evidence_target=True)
+            boundary_page = boundary_store.list("alice", {"limit": 50})
             writer.rollback()
 
         self.assertEqual(len(fx_locked["candidates"]), 1)
@@ -4007,6 +4024,7 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sim_locked["candidates"][0].get("match_rule"), "similar_amount")
         self.assertEqual(host_locked["evidence_target"]["receipt_id"], host_target_id)
         self.assertEqual(hostless_locked["evidence_target"]["receipt_id"], hostless_target_id)
+        self.assertNotIn(boundary_draft_id, {item["receipt_id"] for item in boundary_page["receipts"]})
 
 
 if __name__ == "__main__":
