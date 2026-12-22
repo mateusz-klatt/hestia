@@ -21,7 +21,10 @@ _EN_REPAYMENT = re.compile(
     r"\b(?:MORTGAGE|LOAN)\s+(?:REPAYMENT|INSTAL+MENT|PAYMENT)S?\b"
     r"|\b(?:REPAYMENT|INSTAL+MENT|PAYMENT)S?\s+(?:OF\s+)?(?:MORTGAGE|LOAN)\b"
 )
-_EN_FEE = re.compile(r"\b(?:FEES?|CHARGES?|COMMISSIONS?|SERVICING)\b")
+_FEE = re.compile(
+    r"\b(?:FEES?|CHARGES?|COMMISSIONS?|SERVICING|PROWIZJ[A-Z]*"
+    r"|OPLAT[A-Z]*\s+(?:ZA\s+OBSLUGE|MANIPULACYJN[A-Z]*|KREDYTOW[A-Z]*|BANKOW[A-Z]*))\b"
+)
 _INSURANCE = r"\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\b"
 _LOAN_INSURANCE_TERM = rf"(?:{_INSURANCE}|\bPOLIC(?:Y|IES)\b)"
 _LOAN = r"\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN|MORTGAGE)\b"
@@ -45,16 +48,18 @@ def normalized_loan_label(label: str) -> str:
 
 
 def bank_loan_debit_kind(normalized: str) -> str | None:
+    if _FEE.search(normalized):
+        return None
     if _BANK_LOAN_INSURANCE.search(normalized):
         return "insurance"
-    if _BANK_INSTALMENT.search(normalized):
-        return "instalment"
-    if _EN_REPAYMENT.search(normalized) and not _EN_FEE.search(normalized):
+    if _BANK_INSTALMENT.search(normalized) or _EN_REPAYMENT.search(normalized):
         return "instalment"
     return None
 
 
 def loan_debit_kind(normalized: str) -> str | None:
+    if _FEE.search(normalized):
+        return "fee"
     bank_kind = bank_loan_debit_kind(normalized)
     if bank_kind is not None:
         return bank_kind

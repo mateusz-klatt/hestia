@@ -913,7 +913,7 @@ def _late_paid_link(schedule, active):
 
 
 def _match_type(schedule, active, references, includes_insurance):
-    if not references.isdisjoint(active.references):
+    if active.loan_kind != "fee" and not references.isdisjoint(active.references):
         return "linked"
     if includes_insurance and active.loan_kind in ("instalment", "insurance"):
         return "pair"
@@ -987,7 +987,8 @@ def _linked_matches(schedules, hints):
     for schedule in schedules:
         references = {reference["hash"] for reference in schedule.match_references}
         for active in hints:
-            if (active.hint.receipt_label or schedule.currency != active.hint.currency
+            if (active.hint.receipt_label or active.loan_kind == "fee"
+                    or schedule.currency != active.hint.currency
                     or active.hint.cadence != "monthly" or references.isdisjoint(active.references)):
                 continue
             match = _due_match(schedule, active, "linked")

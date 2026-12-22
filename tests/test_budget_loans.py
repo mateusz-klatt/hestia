@@ -254,10 +254,12 @@ class LoansPureTests(unittest.TestCase):
         self.assertIn("2026-12", gbp_row["auto_paid_months"])
         self.assertEqual([item["month"] for item in gbp_row["upcoming_installments"]], ["2027-01", "2027-02"])
 
-        # Reference-linked servicing fee on fee_sched NEVER marks December paid:
+        # Reference-linked servicing fee on fee_sched NEVER marks December paid or enters matched_installments:
         chf_row = next(row for row in full["loans"] if row["schedule_id"] == "loan-en-fee-only")
         self.assertEqual(chf_row["auto_paid_months"], [])
         self.assertEqual(chf_row["status"], "overdue")
+        self.assertEqual(chf_row["matched_installments"], [])
+        self.assertEqual(chf_row["linked_insurance"], [])
         self.assertEqual(
             [item["month"] for item in chf_row["upcoming_installments"]],
             ["2026-12", "2027-01", "2027-02"],
@@ -337,6 +339,74 @@ class LoansPureTests(unittest.TestCase):
             eur_only["totals_by_currency"],
             [{"currency": "EUR", "upcoming_installment_count": 2, "upcoming_installments_total": "700"}],
         )
+
+    def test_reference_linked_service_fee_never_blocks_shared_reference_repayment(self):
+        for fee_label in (
+            "MONTHLY MORTGAGE REPAYMENT SERVICE FEE REF LN/2025/778899",
+            "PROWIZJA ZA KREDYT NR LN/2025/778899",
+            "OPLATA ZA OBSLUGE KREDYTU NR LN/2025/778899",
+        ):
+            norm = loan_references.normalized_loan_label(fee_label)
+            self.assertIsNone(loan_references.bank_loan_debit_kind(norm))
+            self.assertEqual(loan_references.loan_debit_kind(norm), "fee")
+
+        shared_ref = loan_references.loan_reference_candidates(
+            "MONTHLY MORTGAGE REPAYMENT REF LN/2025/778899", owner="alice", secret=SECRET,
+        )[0]
+        sched = _schedule(
+            "loan-shared-ref",
+            label="Shared Ref Mortgage",
+            amount="900.00",
+            currency="GBP",
+            due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=[{"hash": shared_ref["hash"], "last4": shared_ref["last4"]}],
+        )
+        repayment = _hint(
+            "MONTHLY MORTGAGE REPAYMENT REF LN/2025/778899",
+            amount="900.00",
+            currency="GBP",
+            last_date="2026-12-05",
+            account_id="acc-1",
+        )
+        # Servicing fee shares the exact same loan reference on another account AND outside the 7-day window of Dec 5:
+        fee_other_account = _hint(
+            "MONTHLY MORTGAGE REPAYMENT SERVICE FEE REF LN/2025/778899",
+            amount="15.00",
+            currency="GBP",
+            last_date="2026-12-16",
+            account_id="acc-2",
+        )
+        fee_same_account = _hint(
+            "MONTHLY MORTGAGE REPAYMENT SERVICE FEE REF LN/2025/778899",
+            amount="15.00",
+            currency="GBP",
+            last_date="2026-12-16",
+            account_id="acc-1",
+        )
+        for fee_hint in (fee_other_account, fee_same_account):
+            with self.subTest(fee_accounts=fee_hint.account_ids):
+                res = loans.evaluate_loans(
+                    owner="alice",
+                    evaluation_date=EVAL_DATE,
+                    ledger_as_of=EVAL_DATE,
+                    months=3,
+                    currency="GBP",
+                    account_timestamps={"acc-1": (NOW - 1800, NOW - 1800), "acc-2": (NOW - 1800, NOW - 1800)},
+                    excluded_accounts=0,
+                    schedules=(sched,),
+                    hints=(repayment, fee_hint),
+                    snapshot_digest="a" * 64,
+                    schedules_version="b" * 64,
+                    reference_secret=SECRET,
+                )
+                row = res["loans"][0]
+                self.assertIn("2026-12", row["auto_paid_months"])
+                self.assertEqual(row["status"], "upcoming")
+                self.assertEqual([item["month"] for item in row["upcoming_installments"]], ["2027-01", "2027-02"])
+                self.assertEqual(len(row["matched_installments"]), 1)
+                self.assertEqual(row["matched_installments"][0]["amount"], "900")
+                self.assertEqual(res["unlinked_loan_series"], [])
 
     def test_error_translations_in_pure_engine(self):
         for exc, expected in (
