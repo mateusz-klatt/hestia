@@ -1963,6 +1963,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 excluded_accounts=snapshot["counts"]["excluded_accounts"],
                 schedules=schedule_models, hints=hints,
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
+                identities=snapshot["identities"], transfers=snapshot["_transfers"],
+                scan_limited=snapshot["_scan_limited"],
                 baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
                 reference_secret=None if key_context is None else key_context[0],
                 **parsed,

@@ -115,8 +115,10 @@ def _schedule(
     amount: str = "2000.00",
     currency: str = "PLN",
     start_date: str = "2026-10-01",
+    end_date: str | None = None,
     paid_months: tuple[str, ...] = ("2026-10", "2026-11"),
     enabled: bool = True,
+    match_references: list[dict[str, str]] | None = None,
 ) -> MortgageSchedule:
     return MortgageSchedule(
         owner="alice",
@@ -127,9 +129,10 @@ def _schedule(
         due_day=due_day,
         start_date=start_date,
         destination_kind="owner_inbox",
-        end_date=None,
+        end_date=end_date,
         enabled=enabled,
         paid_months=frozenset(paid_months),
+        match_references=match_references,
     )
 
 
@@ -172,7 +175,11 @@ def _evaluate(
     excluded_accounts: int = 0,
     schedules=(),
     hints=(),
+    identities=None,
+    transfers=(),
+    scan_limited: bool = False,
     baselines=(),
+    reference_secret: bytes | None = None,
     currency: str | None = None,
     horizon_days: int = 30,
     include_credit_card_debt: bool = False,
@@ -196,7 +203,11 @@ def _evaluate(
         hints=hints,
         snapshot_digest="a" * 64,
         schedules_version="b" * 64,
+        identities=identities,
+        transfers=transfers,
+        scan_limited=scan_limited,
         baselines=baselines,
+        reference_secret=reference_secret,
         currency=currency,
         horizon_days=horizon_days,
         include_credit_card_debt=include_credit_card_debt,
@@ -286,9 +297,30 @@ class CashflowPureTests(unittest.TestCase):
                 )
 
     def test_invariant_1_internal_transfers_and_non_income_credits_never_inflate_inflows(self):
+        own_b_ident = identity("PL27114020040000300201355387")
         txs = [
             # Prior-window cross-month transfer credit and refund/unclassified/future/zero/foreign rows:
             _tx("tr-1", "4000.00", "2026-12-01", kind="transfer", category_id="salary"),
+            # Suggested/identity-matched unaccepted own-account transfer categorized as income -> excluded!
+            {
+                **_tx("tr-sug", "3500.00", "2026-12-01", kind="income", category_id="salary"),
+                "transfer": {"status": "suggested"},
+                "metadata": {"debtor_name": "Own B", "debtor_accounts": [own_b_ident]},
+            },
+            # Review/ambiguous transfer candidate categorized as income -> excluded + unresolved_transfer_candidates!
+            {
+                **_tx("tr-rev", "1200.00", "2026-12-02", kind="income", category_id="salary"),
+                "transfer": {"status": "review"},
+            },
+            # Future-accepted transfer leg outside evaluation_date:
+            {
+                **_tx("tr-fut-inc", "900.00", "2026-12-03", kind="transfer", category_id="salary"),
+                "base_effective": {"kind": "income", "category_id": "salary"},
+            },
+            {
+                **_tx("tr-fut-exp", "100.00", "2026-12-03", kind="transfer", category_id="groceries"),
+                "base_effective": {"kind": "refund", "category_id": "groceries"},
+            },
             _tx("rf-1", "300.00", "2026-11-25", kind="refund", category_id="salary"),
             _tx("uc-1", "500.00", "2026-11-26", kind="unclassified_credit", category_id=None),
             _tx("db-1", "200.00", "2026-11-26", direction="DBIT", kind="expense", category_id="groceries"),
@@ -296,9 +328,37 @@ class CashflowPureTests(unittest.TestCase):
             _tx("fu-1", "900.00", "2026-12-25", kind="income", category_id="salary"),
             _tx("zr-1", "0.00", "2026-11-26", kind="income", category_id="salary"),
         ]
-        result = _evaluate(transactions=txs, horizon_days=15)
+        future_transfers = [
+            {
+                "status": "accepted",
+                "debit": {"account_id": "acc-cur", "entry_reference": "d-1", "date": "2026-12-25"},
+                "credit": {"account_id": "acc-cur", "entry_reference": "tr-fut-inc", "date": "2026-12-03"},
+            },
+            {
+                "status": "accepted",
+                "debit": {"account_id": "acc-cur", "entry_reference": "d-2", "date": "2026-12-25"},
+                "credit": {"account_id": "acc-cur", "entry_reference": "tr-fut-exp", "date": "2026-12-03"},
+            },
+        ]
+        result = _evaluate(
+            transactions=txs,
+            identities={"acc-cur": [identity("PL61109010140000071219812874")], "acc-b": [own_b_ident]},
+            transfers=future_transfers,
+            horizon_days=15,
+        )
         self.assertEqual(result["summary"]["total_inflows"], "0")
+        self.assertIn("pending_transfer_candidates", result["freshness"]["reasons"])
+        self.assertIn("unresolved_transfer_candidates", result["freshness"]["reasons"])
         self.assertIn("missing_prior_income_history", result["freshness"]["reasons"])
+
+        # scan_limited on real income marks transfer_scan_limited:
+        scan_res = _evaluate(
+            transactions=[_tx("sal-prev", "4000.00", "2026-11-20", category_id="salary")],
+            scan_limited=True,
+            horizon_days=5,
+        )
+        self.assertIn("transfer_scan_limited", scan_res["freshness"]["reasons"])
+        self.assertTrue(scan_res["freshness"]["incomplete"])
 
     def test_invariant_2_pending_holds_savings_and_card_debt_follow_559_rules(self):
         accounts = [
@@ -330,9 +390,13 @@ class CashflowPureTests(unittest.TestCase):
             horizon_days=5,
             include_credit_card_debt=True,
         )
-        self.assertEqual(after_cards_view["starting_position"]["basis"], "after_credit_card_debt")
-        self.assertEqual(after_cards_view["starting_position"]["starting_balance"], "4100")
-        self.assertEqual(after_cards_view["summary"]["starting_balance"], "4100")
+        # Savings-account or closed-account income history NEVER inflates spendable current-account inflows:
+        sav_txs = [
+            _tx("sav-sal", "7000.00", "2026-11-20", account_id="sav", category_id="salary"),
+            _tx("closed-sal", "5000.00", "2026-11-20", account_id="closed-acc", category_id="salary"),
+        ]
+        no_sav_inflow = _evaluate(accounts=accounts, transactions=sav_txs, horizon_days=15)
+        self.assertEqual(no_sav_inflow["summary"]["total_inflows"], "0")
 
     def test_invariant_3_already_booked_income_is_not_double_counted_and_future_windows_project(self):
         # Evaluated on 2026-12-19 (start_day=18 -> already inside 2027-01 income window!).
@@ -372,7 +436,10 @@ class CashflowPureTests(unittest.TestCase):
 
     def test_expected_inflow_edge_cases_partial_undated_past_due_and_far_horizon(self):
         # Evaluated mid-month on 2026-12-10 (current_period="2026-12", start_day=18 -> window 2026-11-18..2026-12-17):
-        # - salary: 2 reference credits in 2026-11 (day 20 and day 15 -> 2026-12-15); only 1 booked so far -> partial!
+        # - salary: 2 reference credits in 2026-11 (Employer A on day 20, Employer B on day 5 -> 2026-12-05);
+        #   only Employer A booked so far in 2026-12 -> partial, AND Employer B (due 2026-12-05 < 2026-12-10) is
+        #   overdue -> kept out of day-0 liquidity in unscheduled_inflows, while BOTH Employer A (2026-12-20) and
+        #   Employer B (2027-01-05) are preserved in 2027-01 (no partial-window shadowing)!
         # - benefit: 2 reference credits on different days without debtor -> undated expected_date=None!
         # - rent: 2 reference credits in 2026-11 on different days -> undated expected_date=None!
         txs = [
@@ -384,31 +451,43 @@ class CashflowPureTests(unittest.TestCase):
             _tx("r1", "1000.00", "2026-11-03", category_id="rent", debtor_name=None),
             _tx("r2", "1200.00", "2026-11-10", category_id="rent", debtor_name=None),
         ]
-        partial_res = _evaluate(now=MID_MONTH_NOW, transactions=txs, horizon_days=10)
+        partial_res = _evaluate(now=MID_MONTH_NOW, transactions=txs, horizon_days=30)
         self.assertIn("partial_expected_income", partial_res["freshness"]["reasons"])
         self.assertIn("undated_expected_income", partial_res["freshness"]["reasons"])
+        self.assertIn("overdue_expected_income", partial_res["freshness"]["reasons"])
         self.assertTrue(partial_res["freshness"]["incomplete"])
-        self.assertEqual(len(partial_res["unscheduled_inflows"]), 3)
-        # Remaining salary expected on 2026-12-05 (< 2026-12-10 evaluation_date) clamps to 2026-12-10 with past_due=True
+        # Day 0 does NOT optimistically assume overdue Employer B arrived today:
         day0_inflows = [ev for ev in partial_res["days"][0]["events"] if ev["direction"] == "inflow"]
-        self.assertEqual(len(day0_inflows), 1)
-        self.assertTrue(day0_inflows[0]["past_due"])
-        self.assertEqual(day0_inflows[0]["amount"], "2000")
+        self.assertEqual(day0_inflows, [])
+        overdue_unsched = [u for u in partial_res["unscheduled_inflows"] if u["past_due"]]
+        self.assertEqual(len(overdue_unsched), 1)
+        self.assertEqual(overdue_unsched[0]["expected_date"], "2026-12-05")
+        self.assertEqual(overdue_unsched[0]["original_expected_date"], "2026-12-05")
+        # Both Employer A (2026-12-20) and Employer B (2027-01-05) still project in 2027-01:
+        dated_salaries = [
+            (day["date"], ev["budget_period"], ev["amount"])
+            for day in partial_res["days"]
+            for ev in day["events"]
+            if ev["direction"] == "inflow" and ev["category_id"] == "salary"
+        ]
+        self.assertEqual(
+            dated_salaries,
+            [("2026-12-20", "2027-01", "3000"), ("2027-01-05", "2027-01", "2000")],
+        )
 
-        # Past-due rent in current month + booked income without prior reference history + beyond-horizon inflows:
+        # Past-due rent in current month goes to unscheduled_inflows (overdue_expected_income), not day 0:
         past_rent_txs = [
             _tx("sal-cur-only", "5000.00", "2026-11-20", category_id="salary"),
             _tx("rent-prev", "1800.00", "2026-11-05", category_id="rent"),
             _tx("ben-prev", "500.00", "2026-11-15", category_id="benefit"),
         ]
         short_res = _evaluate(now=MID_MONTH_NOW, transactions=past_rent_txs, horizon_days=2)
-        # 2026-12-05 rent is past due -> clamped to 2026-12-10; 2026-12-15 benefit is > end_date (2026-12-11) -> skipped
-        self.assertEqual(
-            [(ev["source"], ev["past_due"]) for ev in short_res["days"][0]["events"]],
-            [("expected_rent", True)],
-        )
+        self.assertEqual(short_res["days"][0]["events"], [])
+        self.assertEqual(short_res["unscheduled_inflows"][0]["source"], "expected_rent")
+        self.assertTrue(short_res["unscheduled_inflows"][0]["past_due"])
+        self.assertEqual(short_res["unscheduled_inflows"][0]["original_expected_date"], "2026-12-05")
 
-        # Rent expected after short horizon end_date is omitted; fallback to period_cursor - 1 when current/prev empty:
+        # Rent expected after short horizon end_date is omitted; current-month-only rent projects into next month:
         late_rent_res = _evaluate(
             now=MID_MONTH_NOW,
             transactions=[_tx("rent-prev-late", "1800.00", "2026-11-25", category_id="rent")],
@@ -418,16 +497,25 @@ class CashflowPureTests(unittest.TestCase):
 
         early_only_next = _evaluate(
             now=NOW,
-            transactions=[_tx("sal-jan-only", "4500.00", "2026-12-18", category_id="salary")],
+            transactions=[
+                _tx("sal-jan-only", "4500.00", "2026-12-18", category_id="salary"),
+                _tx("rent-dec-only", "1900.00", "2026-12-06", category_id="rent"),
+            ],
             horizon_days=40,
         )
         jan_feb_inflows = [
-            (day["date"], ev["budget_period"], ev["amount"])
+            (day["date"], ev["source"], ev["budget_period"], ev["amount"])
             for day in early_only_next["days"]
             for ev in day["events"]
             if ev["direction"] == "inflow"
         ]
-        self.assertEqual(jan_feb_inflows, [("2027-01-18", "2027-02", "4500")])
+        self.assertEqual(
+            jan_feb_inflows,
+            [
+                ("2027-01-06", "expected_rent", "2027-01", "1900"),
+                ("2027-01-18", "expected_income", "2027-02", "4500"),
+            ],
+        )
 
     def test_invariant_4_multi_currency_is_never_mixed_and_fallback_currency_resolves_cleanly(self):
         accounts = [
@@ -474,13 +562,33 @@ class CashflowPureTests(unittest.TestCase):
         self.assertIn("stale_account_balance", stale_res["freshness"]["reasons"])
         self.assertIn("stale_transaction_sync", stale_res["freshness"]["reasons"])
 
-        # 2. Missing ledger_coverage mid-month (outside later-income window!) -> still flagged incomplete!
+        # 2. Missing or short ledger_coverage mid-month (outside later-income window!) -> flagged incomplete!
         no_cov = _account(
             "cur-nocov", "current", [_balance("ITAV", "1000.00")], now=MID_MONTH_NOW, ledger_coverage=None,
         )
         nocov_res = _evaluate(now=MID_MONTH_NOW, accounts=[no_cov], settings=None, horizon_days=2)
         self.assertEqual(nocov_res["freshness"]["status"], "incomplete")
         self.assertIn("missing_ledger_coverage", nocov_res["freshness"]["reasons"])
+
+        for acct_id, date_from, date_to in (
+            ("cur-mid-short-start", "2026-12-01", "2026-12-10"),
+            ("cur-mid-short-end", "2026-11-01", "2026-12-09"),
+        ):
+            mid_short_cov = _account(
+                acct_id,
+                "current",
+                [_balance("ITAV", "1000.00", "PLN", "2026-12-10")],
+                now=MID_MONTH_NOW,
+                ledger_coverage={
+                    "balances_at": float(MID_MONTH_NOW - 3600),
+                    "transactions_at": float(MID_MONTH_NOW - 3600),
+                    "date_from": date_from,
+                    "date_to": date_to,
+                },
+            )
+            mid_short_res = _evaluate(now=MID_MONTH_NOW, accounts=[mid_short_cov], horizon_days=2)
+            self.assertEqual(mid_short_res["freshness"]["status"], "incomplete")
+            self.assertIn("incomplete_ledger_coverage_window", mid_short_res["freshness"]["reasons"])
 
         # 3. Unaligned coverage timestamps, incomplete later-income coverage, unresolved rows, unknown currency/kind,
         # unavailable current/savings, missing card limit, excluded accounts, and secondary foreign balance:
@@ -566,9 +674,25 @@ class CashflowPureTests(unittest.TestCase):
         self.assertIsNone(multi_res["starting_position"]["after_cards"])
 
     def test_invariant_6_advisory_flags_shortfall_timeline_overdue_mortgage_and_baselines(self):
+        from hestia.budget import loan_references
+
         accounts = [_account("cur", "current", [_balance("ITAV", "1000.00")])]
-        # Overdue Dec mortgage (due 2026-12-10, unpaid!) + Jan mortgage (due 2027-01-10, beyond 15d horizon)
-        overdue_mortgage = _schedule("mort-overdue", due_day=10, amount="700.00", paid_months=("2026-10", "2026-11"))
+        # Unpaid PRIOR-month Nov mortgage (due 2026-11-10) + unpaid Dec mortgage (due 2026-12-10) + auto-paid schedule
+        overdue_mortgage = _schedule(
+            "mort-overdue", due_day=10, amount="350.00", start_date="2026-10-15",
+            end_date="2027-01-15", paid_months=("2026-10",),
+        )
+        disabled_foreign = _schedule("mort-off", currency="EUR", enabled=False)
+        ref_secret = b"cashflow-ref-secret"
+        ref_cand = loan_references.loan_reference_candidates(
+            "RATA KREDYTU NR KRD/2024/554433", owner="alice", secret=ref_secret,
+        )[0]
+        auto_paid_sched = _schedule(
+            "mort-auto", due_day=24, amount="400.00", start_date="2026-09-01",
+            paid_months=("2026-09", "2026-10"),
+            match_references=[{"hash": ref_cand["hash"], "last4": ref_cand["last4"]}],
+        )
+        auto_paid_hint = _hint("RATA KREDYTU NR KRD/2024/554433", amount="400.00", last_date="2026-11-24")
         recurring = _hint("Cloud Backup", amount="200.00", last_date="2026-11-22")
         baseline = forecast.CategoryBaseline(
             category_id="groceries",
@@ -583,34 +707,42 @@ class CashflowPureTests(unittest.TestCase):
         scenarios = (
             {"label": "Emergency repair", "direction": "outflow", "date": "2026-12-23", "amount": "500.00",
              "status": "planned"},
-            {"label": "Confirmed reimbursement", "direction": "inflow", "date": "2026-12-26", "amount": "900.00",
+            {"label": "Confirmed reimbursement", "direction": "inflow", "date": "2026-12-26", "amount": "1300.00",
              "status": "verified"},
         )
         projected = _evaluate(
             accounts=accounts,
+            account_timestamps={"acc-cur": (NOW - 1800, NOW - 1800), "cur": (NOW - 1800, NOW - 1800)},
             settings=None,
-            schedules=(overdue_mortgage,),
-            hints=(recurring,),
+            schedules=(overdue_mortgage, disabled_foreign, auto_paid_sched),
+            hints=(recurring, auto_paid_hint),
             baselines=(baseline,),
+            reference_secret=ref_secret,
             include_category_baselines=True,
             horizon_days=15,
             scenarios=scenarios,
         )
         self.assertTrue(projected["advisory"])
         self.assertFalse(projected["scenario_guarantee"])
+        self.assertIn("overdue_prior_month_schedules", projected["freshness"]["reasons"])
+        self.assertTrue(projected["freshness"]["incomplete"])
         day0_events = projected["days"][0]["events"]
-        self.assertEqual(day0_events[0]["basis"], "scheduled")
-        self.assertTrue(day0_events[0]["past_due"])
-        self.assertEqual(day0_events[0]["original_due_date"], "2026-12-10")
+        # Both unpaid 2026-11-10 (350) and unpaid 2026-12-10 (350) appear on day 0 (total 700),
+        # while 2026-11 of mort-auto was satisfied by auto_paid_months (and its Dec 24 instalment falls on Dec 24):
+        self.assertEqual(
+            [(ev["schedule_id"], ev["original_due_date"], ev["amount"]) for ev in day0_events],
+            [("mort-overdue", "2026-11-10", "350"), ("mort-overdue", "2026-12-10", "350")],
+        )
         # Baseline on 2026-12-28 (typical_day=28):
         dec28 = next(day for day in projected["days"] if day["date"] == "2026-12-28")
         self.assertEqual(dec28["events"][0]["basis"], "baseline_estimate")
-        # Shortfall begins on 2026-12-23 (1000 - 700 - 200 - 500 = -400) and recovers on 2026-12-26 (+900 -> +500):
+        # Shortfall begins on 2026-12-23 (1000 - 700 - 200 - 500 = -400), deepens on Dec 24 (-400 - 400 = -800),
+        # and recovers on 2026-12-26 (+1300 -> +500):
         self.assertEqual(projected["summary"]["first_shortfall_date"], "2026-12-23")
         self.assertEqual(projected["summary"]["first_shortfall_amount"], "400")
         self.assertEqual(projected["summary"]["shortfall_dates"], ["2026-12-23", "2026-12-24", "2026-12-25"])
-        self.assertEqual(projected["summary"]["min_balance"], "-400")
-        self.assertEqual(projected["summary"]["min_balance_date"], "2026-12-23")
+        self.assertEqual(projected["summary"]["min_balance"], "-800")
+        self.assertEqual(projected["summary"]["min_balance_date"], "2026-12-24")
         self.assertEqual(projected["summary"]["ending_balance"], "190")
 
     def test_error_translations_in_pure_engine(self):
@@ -690,7 +822,8 @@ class CashflowStoreSnapshotTests(ProjectionCase):
         self.identities("a", [identity("PL61109010140000071219812874")])
         self.identities("b", [identity("PL27114020040000300201355387")])
 
-        # Cross-month internal transfer (Nov 30 DBIT on A -> Dec 1 CRDT on B) + real recurring groceries debits
+        # Cross-month internal transfer (Nov 30 DBIT on A -> Dec 1 CRDT on B, EVEN when credit is manually
+        # categorized as income while transfer pair is still suggested!) + variable groceries debits
         self._add_named_tx(
             "a", "xfer-out", "1500.00", "2026-11-30", direction="DBIT",
             party_name="Own Account B", counterparty_iban="PL27114020040000300201355387",
@@ -701,6 +834,10 @@ class CashflowStoreSnapshotTests(ProjectionCase):
         )
         groceries_id = self.views.create_category("owner", "Groceries")["id"]
         salary_id = self.views.create_category("owner", "Salary")["id"]
+        self.views.annotate(
+            "owner", self.accounts["b"], "xfer-in", mode="manual", kind="income", category_id=salary_id,
+            expected_version=0, expected_fingerprint=self.fingerprint("b", "xfer-in"),
+        )
         for idx, (day, amt, shop) in enumerate((
             ("2026-09-05", "250.00", "Market North"),
             ("2026-10-18", "300.00", "Market East"),

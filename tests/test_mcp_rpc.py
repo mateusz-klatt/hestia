@@ -690,7 +690,74 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                              set(result["structuredContent"]["accounts"][0]))
 
     async def test_cashflow_projection_tool_via_mcp_json_rpc(self):
-        result = await self.call("budget_cashflow_projection", {
+        from dataclasses import replace as dc_replace
+        from hestia.budget.normalize import AccountSnapshot, Snapshot
+        from tests import test_budget_api as budget_fixture
+        from tests.test_budget_store import prepare_selected
+
+        first_conn = dc_replace(
+            self.config.connections[0],
+            accounts=(budget_fixture.PRIVATE_A, "ALICE-SYNTHETIC-CREDIT", "ALICE-SYNTHETIC-EUR"),
+        )
+        self.config = dc_replace(self.config, connections=(first_conn, self.config.connections[1]))
+        prepare_selected(self.store, self.config)
+        eur_id = next(
+            row.id for row in self.rows(db.BudgetAccount) if row.identification_hash == "ALICE-SYNTHETIC-EUR"
+        )
+        self.store.confirm_account_kind("alice", self.alice_id, "current", actor="alice")
+        self.store.confirm_account_kind("alice", self.credit_id, "savings", actor="alice")
+        self.store.confirm_account_kind("alice", eur_id, "current", actor="alice")
+        self.store.commit_snapshot(
+            "bank",
+            Snapshot(
+                web._now() + 31536000,
+                (
+                    AccountSnapshot(
+                        budget_fixture.PRIVATE_A,
+                        (
+                            {
+                                "name": "Available",
+                                "balance_type": "ITAV",
+                                "balance_amount": {"amount": "2500.00", "currency": "PLN"},
+                            },
+                            {
+                                "name": "Booked",
+                                "balance_type": "ITBD",
+                                "balance_amount": {"amount": "2700.00", "currency": "PLN"},
+                            },
+                        ),
+                        (self.debit,),
+                    ),
+                    AccountSnapshot(
+                        "ALICE-SYNTHETIC-CREDIT",
+                        (
+                            {
+                                "name": "Savings",
+                                "balance_type": "ITAV",
+                                "balance_amount": {"amount": "900.00", "currency": "PLN"},
+                            },
+                        ),
+                        (self.credit,),
+                    ),
+                    AccountSnapshot(
+                        "ALICE-SYNTHETIC-EUR",
+                        (
+                            {
+                                "name": "Euro",
+                                "balance_type": "ITAV",
+                                "balance_amount": {"amount": "400.00", "currency": "EUR"},
+                            },
+                        ),
+                        (),
+                    ),
+                ),
+                "2026-01-01",
+                "2026-12-31",
+            ),
+        )
+
+        eval_day = (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"]
+        bad_ctrl = await self.call("budget_cashflow_projection", {
             "currency": "PLN",
             "horizon_days": 14,
             "include_credit_card_debt": True,
@@ -699,19 +766,28 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                 {
                     "label": "Planned trip\x07",
                     "direction": "outflow",
-                    "date": (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"],
+                    "date": eval_day,
                     "amount": "120.00",
                     "status": "planned",
                 },
             ],
         })
-        self.assertTrue(result["isError"] or isinstance(result["structuredContent"], dict))
-        # Valid call without control chars in scenario label:
-        eval_day = (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"]
+        self.assertTrue(bad_ctrl["isError"])
+        self.assertEqual(bad_ctrl["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # Multi-currency ambiguity (PLN + EUR) without currency parameter fails closed with invalid_arguments:
+        ambiguous = await self.call("budget_cashflow_projection", {"horizon_days": 5})
+        self.assertTrue(ambiguous["isError"])
+        self.assertEqual(ambiguous["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # Valid single-currency call verifies financial invariants (savings separate, holds not double-deducted,
+        # scenarios marked non-guaranteed):
+        accounts_payload = (await self.call("budget_accounts"))["structuredContent"]
+        pln_totals = next(row for row in accounts_payload["totals"] if row["currency"] == "PLN")
         ok = await self.call("budget_cashflow_projection", {
             "currency": "PLN",
             "horizon_days": 10,
-            "include_credit_card_debt": True,
+            "include_credit_card_debt": False,
             "include_category_baselines": True,
             "scenarios": [
                 {"label": "Planned service", "direction": "outflow", "date": eval_day, "amount": "120.00"},
@@ -724,23 +800,41 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["currency"], "PLN")
         self.assertEqual(payload["horizon_days"], 10)
         self.assertEqual(len(payload["days"]), 10)
+        self.assertEqual(payload["starting_position"]["current_available"], "2500")
+        self.assertEqual(payload["starting_position"]["pending_holds_already_deducted"], "200")
+        self.assertEqual(payload["starting_position"]["savings_available"], "900")
+        self.assertEqual(payload["starting_position"]["current_available"], pln_totals["current"])
+        self.assertEqual(payload["starting_position"]["savings_available"], pln_totals["savings"])
+        self.assertEqual(payload["starting_position"]["starting_balance"], "2500")
+        self.assertEqual(payload["days"][0]["opening_balance"], "2500")
+        self.assertEqual(payload["days"][0]["closing_balance"], "2380")
         self.assertEqual(payload["days"][0]["events"][-1]["basis"], "scenario_planned")
         self.assertNotIn("Bob private", json.dumps(payload))
 
-        # Control character in scenario label is rejected as invalid_arguments:
-        self.assertTrue(result["isError"])
-        self.assertEqual(result["structuredContent"]["error"]["code"], "invalid_arguments")
         for bad_args in ({"horizon_days": 0}, {"horizon_days": 95}, {"currency": "pln"}, {"extra": True}):
             with self.subTest(bad_args=bad_args):
                 bad = await self.call("budget_cashflow_projection", bad_args)
                 self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
 
-        # Insufficient scope and revoked grant fail closed on /api/mcp:
+        # Response size bound maps to too_large:
+        with mock.patch.object(mcp_tools, "MAX_RESULT_BYTES", 64):
+            too_big = await self.call("budget_cashflow_projection", {"currency": "PLN", "horizon_days": 5})
+        self.assertEqual(too_big["structuredContent"]["error"]["code"], "too_large")
+
+        # Insufficient scope, live permission loss, and live token/grant revocation fail closed on /api/mcp:
         home_only = self.tokens(
             self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
         )[0]["access_token"]
         denied = await self.call("budget_cashflow_projection", {"currency": "PLN"}, token=home_only)
         self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
+        with mock.patch.object(mcp_tools, "live_permissions", return_value=frozenset()):
+            no_perm = await self.call("budget_cashflow_projection", {"currency": "PLN"})
+        self.assertEqual(no_perm["structuredContent"]["error"]["code"], "forbidden")
+
+        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+            revoked = await self.call("budget_cashflow_projection", {"currency": "PLN"})
+        self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
 
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
@@ -758,8 +852,11 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(analytics_views, "receipts_in_ceiling", spy):
             for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection"):
                 with self.subTest(name=name):
-                    args = {"currency": "PLN"} if name == "budget_cashflow_projection" else None
-                    self.assertFalse((await self.call(name, args))["isError"])
+                    args = {"currency": "PLN", "horizon_days": 45} if name == "budget_cashflow_projection" else None
+                    res = await self.call(name, args)
+                    self.assertFalse(res["isError"], res)
+                    if name == "budget_cashflow_projection":
+                        self.assertNotIn("Invoice Shop", json.dumps(res["structuredContent"]))
             self.assertEqual(seen, [False, False, False])
             again = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
             self.assertEqual(again.status, 200)
