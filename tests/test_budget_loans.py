@@ -147,7 +147,12 @@ class LoansPureTests(unittest.TestCase):
         unlinked_ins = _hint("UBEZPIECZENIE POZYCZKI NR POZ/2025/112233", amount="35.00")
         en_unlinked_loan = _hint("MONTHLY MORTGAGE REPAYMENT", amount="1200.00")
         en_unlinked_ins = _hint("MORTGAGE PROTECTION INSURANCE", amount="55.00")
-        unrelated_car_ins = _hint("CAR INSURANCE POLICY", amount="95.00")
+        en_servicing_fee = _hint("MORTGAGE LOAN SERVICING FEE", amount="15.00")
+        en_loaner_vehicle_ins = _hint("LOANER VEHICLE INSURANCE", amount="75.00")
+        # Unrelated CAR INSURANCE POLICY with the exact same amount (350.00 EUR) and date (2026-11-15) as sched_eur:
+        unrelated_car_ins = _hint(
+            "CAR INSURANCE POLICY", amount="350.00", currency="EUR", last_date="2026-11-15",
+        )
         # Non-loan streaming subscription with the EXACT same amount (350.00 EUR) and date (2026-11-15) as sched_eur:
         streaming_overlap = _hint(
             "STREAMING BUNDLE", amount="350.00", currency="EUR", last_date="2026-11-15",
@@ -155,6 +160,26 @@ class LoansPureTests(unittest.TestCase):
         non_loan_sub = _hint("STREAMING SUBSCRIPTION", amount="49.99")
         matching_only_hint = RecurringHint(
             **{**unlinked_loan.__dict__, "label": "LAPSED LOAN", "normalized_label": "lapsed loan", "matching_only": True}
+        )
+
+        # Reference-linked English repayment also auto-pays its due month and deducts from upcoming totals:
+        en_ref = loan_references.loan_reference_candidates(
+            "MONTHLY MORTGAGE REPAYMENT REF LN/2025/334455", owner="alice", secret=SECRET,
+        )[0]
+        en_sched = _schedule(
+            "loan-en-linked",
+            label="English Home Mortgage",
+            amount="900.00",
+            currency="GBP",
+            due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=[{"hash": en_ref["hash"], "last4": en_ref["last4"]}],
+        )
+        en_linked_repayment = _hint(
+            "MONTHLY MORTGAGE REPAYMENT REF LN/2025/334455",
+            amount="900.00",
+            currency="GBP",
+            last_date="2026-12-10",
         )
 
         full = loans.evaluate_loans(
@@ -165,11 +190,12 @@ class LoansPureTests(unittest.TestCase):
             currency=None,
             account_timestamps={"acc-1": (NOW - 1800, NOW - 1800)},
             excluded_accounts=0,
-            schedules=(sched_pln, sched_disabled, sched_eur),
+            schedules=(sched_pln, sched_disabled, sched_eur, en_sched),
             hints=(
                 linked_inst, long_linked_ins, unlinked_loan, unlinked_ins,
-                en_unlinked_loan, en_unlinked_ins, unrelated_car_ins,
-                streaming_overlap, non_loan_sub, matching_only_hint,
+                en_unlinked_loan, en_unlinked_ins, en_servicing_fee, en_loaner_vehicle_ins,
+                unrelated_car_ins, streaming_overlap, non_loan_sub, matching_only_hint,
+                en_linked_repayment,
             ),
             snapshot_digest="a" * 64,
             schedules_version="b" * 64,
@@ -186,6 +212,7 @@ class LoansPureTests(unittest.TestCase):
         self.assertNotIn("987654", raw_dump)
         self.assertNotIn("445566", raw_dump)
         self.assertNotIn("112233", raw_dump)
+        self.assertNotIn("334455", raw_dump)
 
         pln_loan = next(row for row in full["loans"] if row["schedule_id"] == "loan-pln")
         self.assertIn("••••7654", pln_loan["label"])
@@ -197,8 +224,13 @@ class LoansPureTests(unittest.TestCase):
         self.assertEqual(disabled_row["upcoming_installments"], [])
 
         eur_row = next(row for row in full["loans"] if row["schedule_id"] == "loan-eur")
-        # Non-loan streaming overlap (350 EUR on Nov 15) is NOT misclassified as a matched loan instalment:
+        # Non-loan streaming overlap AND unrelated CAR INSURANCE POLICY overlap (350 EUR on Nov 15) are excluded:
         self.assertEqual(eur_row["matched_installments"], [])
+        self.assertEqual(eur_row["linked_insurance"], [])
+
+        gbp_row = next(row for row in full["loans"] if row["schedule_id"] == "loan-en-linked")
+        self.assertIn("2026-12", gbp_row["auto_paid_months"])
+        self.assertEqual([item["month"] for item in gbp_row["upcoming_installments"]], ["2027-01", "2027-02"])
 
         # Dec 31, Jan 31, Feb 28 (month-end clamping!)
         self.assertEqual(
@@ -240,11 +272,12 @@ class LoansPureTests(unittest.TestCase):
         )
         self.assertEqual(len(no_secret_res["loans"]), 1)
 
-        # Per-currency totals never mix PLN and EUR:
+        # Per-currency totals never mix EUR, GBP, and PLN:
         self.assertEqual(
             full["totals_by_currency"],
             [
                 {"currency": "EUR", "upcoming_installment_count": 2, "upcoming_installments_total": "700"},
+                {"currency": "GBP", "upcoming_installment_count": 2, "upcoming_installments_total": "1800"},
                 {"currency": "PLN", "upcoming_installment_count": 3, "upcoming_installments_total": "7200"},
             ],
         )

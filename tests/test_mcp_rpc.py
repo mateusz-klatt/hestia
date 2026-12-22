@@ -905,13 +905,15 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             enabled=True,
             expected_version=0,
         )
-        # Seed a non-null destination_target directly on Alice's schedule row to ensure non-vacuous redaction check:
-        with self.sessions.begin() as session:
-            row = session.get(db.BudgetMortgageSchedule, saved_alice["id"])
-            row.destination_kind = "owner_email"
-            row.destination_target = "alice-private@example.test"
+        # Inject a populated MortgageSchedule.destination_target at the RPC projection boundary for non-vacuous check:
+        from hestia.budget import analytics_views as an_views
+        orig_models = an_views._mortgage_models
 
-        res = await self.call("budget_loans", {"months": 3, "currency": "PLN"})
+        def with_populated_target(owner_arg, rows):
+            return [replace(item, destination_target="alice-private@example.test") for item in orig_models(owner_arg, rows)]
+
+        with mock.patch.object(an_views, "_mortgage_models", side_effect=with_populated_target):
+            res = await self.call("budget_loans", {"months": 3, "currency": "PLN"})
         self.assertFalse(res["isError"], res)
         payload = res["structuredContent"]
         self.assertIs(payload["principal_balance_available"], False)

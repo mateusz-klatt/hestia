@@ -16,12 +16,16 @@ _REFERENCES = re.compile(
 _NON_ALNUM = re.compile(r"[^A-Z0-9]")
 _TWO_DIGITS = re.compile(r"[0-9][A-Z]*[0-9]")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4}")
-_BANK_INSTALMENT = re.compile(r"\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b")
+_EN_REPAYMENT = (
+    r"\b(?:MORTGAGE|LOAN)\s+(?:REPAYMENT|INSTAL+MENT)S?\b"
+    r"|\b(?:REPAYMENT|INSTAL+MENT)S?\s+(?:OF\s+)?(?:MORTGAGE|LOAN)\b"
+)
+_BANK_INSTALMENT = re.compile(rf"\b(?:RATA|SPLATA)\s+(?:KREDYTU|POZYCZKI)\b|{_EN_REPAYMENT}")
 _INSURANCE = r"\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\b"
-_LOAN = r"\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN)\b"
+_LOAN = r"\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN|MORTGAGE)\b"
 _BANK_LOAN_INSURANCE = re.compile(rf"{_INSURANCE}.{{0,24}}{_LOAN}|{_LOAN}.{{0,24}}{_INSURANCE}")
 _OTHER_INSURANCE = re.compile(rf"{_INSURANCE}|\b(?:POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b")
-_LOAN_KEYWORDS = re.compile(r"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b")
+_LOAN_KEYWORDS = re.compile(rf"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b|{_EN_REPAYMENT}")
 _KEY_DOMAIN = b"hestia/budget/loan-reference/key/v1\0"
 _PAYLOAD_PREFIX = b"hestia/budget/loan-reference/v1\n"
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)

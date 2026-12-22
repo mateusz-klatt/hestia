@@ -14,11 +14,9 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-import re
 
 from . import analytics_core as core
 from . import forecast as forecast_mod
-from .loan_references import normalized_loan_label
 from .mortgage_reminders import (
     MortgageInputError,
     MortgageLimitError,
@@ -30,17 +28,6 @@ from .recurring import RecurringHint
 PRINCIPAL_BALANCE_NOTE = (
     "PSD2 / EnableBanking does not supply remaining loan principal balances for tracked bank "
     "accounts; only configured schedules and observed recurring bank debits are reported."
-)
-
-_EN_LOAN_TOKEN = r"\b(?:MORTGAGE[A-Z]*|LOAN[A-Z]*)\b"
-_EN_INSURANCE_TOKEN = r"\b(?:INSURANCE|POLICY|PROTECTION\s+INSURANCE)\b"
-_EN_LOAN_INSURANCE_RE = re.compile(
-    rf"{_EN_INSURANCE_TOKEN}.{{0,32}}{_EN_LOAN_TOKEN}|{_EN_LOAN_TOKEN}.{{0,32}}{_EN_INSURANCE_TOKEN}"
-)
-_EN_LOAN_INSTALMENT_RE = re.compile(
-    r"\bMORTGAGE[A-Z]*\b"
-    r"|\bLOAN\s+(?:REPAYMENT|INSTAL+MENT|PAYMENT)[A-Z]*\b"
-    r"|\b(?:REPAYMENT|INSTAL+MENT)\s+(?:OF\s+)?(?:LOAN|MORTGAGE)[A-Z]*\b"
 )
 
 
@@ -71,20 +58,6 @@ def validate_loans_query(months: str | None = None, currency: str | None = None)
         return forecast_mod.validate_forecast_query(months, currency)
     except forecast_mod.ForecastInputError:
         raise LoansInputError() from None
-
-
-def _effective_loan_kind(raw_label: str, base_kind: str | None) -> str | None:
-    """Classify pre-truncation recurring debit labels, recognizing explicit English mortgage wording."""
-    if base_kind in ("instalment", "insurance"):
-        return base_kind
-    norm = normalized_loan_label(raw_label)
-    if _EN_LOAN_INSURANCE_RE.search(norm):
-        return "insurance"
-    if base_kind == "other_insurance":
-        return "other_insurance"
-    if _EN_LOAN_INSTALMENT_RE.search(norm):
-        return "instalment"
-    return None
 
 
 def _match_and_partition_series(
@@ -119,9 +92,9 @@ def _match_and_partition_series(
     matched_installments_by_schedule: dict[str, list[dict]] = defaultdict(list)
     for match in selected_matches:
         sched_id = match.schedule.schedule_id
-        eff_kind = _effective_loan_kind(match.active.hint.label, match.active.loan_kind)
+        eff_kind = match.active.loan_kind
         safe_label = forecast_mod._bounded_label(match.active.hint.label)
-        if eff_kind in ("insurance", "other_insurance"):
+        if eff_kind == "insurance" or (eff_kind == "other_insurance" and match.match_type == "linked"):
             linked_insurance_by_schedule[sched_id].append({
                 "label": safe_label,
                 "amount": match.active.amount,
@@ -130,7 +103,11 @@ def _match_and_partition_series(
                 "matched_due_date": match.due,
                 "account_stale": match.active.account_stale,
             })
-        elif match.match_type in ("linked", "pair", "inferred") or eff_kind == "instalment":
+        elif (
+            (match.match_type == "linked" and eff_kind != "other_insurance")
+            or match.match_type in ("pair", "inferred")
+            or eff_kind == "instalment"
+        ):
             matched_installments_by_schedule[sched_id].append({
                 "label": safe_label,
                 "amount": match.active.amount,
@@ -145,11 +122,10 @@ def _match_and_partition_series(
     for item in active:
         if item.hint.matching_only or item.key in used_hints:
             continue
-        eff_kind = _effective_loan_kind(item.hint.label, item.loan_kind)
-        if eff_kind not in ("instalment", "insurance"):
+        if item.loan_kind not in ("instalment", "insurance"):
             continue
         unlinked.append({
-            "kind": eff_kind,
+            "kind": item.loan_kind,
             "label": forecast_mod._bounded_label(item.hint.label),
             "amount": item.amount,
             "currency": item.hint.currency,
