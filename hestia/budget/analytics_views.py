@@ -1948,7 +1948,19 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)
                 schedule_models = _mortgage_models(owner, schedules)
-                hints = _forecast_recurring(snapshot)
+                hint_snapshot = (
+                    {
+                        **{k: v for k, v in snapshot.items() if k not in ("_recurring", "_forecast_recurring")},
+                        "transactions": [
+                            row for row in snapshot["transactions"]
+                            if (core.effective_date(row["payload"]) or "") <= evaluation_date
+                        ],
+                    }
+                    if any((core.effective_date(row["payload"]) or "") > evaluation_date
+                           for row in snapshot["transactions"])
+                    else snapshot
+                )
+                hints = _forecast_recurring(hint_snapshot)
             baselines, estimator, conflicts = (
                 forecast_mod.baselines_for_snapshot(
                     snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps,

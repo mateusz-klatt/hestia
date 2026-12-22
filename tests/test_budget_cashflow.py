@@ -417,6 +417,7 @@ class CashflowPureTests(unittest.TestCase):
         # - 2026-12 rent (2200) is ALREADY booked on 2026-12-05 -> 0 inflow in Dec!
         # - 2027-01 rent (2200) is NOT booked yet -> projected on 2027-01-05!
         result = _evaluate(transactions=txs, horizon_days=40)
+        self.assertEqual(result["freshness"]["status"], "complete")
         self.assertEqual(result["starting_position"]["for_later_income_included"], "6000")
         inflow_events = [
             (day["date"], ev["category_id"], ev["budget_period"], ev["amount"])
@@ -503,6 +504,8 @@ class CashflowPureTests(unittest.TestCase):
             ],
             horizon_days=40,
         )
+        self.assertEqual(early_only_next["freshness"]["status"], "incomplete")
+        self.assertIn("missing_prior_income_history", early_only_next["freshness"]["reasons"])
         jan_feb_inflows = [
             (day["date"], ev["source"], ev["budget_period"], ev["amount"])
             for day in early_only_next["days"]
@@ -517,6 +520,27 @@ class CashflowPureTests(unittest.TestCase):
             ],
         )
 
+        # Partial rent receipts: 2 prior-month payers, only Tenant A paid in 2026-12 -> Tenant B still projected!
+        two_tenant_rent = _evaluate(
+            now=MID_MONTH_NOW,
+            settings=month_budget.MonthBudgetSettings(
+                income_category_ids=(), pass_through=PASS_THROUGH, income_window_start_day=1,
+            ),
+            transactions=[
+                _tx("rent-a-nov", "1100.00", "2026-11-05", category_id="rent", debtor_name="Tenant A"),
+                _tx("rent-b-nov", "1300.00", "2026-11-18", category_id="rent", debtor_name="Tenant B"),
+                _tx("rent-a-dec", "1100.00", "2026-12-05", category_id="rent", debtor_name="Tenant A"),
+            ],
+            horizon_days=15,
+        )
+        dec18_rent = [
+            (day["date"], ev["source"], ev["amount"])
+            for day in two_tenant_rent["days"]
+            for ev in day["events"]
+            if ev["direction"] == "inflow"
+        ]
+        self.assertEqual(dec18_rent, [("2026-12-18", "expected_rent", "1300")])
+
     def test_invariant_4_multi_currency_is_never_mixed_and_fallback_currency_resolves_cleanly(self):
         accounts = [
             _account("pln", "current", [_balance("ITAV", "1000.00", "PLN")], currency="PLN"),
@@ -528,6 +552,48 @@ class CashflowPureTests(unittest.TestCase):
         eur_only = _evaluate(accounts=accounts, currency="EUR", settings=None, horizon_days=3)
         self.assertEqual(eur_only["currency"], "EUR")
         self.assertEqual(eur_only["starting_position"]["starting_balance"], "500")
+
+        # Unrelated EUR, savings-account, future-dated, or ancient transfer candidates never degrade a complete PLN run:
+        unrelated_accs = [
+            _account("acc-cur", "current", [_balance("ITAV", "1000.00", "PLN")], currency="PLN"),
+            _account("acc-eur", "current", [_balance("ITAV", "500.00", "EUR")], currency="EUR"),
+            _account("acc-sav", "savings", [_balance("ITAV", "800.00", "PLN")], currency="PLN"),
+        ]
+        complete_pln_with_eur_transfer = _evaluate(
+            accounts=unrelated_accs,
+            account_timestamps={
+                "acc-cur": (NOW - 1800, NOW - 1800),
+                "acc-eur": (NOW - 1800, NOW - 1800),
+                "acc-sav": (NOW - 1800, NOW - 1800),
+            },
+            currency="PLN",
+            settings=month_budget.MonthBudgetSettings(
+                income_category_ids=("salary",), pass_through=None, income_window_start_day=18,
+            ),
+            transactions=[
+                _tx("sal-dec", "5000.00", "2026-11-20", account_id="acc-cur", currency="PLN", category_id="salary"),
+                _tx("sal-jan", "5000.00", "2026-12-18", account_id="acc-cur", currency="PLN", category_id="salary"),
+                {
+                    **_tx("eur-sug", "400.00", "2026-12-01", account_id="acc-eur", currency="EUR", category_id="salary"),
+                    "transfer": {"status": "suggested"},
+                },
+                {
+                    **_tx("sav-sug", "400.00", "2026-12-01", account_id="acc-sav", currency="PLN", category_id="salary"),
+                    "transfer": {"status": "suggested"},
+                },
+                {
+                    **_tx("fut-sug", "400.00", "2026-12-25", account_id="acc-cur", currency="PLN", category_id="salary"),
+                    "transfer": {"status": "suggested"},
+                },
+                {
+                    **_tx("old-sug", "400.00", "2025-01-05", account_id="acc-cur", currency="PLN", category_id="salary"),
+                    "transfer": {"status": "suggested"},
+                },
+            ],
+            horizon_days=5,
+        )
+        self.assertEqual(complete_pln_with_eur_transfer["freshness"]["status"], "complete")
+        self.assertNotIn("pending_transfer_candidates", complete_pln_with_eur_transfer["freshness"]["reasons"])
 
         # Empty accounts fall back to sole active schedule/hint currency, or fail closed if empty/ambiguous:
         fallback_view = _evaluate(
@@ -764,6 +830,106 @@ class CashflowPureTests(unittest.TestCase):
         with self.assertRaises(cashflow.CashflowLimitError):
             cashflow._checked_sub(f"-{max_str}", max_str)
 
+        # Prior overdue schedules and combined events strictly enforce MAX_CASHFLOW_EVENTS (4,368):
+        many_old_schedules = tuple(
+            _schedule(f"old-{idx}", due_day=10, start_date="2000-01-01", paid_months=())
+            for idx in range(24)
+        )
+        with self.assertRaises(cashflow.CashflowLimitError):
+            _evaluate(schedules=many_old_schedules, settings=None, horizon_days=1)
+
+        with mock.patch.object(cashflow, "MAX_CASHFLOW_EVENTS", 1), self.assertRaises(cashflow.CashflowLimitError):
+            _evaluate(
+                settings=None,
+                horizon_days=3,
+                scenarios=(
+                    {"label": "S1", "direction": "outflow", "date": "2026-12-19", "amount": "10.00", "status": "planned"},
+                    {"label": "S2", "direction": "outflow", "date": "2026-12-20", "amount": "10.00", "status": "planned"},
+                ),
+            )
+
+    def test_future_dated_debit_never_clears_prior_overdue_instalment(self):
+        from dataclasses import replace
+        from hestia.budget import loan_references
+
+        dec1_now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc).timestamp()
+        ref_secret = b"cashflow-dec1-ref-secret"
+        ref_cand = loan_references.loan_reference_candidates(
+            "RATA KREDYTU NR KRD/2024/998877", owner="alice", secret=ref_secret,
+        )[0]
+        sched = _schedule(
+            "mort-nov30", due_day=30, amount="1200.00", start_date="2026-09-01",
+            paid_months=("2026-09", "2026-10"),
+            match_references=[{"hash": ref_cand["hash"], "last4": ref_cand["last4"]}],
+        )
+        # Future-dated occurrence on 2026-12-02 (within 5 days of 2026-11-30!) must be cut off on 2026-12-01:
+        future_linked_hint = RecurringHint(
+            label="RATA KREDYTU NR KRD/2024/998877",
+            normalized_label="rata kredytu nr krd/2024/998877",
+            label_source="remittance",
+            amount="1200.00",
+            currency="PLN",
+            cadence="monthly",
+            occurrence_count=3,
+            distinct_months=3,
+            first_date="2026-09-30",
+            last_date="2026-12-02",
+            min_gap_days=28,
+            max_gap_days=33,
+            account_ids=("acc-cur",),
+            evidence=(
+                RecurringOccurrence("acc-cur", "m-sep", "2026-09-30", "fp1"),
+                RecurringOccurrence("acc-cur", "m-oct", "2026-10-30", "fp2"),
+                RecurringOccurrence("acc-cur", "m-dec-fut", "2026-12-02", "fp3"),
+            ),
+        )
+        # Also cover _cutoff_hints edge branches (first_date > eval, <2 remaining evidence, match_evidence-only):
+        extra_hints = (
+            replace(future_linked_hint, first_date="2026-12-05", last_date="2026-12-05"),
+            replace(
+                future_linked_hint,
+                evidence=(
+                    RecurringOccurrence("acc-cur", "one-past", "2026-10-30", "fp2"),
+                    RecurringOccurrence("acc-cur", "one-fut", "2026-12-02", "fp3"),
+                ),
+            ),
+            replace(
+                future_linked_hint,
+                label="Synthetic Match Only",
+                normalized_label="synthetic match only",
+                evidence=(),
+                match_evidence=(
+                    RecurringOccurrence("acc-cur", "me-past", "2026-10-20", "fp2"),
+                    RecurringOccurrence("acc-cur", "me-fut", "2026-12-03", "fp3"),
+                ),
+            ),
+            replace(
+                future_linked_hint,
+                label="Synthetic Empty Future",
+                normalized_label="synthetic empty future",
+                evidence=(),
+                match_evidence=(),
+                last_date="2026-12-04",
+            ),
+        )
+        dec1_acc = _account("acc-cur", "current", [_balance("ITAV", "5000.00")], now=dec1_now)
+        res = _evaluate(
+            now=dec1_now,
+            accounts=[dec1_acc],
+            account_timestamps={"acc-cur": (dec1_now - 1800, dec1_now - 1800)},
+            schedules=(sched,),
+            hints=(future_linked_hint, *extra_hints),
+            reference_secret=ref_secret,
+            settings=None,
+            horizon_days=5,
+        )
+        self.assertIn("overdue_prior_month_schedules", res["freshness"]["reasons"])
+        day0_overdue = [
+            (ev["schedule_id"], ev["original_due_date"], ev["past_due"])
+            for ev in res["days"][0]["events"]
+        ]
+        self.assertEqual(day0_overdue, [("mort-nov30", "2026-11-30", True)])
+
 
 class CashflowStoreSnapshotTests(ProjectionCase):
     def setUp(self):
@@ -854,6 +1020,8 @@ class CashflowStoreSnapshotTests(ProjectionCase):
             "owner", self.accounts["a"], "sal-nov", mode="manual", kind="income", category_id=salary_id,
             expected_version=0, expected_fingerprint=self.fingerprint("a", "sal-nov"),
         )
+        # Future-dated transaction (> evaluation_date 2026-12-19) exercises the store-level hint_snapshot cutoff:
+        self._add_named_tx("a", "fut-debit", "45.00", "2026-12-28", direction="DBIT", party_name="Future Bill")
 
         cfg = {
             "owner": month_budget.MonthBudgetSettings(
@@ -873,6 +1041,15 @@ class CashflowStoreSnapshotTests(ProjectionCase):
         self.assertEqual(without_base["summary"]["total_inflows"], "5000")
         self.assertEqual(without_base["summary"]["total_outflows"], "0")
         self.assertGreater(float(with_base["summary"]["total_outflows"]), 0.0)
+
+        # Also exercise the no-future-transaction branch of cashflow_projection:
+        with self.sessions.begin() as session:
+            session.query(db.BudgetTransactionMetadata).filter_by(entry_reference="fut-debit").delete()
+            session.query(db.BudgetTransaction).filter_by(entry_reference="fut-debit").delete()
+        analytics_views.clear_projection_cache()
+        with mock.patch.object(month_budget, "load_month_config", return_value={"owner": cfg["owner"]}):
+            no_future_res = self.views.cashflow_projection("owner", horizon_days=5)
+        self.assertEqual(no_future_res["summary"]["total_inflows"], "5000")
 
         # Error mappings on cashflow_projection:
         with mock.patch.object(

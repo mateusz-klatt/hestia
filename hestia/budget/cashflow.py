@@ -29,6 +29,7 @@ MIN_HORIZON_DAYS = 1
 MAX_HORIZON_DAYS = 90
 MAX_SCENARIOS = 50
 MAX_SCENARIO_LABEL = 128
+MAX_CASHFLOW_EVENTS = forecast_mod.MAX_FORECAST_ITEMS
 
 _ZERO = "0"
 _MAX_SAFE_INTEGER = 2**53 - 1
@@ -196,15 +197,15 @@ def _filter_income_transactions(
     transfers: Sequence[Mapping],
     scan_limited: bool,
     settings: month.MonthBudgetSettings | None,
-) -> tuple[list[Mapping], set[str]]:
-    reasons: set[str] = set()
+) -> tuple[list[Mapping], list[tuple[str, str | None, str | None, str]]]:
+    flagged: list[tuple[str, str | None, str | None, str]] = []
     if settings is None:
-        return list(transactions), reasons
+        return list(transactions), flagged
     tracked_cats = set(settings.income_category_ids)
     if settings.pass_through is not None:
         tracked_cats.add(settings.pass_through.rent_category_id)
     if not tracked_cats:
-        return list(transactions), reasons
+        return list(transactions), flagged
 
     per_account_identities = {
         acct_id: core.identity_pair_set(values) for acct_id, values in identities.items()
@@ -223,6 +224,8 @@ def _filter_income_transactions(
         counterpart_outside = (acct_id, entry_ref) in future_accepted
         eff = row.get("base_effective", row["effective"]) if counterpart_outside else row["effective"]
         if eff["kind"] == "income" and eff["category_id"] in tracked_cats:
+            tx_currency = payload.get("currency")
+            posting_date = core.effective_date(payload)
             transfer_status = (row.get("transfer") or {}).get("status")
             metadata = row.get("metadata")
             own_identity_match = bool(
@@ -231,20 +234,77 @@ def _filter_income_transactions(
                 and (core.identity_pair_set(metadata.get("debtor_accounts", ())) & other_owned[acct_id])
             )
             if transfer_status == "suggested" or own_identity_match:
-                reasons.add("pending_transfer_candidates")
+                flagged.append((acct_id, tx_currency, posting_date, "pending_transfer_candidates"))
                 sanitized.append({**row, "effective": {**eff, "kind": "transfer"}})
                 continue
             if transfer_status in ("review", "boundary") or counterpart_outside:
-                reasons.add("unresolved_transfer_candidates")
+                flagged.append((acct_id, tx_currency, posting_date, "unresolved_transfer_candidates"))
                 sanitized.append({**row, "effective": {**eff, "kind": "transfer"}})
                 continue
             if scan_limited:
-                reasons.add("transfer_scan_limited")
+                flagged.append((acct_id, tx_currency, posting_date, "transfer_scan_limited"))
         if counterpart_outside:
             sanitized.append({**row, "effective": eff})
         else:
             sanitized.append(row)
-    return sanitized, reasons
+    return sanitized, flagged
+
+
+def _relevant_history_start(
+    evaluation_date: str,
+    current_period: str,
+    settings: month.MonthBudgetSettings | None,
+) -> str:
+    candidates = [evaluation_date]
+    if settings is not None:
+        if settings.income_category_ids:
+            active_inc = month._income_period_for_posting_date(
+                evaluation_date, settings.income_window_start_day,
+            )
+            older_inc = month._shift_period(active_inc, -2)
+            candidates.append(month._income_window(older_inc, settings.income_window_start_day)[0])
+        if settings.pass_through is not None:
+            prev_cal = month._shift_period(current_period, -1)
+            candidates.append(f"{prev_cal}-01")
+    return min(candidates)
+
+
+def _cutoff_hints(
+    hints: Sequence[RecurringHint],
+    evaluation_date: str,
+) -> tuple[RecurringHint, ...]:
+    sanitized: list[RecurringHint] = []
+    for hint in hints:
+        if hint.first_date > evaluation_date:
+            continue
+        has_future_ev = any(occ.date > evaluation_date for occ in hint.evidence)
+        has_future_mev = any(occ.date > evaluation_date for occ in hint.match_evidence)
+        if not has_future_ev and not has_future_mev and hint.last_date <= evaluation_date:
+            sanitized.append(hint)
+            continue
+        ev = tuple(occ for occ in hint.evidence if occ.date <= evaluation_date)
+        mev = tuple(occ for occ in hint.match_evidence if occ.date <= evaluation_date)
+        if hint.evidence:
+            if len(ev) < 2:
+                continue
+            new_last = ev[-1].date
+            occ_count = len(ev)
+            dist_months = len({occ.date[:7] for occ in ev})
+        else:
+            if not mev:
+                continue
+            new_last = mev[-1].date
+            occ_count = hint.occurrence_count
+            dist_months = hint.distinct_months
+        sanitized.append(replace(
+            hint,
+            last_date=new_last,
+            occurrence_count=occ_count,
+            distinct_months=dist_months,
+            evidence=ev,
+            match_evidence=mev,
+        ))
+    return tuple(sanitized)
 
 
 def _required_coverage_start(
@@ -452,7 +512,7 @@ def _project_expected_inflows(
     older_inc_period = month._shift_period(completed_inc_period, -1)
 
     income_by_period_cat: dict[tuple[str, str], list[month._IncomeCredit]] = defaultdict(list)
-    rent_by_cal_month: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    rent_by_cal_month: dict[str, list[month._IncomeCredit]] = defaultdict(list)
 
     for row in transactions:
         if row["account_id"] not in open_current_account_ids:
@@ -472,17 +532,71 @@ def _project_expected_inflows(
             continue
         cat_id = effective["category_id"]
         posting_day = date.fromisoformat(posting_date).day
+        credit = month._IncomeCredit(
+            row["account_id"], row["entry_reference"], amount,
+            posting_day, month._normalize_debtor_name(row["metadata"]),
+        )
         if cat_id in income_set:
             inc_period = month._income_period_for_posting_date(posting_date, start_day)
-            income_by_period_cat[(inc_period, cat_id)].append(month._IncomeCredit(
-                row["account_id"], row["entry_reference"], amount,
-                posting_day, month._normalize_debtor_name(row["metadata"]),
-            ))
+            income_by_period_cat[(inc_period, cat_id)].append(credit)
         if rent_cat_id is not None and cat_id == rent_cat_id:
-            rent_by_cal_month[posting_date[:7]].append((amount, posting_day))
+            rent_by_cal_month[posting_date[:7]].append(credit)
 
     dated_inflows: list[tuple[str, dict]] = []
     unscheduled: list[dict] = []
+
+    def _emit_inflow_item(cat_id: str, budget_period: str, amount: str, exp_date: str | None, source: str) -> None:
+        if exp_date is None:
+            reasons.add("undated_expected_income")
+            unscheduled.append({
+                "category_id": cat_id,
+                "name": names[cat_id],
+                "budget_period": budget_period,
+                "amount": amount,
+                "currency": target_currency,
+                "source": source,
+                "basis": "estimated",
+                "confidence": "low",
+                "expected_date": None,
+                "past_due": False,
+            })
+        elif exp_date < evaluation_date:
+            reasons.add("overdue_expected_income")
+            unscheduled.append({
+                "category_id": cat_id,
+                "name": names[cat_id],
+                "budget_period": budget_period,
+                "amount": amount,
+                "currency": target_currency,
+                "source": source,
+                "basis": "estimated",
+                "confidence": "low",
+                "expected_date": exp_date,
+                "original_expected_date": exp_date,
+                "past_due": True,
+            })
+        elif exp_date <= end_date:
+            dated_inflows.append((exp_date, {
+                "direction": "inflow",
+                "source": source,
+                "basis": "estimated",
+                "confidence": "estimated",
+                "category_id": cat_id,
+                "name": names[cat_id],
+                "label": names[cat_id],
+                "budget_period": budget_period,
+                "amount": amount,
+                "currency": target_currency,
+                "past_due": False,
+            }))
+
+    for cat_id in sorted(settings.income_category_ids):
+        has_completed = bool(
+            income_by_period_cat.get((completed_inc_period, cat_id))
+            or income_by_period_cat.get((older_inc_period, cat_id))
+        )
+        if not has_completed and open_current_account_ids:
+            reasons.add("missing_prior_income_history")
 
     # Evaluate every budget period >= active_inc_period whose income window overlaps [evaluation_date, end_date].
     period_cursor = active_inc_period
@@ -503,8 +617,6 @@ def _project_expected_inflows(
                     else income_by_period_cat.get((active_inc_period, cat_id), [])
                 )
                 if not ref_rows:
-                    if not booked_rows and open_current_account_ids:
-                        reasons.add("missing_prior_income_history")
                     continue
                 # Pass a 31-day anchor month so _expected_income_for_category preserves row.day (1..31) losslessly,
                 # then place each expected day into the actual calendar month of [w_start, w_end].
@@ -519,49 +631,7 @@ def _project_expected_inflows(
                         None if raw_exp is None
                         else _window_expected_date(int(raw_exp[8:10]), period_cursor, start_day, w_start, w_end)
                     )
-                    if exp_date is None:
-                        reasons.add("undated_expected_income")
-                        unscheduled.append({
-                            "category_id": cat_id,
-                            "name": names[cat_id],
-                            "budget_period": period_cursor,
-                            "amount": item["amount"],
-                            "currency": target_currency,
-                            "source": "expected_income",
-                            "basis": "estimated",
-                            "confidence": "low",
-                            "expected_date": None,
-                            "past_due": False,
-                        })
-                    elif exp_date < evaluation_date:
-                        reasons.add("overdue_expected_income")
-                        unscheduled.append({
-                            "category_id": cat_id,
-                            "name": names[cat_id],
-                            "budget_period": period_cursor,
-                            "amount": item["amount"],
-                            "currency": target_currency,
-                            "source": "expected_income",
-                            "basis": "estimated",
-                            "confidence": "low",
-                            "expected_date": exp_date,
-                            "original_expected_date": exp_date,
-                            "past_due": True,
-                        })
-                    elif exp_date <= end_date:
-                        dated_inflows.append((exp_date, {
-                            "direction": "inflow",
-                            "source": "expected_income",
-                            "basis": "estimated",
-                            "confidence": "estimated",
-                            "category_id": cat_id,
-                            "name": names[cat_id],
-                            "label": names[cat_id],
-                            "budget_period": period_cursor,
-                            "amount": item["amount"],
-                            "currency": target_currency,
-                            "past_due": False,
-                        }))
+                    _emit_inflow_item(cat_id, period_cursor, item["amount"], exp_date, "expected_income")
         period_cursor = month._shift_period(period_cursor, 1)
 
     if rent_cat_id is not None:
@@ -569,56 +639,31 @@ def _project_expected_inflows(
         end_cal = end_date[:7]
         prev_rent = rent_by_cal_month.get(prev_period, [])
         cur_rent = rent_by_cal_month.get(current_period, [])
+        if not prev_rent and open_current_account_ids:
+            reasons.add("missing_prior_income_history")
         while cal_cursor <= end_cal:
             booked_rent = rent_by_cal_month.get(cal_cursor, [])
             # Always prefer the latest closed calendar month (prev_rent) over the in-progress current_period.
             ref_rent = prev_rent if (cal_cursor == current_period or prev_rent) else cur_rent
-            if not booked_rent and ref_rent:
-                rent_item = month._expected_rent_item(rent_cat_id, cal_cursor, ref_rent)
-                exp_date = rent_item["expected_date"]
-                if exp_date is None:
-                    reasons.add("undated_expected_income")
-                    unscheduled.append({
-                        "category_id": rent_cat_id,
-                        "name": names[rent_cat_id],
-                        "budget_period": cal_cursor,
-                        "amount": rent_item["amount"],
-                        "currency": target_currency,
-                        "source": "expected_rent",
-                        "basis": "estimated",
-                        "confidence": "low",
-                        "expected_date": None,
-                        "past_due": False,
-                    })
-                elif exp_date < evaluation_date:
-                    reasons.add("overdue_expected_income")
-                    unscheduled.append({
-                        "category_id": rent_cat_id,
-                        "name": names[rent_cat_id],
-                        "budget_period": cal_cursor,
-                        "amount": rent_item["amount"],
-                        "currency": target_currency,
-                        "source": "expected_rent",
-                        "basis": "estimated",
-                        "confidence": "low",
-                        "expected_date": exp_date,
-                        "original_expected_date": exp_date,
-                        "past_due": True,
-                    })
-                elif exp_date <= end_date:
-                    dated_inflows.append((exp_date, {
-                        "direction": "inflow",
-                        "source": "expected_rent",
-                        "basis": "estimated",
-                        "confidence": "estimated",
-                        "category_id": rent_cat_id,
-                        "name": names[rent_cat_id],
-                        "label": names[rent_cat_id],
-                        "budget_period": cal_cursor,
-                        "amount": rent_item["amount"],
-                        "currency": target_currency,
-                        "past_due": False,
-                    }))
+            if ref_rent:
+                if not booked_rent and all(not row.norm_name for row in ref_rent):
+                    rent_item = month._expected_rent_item(
+                        rent_cat_id, cal_cursor, [(row.amount, row.day) for row in ref_rent],
+                    )
+                    rent_items = [rent_item]
+                    rent_partial = rent_item["expected_date"] is None
+                else:
+                    cal_end = month._calendar_expected_date(31, cal_cursor)
+                    rent_items, rent_partial = month._expected_income_for_category(
+                        rent_cat_id, cal_cursor, f"{cal_cursor}-01", cal_end, ref_rent, booked_rent,
+                    )
+                if rent_partial:
+                    reasons.add("partial_expected_income")
+                for rent_item in rent_items:
+                    _emit_inflow_item(
+                        rent_cat_id, cal_cursor, rent_item["amount"],
+                        rent_item["expected_date"], "expected_rent",
+                    )
             cal_cursor = month._shift_period(cal_cursor, 1)
 
     return dated_inflows, unscheduled, reasons
@@ -649,6 +694,8 @@ def _prior_overdue_schedule_events(
         while m_cursor < last_month:
             due = forecast_mod._due_date(sched, m_cursor)
             if due is not None and m_cursor not in paid:
+                if len(overdue_events) >= MAX_CASHFLOW_EVENTS:
+                    raise CashflowLimitError()
                 overdue_events.append({
                     "direction": "outflow",
                     "source": "mortgage",
@@ -696,7 +743,7 @@ def evaluate_cashflow_projection(
     try:
         validated_ts = month._validate_timestamp(evaluated_at)
         prelim_eval_date, _ = month.warsaw_date(validated_ts)
-        filtered_txs, transfer_reasons = _filter_income_transactions(
+        filtered_txs, flagged_transfers = _filter_income_transactions(
             transactions,
             evaluation_date=prelim_eval_date,
             identities={} if identities is None else identities,
@@ -723,7 +770,8 @@ def evaluate_cashflow_projection(
         if not evaluation_date <= scenario["date"] <= end_date:
             raise CashflowInputError()
 
-    target_currency = _resolve_currency(currency, money_view, schedules, hints)
+    effective_hints = _cutoff_hints(hints, evaluation_date)
+    target_currency = _resolve_currency(currency, money_view, schedules, effective_hints)
     months_needed = _months_spanning(evaluation_date, end_date)
     try:
         auto_paid = (
@@ -732,7 +780,7 @@ def evaluate_cashflow_projection(
                 evaluation_date=evaluation_date,
                 account_timestamps=account_timestamps,
                 schedules=schedules,
-                hints=hints,
+                hints=effective_hints,
                 reference_secret=reference_secret,
             )
             if reference_secret is not None
@@ -747,7 +795,7 @@ def evaluate_cashflow_projection(
         forecast_view = forecast_mod.evaluate_forecast(
             owner=owner, evaluation_date=evaluation_date, months=months_needed, currency=target_currency,
             account_timestamps=account_timestamps, excluded_accounts=excluded_accounts,
-            schedules=schedules_with_auto, hints=hints, snapshot_digest=snapshot_digest,
+            schedules=schedules_with_auto, hints=effective_hints, snapshot_digest=snapshot_digest,
             schedules_version=schedules_version,
             baselines=baselines if include_category_baselines else (),
             baseline_estimator=baseline_estimator,
@@ -766,12 +814,19 @@ def evaluate_cashflow_projection(
         forecast_stale_ids=forecast_view["stale_account_ids"],
         excluded_accounts=excluded_accounts,
     )
-    reasons.update(transfer_reasons)
     open_current_ids = frozenset(
         acc["account_id"]
         for acc in money_view["accounts"]
         if acc["kind"] == "current" and acc["currency"] == target_currency
     )
+    min_history_start = _relevant_history_start(evaluation_date, current_period, settings)
+    for acct_id, tx_curr, posting_date, tr_reason in flagged_transfers:
+        if (acct_id in open_current_ids
+                and tx_curr == target_currency
+                and posting_date is not None
+                and min_history_start <= posting_date <= evaluation_date):
+            reasons.add(tr_reason)
+
     dated_inflows, unscheduled_inflows, inflow_reasons = _project_expected_inflows(
         transactions=filtered_txs, open_current_account_ids=open_current_ids,
         categories=categories, settings=settings,
@@ -781,8 +836,10 @@ def evaluate_cashflow_projection(
     reasons.update(inflow_reasons)
 
     events_by_day: dict[str, list[dict]] = defaultdict(list)
+    total_events = len(unscheduled_inflows)
     for placed_day, event in dated_inflows:
         events_by_day[placed_day].append(event)
+        total_events += 1
     prior_overdue = _prior_overdue_schedule_events(
         schedules_with_auto, evaluation_date=evaluation_date, target_currency=target_currency,
     )
@@ -790,6 +847,7 @@ def evaluate_cashflow_projection(
         reasons.add("overdue_prior_month_schedules")
     for overdue_ev in prior_overdue:
         events_by_day[evaluation_date].append(overdue_ev)
+        total_events += 1
 
     for month_row in forecast_view["months"]:
         for item in month_row["items"]:
@@ -811,6 +869,11 @@ def evaluate_cashflow_projection(
             if exp_date < evaluation_date:
                 out_event["original_due_date"] = exp_date
             events_by_day[placed_day].append(out_event)
+            total_events += 1
+
+    total_events += len(scenarios)
+    if total_events > MAX_CASHFLOW_EVENTS:
+        raise CashflowLimitError()
 
     for scenario in scenarios:
         basis = "scenario_verified" if scenario["status"] == "verified" else "scenario_planned"
