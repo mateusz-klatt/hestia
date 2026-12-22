@@ -10,6 +10,7 @@ Never exposes raw IBANs (including IBAN-shaped operator connection IDs) or bank 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 import hashlib
 import json
 import re
@@ -28,6 +29,12 @@ from .views import BudgetQueryError
 MAX_CONNECTION_ID = 128
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CONN_ALIAS_DOMAIN = b"hestia/budget/sync-connection-alias/v1\0"
+_RESERVED_CONN_ALIAS_RE = re.compile(r"\Aconn_[0-9a-f]{16,}\Z", re.IGNORECASE)
+_UUID_RE = re.compile(
+    r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z",
+    re.IGNORECASE,
+)
+_SEPARATOR_RE = re.compile(r"[\s._/-]+")
 
 
 def parse_sync_status_arguments(args) -> dict:
@@ -44,9 +51,20 @@ def parse_sync_status_arguments(args) -> dict:
     return {"connection_id": conn_id}
 
 
+def _needs_connection_alias(raw_id: str) -> bool:
+    if _RESERVED_CONN_ALIAS_RE.match(raw_id) is not None:
+        return True
+    if _UUID_RE.match(raw_id) is not None:
+        return False
+    return (
+        forecast_mod._IBAN_LIKE.search(raw_id) is not None
+        or forecast_mod._IBAN_LIKE.search(_SEPARATOR_RE.sub(" ", raw_id)) is not None
+    )
+
+
 def _public_connection_id(owner: str, raw_id: str) -> str:
-    """Mask IBAN-like connection IDs behind a deterministic per-owner opaque alias."""
-    if forecast_mod._IBAN_LIKE.search(raw_id) is None:
+    """Mask IBAN-like connection IDs (and reserved ``conn_<hex>`` IDs) behind a deterministic opaque alias."""
+    if not _needs_connection_alias(raw_id):
         return raw_id
     digest = hashlib.sha256(
         _CONN_ALIAS_DOMAIN + owner.encode("utf-8") + b"\0" + raw_id.encode("utf-8")
@@ -92,24 +110,48 @@ def _required_window_start(evaluation_date: str, settings: month_mod.MonthBudget
     return min(candidates)
 
 
-def _required_balance_end(account_row: db.BudgetAccount, bal_ts: int | float, now: int | float,
-                          evaluation_date: str) -> str:
+def _valid_iso_day(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _required_balance_end(
+    account_row: db.BudgetAccount,
+    bal_ts: int | float,
+    now: int | float,
+    evaluation_date: str,
+) -> tuple[str, bool]:
     bal_date = month_mod.warsaw_date(min(float(bal_ts), float(now)))[0]
+    if not account_row.balances_json:
+        return bal_date, True
+    try:
+        entries = json.loads(account_row.balances_json)
+    except ValueError:
+        return bal_date, False
+    if not isinstance(entries, list):
+        return bal_date, False
     ref_dates = [bal_date]
-    if account_row.balances_json:
-        try:
-            entries = json.loads(account_row.balances_json)
-        except ValueError:
-            entries = ()
-        if isinstance(entries, list):
-            for entry in entries:
-                if (isinstance(entry, Mapping)
-                        and entry.get("balance_type") == "ITAV"
-                        and isinstance(entry.get("reference_date"), str)
-                        and len(entry["reference_date"]) == 10
-                        and entry["reference_date"] <= evaluation_date):
-                    ref_dates.append(entry["reference_date"])
-    return max(ref_dates)
+    usable = True
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            usable = False
+            continue
+        if entry.get("balance_type") != "ITAV":
+            continue
+        ref_date = entry.get("reference_date")
+        if ref_date is None:
+            continue
+        if not _valid_iso_day(ref_date):
+            usable = False
+            continue
+        ref_dates.append(ref_date)
+        if ref_date > evaluation_date:
+            usable = False
+    return max(ref_dates), usable
 
 
 def _coverage_summary(
@@ -142,14 +184,20 @@ def _coverage_summary(
         and coverage["balances_at"] == coverage["transactions_at"]
     )
     if aligned:
-        required_end = _required_balance_end(account_row, bal_ts, now, evaluation_date)
-        covers_balance = coverage["date_to"] >= required_end
+        required_end, balance_usable = _required_balance_end(account_row, bal_ts, now, evaluation_date)
+        covers_balance = balance_usable and coverage["date_to"] >= required_end
         covers_window = covers_balance and coverage["date_from"] <= required_start
     else:
         covers_balance = False
         covers_window = False
     return {
-        "ready": bool(aligned and covers_window and not account_row.closed and not tx_comp["stale"]),
+        "ready": bool(
+            aligned
+            and covers_window
+            and not account_row.closed
+            and not bal_comp["stale"]
+            and not tx_comp["stale"]
+        ),
         "aligned_with_balances": aligned,
         "covers_balance_date": covers_balance,
         "covers_active_window": covers_window,
@@ -174,12 +222,9 @@ def read_bank_sync_status(store, principal: str, *, actor: str, connection_id: s
             .where(db.BudgetConnection.owner == owner)
             .order_by(db.BudgetConnection.id)
         ))
+        public_ids = {row.id: _public_connection_id(owner, row.id) for row in all_conns}
         if connection_id is not None:
-            conn_rows = [
-                row for row in all_conns
-                if _public_connection_id(owner, row.id) == connection_id
-                or (forecast_mod._IBAN_LIKE.search(row.id) is None and row.id == connection_id)
-            ]
+            conn_rows = [row for row in all_conns if public_ids[row.id] == connection_id]
             if not conn_rows:
                 raise BudgetNotFound()
         else:
@@ -296,7 +341,7 @@ def read_bank_sync_status(store, principal: str, *, actor: str, connection_id: s
                 })
 
             conn_entry = {
-                "connection_id": _public_connection_id(owner, conn.id),
+                "connection_id": public_ids[conn.id],
                 "bank_name": conn.bank_name,
                 "country": conn.country,
                 "enabled": conn.enabled,

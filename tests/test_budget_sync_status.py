@@ -46,6 +46,8 @@ class SyncStatusTests(AnalyticsCase):
         acc_c = self.accounts["c"]
         acc_d = self.accounts["d"]
         iban_conn_raw = "PL61109010140000071219818874"
+        hyphen_iban_raw = "PL61-1090-1014-0000-0712-1981-9999"
+        iban_expected_alias = sync_status._public_connection_id("owner", iban_conn_raw)
         with self.sessions.begin() as session:
             row_a = session.get(db.BudgetAccount, acc_a)
             row_b = session.get(db.BudgetAccount, acc_b)
@@ -60,13 +62,19 @@ class SyncStatusTests(AnalyticsCase):
             conn.failures = 2
             conn.next_attempt = self.now + 600
 
-            # Also add a connection whose operator ID is a compact IBAN:
-            session.add(db.BudgetConnection(
-                id=iban_conn_raw, owner="owner", application_id=conn.application_id,
-                bank_name="IBAN ID Bank", country="PL",
-                enabled=True, paused=False, valid_until=self.now + 86400 * 30,
-                failures=0, next_attempt=0,
-            ))
+            # Add compact IBAN connection, hyphenated IBAN connection, and a literal connection whose raw ID
+            # matches the compact IBAN's emitted alias (must NOT collide!):
+            for extra_id, extra_bank in (
+                (iban_conn_raw, "IBAN ID Bank"),
+                (hyphen_iban_raw, "Hyphen IBAN Bank"),
+                (iban_expected_alias, "Literal Alias Bank"),
+            ):
+                session.add(db.BudgetConnection(
+                    id=extra_id, owner="owner", application_id=conn.application_id,
+                    bank_name=extra_bank, country="PL",
+                    enabled=True, paused=False, valid_until=self.now + 86400 * 30,
+                    failures=0, next_attempt=0,
+                ))
 
             row_a.enabled = True
             row_a.configured = True
@@ -208,23 +216,47 @@ class SyncStatusTests(AnalyticsCase):
             owner_view = sync_status.read_bank_sync_status(self.http_store, "owner", actor="owner")
 
         self.assertFalse(owner_view["delegated"])
-        self.assertEqual(owner_view["summary"]["connection_count"], 2)
+        self.assertEqual(owner_view["summary"]["connection_count"], 4)
         self.assertEqual(owner_view["summary"]["renewal_due_count"], 1)
         self.assertGreaterEqual(owner_view["summary"]["stale_account_count"], 1)
         self.assertEqual(owner_view["summary"]["error_account_count"], 3)
-        # Raw IBAN never leaks (neither from account identity nor from IBAN-shaped connection.id!):
-        self.assertNotIn(iban_conn_raw, json.dumps(owner_view))
+        # Raw IBANs (compact or hyphenated) never leak, and UUID connection IDs stay unaliased:
+        dumped_owner = json.dumps(owner_view)
+        self.assertNotIn(iban_conn_raw, dumped_owner)
+        self.assertNotIn(hyphen_iban_raw, dumped_owner)
+        uuid_id = "550e8400-e29b-41d4-a716-446655440000"
+        self.assertEqual(sync_status._public_connection_id("owner", uuid_id), uuid_id)
 
         iban_alias = next(
             c["connection_id"] for c in owner_view["connections"] if c["bank_name"] == "IBAN ID Bank"
         )
-        self.assertTrue(iban_alias.startswith("conn_"))
-        # Filtering by the opaque alias succeeds, whereas filtering by the raw IBAN is not accepted as unmasked ID:
-        alias_filtered = sync_status.read_bank_sync_status(
-            self.http_store, "owner", actor="owner", connection_id=iban_alias,
+        hyphen_alias = next(
+            c["connection_id"] for c in owner_view["connections"] if c["bank_name"] == "Hyphen IBAN Bank"
         )
-        self.assertEqual(len(alias_filtered["connections"]), 1)
-        self.assertEqual(alias_filtered["connections"][0]["connection_id"], iban_alias)
+        literal_alias = next(
+            c["connection_id"] for c in owner_view["connections"] if c["bank_name"] == "Literal Alias Bank"
+        )
+        self.assertEqual(iban_alias, iban_expected_alias)
+        self.assertTrue(hyphen_alias.startswith("conn_"))
+        self.assertTrue(literal_alias.startswith("conn_"))
+        self.assertEqual(len({iban_alias, hyphen_alias, literal_alias}), 3)
+
+        # Filtering by each opaque alias returns ONLY its single connection, while raw IBANs are rejected:
+        for alias, expected_bank in (
+            (iban_alias, "IBAN ID Bank"),
+            (hyphen_alias, "Hyphen IBAN Bank"),
+            (literal_alias, "Literal Alias Bank"),
+        ):
+            alias_filtered = sync_status.read_bank_sync_status(
+                self.http_store, "owner", actor="owner", connection_id=alias,
+            )
+            self.assertEqual(len(alias_filtered["connections"]), 1)
+            self.assertEqual(alias_filtered["connections"][0]["bank_name"], expected_bank)
+        for raw_secret_id in (iban_conn_raw, hyphen_iban_raw):
+            with self.subTest(raw=raw_secret_id), self.assertRaises(BudgetNotFound):
+                sync_status.read_bank_sync_status(
+                    self.http_store, "owner", actor="owner", connection_id=raw_secret_id,
+                )
 
         conn_out = next(c for c in owner_view["connections"] if c["connection_id"] == conn_id)
         self.assertEqual(conn_out["last_error"], "rate_limit")
@@ -246,6 +278,70 @@ class SyncStatusTests(AnalyticsCase):
         acc_d_out = next(item for item in conn_out["accounts"] if item["account_id"] == acc_d)
         self.assertFalse(acc_d_out["ledger_coverage"]["aligned_with_balances"])
         self.assertFalse(acc_d_out["ledger_coverage"]["ready"])
+
+        # 30-hour threshold (balances stale >= 24h while transactions fresh < 36h) marks ready=False:
+        ts_30h = self.now - 30 * 3600
+        with self.sessions.begin() as session:
+            for op in ("balances", "transactions"):
+                comp = session.get(db.BudgetComponent, (acc_a, op))
+                comp.last_attempt = ts_30h
+                comp.last_success = ts_30h
+            session.get(db.AppMeta, ledger_coverage_meta_key(acc_a)).value = json.dumps({
+                "balances_at": ts_30h,
+                "transactions_at": ts_30h,
+                "date_from": "2026-09-01",
+                "date_to": "2026-12-19",
+            })
+        stale_bal_view = sync_status.read_bank_sync_status(self.http_store, "owner", actor="owner", connection_id=conn_id)
+        acc_a_30h = next(item for item in stale_bal_view["connections"][0]["accounts"] if item["account_id"] == acc_a)
+        self.assertTrue(acc_a_30h["components"]["balances"]["stale"])
+        self.assertFalse(acc_a_30h["components"]["transactions"]["stale"])
+        self.assertTrue(acc_a_30h["ledger_coverage"]["aligned_with_balances"])
+        self.assertFalse(acc_a_30h["ledger_coverage"]["ready"])
+
+        # Future ITAV reference_date (> evaluation_date) or malformed ITAV reference_date marks coverage unready:
+        fresh_ts = self.now - 120
+        with self.sessions.begin() as session:
+            for op in ("balances", "transactions"):
+                comp = session.get(db.BudgetComponent, (acc_a, op))
+                comp.last_attempt = fresh_ts
+                comp.last_success = fresh_ts
+            session.get(db.AppMeta, ledger_coverage_meta_key(acc_a)).value = json.dumps({
+                "balances_at": fresh_ts,
+                "transactions_at": fresh_ts,
+                "date_from": "2026-09-01",
+                "date_to": "2026-12-19",
+            })
+            session.get(db.BudgetAccount, acc_a).balances_json = json.dumps([
+                {
+                    "balance_type": "ITAV",
+                    "balance_amount": {"amount": "1200.00", "currency": "PLN"},
+                    "reference_date": "2026-12-21",
+                },
+            ])
+        future_itav_view = sync_status.read_bank_sync_status(
+            self.http_store, "owner", actor="owner", connection_id=conn_id,
+        )
+        acc_a_future = next(
+            item for item in future_itav_view["connections"][0]["accounts"] if item["account_id"] == acc_a
+        )
+        self.assertFalse(acc_a_future["ledger_coverage"]["covers_balance_date"])
+        self.assertFalse(acc_a_future["ledger_coverage"]["ready"])
+
+        for bad_balances_json, expected_usable in (
+            ("not-valid-json", False),
+            (json.dumps({"not": "a-list"}), False),
+            (json.dumps(["not-a-dict"]), False),
+            (json.dumps([{"balance_type": "ITAV", "reference_date": 123}]), False),
+            (json.dumps([{"balance_type": "ITAV", "reference_date": "2026-13-40"}]), False),
+            (json.dumps([{"balance_type": "ITAV", "reference_date": None}]), True),
+        ):
+            dummy_acc = db.BudgetAccount(
+                id="dummy", owner="owner", connection_id=conn_id, identification_hash="h",
+                balances_json=bad_balances_json,
+            )
+            _, usable = sync_status._required_balance_end(dummy_acc, fresh_ts, self.now, "2026-12-19")
+            self.assertIs(usable, expected_usable, bad_balances_json)
 
         # Closed account is excluded from selected_account_count, stale_account_count, and error_account_count:
         with self.sessions.begin() as session:

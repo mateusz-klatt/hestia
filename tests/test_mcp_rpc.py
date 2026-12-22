@@ -940,15 +940,49 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(audits), 1)
 
-        # Mid-call retargeting to another owner after _budget_owner resolution fails closed with forbidden:
-        with mock.patch.object(mcp_tools, "_budget_owner", return_value="bob"):
+        # Real post-resolution retargeting (mutating SQLite PermissionGrant from alice -> bob AFTER
+        # _budget_owner resolved "alice") fails closed with forbidden and writes no delegated audit:
+        from hestia.budget import sync_status
+        orig_read_sync = sync_status.read_bank_sync_status
+
+        def retarget_after_resolution(store_arg, principal_arg, **kwargs):
+            with self.sessions.begin() as session:
+                grant = session.query(db.PermissionGrant).filter_by(
+                    username="helper", permission_id="budget.view",
+                ).one()
+                grant.target_owner = "bob"
+            return orig_read_sync(store_arg, principal_arg, **kwargs)
+
+        with mock.patch.object(sync_status, "read_bank_sync_status", side_effect=retarget_after_resolution):
             retargeted = await self.call("bank_sync_status", token=helper_tok)
         self.assertEqual(retargeted["structuredContent"]["error"]["code"], "forbidden")
+        self.assertEqual(
+            len([r for r in self.rows(db.BudgetAnalyticsAudit) if r.action == "bank_sync_status" and r.subject_id == "helper"]),
+            1,
+        )
 
-        # Mid-read grant revocation fails closed with unauthorized:
-        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+        # Restore grant to alice, then revoke OAuth grant AFTER the SQLite snapshot completes
+        # (right before require_request_binding) and confirm it fails closed with unauthorized:
+        with self.sessions.begin() as session:
+            grant = session.query(db.PermissionGrant).filter_by(
+                username="helper", permission_id="budget.view",
+            ).one()
+            grant.target_owner = "alice"
+
+        orig_binding = sync_status.require_request_binding
+
+        def revoke_after_snapshot(sessions_arg, owner_arg, perms_arg):
+            with self.sessions.begin() as session:
+                mcp_oauth.revoke_user_grants(session, "helper")
+            return orig_binding(sessions_arg, owner_arg, perms_arg)
+
+        with mock.patch.object(sync_status, "require_request_binding", side_effect=revoke_after_snapshot):
             revoked = await self.call("bank_sync_status", token=helper_tok)
         self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
+        self.assertEqual(
+            len([r for r in self.rows(db.BudgetAnalyticsAudit) if r.action == "bank_sync_status" and r.subject_id == "helper"]),
+            1,
+        )
 
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
