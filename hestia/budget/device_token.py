@@ -23,11 +23,11 @@ import uuid
 from aiohttp import web
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from .. import alarm, auth, authz, store_sql
-from ..db import BudgetAnalyticsAudit, BudgetConnection
+from ..db import BudgetAnalyticsAudit, BudgetConnection, _is_sqlite_contention
 from ..db import BudgetReceiptDeviceToken as DeviceToken
 from ..db import BudgetReceiptPairCode as PairCode
 from ..db import User
@@ -87,6 +87,13 @@ NATIVE_READ_ALLOWED = frozenset({
     ("GET", "/api/budget/analytics/categories"),
 })
 NATIVE_RECEIPT_READ_ALLOWED = frozenset({("GET", GROUP_DETAIL_PATH)})
+RECEIPT_READ_ROUTES = frozenset({
+    ("POST", LIST_RECEIPTS_PATH),
+    ("POST", SEARCH_PATH),
+    ("GET", DETAIL_PATH),
+    ("GET", IMAGE_PATH),
+    *NATIVE_RECEIPT_READ_ALLOWED,
+})
 EDIT_PERMISSION = "budget.edit"
 # Native budget.edit writes (#432): an hdt1 token only carries budget.edit when its exchange negotiated 0.95.0.
 # The owner inbox stays owner-only and browser-only.
@@ -587,7 +594,7 @@ def decide(method, path, headers, cookies, secret, moment, *, clock=None):
     try:
         found = open_store(clock=clock or (lambda: moment), session_secret=secret).identify(
             token, slide=not giving_up, require_profile=not giving_up, required=required,
-            receipts=receipts,
+            receipts=receipts, opportunistic_write=route in RECEIPT_READ_ROUTES,
         )
     except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
         return {"action": "response", "status": 503, "code": "authorization_bridge_incompatible"}
@@ -944,7 +951,8 @@ class DeviceTokenStore:
                 "issued_permissions": sorted(issued), "expires_at": expires_at,
             }
 
-    def identify(self, token, *, slide, require_profile=True, required=frozenset(), receipts=False):
+    def identify(self, token, *, slide, require_profile=True, required=frozenset(), receipts=False,
+                 opportunistic_write=False):
         """Verify a device token. Only a token that holds every ``required`` permission renews its lease."""
         modern = _modern_bearer(token) is not None
         canonical = token if modern else _bearer_token(token)
@@ -956,16 +964,38 @@ class DeviceTokenStore:
             if modern else _mac(_rule_key(), _TOKEN_DOMAIN, canonical)
         )
         with self.sessions() as session:
+            session.execute(text("BEGIN"))
             result, needs_write = self._inspect_token(
                 session, digest, slide=slide, write=False, require_profile=require_profile, modern=modern,
                 required=required, receipts=receipts,
             )
         if needs_write:
-            with self._transaction() as session:
-                result, _ = self._inspect_token(
-                    session, digest, slide=slide, write=True, require_profile=require_profile, modern=modern,
-                    required=required, receipts=receipts,
-                )
+            if opportunistic_write:
+                with self.sessions() as session:
+                    try:
+                        alarm._begin_immediate_or_fail(session)
+                        result, _ = self._inspect_token(
+                            session, digest, slide=slide, write=True, require_profile=require_profile, modern=modern,
+                            required=required, receipts=receipts,
+                        )
+                        session.commit()
+                    except OperationalError as err:
+                        session.rollback()
+                        if not _is_sqlite_contention(err):
+                            raise
+                        with self.sessions() as retry_session:
+                            retry_session.execute(text("BEGIN"))
+                            result, _ = self._inspect_token(
+                                retry_session, digest, slide=slide, write=False,
+                                require_profile=require_profile, modern=modern,
+                                required=required, receipts=receipts,
+                            )
+            else:
+                with self._transaction() as session:
+                    result, _ = self._inspect_token(
+                        session, digest, slide=slide, write=True, require_profile=require_profile, modern=modern,
+                        required=required, receipts=receipts,
+                    )
         return result
 
     def _inspect_token(self, session, digest, *, slide, write, require_profile, modern=False,

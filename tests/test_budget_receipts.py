@@ -3766,6 +3766,266 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
         zero_inv_saved = (await zero_inv_confirmed.json())["receipt"]
         self.assertEqual((zero_inv_saved["status"], zero_inv_saved["linked"]), ("confirmed", True))
 
+    async def test_reads_succeed_while_writer_holds_sqlite_lock(self):
+        import sqlite3
+        import time
+        import uuid
+        from sqlalchemy import text
+        from sqlalchemy.exc import OperationalError
+        from hestia import authz, store_sql
+        from hestia.budget import device_token
+
+        now = time.time()
+        live_id = str(uuid.uuid4())
+        expired_draft_id = str(uuid.uuid4())
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceipt(
+                id=live_id, owner="alice", raw_shop_name="SKLEP TESTOWY", raw_nip="5260250995",
+                receipt_kind="purchase", receipt_date="2026-11-29", total_amount="42.00", currency="PLN",
+                payment_method="card", status="confirmed", source_kind="local_ocr", document_kind="receipt",
+                version=1, created_at=now - 120, updated_at=now - 120,
+            ))
+            session.add(db.BudgetReceiptLine(
+                receipt_id=live_id, owner="alice", line_no=1, line_kind="item",
+                raw_name="HERBATA", raw_name_key="herbata", ptu_code="A", quantity="1",
+                gross_line_total="42.00", discount_amount="0", net_line_total="42.00",
+            ))
+
+        # 1. Common path (no expired rows): list, search, detail, and image do not wait on BEGIN IMMEDIATE.
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            res_list = await self.post("list", {})
+            res_search = await self.post("search", {"query": "herbata"})
+            res_detail = await self.get("detail", live_id)
+            res_image = await self.get("image", live_id)
+            self.assertLess(time.monotonic() - started, 2.5)
+            writer.rollback()
+        self.assertEqual((res_list.status, res_search.status, res_detail.status, res_image.status),
+                         (200, 200, 200, 404))
+
+        # 2. Expired draft + expired confirmed OCR text while writer holds BEGIN IMMEDIATE.
+        with self.sessions.begin() as session:
+            live_row = session.get(db.BudgetReceipt, live_id)
+            live_row.raw_ocr_text = "EXPIRED OCR"
+            live_row.raw_text_expires_at = now - 30
+            live_row.image_relpath = "expired/image.jpg"
+            live_row.image_expires_at = now - 30
+            session.add(db.BudgetReceipt(
+                id=expired_draft_id, owner="alice", raw_shop_name="STARY SZKIC",
+                receipt_kind="purchase", receipt_date="2026-11-29", total_amount="15.00", currency="PLN",
+                payment_method="card", status="draft", source_kind="local_ocr", document_kind="receipt",
+                version=1, created_at=now - RECEIPT_DRAFT_TTL_SECONDS - 60,
+                updated_at=now - RECEIPT_DRAFT_TTL_SECONDS - 60,
+            ))
+            session.add(db.BudgetReceiptLine(
+                receipt_id=expired_draft_id, owner="alice", line_no=1, line_kind="item",
+                raw_name="HERBATA STARA", raw_name_key="herbata stara", ptu_code="A", quantity="1",
+                gross_line_total="15.00", discount_amount="0", net_line_total="15.00",
+            ))
+
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            busy_list = await self.post("list", {})
+            busy_search = await self.post("search", {"query": "herbata"})
+            busy_detail_live = await self.get("detail", live_id)
+            busy_detail_exp = await self.get("detail", expired_draft_id)
+            busy_image_exp = await self.get("image", expired_draft_id)
+            self.assertLess(time.monotonic() - started, 2.5)
+            writer.rollback()
+
+        self.assertEqual((busy_list.status, busy_search.status, busy_detail_live.status,
+                          busy_detail_exp.status, busy_image_exp.status),
+                         (200, 200, 200, 404, 404))
+        list_items = (await busy_list.json())["receipts"]
+        search_items = (await busy_search.json())["receipts"]
+        self.assertEqual([item["receipt_id"] for item in list_items], [live_id])
+        self.assertEqual([item["receipt_id"] for item in search_items], [live_id])
+        live_detail = (await busy_detail_live.json())["receipt"]
+        self.assertFalse(live_detail["image_available"])
+        self.assertIsNone(live_detail["image_expires_at"])
+        self.assertIsNone(live_detail["raw_text_expires_at"])
+
+        # 3. Non-contention OperationalError during opportunistic purge is not swallowed.
+        io_err = OperationalError("DELETE", {}, sqlite3.OperationalError("disk I/O error"))
+        with mock.patch.object(BudgetReceiptStore, "_purge", side_effect=io_err):
+            failed = await self.post("list", {})
+        self.assertGreaterEqual(failed.status, 500)
+
+        # 4. Unlocked read opportunistically purges the expired draft and expired OCR text on disk.
+        unlocked = await self.post("list", {})
+        self.assertEqual(unlocked.status, 200)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.BudgetReceipt, expired_draft_id))
+            refreshed = session.get(db.BudgetReceipt, live_id)
+            self.assertIsNone(refreshed.raw_ocr_text)
+            self.assertIsNone(refreshed.image_relpath)
+
+        # 5. Bearer device-token HTTP ingress (with pending first-use lease write + scope narrowing)
+        # succeeds on receipt read routes while a writer holds BEGIN IMMEDIATE, and re-raises non-contention DB errors.
+        from hestia import alarm
+        store_sql.activate_catalog_compat()
+        store_sql.activate_sessions_v2()
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add_all([
+                db.PermissionGrant(username="viewer", permission_id="budget.receipts.view", target_owner="alice"),
+                db.PermissionGrant(username="viewer", permission_id="budget.receipts.add", target_owner="alice"),
+            ])
+        devices = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=fixture.SECRET)
+        issued_dev = devices.exchange("viewer", "Vesta Busy", generation=0)
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "viewer",
+                db.PermissionGrant.permission_id == "budget.receipts.add",
+            ))
+        bearer_headers = {"Authorization": "Bearer " + issued_dev["token"]}
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            bearer_list = await self.post("list", {}, headers=bearer_headers)
+            bearer_detail = await self.get("detail", live_id, headers=bearer_headers)
+            self.assertLess(time.monotonic() - started, 2.5)
+            writer.rollback()
+        self.assertEqual((bearer_list.status, bearer_detail.status), (200, 200))
+        self.assertEqual([item["receipt_id"] for item in (await bearer_list.json())["receipts"]], [live_id])
+
+        with mock.patch.object(alarm, "_begin_immediate_or_fail", side_effect=io_err):
+            bearer_io_fail = await self.post("list", {}, headers=bearer_headers)
+        self.assertEqual(bearer_io_fail.status, 503)
+
+        bearer_unlocked = await self.post("list", {}, headers=bearer_headers)
+        self.assertEqual(bearer_unlocked.status, 200)
+        with self.sessions() as session:
+            dev_row = session.get(db.BudgetReceiptDeviceToken, issued_dev["token_id"])
+            self.assertIsNotNone(dev_row.last_used_at)
+            self.assertEqual(json.loads(dev_row.issued_permissions), ["budget.receipts.view"])
+
+    async def test_unpurged_expired_draft_peers_do_not_suppress_candidates_or_evidence(self):
+        import time
+        import uuid
+        from datetime import date
+        from sqlalchemy import text
+        from hestia.budget import receipt_fx_rates as rates
+        from hestia.budget.analytics_core import financial_fingerprint
+
+        now = time.time()
+        expired_ts = now - RECEIPT_DRAFT_TTL_SECONDS - 120
+        fx_id = str(uuid.uuid4())
+        round_id = str(uuid.uuid4())
+        sim_id = str(uuid.uuid4())
+        host_target_id = str(uuid.uuid4())
+        host_source_id = str(uuid.uuid4())
+        hostless_target_id = str(uuid.uuid4())
+        hostless_source_id = str(uuid.uuid4())
+
+        def make_tx(ref, amount, day, text_line):
+            payload = fixture.transaction(
+                ref, amount=amount, booking_date=day, transaction_date=day,
+                remittance_information=[text_line],
+            )
+            return payload, db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference=ref,
+                payload_json=json.dumps(payload), observed_at=now, uncertain=False,
+            )
+
+        with self.sessions.begin() as session:
+            nbp_key = rates._key("EUR", date(2026, 11, 21))
+            session.merge(db.AppMeta(
+                key=nbp_key,
+                value=json.dumps({
+                    "fetched_at": now,
+                    "quote": {"effectiveDate": "2026-11-20", "no": "226/A/NBP/2026", "mid": "4.0000"},
+                }),
+            ))
+            _, fx_tx = make_tx("tx-fx-pln", "408.00", "2026-11-21", "Example Hosting")
+            _, round_tx = make_tx("tx-round", "20.00", "2026-11-25", "Piekarnia Testowa - Platnosc karta 1234")
+            _, sim_tx = make_tx("tx-sim", "201.50", "2026-11-27", "Przelew Apteka Sloneczna")
+            host_payload, host_tx = make_tx("tx-host", "37.42", "2026-04-15", "PayU")
+            hostless_payload, hostless_tx = make_tx("tx-hostless", "52.10", "2026-05-16", "Ksiegarnia Beta")
+            session.add_all([fx_tx, round_tx, sim_tx, host_tx, hostless_tx])
+            session.flush()
+
+            def add_doc(rid, *, shop, day, amount, currency="PLN", status="imported", created=now,
+                        payment="card", gateway=None, payee_host=None, doc_kind="receipt",
+                        linked_ref=None, linked_fp=None):
+                session.add(db.BudgetReceipt(
+                    id=rid, owner="alice", raw_shop_name=shop,
+                    receipt_kind="purchase", receipt_date=day, total_amount=amount, currency=currency,
+                    payment_method=payment, status=status, source_kind="email" if status == "imported" else "local_ocr",
+                    document_kind=doc_kind, gateway=gateway, payee_host=payee_host,
+                    linked_account_id=self.alice_id if linked_ref else None,
+                    linked_entry_ref=linked_ref, linked_fingerprint=linked_fp,
+                    linked_evidence="{}" if linked_ref else None,
+                    import_expires_at=now + 86400 if status == "imported" else None,
+                    version=1, created_at=created, updated_at=created,
+                ))
+
+            # Live targets + sources
+            add_doc(fx_id, shop="Example Hosting", day="2026-11-21", amount="100.00", currency="EUR")
+            add_doc(round_id, shop="Piekarnia Testowa", day="2026-11-25", amount="19.30")
+            add_doc(sim_id, shop="Apteka Sloneczna", day="2026-11-27", amount="200.00", payment="unknown")
+            add_doc(host_target_id, shop="Quenvale", day="2026-04-15", amount="37.42", status="confirmed",
+                    linked_ref="tx-host", linked_fp=financial_fingerprint(host_payload))
+            add_doc(host_source_id, shop="PayU", day="2026-04-15", amount="37.42", payment=None,
+                    gateway="PayU", payee_host="quenvale.test", doc_kind="payment_confirmation")
+            add_doc(hostless_target_id, shop="Ksiegarnia Beta", day="2026-05-18", amount="52.10", status="confirmed",
+                    linked_ref="tx-hostless", linked_fp=financial_fingerprint(hostless_payload))
+            add_doc(hostless_source_id, shop="Ksiegarnia Beta", day="2026-05-15", amount="52.10", payment=None,
+                    gateway="PayU", payee_host=None, doc_kind="payment_confirmation")
+
+            # Competing expired drafts that remain unpurged while a writer holds BEGIN IMMEDIATE
+            add_doc(str(uuid.uuid4()), shop="Example Hosting", day="2026-11-21", amount="408.00",
+                    status="draft", created=expired_ts)
+            add_doc(str(uuid.uuid4()), shop="Piekarnia Testowa", day="2026-11-25", amount="20.00",
+                    status="draft", created=expired_ts)
+            add_doc(str(uuid.uuid4()), shop="Apteka Sloneczna", day="2026-11-27", amount="201.50",
+                    status="draft", created=expired_ts, payment="unknown")
+            add_doc(str(uuid.uuid4()), shop="PayU", day="2026-04-15", amount="37.42",
+                    status="draft", created=expired_ts, gateway="PayU", payee_host="quenvale.test")
+            add_doc(str(uuid.uuid4()), shop="Ksiegarnia Beta", day="2026-05-17", amount="52.10",
+                    status="draft", created=expired_ts)
+            boundary_draft_id = str(uuid.uuid4())
+            add_doc(boundary_draft_id, shop="Boundary Draft", day="2026-11-28", amount="11.00",
+                    status="draft", created=now - RECEIPT_DRAFT_TTL_SECONDS + 5)
+
+        # While the competing quenvale.test draft is still live, it blocks _host_evidence_matches.
+        early_clock = expired_ts + RECEIPT_DRAFT_TTL_SECONDS - 10
+        early_store = BudgetReceiptStore(self.sessions, clock=lambda: early_clock, cursor_secret=b"r2-early")
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            host_while_peer_live = early_store.detail("alice", host_source_id, include_evidence_target=True)
+            writer.rollback()
+        self.assertNotIn("evidence_target", host_while_peer_live)
+
+        fx_store = BudgetReceiptStore(self.sessions, clock=lambda: now, cursor_secret=b"r2-fx")
+        ext_store = BudgetReceiptStore(
+            self.sessions, clock=lambda: now, cursor_secret=b"r2-ext",
+            extended_matching=True, similar_amount_matching=True,
+        )
+        ticks = iter([now, now + 10, now + 10])
+        boundary_store = BudgetReceiptStore(
+            self.sessions, clock=lambda: next(ticks, now + 10), cursor_secret=b"r2-boundary",
+        )
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            fx_locked = fx_store.detail("alice", fx_id, include_fx=True)
+            round_locked = ext_store.detail("alice", round_id)
+            sim_locked = ext_store.detail("alice", sim_id)
+            host_locked = fx_store.detail("alice", host_source_id, include_evidence_target=True)
+            hostless_locked = fx_store.detail("alice", hostless_source_id, include_evidence_target=True)
+            boundary_page = boundary_store.list("alice", {"limit": 50})
+            writer.rollback()
+
+        self.assertEqual(len(fx_locked["candidates"]), 1)
+        self.assertIn("fx", fx_locked["candidates"][0])
+        self.assertEqual(round_locked["candidates"][0].get("match_rule"), "rounded_up")
+        self.assertEqual(sim_locked["candidates"][0].get("match_rule"), "similar_amount")
+        self.assertEqual(host_locked["evidence_target"]["receipt_id"], host_target_id)
+        self.assertEqual(hostless_locked["evidence_target"]["receipt_id"], hostless_target_id)
+        self.assertNotIn(boundary_draft_id, {item["receipt_id"] for item in boundary_page["receipts"]})
+
 
 if __name__ == "__main__":
     import unittest

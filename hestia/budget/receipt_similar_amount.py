@@ -47,7 +47,7 @@ def _similar_amount_match(owner, row, total, transaction, metadata):
             "fingerprint": fingerprint, "creditor": creditor, "debtor": debtor}
 
 
-def similar_amount_candidates(store, session, owner, row, total, scope_accounts, bounds):
+def similar_amount_candidates(store, session, owner, row, total, scope_accounts, bounds, *, now=None):
     from .receipt_store import _indexed_date_probe
 
     if row.currency != "PLN" or row.receipt_kind != "purchase":
@@ -78,7 +78,7 @@ def similar_amount_candidates(store, session, owner, row, total, scope_accounts,
         # Do not repackage a round-up blocked by ambiguous transactions or competing receipts.
         if _rounded_up_match(store, row, total, target, transaction, account_kind) is not None:
             return []
-        if _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount):
+        if _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount, now=now):
             return []
         evidence = link_evidence(
             owner, account_id, reference, payload, normalize_shop_name(row.raw_shop_name), row.raw_nip,
