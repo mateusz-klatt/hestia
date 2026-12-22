@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -21,17 +22,18 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, union_all
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import aliased
 
 from .. import authz
+from ..alarm import _begin_immediate_or_fail
 from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as AccountDisplay,
                   BudgetAnalyticsAudit as Audit, BudgetConnection as Connection, BudgetReceipt as Receipt,
                   BudgetReceiptDeviceToken as DeviceToken, BudgetReceiptLine as Line,
                   BudgetReceiptLinkGroup as ReceiptLinkGroup, BudgetReceiptLinkMember as ReceiptLinkMember,
                   BudgetShop as Shop,
                   BudgetTransaction as Transaction, BudgetTransactionMetadata as TransactionMetadata,
-                  BudgetTransferLeg as Leg, McpReceiptSubmission as Submission)
+                  BudgetTransferLeg as Leg, McpReceiptSubmission as Submission, _is_sqlite_contention)
 from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
 from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
@@ -1216,7 +1218,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._token_key = _subkey(material, _TOKEN_INFO)
         self._evidence_key = _subkey(material, _EVIDENCE_INFO)
 
-    def _owner(self, session, owner, permission=None, *, require_same_target=False):
+    def _owner(self, session, owner, permission=None, *, require_same_target=False, write=True):
         verify_bound_credential(session)  # a revoked session is 401 before the 403 target gates
         token = None
         actor = self._session_actor or owner
@@ -1254,7 +1256,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 permissions = allowed & live
                 if not permissions:
                     raise DeviceTokenError(403, "budget_forbidden")
-                if allowed != issued:
+                if allowed != issued and write:
                     update_issued_permissions(session, token, allowed)
         if permission is not None and permission not in permissions:
             raise DeviceTokenError(403, "budget_forbidden")
@@ -1279,12 +1281,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
             raise ReceiptError("budget_receipt_unavailable", 503)
         return now
 
-    @staticmethod
-    def _owned(session, owner, receipt_id):
+    @classmethod
+    def _owned(cls, session, owner, receipt_id, *, now=None):
         if not isinstance(receipt_id, str) or not _UUID.fullmatch(receipt_id):
             raise ReceiptError("budget_receipt_not_found", 404)
         row = session.get(Receipt, receipt_id)
-        if row is None or row.owner != owner:
+        if row is None or row.owner != owner or (now is not None and cls._is_expired_draft(row, now)):
             raise ReceiptError("budget_receipt_not_found", 404)
         return row
 
@@ -1310,11 +1312,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Line.receipt_id == row.id, Line.owner == row.owner)))
         return sum_money((net, negate_money(row.total_amount)))
 
-    def _summary(self, session, row, *, group_link=None, linked_transaction=_UNSET, display_shop_name=None):
+    def _summary(self, session, row, *, group_link=None, linked_transaction=_UNSET, display_shop_name=None, now=None):
         shop = None if row.shop_id is None else session.get(Shop, row.shop_id)
         group = None if group_link is None else group_link[0]
         linked_account_id = row.linked_account_id if group is None else group.account_id
         linked_entry_reference = row.linked_entry_ref if group is None else group.entry_reference
+        hide_expired_text = now is not None and self._is_expired_text(row, now)
         values = {
             "receipt_id": row.id, "shop_id": row.shop_id, "chain_key": None if shop is None else shop.chain_key,
             "raw_shop_name": redact_digit_field(row.raw_shop_name), "raw_nip": row.raw_nip,
@@ -1325,8 +1328,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             "linked_account_id": linked_account_id if self._match_allowed else None,
             "linked_entry_ref": entry_reference_digest(linked_entry_reference) if self._match_allowed else None,
             "version": row.version, "created_at": row.created_at, "updated_at": row.updated_at,
-            "image_available": row.image_relpath is not None, "image_expires_at": row.image_expires_at,
-            "raw_text_expires_at": row.raw_text_expires_at, "math_delta": self._math_delta(session, row),
+            "image_available": False if hide_expired_text else row.image_relpath is not None,
+            "image_expires_at": None if hide_expired_text else row.image_expires_at,
+            "raw_text_expires_at": None if hide_expired_text else row.raw_text_expires_at,
+            "math_delta": self._math_delta(session, row),
             "document_kind": row.document_kind, "invoice_number": redact_digit_field(row.invoice_number),
             "due_date": row.due_date, "import_expires_at": row.import_expires_at,
             "forwarded_manually": bool(row.forwarded_manually),
@@ -1345,7 +1350,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             summary["display_shop_name"] = display_shop_name
         return summary
 
-    def _detail(self, session, row, *, include_fx=False):
+    def _detail(self, session, row, *, include_fx=False, now=None):
         lines = session.scalars(select(Line).where(Line.receipt_id == row.id, Line.owner == row.owner)
                                 .order_by(Line.line_no))
         evidence = session.scalars(select(Receipt).where(
@@ -1356,7 +1361,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             "total_amount": item.total_amount, "fee_amount": item.fee_amount, "receipt_date": item.receipt_date,
         } for item in evidence]
         group_link = _group_links_for_receipts(session, row.owner, [row.id]).get(row.id)
-        detail = {**self._summary(session, row, group_link=group_link), "lines": [_line_dict(line) for line in lines],
+        detail = {**self._summary(session, row, group_link=group_link, now=now),
+                  "lines": [_line_dict(line) for line in lines],
                   "payment_evidence": payment_evidence}
         if row.gmail_review_reason is not None and row.status == "needs_review":
             detail["review_reason"] = row.gmail_review_reason
@@ -1370,10 +1376,106 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 detail["fx_link"] = accepted_fx_details(linked_fx)
         return detail
 
+    @staticmethod
+    def _expired_draft_clause(now):
+        return and_(
+            Receipt.status == "draft",
+            or_(Receipt.raw_text_expires_at <= now, Receipt.created_at <= now - RECEIPT_DRAFT_TTL_SECONDS),
+        )
+
+    @staticmethod
+    def _not_expired_draft_clause(now):
+        return or_(
+            Receipt.status != "draft",
+            and_(
+                Receipt.created_at > now - RECEIPT_DRAFT_TTL_SECONDS,
+                or_(Receipt.raw_text_expires_at.is_(None), Receipt.raw_text_expires_at > now),
+            ),
+        )
+
+    @staticmethod
+    def _expired_text_clause(now):
+        return and_(
+            Receipt.status.in_(("confirmed", "needs_review")),
+            Receipt.raw_ocr_text.is_not(None),
+            Receipt.raw_text_expires_at.is_not(None),
+            Receipt.raw_text_expires_at <= now,
+        )
+
+    @staticmethod
+    def _is_expired_draft(row, now) -> bool:
+        return row.status == "draft" and (
+            row.created_at <= now - RECEIPT_DRAFT_TTL_SECONDS
+            or (row.raw_text_expires_at is not None and row.raw_text_expires_at <= now)
+        )
+
+    @staticmethod
+    def _is_expired_text(row, now) -> bool:
+        return (
+            row.status in ("confirmed", "needs_review")
+            and row.raw_ocr_text is not None
+            and row.raw_text_expires_at is not None
+            and row.raw_text_expires_at <= now
+        )
+
+    @classmethod
+    def _has_expired_rows(cls, session, owner, now) -> bool:
+        return session.scalar(
+            select(1).where(
+                Receipt.owner == owner,
+                or_(cls._expired_draft_clause(now), cls._expired_text_clause(now)),
+            ).limit(1)
+        ) is not None
+
+    @contextmanager
+    def _read(self, owner, permission=None):
+        with self.sessions() as session:
+            session.execute(text("BEGIN"))
+            try:
+                authz.require_supported_policy_phase(session)
+                self._owner(session, owner, permission, write=False)
+                yield session
+            finally:
+                session.rollback()
+
+    @contextmanager
+    def _read_with_opportunistic_purge(self, owner, permission):
+        """Serve reads from a WAL ``BEGIN`` snapshot; opportunistically purge expired rows only when present."""
+        session = self.sessions()
+        try:
+            session.execute(text("BEGIN"))
+            resolved_owner = self._owner(session, owner, permission, write=False)
+            now = self._now()
+            if not self._has_expired_rows(session, resolved_owner, now):
+                yield session, resolved_owner, now
+                return
+        finally:
+            session.rollback()
+            session.close()
+        with self.sessions() as prune_session:
+            try:
+                _begin_immediate_or_fail(prune_session)
+                purged_owner = self._owner(
+                    prune_session, resolved_owner, permission, require_same_target=True,
+                )
+                self._purge(prune_session, purged_owner, now)
+                prune_session.commit()
+            except OperationalError as err:
+                prune_session.rollback()
+                if not _is_sqlite_contention(err):
+                    raise
+        with self.sessions() as read_session:
+            read_session.execute(text("BEGIN"))
+            try:
+                verified_owner = self._owner(
+                    read_session, resolved_owner, permission, require_same_target=True, write=False,
+                )
+                yield read_session, verified_owner, now
+            finally:
+                read_session.rollback()
+
     def _purge(self, session, owner, now):
-        conditions = [Receipt.status == "draft",
-                      or_(Receipt.raw_text_expires_at <= now, Receipt.created_at <= now - RECEIPT_DRAFT_TTL_SECONDS)]
-        query = select(Receipt).where(*conditions)
+        query = select(Receipt).where(self._expired_draft_clause(now))
         if owner is not None:
             query = query.where(Receipt.owner == owner)
         drafts = list(session.scalars(query))
@@ -1383,10 +1485,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             erase_receipt_audit(session, row.owner, row.id)
             session.delete(row)
             draft_count += 1
-        query = select(Receipt).where(
-            Receipt.status.in_(("confirmed", "needs_review")), Receipt.raw_ocr_text.is_not(None),
-            Receipt.raw_text_expires_at.is_not(None), Receipt.raw_text_expires_at <= now,
-        )
+        query = select(Receipt).where(self._expired_text_clause(now))
         if owner is not None:
             query = query.where(Receipt.owner == owner)
         text_count = 0
@@ -1804,6 +1903,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
             Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
             or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
+            self._not_expired_draft_clause(self._now()),
         )
         peers = chain.from_iterable(session.scalars(peer_query.where(dates)) for dates in (outlier_dates, bounded_dates))
         account_id, _ = debit_key
@@ -2058,12 +2158,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     or self._fx_has_competing_receipt(session, owner, peers, item)):
                 candidate["match_strength"] = "ambiguous"
 
-    @staticmethod
-    def _fx_peers(session, owner, row):
+    def _fx_peers(self, session, owner, row):
         day = date.fromisoformat(row.receipt_date)
         return list(session.scalars(select(Receipt).where(
             Receipt.owner == owner, Receipt.id != getattr(row, "id", None),
             Receipt.status.in_(("draft", "imported", "needs_review")),
+            self._not_expired_draft_clause(self._now()),
             Receipt.linked_account_id.is_(None), Receipt.evidence_for_receipt_id.is_(None),
             Receipt.receipt_kind == row.receipt_kind, Receipt.total_amount.is_not(None),
             Receipt.currency.is_not(None),
@@ -2600,12 +2700,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     def _list(self, owner, values, *, search, include_linked_transaction, include_display_shop_name):
         limit, month, status, statuses, linked, query, kind, evidence, context = self._filters(values, search=search)
-        with self.transaction() as session:
-            owner = self._owner(session, owner, "budget.receipts.view")
-            now = self._now()
-            self._purge(session, owner, now)
+        with self._read_with_opportunistic_purge(owner, "budget.receipts.view") as (session, owner, now):
             cursor = self._decode_cursor(owner, context, values.get("cursor"))
-            query_obj = select(Receipt).where(Receipt.owner == owner)
+            query_obj = select(Receipt).where(Receipt.owner == owner, self._not_expired_draft_clause(now))
             if month is not None:
                 query_obj = query_obj.where(Receipt.receipt_date >= month + "-01", Receipt.receipt_date <= month + "-31")
             if status is not None:
@@ -2653,7 +2750,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 self._summary(
                     session, row, group_link=links.get(row.id),
                     linked_transaction=linked_txs.get(row.id) if include_linked_transaction else _UNSET,
-                    display_shop_name=display_names.get(row.id),
+                    display_shop_name=display_names.get(row.id), now=now,
                 )
                 for row in selected
             ]
@@ -2830,25 +2927,20 @@ class BudgetReceiptStore(BudgetHTTPStore):
     def detail(self, owner, receipt_id, *, include_display_shop_name=False, include_evidence_target=False, include_fx=False):
         permission = ("budget.receipts.match" if self._device_id is not None and include_evidence_target
                       else "budget.receipts.view")
-        with self.transaction() as session:
-            owner = self._owner(session, owner, permission)
-            now = self._now()
-            self._purge(session, owner, now)
-            row = self._owned(session, owner, receipt_id)
-            receipt = self._detail(session, row, include_fx=include_fx)
+        with self._read_with_opportunistic_purge(owner, permission) as (session, owner, now):
+            row = self._owned(session, owner, receipt_id, now=now)
+            receipt = self._detail(session, row, include_fx=include_fx, now=now)
             if not self._match_allowed or "link_group" in receipt:
                 return _detail_result(session, row, receipt, include_display_shop_name)
             want_one_to_one = row.status in ("imported", "draft", "needs_review")
             want_group = _group_member_eligible(row, allow_imported=True)
             if not want_one_to_one and not want_group:
                 return _detail_result(session, row, receipt, include_display_shop_name)
-            # Re-issue outside the writer lock. The token is bound to this receipt's
-            # own reservation; confirm and group/link re-verify inside BEGIN IMMEDIATE.
             preview = _receipt_preview(row)
         with self._read(owner, permission=None) as session:
-            self._owner(session, owner, permission, require_same_target=True)
-            row = self._owned(session, owner, receipt_id)
-            receipt = self._detail(session, row, include_fx=include_fx)
+            self._owner(session, owner, permission, require_same_target=True, write=False)
+            row = self._owned(session, owner, receipt_id, now=now)
+            receipt = self._detail(session, row, include_fx=include_fx, now=now)
             result = _detail_result(session, row, receipt, include_display_shop_name)
             if not self._match_allowed or "link_group" in receipt:
                 return result
@@ -3482,9 +3574,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             }
 
     def image(self, owner, receipt_id):
-        with self.transaction() as session:
-            owner = self._owner(session, owner, "budget.receipts.view")
-            self._owned(session, owner, receipt_id)
+        with self._read_with_opportunistic_purge(owner, "budget.receipts.view") as (session, owner, now):
+            self._owned(session, owner, receipt_id, now=now)
         raise ReceiptError("budget_receipt_not_found", 404)
 
     def delete(self, owner, values):

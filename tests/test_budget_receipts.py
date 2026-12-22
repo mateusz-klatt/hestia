@@ -3766,6 +3766,128 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
         zero_inv_saved = (await zero_inv_confirmed.json())["receipt"]
         self.assertEqual((zero_inv_saved["status"], zero_inv_saved["linked"]), ("confirmed", True))
 
+    async def test_reads_succeed_while_writer_holds_sqlite_lock(self):
+        import sqlite3
+        import time
+        import uuid
+        from sqlalchemy import text
+        from sqlalchemy.exc import OperationalError
+        from hestia import authz, store_sql
+        from hestia.budget import device_token
+
+        now = time.time()
+        live_id = str(uuid.uuid4())
+        expired_draft_id = str(uuid.uuid4())
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceipt(
+                id=live_id, owner="alice", raw_shop_name="SKLEP TESTOWY", raw_nip="5260250995",
+                receipt_kind="purchase", receipt_date="2026-11-29", total_amount="42.00", currency="PLN",
+                payment_method="card", status="confirmed", source_kind="local_ocr", document_kind="receipt",
+                version=1, created_at=now - 120, updated_at=now - 120,
+            ))
+            session.add(db.BudgetReceiptLine(
+                receipt_id=live_id, owner="alice", line_no=1, line_kind="item",
+                raw_name="HERBATA", raw_name_key="herbata", ptu_code="A", quantity="1",
+                gross_line_total="42.00", discount_amount="0", net_line_total="42.00",
+            ))
+
+        # 1. Common path (no expired rows): list, search, detail, and image do not wait on BEGIN IMMEDIATE.
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            res_list = await self.post("list", {})
+            res_search = await self.post("search", {"query": "herbata"})
+            res_detail = await self.get("detail", live_id)
+            res_image = await self.get("image", live_id)
+            self.assertLess(time.monotonic() - started, 2.5)
+            writer.rollback()
+        self.assertEqual((res_list.status, res_search.status, res_detail.status, res_image.status),
+                         (200, 200, 200, 404))
+
+        # 2. Expired draft + expired confirmed OCR text while writer holds BEGIN IMMEDIATE.
+        with self.sessions.begin() as session:
+            live_row = session.get(db.BudgetReceipt, live_id)
+            live_row.raw_ocr_text = "EXPIRED OCR"
+            live_row.raw_text_expires_at = now - 30
+            live_row.image_relpath = "expired/image.jpg"
+            live_row.image_expires_at = now - 30
+            session.add(db.BudgetReceipt(
+                id=expired_draft_id, owner="alice", raw_shop_name="STARY SZKIC",
+                receipt_kind="purchase", receipt_date="2026-11-29", total_amount="15.00", currency="PLN",
+                payment_method="card", status="draft", source_kind="local_ocr", document_kind="receipt",
+                version=1, created_at=now - RECEIPT_DRAFT_TTL_SECONDS - 60,
+                updated_at=now - RECEIPT_DRAFT_TTL_SECONDS - 60,
+            ))
+            session.add(db.BudgetReceiptLine(
+                receipt_id=expired_draft_id, owner="alice", line_no=1, line_kind="item",
+                raw_name="HERBATA STARA", raw_name_key="herbata stara", ptu_code="A", quantity="1",
+                gross_line_total="15.00", discount_amount="0", net_line_total="15.00",
+            ))
+
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            busy_list = await self.post("list", {})
+            busy_search = await self.post("search", {"query": "herbata"})
+            busy_detail_live = await self.get("detail", live_id)
+            busy_detail_exp = await self.get("detail", expired_draft_id)
+            busy_image_exp = await self.get("image", expired_draft_id)
+            self.assertLess(time.monotonic() - started, 2.5)
+            writer.rollback()
+
+        self.assertEqual((busy_list.status, busy_search.status, busy_detail_live.status,
+                          busy_detail_exp.status, busy_image_exp.status),
+                         (200, 200, 200, 404, 404))
+        list_items = (await busy_list.json())["receipts"]
+        search_items = (await busy_search.json())["receipts"]
+        self.assertEqual([item["receipt_id"] for item in list_items], [live_id])
+        self.assertEqual([item["receipt_id"] for item in search_items], [live_id])
+        live_detail = (await busy_detail_live.json())["receipt"]
+        self.assertFalse(live_detail["image_available"])
+        self.assertIsNone(live_detail["image_expires_at"])
+        self.assertIsNone(live_detail["raw_text_expires_at"])
+
+        # 3. Non-contention OperationalError during opportunistic purge is not swallowed.
+        io_err = OperationalError("DELETE", {}, sqlite3.OperationalError("disk I/O error"))
+        with mock.patch.object(BudgetReceiptStore, "_purge", side_effect=io_err):
+            failed = await self.post("list", {})
+        self.assertGreaterEqual(failed.status, 500)
+
+        # 4. Unlocked read opportunistically purges the expired draft and expired OCR text on disk.
+        unlocked = await self.post("list", {})
+        self.assertEqual(unlocked.status, 200)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.BudgetReceipt, expired_draft_id))
+            refreshed = session.get(db.BudgetReceipt, live_id)
+            self.assertIsNone(refreshed.raw_ocr_text)
+            self.assertIsNone(refreshed.image_relpath)
+
+        # 5. Narrowed device scope inside a WAL read snapshot does not flush a write while DB is locked.
+        store_sql.activate_catalog_compat()
+        store_sql.activate_sessions_v2()
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add_all([
+                db.PermissionGrant(username="viewer", permission_id="budget.receipts.view", target_owner="alice"),
+                db.PermissionGrant(username="viewer", permission_id="budget.receipts.add", target_owner="alice"),
+            ])
+        devices = device_token.DeviceTokenStore(self.sessions, clock=lambda: now, session_secret=b"busy-dev-secret")
+        issued_dev = devices.exchange("viewer", "Vesta Busy", generation=0)
+        with self.sessions.begin() as session:
+            session.execute(db.PermissionGrant.__table__.delete().where(
+                db.PermissionGrant.username == "viewer",
+                db.PermissionGrant.permission_id == "budget.receipts.add",
+            ))
+        dev_store = BudgetReceiptStore(
+            self.sessions, clock=lambda: now, cursor_secret=b"busy-cursor",
+            device_id=issued_dev["token_id"], actor="viewer",
+        )
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            dev_page = dev_store.list("alice", {})
+            writer.rollback()
+        self.assertEqual([item["receipt_id"] for item in dev_page["receipts"]], [live_id])
+
 
 if __name__ == "__main__":
     import unittest
