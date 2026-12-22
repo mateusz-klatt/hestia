@@ -3862,7 +3862,9 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(refreshed.raw_ocr_text)
             self.assertIsNone(refreshed.image_relpath)
 
-        # 5. Narrowed device scope inside a WAL read snapshot does not flush a write while DB is locked.
+        # 5. Bearer device-token HTTP ingress (with pending first-use lease write + scope narrowing)
+        # succeeds on receipt read routes while a writer holds BEGIN IMMEDIATE, and re-raises non-contention DB errors.
+        from hestia import alarm
         store_sql.activate_catalog_compat()
         store_sql.activate_sessions_v2()
         with self.sessions.begin() as session:
@@ -3871,22 +3873,140 @@ class ReceiptHTTPTests(fixture.unittest.IsolatedAsyncioTestCase):
                 db.PermissionGrant(username="viewer", permission_id="budget.receipts.view", target_owner="alice"),
                 db.PermissionGrant(username="viewer", permission_id="budget.receipts.add", target_owner="alice"),
             ])
-        devices = device_token.DeviceTokenStore(self.sessions, clock=lambda: now, session_secret=b"busy-dev-secret")
+        devices = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=fixture.SECRET)
         issued_dev = devices.exchange("viewer", "Vesta Busy", generation=0)
         with self.sessions.begin() as session:
             session.execute(db.PermissionGrant.__table__.delete().where(
                 db.PermissionGrant.username == "viewer",
                 db.PermissionGrant.permission_id == "budget.receipts.add",
             ))
-        dev_store = BudgetReceiptStore(
-            self.sessions, clock=lambda: now, cursor_secret=b"busy-cursor",
-            device_id=issued_dev["token_id"], actor="viewer",
+        bearer_headers = {"Authorization": "Bearer " + issued_dev["token"]}
+        with self.sessions() as writer:
+            writer.execute(text("BEGIN IMMEDIATE"))
+            started = time.monotonic()
+            bearer_list = await self.post("list", {}, headers=bearer_headers)
+            bearer_detail = await self.get("detail", live_id, headers=bearer_headers)
+            self.assertLess(time.monotonic() - started, 2.5)
+            writer.rollback()
+        self.assertEqual((bearer_list.status, bearer_detail.status), (200, 200))
+        self.assertEqual([item["receipt_id"] for item in (await bearer_list.json())["receipts"]], [live_id])
+
+        with mock.patch.object(alarm, "_begin_immediate_or_fail", side_effect=io_err):
+            bearer_io_fail = await self.post("list", {}, headers=bearer_headers)
+        self.assertEqual(bearer_io_fail.status, 503)
+
+        bearer_unlocked = await self.post("list", {}, headers=bearer_headers)
+        self.assertEqual(bearer_unlocked.status, 200)
+        with self.sessions() as session:
+            dev_row = session.get(db.BudgetReceiptDeviceToken, issued_dev["token_id"])
+            self.assertIsNotNone(dev_row.last_used_at)
+            self.assertEqual(json.loads(dev_row.issued_permissions), ["budget.receipts.view"])
+
+    async def test_unpurged_expired_draft_peers_do_not_suppress_candidates_or_evidence(self):
+        import time
+        import uuid
+        from datetime import date
+        from sqlalchemy import text
+        from hestia.budget import receipt_fx_rates as rates
+        from hestia.budget.analytics_core import financial_fingerprint
+
+        now = time.time()
+        expired_ts = now - RECEIPT_DRAFT_TTL_SECONDS - 120
+        fx_id = str(uuid.uuid4())
+        round_id = str(uuid.uuid4())
+        sim_id = str(uuid.uuid4())
+        host_target_id = str(uuid.uuid4())
+        host_source_id = str(uuid.uuid4())
+        hostless_target_id = str(uuid.uuid4())
+        hostless_source_id = str(uuid.uuid4())
+
+        def make_tx(ref, amount, day, text_line):
+            payload = fixture.transaction(
+                ref, amount=amount, booking_date=day, transaction_date=day,
+                remittance_information=[text_line],
+            )
+            return payload, db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference=ref,
+                payload_json=json.dumps(payload), observed_at=now, uncertain=False,
+            )
+
+        with self.sessions.begin() as session:
+            nbp_key = rates._key("EUR", date(2026, 11, 21))
+            session.merge(db.AppMeta(
+                key=nbp_key,
+                value=json.dumps({
+                    "fetched_at": now,
+                    "quote": {"effectiveDate": "2026-11-20", "no": "226/A/NBP/2026", "mid": "4.0000"},
+                }),
+            ))
+            _, fx_tx = make_tx("tx-fx-pln", "408.00", "2026-11-21", "Example Hosting")
+            _, round_tx = make_tx("tx-round", "20.00", "2026-11-25", "Piekarnia Testowa - Platnosc karta 1234")
+            _, sim_tx = make_tx("tx-sim", "201.50", "2026-11-27", "Przelew Apteka Sloneczna")
+            host_payload, host_tx = make_tx("tx-host", "37.42", "2026-04-15", "Sklep Alfa")
+            hostless_payload, hostless_tx = make_tx("tx-hostless", "52.10", "2026-05-16", "Ksiegarnia Beta")
+            session.add_all([fx_tx, round_tx, sim_tx, host_tx, hostless_tx])
+            session.flush()
+
+            def add_doc(rid, *, shop, day, amount, currency="PLN", status="imported", created=now,
+                        payment="card", gateway=None, payee_host=None, doc_kind="receipt",
+                        linked_ref=None, linked_fp=None):
+                session.add(db.BudgetReceipt(
+                    id=rid, owner="alice", raw_shop_name=shop,
+                    receipt_kind="purchase", receipt_date=day, total_amount=amount, currency=currency,
+                    payment_method=payment, status=status, source_kind="email" if status == "imported" else "local_ocr",
+                    document_kind=doc_kind, gateway=gateway, payee_host=payee_host,
+                    linked_account_id=self.alice_id if linked_ref else None,
+                    linked_entry_ref=linked_ref, linked_fingerprint=linked_fp,
+                    linked_evidence="{}" if linked_ref else None,
+                    import_expires_at=now + 86400 if status == "imported" else None,
+                    version=1, created_at=created, updated_at=created,
+                ))
+
+            # Live targets + sources
+            add_doc(fx_id, shop="Example Hosting", day="2026-11-21", amount="100.00", currency="EUR")
+            add_doc(round_id, shop="Piekarnia Testowa", day="2026-11-25", amount="19.30")
+            add_doc(sim_id, shop="Apteka Sloneczna", day="2026-11-27", amount="200.00", payment="unknown")
+            add_doc(host_target_id, shop="Sklep Alfa", day="2026-04-15", amount="37.42", status="confirmed",
+                    linked_ref="tx-host", linked_fp=financial_fingerprint(host_payload))
+            add_doc(host_source_id, shop="Sklep Alfa", day="2026-04-15", amount="37.42", payment=None,
+                    gateway="PayU", payee_host="alfa.example.test", doc_kind="payment_confirmation")
+            add_doc(hostless_target_id, shop="Ksiegarnia Beta", day="2026-05-18", amount="52.10", status="confirmed",
+                    linked_ref="tx-hostless", linked_fp=financial_fingerprint(hostless_payload))
+            add_doc(hostless_source_id, shop="Ksiegarnia Beta", day="2026-05-15", amount="52.10", payment=None,
+                    gateway="PayU", payee_host=None, doc_kind="payment_confirmation")
+
+            # Competing expired drafts that remain unpurged while a writer holds BEGIN IMMEDIATE
+            add_doc(str(uuid.uuid4()), shop="Example Hosting", day="2026-11-21", amount="408.00",
+                    status="draft", created=expired_ts)
+            add_doc(str(uuid.uuid4()), shop="Piekarnia Testowa", day="2026-11-25", amount="20.00",
+                    status="draft", created=expired_ts)
+            add_doc(str(uuid.uuid4()), shop="Apteka Sloneczna", day="2026-11-27", amount="201.50",
+                    status="draft", created=expired_ts, payment="unknown")
+            add_doc(str(uuid.uuid4()), shop="Sklep Alfa", day="2026-04-15", amount="37.42",
+                    status="draft", created=expired_ts, gateway="PayU", payee_host="alfa.example.test")
+            add_doc(str(uuid.uuid4()), shop="Ksiegarnia Beta", day="2026-05-17", amount="52.10",
+                    status="draft", created=expired_ts)
+
+        fx_store = BudgetReceiptStore(self.sessions, clock=lambda: now, cursor_secret=b"r2-fx")
+        ext_store = BudgetReceiptStore(
+            self.sessions, clock=lambda: now, cursor_secret=b"r2-ext",
+            extended_matching=True, similar_amount_matching=True,
         )
         with self.sessions() as writer:
             writer.execute(text("BEGIN IMMEDIATE"))
-            dev_page = dev_store.list("alice", {})
+            fx_locked = fx_store.detail("alice", fx_id, include_fx=True)
+            round_locked = ext_store.detail("alice", round_id)
+            sim_locked = ext_store.detail("alice", sim_id)
+            host_locked = fx_store.detail("alice", host_source_id, include_evidence_target=True)
+            hostless_locked = fx_store.detail("alice", hostless_source_id, include_evidence_target=True)
             writer.rollback()
-        self.assertEqual([item["receipt_id"] for item in dev_page["receipts"]], [live_id])
+
+        self.assertEqual(len(fx_locked["candidates"]), 1)
+        self.assertIn("fx", fx_locked["candidates"][0])
+        self.assertEqual(round_locked["candidates"][0].get("match_rule"), "rounded_up")
+        self.assertEqual(sim_locked["candidates"][0].get("match_rule"), "similar_amount")
+        self.assertEqual(host_locked["evidence_target"]["receipt_id"], host_target_id)
+        self.assertEqual(hostless_locked["evidence_target"]["receipt_id"], hostless_target_id)
 
 
 if __name__ == "__main__":

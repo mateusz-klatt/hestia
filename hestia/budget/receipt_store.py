@@ -1084,7 +1084,7 @@ def _matches_host_peer(peer, label):
     return _merchant_domain_label(peer.payee_host) == label
 
 
-def _host_evidence_matches(session, owner, source, target, label, source_order, target_order, *, platform):
+def _host_evidence_matches(session, owner, source, target, label, source_order, target_order, *, platform, now):
     if not _valid_date(target.receipt_date):
         return False
     if _conflicting_strong_order_reference(session, source, target, source_order, target_order):
@@ -1104,6 +1104,7 @@ def _host_evidence_matches(session, owner, source, target, label, source_order, 
         Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
         Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
         Receipt.receipt_date.between(first, last),
+        BudgetReceiptStore._not_expired_draft_clause(now),
     ]
     if source.gateway is None:
         filters.append(Receipt.gateway.is_(None))
@@ -1118,7 +1119,7 @@ def _evidence_seller_name(receipt):
     return words - _EVIDENCE_PROVIDER_WORDS
 
 
-def _trailing_hostless_evidence_matches(session, owner, source, target, amount, source_order, target_order):
+def _trailing_hostless_evidence_matches(session, owner, source, target, amount, source_order, target_order, *, now):
     """Corroborate a merchant receipt outside the legacy date window for a gateway confirmation without a host."""
     if not _valid_date(target.receipt_date) or _conflicting_strong_order_reference(
         session, source, target, source_order, target_order,
@@ -1138,6 +1139,7 @@ def _trailing_hostless_evidence_matches(session, owner, source, target, amount, 
         Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
         Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
         Receipt.receipt_date.between(first, last),
+        BudgetReceiptStore._not_expired_draft_clause(now),
     ))
     return not any(_positive_money(peer.total_amount) == amount and _evidence_seller_name(peer) == seller
                    for peer in peers)
@@ -1420,38 +1422,29 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @classmethod
     def _has_expired_rows(cls, session, owner, now) -> bool:
-        return session.scalar(
-            select(1).where(
-                Receipt.owner == owner,
-                or_(cls._expired_draft_clause(now), cls._expired_text_clause(now)),
-            ).limit(1)
-        ) is not None
+        return bool(session.scalar(select(exists().where(
+            Receipt.owner == owner,
+            or_(cls._expired_draft_clause(now), cls._expired_text_clause(now)),
+        ))))
 
     @contextmanager
     def _read(self, owner, permission=None):
         with self.sessions() as session:
             session.execute(text("BEGIN"))
-            try:
-                authz.require_supported_policy_phase(session)
-                self._owner(session, owner, permission, write=False)
-                yield session
-            finally:
-                session.rollback()
+            authz.require_supported_policy_phase(session)
+            self._owner(session, owner, permission, write=False)
+            yield session
 
     @contextmanager
     def _read_with_opportunistic_purge(self, owner, permission):
         """Serve reads from a WAL ``BEGIN`` snapshot; opportunistically purge expired rows only when present."""
-        session = self.sessions()
-        try:
+        with self.sessions() as session:
             session.execute(text("BEGIN"))
             resolved_owner = self._owner(session, owner, permission, write=False)
             now = self._now()
             if not self._has_expired_rows(session, resolved_owner, now):
                 yield session, resolved_owner, now
                 return
-        finally:
-            session.rollback()
-            session.close()
         with self.sessions() as prune_session:
             try:
                 _begin_immediate_or_fail(prune_session)
@@ -1466,13 +1459,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     raise
         with self.sessions() as read_session:
             read_session.execute(text("BEGIN"))
-            try:
-                verified_owner = self._owner(
-                    read_session, resolved_owner, permission, require_same_target=True, write=False,
-                )
-                yield read_session, verified_owner, now
-            finally:
-                read_session.rollback()
+            verified_owner = self._owner(
+                read_session, resolved_owner, permission, require_same_target=True, write=False,
+            )
+            yield read_session, verified_owner, now
 
     def _purge(self, session, owner, now):
         query = select(Receipt).where(self._expired_draft_clause(now))
@@ -1844,19 +1834,21 @@ class BudgetReceiptStore(BudgetHTTPStore):
         return False
 
     def _related_payment_evidence(self, session, owner, source, target, payload, source_order, target_order,
-                                  source_payee, target_payee, *, within_legacy_window=True, target_is_linked=True):
+                                  source_payee, target_payee, *, within_legacy_window=True, target_is_linked=True,
+                                  now=None):
+        cutoff = self._now() if now is None else now
         label = _gateway_merchant_label(source, target)
         platform = label in _EVIDENCE_ORDER_PLATFORM_LABELS
         if platform or (label is not None and source.gateway is not None):
             return _host_evidence_matches(
-                session, owner, source, target, label, source_order, target_order, platform=platform,
+                session, owner, source, target, label, source_order, target_order, platform=platform, now=cutoff,
             )
         return label is not None or (within_legacy_window and _related_evidence(
             source, target, payload, source_order, target_order, source_payee, target_payee, self._ref_hmac_secret,
             target_is_linked=target_is_linked,
         ))
 
-    def _prefers_payment_confirmation(self, session, owner, row, peer, payload, bank_distance):
+    def _prefers_payment_confirmation(self, session, owner, row, peer, payload, bank_distance, *, now=None):
         if (row.document_kind != "payment_confirmation" or getattr(row, "source_kind", None) != "email"
                 or row.status != "imported" or peer.source_kind != "email" or peer.status != "imported"
                 or peer.document_kind == "invoice"):
@@ -1873,10 +1865,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
         )).all())
         return self._related_payment_evidence(
             session, owner, peer, row, payload, refs.get(peer_order), refs.get(row_order),
-            refs.get(peer_payee), refs.get(row_payee), target_is_linked=False,
+            refs.get(peer_payee), refs.get(row_payee), target_is_linked=False, now=now,
         )
 
-    def _sole_debit_for_another_receipt(self, session, owner, row, total, debit_key, payload, include_receipt_id):
+    def _sole_debit_for_another_receipt(self, session, owner, row, total, debit_key, payload, include_receipt_id, *,
+                                        now=None):
+        cutoff = self._now() if now is None else now
         bank_dates = [date.fromisoformat(day) for day in map(payload.get, _BANK_DATE_FIELDS) if _valid_date(day)]
         receipt_ranges = [
             Receipt.receipt_date.between(
@@ -1903,7 +1897,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             Receipt.receipt_kind == "purchase", Receipt.linked_account_id.is_(None),
             Receipt.evidence_for_receipt_id.is_(None), ~_receipt_grouped(owner, Receipt.id),
             or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
-            self._not_expired_draft_clause(self._now()),
+            self._not_expired_draft_clause(cutoff),
         )
         peers = chain.from_iterable(session.scalars(peer_query.where(dates)) for dates in (outlier_dates, bounded_dates))
         account_id, _ = debit_key
@@ -1919,7 +1913,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if account_id not in scope:
                 continue
             # Only one related imported document can safely yield to the payment confirmation.
-            if self._prefers_payment_confirmation(session, owner, row, peer, payload, distance):
+            if self._prefers_payment_confirmation(session, owner, row, peer, payload, distance, now=cutoff):
                 skipped_peers += 1
                 if skipped_peers > 1:
                     return True
@@ -1957,7 +1951,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         return None
 
     def _candidates(self, session, owner, row, parsed, *, include_receipt_id=None, include_fx=False, fx_fields=None,
-                    uncapped=False):
+                    uncapped=False, now=None):
+        cutoff = self._now() if now is None else now
         if (row.total_amount is None or row.currency is None or not _valid_date(row.receipt_date)
                 or row.payment_method in ("cash", "mixed")
                 or getattr(row, "evidence_for_receipt_id", None) is not None):
@@ -2051,7 +2046,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     fx, deviation, published_mid, pln_match = suggestion
                     # Bulk preview still counts FX evidence as a reason not to offer an automatic link.
                     if not uncapped and is_pln_debit(payload) and has_exact_debit_peer(
-                        self, session, owner, row, transaction, payload, tx_amount,
+                        self, session, owner, row, transaction, payload, tx_amount, now=cutoff,
                     ):
                         continue
                     evidence["fx"] = fx_link_evidence(row, fx, published_mid)
@@ -2115,7 +2110,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 ranked.append(item)
         if weak_candidate is not None and nearby_exact_count == 1:
             tx_key, item, payload = weak_candidate
-            if not self._sole_debit_for_another_receipt(session, owner, row, total, tx_key, payload, include_receipt_id):
+            if not self._sole_debit_for_another_receipt(
+                session, owner, row, total, tx_key, payload, include_receipt_id, now=cutoff,
+            ):
                 ranked.append(item)
         if exact_in_round_up_window:
             # Exact precedence covers the whole round-up window, including a booking at d+3.
@@ -2126,21 +2123,23 @@ class BudgetReceiptStore(BudgetHTTPStore):
         ranked.sort(key=lambda item: item[:-1])
         # Ambiguous exact debits still take priority even when no suggestion is shown.
         if not ranked and self._extended_matching and nearby_exact_count == 0:
-            candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts)
+            candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts, now=cutoff)
         else:
             candidates = [item[-1] for item in ranked[:limit]]
         fx_ranked.sort(key=lambda item: item[:-1])
         remaining = len(fx_ranked) if limit is None else limit - len(candidates)
-        self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining)
+        self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining, now=cutoff)
         if self._similar_amount_matching and not (candidates or fx_ranked or nearby_exact_count):
-            return similar_amount_candidates(self, session, owner, row, total, scope_accounts, regular_bounds)
+            return similar_amount_candidates(
+                self, session, owner, row, total, scope_accounts, regular_bounds, now=cutoff,
+            )
         # Bulk preview uses uncapped candidates to account for contenders before proposing an exact debit.
         return candidates + [
             item[-1] for item in fx_ranked[:remaining]
             if uncapped or not (item[2] and is_pln_debit(item[-1]) and item[-1]["match_strength"] == "ambiguous")
         ]
 
-    def _mark_fx_ambiguity(self, session, owner, row, ranked, *, limit):
+    def _mark_fx_ambiguity(self, session, owner, row, ranked, *, limit, now=None):
         if not ranked or limit <= 0:
             return
         # Merchant evidence and rate deviation order market estimates. Every
@@ -2151,19 +2150,20 @@ class BudgetReceiptStore(BudgetHTTPStore):
             tier = item[2:7]
             counts[tier] = counts.get(tier, 0) + 1
             market_count += item[2]
-        peers = self._fx_peers(session, owner, row)
+        peers = self._fx_peers(session, owner, row, now=now)
         for item in ranked[:limit]:
             candidate = item[-1]
             if ((item[2] and market_count > 1) or counts[item[2:7]] > 1
                     or self._fx_has_competing_receipt(session, owner, peers, item)):
                 candidate["match_strength"] = "ambiguous"
 
-    def _fx_peers(self, session, owner, row):
+    def _fx_peers(self, session, owner, row, *, now=None):
+        cutoff = self._now() if now is None else now
         day = date.fromisoformat(row.receipt_date)
         return list(session.scalars(select(Receipt).where(
             Receipt.owner == owner, Receipt.id != getattr(row, "id", None),
             Receipt.status.in_(("draft", "imported", "needs_review")),
-            self._not_expired_draft_clause(self._now()),
+            self._not_expired_draft_clause(cutoff),
             Receipt.linked_account_id.is_(None), Receipt.evidence_for_receipt_id.is_(None),
             Receipt.receipt_kind == row.receipt_kind, Receipt.total_amount.is_not(None),
             Receipt.currency.is_not(None),
@@ -2800,7 +2800,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # A delegate holding match and edit may attach evidence too (#413).
         return self._match_allowed and "budget.receipts.edit" in self._permissions
 
-    def _evidence_target(self, session, owner, source):
+    def _evidence_target(self, session, owner, source, *, now=None):
+        cutoff = self._now() if now is None else now
         if (source.status != "imported" or source.receipt_kind != "purchase"
                 or not _group_common_eligible(source, allow_imported=True)
                 or _receipt_in_group(session, owner, source.id)):
@@ -2875,12 +2876,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 continue
             if source.gateway is not None and source.payee_host is None and not within_legacy_window:
                 related = _trailing_hostless_evidence_matches(
-                    session, owner, source, target, amount, source_order_ref, target_order_ref,
+                    session, owner, source, target, amount, source_order_ref, target_order_ref, now=cutoff,
                 )
             else:
                 related = self._related_payment_evidence(
                     session, owner, source, target, payload, source_order_ref, target_order_ref,
-                    source_payee_ref, target_payee_ref, within_legacy_window=within_legacy_window,
+                    source_payee_ref, target_payee_ref, within_legacy_window=within_legacy_window, now=cutoff,
                 )
             if not related:
                 continue
@@ -2939,15 +2940,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
             preview = _receipt_preview(row)
         with self._read(owner, permission=None) as session:
             self._owner(session, owner, permission, require_same_target=True, write=False)
-            row = self._owned(session, owner, receipt_id, now=now)
-            receipt = self._detail(session, row, include_fx=include_fx, now=now)
+            second_now = self._now()
+            row = self._owned(session, owner, receipt_id, now=second_now)
+            receipt = self._detail(session, row, include_fx=include_fx, now=second_now)
             result = _detail_result(session, row, receipt, include_display_shop_name)
             if not self._match_allowed or "link_group" in receipt:
                 return result
             candidates = []
             if want_one_to_one:
                 candidates = self._candidates(
-                    session, owner, preview, {}, include_receipt_id=preview.id, include_fx=include_fx,
+                    session, owner, preview, {}, include_receipt_id=preview.id, include_fx=include_fx, now=second_now,
                 )
                 result["candidates"] = candidates
                 result["no_bank_data"] = False if candidates else self._no_bank_data(session, owner, preview)
@@ -2965,7 +2967,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                         and not candidate["merchant_token_hit"] and candidate["date_distance"] > _SUGGESTION_WINDOW_DAYS)
                 )
             if (include_evidence_target and (not candidates or weak_match) and self._can_attach_evidence()
-                    and (target := self._evidence_target(session, owner, row)) is not None):
+                    and (target := self._evidence_target(session, owner, row, now=second_now)) is not None):
                 if weak_match:
                     result["candidates"] = []
                 result["evidence_target"] = {

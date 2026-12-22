@@ -173,9 +173,10 @@ def _rounded_up_match(store, row, total, target, transaction, account_kind):
     return payload, amount, delta, day, distance, financial_fingerprint(payload)
 
 
-def _unlinked_debit_peers(session, owner, row, payload):
+def _unlinked_debit_peers(store, session, owner, row, payload, *, now=None):
     from .receipt_store import _fee_adjusted_total, _receipt_grouped
 
+    cutoff = store._now() if now is None else now
     peers = select(Receipt).where(
         Receipt.owner == owner, Receipt.currency == payload["currency"],
         _peer_date_clause(payload),
@@ -183,6 +184,7 @@ def _unlinked_debit_peers(session, owner, row, payload):
         or_(Receipt.payment_method.is_(None), Receipt.payment_method.not_in(("cash", "mixed"))),
         Receipt.evidence_for_receipt_id.is_(None), Receipt.linked_account_id.is_(None),
         Receipt.total_amount.is_not(None), ~_receipt_grouped(owner, Receipt.id),
+        store._not_expired_draft_clause(cutoff),
     )
     row_id = getattr(row, "id", None)
     if row_id is not None:
@@ -203,16 +205,16 @@ def _held_by_row(row, transaction):
     )
 
 
-def has_exact_debit_peer(store, session, owner, row, transaction, payload, amount):
+def has_exact_debit_peer(store, session, owner, row, transaction, payload, amount, *, now=None):
     return not _held_by_row(row, transaction) and any(
         _exact_peer_claims(store, session, owner, peer, transaction, payload, amount, peer_total, fee_adjusted)
-        for peer, peer_total, fee_adjusted in _unlinked_debit_peers(session, owner, row, payload)
+        for peer, peer_total, fee_adjusted in _unlinked_debit_peers(store, session, owner, row, payload, now=now)
     )
 
 
-def _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount):
+def _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount, *, now=None):
     held_by_row = _held_by_row(row, transaction)
-    for peer, peer_total, fee_adjusted in _unlinked_debit_peers(session, owner, row, payload):
+    for peer, peer_total, fee_adjusted in _unlinked_debit_peers(store, session, owner, row, payload, now=now):
         if not held_by_row and _exact_peer_claims(
             store, session, owner, peer, transaction, payload, amount, peer_total, fee_adjusted,
         ):
@@ -228,7 +230,7 @@ def _other_receipt_matches(store, session, owner, row, transaction, account_kind
     return False
 
 
-def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
+def rounded_up_candidates(store, session, owner, row, total, scope_accounts, *, now=None):
     from .receipt_store import _indexed_date_probe, _shift_clamped, _valid_date
 
     if row.receipt_kind != "purchase" or "." not in total or not _valid_date(row.receipt_date):
@@ -261,7 +263,7 @@ def rounded_up_candidates(store, session, owner, row, total, scope_accounts):
     transaction, account_kind, match, row_id, metadata = sole
     account_id, reference = transaction.account_id, transaction.entry_reference
     payload, amount, delta, _day, distance, fingerprint = match
-    if _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount):
+    if _other_receipt_matches(store, session, owner, row, transaction, account_kind, payload, amount, now=now):
         return []
     creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
     try:
