@@ -46,7 +46,7 @@ class SyncStatusTests(AnalyticsCase):
         acc_c = self.accounts["c"]
         acc_d = self.accounts["d"]
         iban_conn_raw = "PL61109010140000071219818874"
-        hyphen_iban_raw = "PL61-1090-1014-0000-0712-1981-9999"
+        hyphen_iban_raw = "mainPL61-1090-1014-0000-0712-1981-9999"
         iban_expected_alias = sync_status._public_connection_id("owner", iban_conn_raw)
         with self.sessions.begin() as session:
             row_a = session.get(db.BudgetAccount, acc_a)
@@ -54,6 +54,7 @@ class SyncStatusTests(AnalyticsCase):
             row_c = session.get(db.BudgetAccount, acc_c)
             row_d = session.get(db.BudgetAccount, acc_d)
             conn_id = row_a.connection_id
+            main_conn_alias = sync_status._public_connection_id("owner", conn_id)
             conn = session.get(db.BudgetConnection, conn_id)
             conn.bank_name = "Synthetic Bank"
             conn.valid_until = self.now + 86400 * 3  # renewal_due (<= 7 days)
@@ -220,12 +221,11 @@ class SyncStatusTests(AnalyticsCase):
         self.assertEqual(owner_view["summary"]["renewal_due_count"], 1)
         self.assertGreaterEqual(owner_view["summary"]["stale_account_count"], 1)
         self.assertEqual(owner_view["summary"]["error_account_count"], 3)
-        # Raw IBANs (compact or hyphenated) never leak, and UUID connection IDs stay unaliased:
+        # Raw operator connection IDs (compact IBAN, prefixed hyphenated IBAN, or internal ID) never leak:
         dumped_owner = json.dumps(owner_view)
         self.assertNotIn(iban_conn_raw, dumped_owner)
         self.assertNotIn(hyphen_iban_raw, dumped_owner)
-        uuid_id = "550e8400-e29b-41d4-a716-446655440000"
-        self.assertEqual(sync_status._public_connection_id("owner", uuid_id), uuid_id)
+        self.assertNotIn("1981-9999", dumped_owner)
 
         iban_alias = next(
             c["connection_id"] for c in owner_view["connections"] if c["bank_name"] == "IBAN ID Bank"
@@ -239,9 +239,9 @@ class SyncStatusTests(AnalyticsCase):
         self.assertEqual(iban_alias, iban_expected_alias)
         self.assertTrue(hyphen_alias.startswith("conn_"))
         self.assertTrue(literal_alias.startswith("conn_"))
-        self.assertEqual(len({iban_alias, hyphen_alias, literal_alias}), 3)
+        self.assertEqual(len({main_conn_alias, iban_alias, hyphen_alias, literal_alias}), 4)
 
-        # Filtering by each opaque alias returns ONLY its single connection, while raw IBANs are rejected:
+        # Filtering by each opaque alias returns ONLY its single connection, while raw IDs are rejected:
         for alias, expected_bank in (
             (iban_alias, "IBAN ID Bank"),
             (hyphen_alias, "Hyphen IBAN Bank"),
@@ -252,13 +252,13 @@ class SyncStatusTests(AnalyticsCase):
             )
             self.assertEqual(len(alias_filtered["connections"]), 1)
             self.assertEqual(alias_filtered["connections"][0]["bank_name"], expected_bank)
-        for raw_secret_id in (iban_conn_raw, hyphen_iban_raw):
+        for raw_secret_id in (iban_conn_raw, hyphen_iban_raw, conn_id):
             with self.subTest(raw=raw_secret_id), self.assertRaises(BudgetNotFound):
                 sync_status.read_bank_sync_status(
                     self.http_store, "owner", actor="owner", connection_id=raw_secret_id,
                 )
 
-        conn_out = next(c for c in owner_view["connections"] if c["connection_id"] == conn_id)
+        conn_out = next(c for c in owner_view["connections"] if c["connection_id"] == main_conn_alias)
         self.assertEqual(conn_out["last_error"], "rate_limit")
         self.assertEqual(conn_out["attention"], "reauthorize")
         self.assertIn("request_limits", conn_out)
@@ -292,7 +292,9 @@ class SyncStatusTests(AnalyticsCase):
                 "date_from": "2026-09-01",
                 "date_to": "2026-12-19",
             })
-        stale_bal_view = sync_status.read_bank_sync_status(self.http_store, "owner", actor="owner", connection_id=conn_id)
+        stale_bal_view = sync_status.read_bank_sync_status(
+            self.http_store, "owner", actor="owner", connection_id=main_conn_alias,
+        )
         acc_a_30h = next(item for item in stale_bal_view["connections"][0]["accounts"] if item["account_id"] == acc_a)
         self.assertTrue(acc_a_30h["components"]["balances"]["stale"])
         self.assertFalse(acc_a_30h["components"]["transactions"]["stale"])
@@ -320,7 +322,7 @@ class SyncStatusTests(AnalyticsCase):
                 },
             ])
         future_itav_view = sync_status.read_bank_sync_status(
-            self.http_store, "owner", actor="owner", connection_id=conn_id,
+            self.http_store, "owner", actor="owner", connection_id=main_conn_alias,
         )
         acc_a_future = next(
             item for item in future_itav_view["connections"][0]["accounts"] if item["account_id"] == acc_a
@@ -328,7 +330,22 @@ class SyncStatusTests(AnalyticsCase):
         self.assertFalse(acc_a_future["ledger_coverage"]["covers_balance_date"])
         self.assertFalse(acc_a_future["ledger_coverage"]["ready"])
 
+        # Empty balances_json on a fresh, aligned account also marks coverage unready:
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, acc_a).balances_json = ""
+        empty_bal_view = sync_status.read_bank_sync_status(
+            self.http_store, "owner", actor="owner", connection_id=main_conn_alias,
+        )
+        acc_a_empty_bal = next(
+            item for item in empty_bal_view["connections"][0]["accounts"] if item["account_id"] == acc_a
+        )
+        self.assertTrue(acc_a_empty_bal["ledger_coverage"]["aligned_with_balances"])
+        self.assertFalse(acc_a_empty_bal["ledger_coverage"]["covers_balance_date"])
+        self.assertFalse(acc_a_empty_bal["ledger_coverage"]["ready"])
+
         for bad_balances_json, expected_usable in (
+            ("", False),
+            ("[]", False),
             ("not-valid-json", False),
             (json.dumps({"not": "a-list"}), False),
             (json.dumps(["not-a-dict"]), False),
@@ -354,7 +371,7 @@ class SyncStatusTests(AnalyticsCase):
 
         # Single connection filter + unknown connection -> BudgetNotFound:
         filtered = sync_status.read_bank_sync_status(
-            self.http_store, "owner", actor="owner", connection_id=conn_id,
+            self.http_store, "owner", actor="owner", connection_id=main_conn_alias,
         )
         self.assertEqual(len(filtered["connections"]), 1)
         with self.assertRaises(BudgetNotFound):
@@ -392,7 +409,7 @@ class SyncStatusTests(AnalyticsCase):
         self.assertTrue(del_view["delegated"])
         self.assertEqual(del_view["summary"]["error_account_count"], 0)
         self.assertNotIn(iban_conn_raw, json.dumps(del_view))
-        del_conn = next(c for c in del_view["connections"] if c["connection_id"] == conn_id)
+        del_conn = next(c for c in del_view["connections"] if c["connection_id"] == main_conn_alias)
         self.assertIsNone(del_conn["last_error"])
         self.assertIsNone(del_conn["attention"])
         self.assertEqual(del_conn["next_attempt"], 0)

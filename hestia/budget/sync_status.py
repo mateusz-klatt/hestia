@@ -19,7 +19,6 @@ from sqlalchemy import and_, select
 
 from .. import db
 from . import account_label as account_label_mod
-from . import forecast as forecast_mod
 from . import month_budget as month_mod
 from .delegated_audit import record_delegated_read
 from .ingress_credential import require_request_binding
@@ -29,12 +28,6 @@ from .views import BudgetQueryError
 MAX_CONNECTION_ID = 128
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _CONN_ALIAS_DOMAIN = b"hestia/budget/sync-connection-alias/v1\0"
-_RESERVED_CONN_ALIAS_RE = re.compile(r"\Aconn_[0-9a-f]{16,}\Z", re.IGNORECASE)
-_UUID_RE = re.compile(
-    r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z",
-    re.IGNORECASE,
-)
-_SEPARATOR_RE = re.compile(r"[\s._/-]+")
 
 
 def parse_sync_status_arguments(args) -> dict:
@@ -51,21 +44,8 @@ def parse_sync_status_arguments(args) -> dict:
     return {"connection_id": conn_id}
 
 
-def _needs_connection_alias(raw_id: str) -> bool:
-    if _RESERVED_CONN_ALIAS_RE.match(raw_id) is not None:
-        return True
-    if _UUID_RE.match(raw_id) is not None:
-        return False
-    return (
-        forecast_mod._IBAN_LIKE.search(raw_id) is not None
-        or forecast_mod._IBAN_LIKE.search(_SEPARATOR_RE.sub(" ", raw_id)) is not None
-    )
-
-
 def _public_connection_id(owner: str, raw_id: str) -> str:
-    """Mask IBAN-like connection IDs (and reserved ``conn_<hex>`` IDs) behind a deterministic opaque alias."""
-    if not _needs_connection_alias(raw_id):
-        return raw_id
+    """Emit a deterministic per-owner opaque reference so raw operator connection IDs never leak."""
     digest = hashlib.sha256(
         _CONN_ALIAS_DOMAIN + owner.encode("utf-8") + b"\0" + raw_id.encode("utf-8")
     ).hexdigest()[:16]
@@ -127,12 +107,12 @@ def _required_balance_end(
 ) -> tuple[str, bool]:
     bal_date = month_mod.warsaw_date(min(float(bal_ts), float(now)))[0]
     if not account_row.balances_json:
-        return bal_date, True
+        return bal_date, False
     try:
         entries = json.loads(account_row.balances_json)
     except ValueError:
         return bal_date, False
-    if not isinstance(entries, list):
+    if not isinstance(entries, list) or not entries:
         return bal_date, False
     ref_dates = [bal_date]
     usable = True
