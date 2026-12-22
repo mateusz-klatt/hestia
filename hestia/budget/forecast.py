@@ -21,7 +21,7 @@ from . import analytics_core as core
 from .analytics_core import AnalyticsError, MAX_ROWS, canonical_money, compare_money, negate_money, sum_money
 from .config import BudgetConfigError
 from .loan_references import (
-    MAX_MATCH_REFERENCES, loan_debit_kind, loan_reference_candidates,
+    MAX_MATCH_REFERENCES, is_fee_only_schedule_label, loan_debit_kind, loan_reference_candidates,
     mask_loan_references, normalized_loan_label,
 )
 from .mortgage_reminders import (DEFAULT_STALE_AFTER_DAYS, MortgageInputError, MortgageLimitError,
@@ -841,7 +841,11 @@ def _partition_hints(hints, evaluation, stale_accounts, *, owner, reference_secr
                hint.first_date, hint.last_date, hint.account_ids)
         loan_kind, candidates = None, ()
         if not hint.receipt_label:
-            loan_kind = loan_debit_kind(normalized_loan_label(hint.normalized_label))
+            loan_kind = (
+                "fee"
+                if hint.remittance_fee
+                else loan_debit_kind(normalized_loan_label(hint.normalized_label))
+            )
             # Without the reference key a hint carries no references, so nothing links by reference.
             if reference_secret is not None:
                 candidates = tuple(loan_reference_candidates(hint.label, owner=owner, secret=reference_secret))
@@ -1227,7 +1231,7 @@ def _candidate_matches(schedules, active_hints, *, include_late_paid_links):
         references = {reference["hash"] for reference in schedule.match_references or ()}
         schedule_label = normalized_loan_label(schedule.label)
         includes_insurance = bool(_SCHEDULE_INSURANCE.search(schedule_label))
-        schedule_is_fee = loan_debit_kind(schedule_label) == "fee"
+        schedule_is_fee = is_fee_only_schedule_label(schedule_label)
         for active in active_hints:
             if active.hint.receipt_label or schedule.currency != active.hint.currency or active.hint.cadence != "monthly":
                 continue

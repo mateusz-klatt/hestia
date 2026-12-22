@@ -10,7 +10,7 @@ from hestia import db
 from hestia.budget import forecast, loan_references, loans
 from hestia.budget.analytics_core import AnalyticsError
 from hestia.budget.mortgage_reminders import MortgageInputError, MortgageLimitError, MortgageSchedule
-from hestia.budget.recurring import RecurringHint, RecurringOccurrence
+from hestia.budget.recurring import RecurringEntry, RecurringHint, RecurringOccurrence, detect_recurring_charges
 from tests.test_budget_analytics_views import ProjectionCase
 
 EVAL_DATE = "2026-12-19"
@@ -417,11 +417,41 @@ class LoansPureTests(unittest.TestCase):
                 self.assertEqual(row["matched_installments"][0]["amount"], "900")
                 self.assertEqual(res["unlinked_loan_series"], [])
 
-        # Even on a reference-free schedule or in keyless mode (reference_secret=None), an equal-amount
-        # loan servicing fee on the exact due date is NEVER deduplicated against an unpaid instalment:
+        # Combined repayment+fee description remains an instalment, not a standalone fee:
+        combined_norm = loan_references.normalized_loan_label("MONTHLY MORTGAGE REPAYMENT AND SERVICING FEE")
+        self.assertEqual(loan_references.bank_loan_debit_kind(combined_norm), "instalment")
+        self.assertEqual(loan_references.loan_debit_kind(combined_norm), "instalment")
+        self.assertFalse(loan_references.is_fee_only_schedule_label(combined_norm))
+        self.assertTrue(
+            loan_references.is_fee_only_schedule_label(
+                loan_references.normalized_loan_label("Monthly servicing fee"),
+            )
+        )
+
+        # Even on a reference-free schedule, a mixed "repayment and servicing fee" schedule, or in keyless
+        # mode (reference_secret=None), an equal-amount servicing fee (including when bank supplies a generic
+        # creditor name alongside a fee remittance!) is NEVER deduplicated against an unpaid instalment:
         unlinked_sched = _schedule(
             "loan-ref-free",
             label="Reference Free Mortgage",
+            amount="900.00",
+            currency="GBP",
+            due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=None,
+        )
+        mixed_label_sched = _schedule(
+            "loan-mixed-label",
+            label="Monthly mortgage repayment and servicing fee",
+            amount="900.00",
+            currency="GBP",
+            due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=[{"hash": shared_ref["hash"], "last4": shared_ref["last4"]}],
+        )
+        mixed_ref_free_sched = _schedule(
+            "loan-mixed-ref-free",
+            label="Monthly mortgage repayment and servicing fee",
             amount="900.00",
             currency="GBP",
             due_day=10,
@@ -435,8 +465,35 @@ class LoansPureTests(unittest.TestCase):
             last_date="2026-11-10",
             account_id="acc-1",
         )
-        for target_sched, secret in ((unlinked_sched, SECRET), (sched, None)):
-            with self.subTest(sched=target_sched.schedule_id, keyless=secret is None):
+        creditor_masked_entries = [
+            RecurringEntry(
+                owner="alice",
+                account_id="acc-1",
+                entry_reference=f"cred-fee-{idx}",
+                amount="900.00",
+                currency="GBP",
+                direction="DBIT",
+                effective_kind="expense",
+                date=dt,
+                fingerprint=str(idx) * 64,
+                counterparty_name="Synthetic Lender",
+                description="MORTGAGE LOAN SERVICING FEE",
+            )
+            for idx, dt in enumerate(("2026-09-10", "2026-10-10", "2026-11-10"), 1)
+        ]
+        (creditor_fee_hint,) = detect_recurring_charges("alice", creditor_masked_entries, {"acc-1"})
+        self.assertEqual(creditor_fee_hint.label, "Synthetic Lender")
+        self.assertEqual(creditor_fee_hint.label_source, "counterparty_name")
+        self.assertTrue(creditor_fee_hint.remittance_fee)
+
+        for target_sched, secret, fee_item in (
+            (unlinked_sched, SECRET, equal_amount_loan_fee),
+            (sched, None, equal_amount_loan_fee),
+            (unlinked_sched, SECRET, creditor_fee_hint),
+            (mixed_ref_free_sched, SECRET, equal_amount_loan_fee),
+            (mixed_label_sched, None, creditor_fee_hint),
+        ):
+            with self.subTest(sched=target_sched.schedule_id, keyless=secret is None, label=fee_item.label):
                 fc = forecast.evaluate_forecast(
                     owner="alice",
                     evaluation_date=EVAL_DATE,
@@ -445,7 +502,7 @@ class LoansPureTests(unittest.TestCase):
                     account_timestamps={"acc-1": (NOW - 1800, NOW - 1800)},
                     excluded_accounts=0,
                     schedules=(target_sched,),
-                    hints=(equal_amount_loan_fee,),
+                    hints=(fee_item,),
                     baselines=(),
                     snapshot_digest="a" * 64,
                     schedules_version="b" * 64,
@@ -460,6 +517,33 @@ class LoansPureTests(unittest.TestCase):
                     sorted(item["source"] for item in fc["months"][0]["items"]),
                     ["mortgage", "recurring"],
                 )
+
+        # By contrast, an explicit fee-only schedule ("Monthly servicing fee") still exact-deduplicates a fee:
+        fee_only_sched = _schedule(
+            "fee-only-sched",
+            label="Monthly servicing fee",
+            amount="900.00",
+            currency="GBP",
+            due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=None,
+        )
+        fee_only_fc = forecast.evaluate_forecast(
+            owner="alice",
+            evaluation_date=EVAL_DATE,
+            months=1,
+            currency="GBP",
+            account_timestamps={"acc-1": (NOW - 1800, NOW - 1800)},
+            excluded_accounts=0,
+            schedules=(fee_only_sched,),
+            hints=(creditor_fee_hint,),
+            baselines=(),
+            snapshot_digest="a" * 64,
+            schedules_version="b" * 64,
+            reference_secret=SECRET,
+        )
+        self.assertEqual(len(fee_only_fc["deduplications"]), 1)
+        self.assertEqual(fee_only_fc["months"][0]["currencies"][0]["total"], "900")
 
     def test_error_translations_in_pure_engine(self):
         for exc, expected in (

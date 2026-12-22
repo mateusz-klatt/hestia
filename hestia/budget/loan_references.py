@@ -25,6 +25,12 @@ _FEE = re.compile(
     r"\b(?:FEES?|CHARGES?|COMMISSIONS?|SERVICING|PROWIZJ[A-Z]*"
     r"|OPLAT[A-Z]*\s+(?:ZA\s+OBSLUGE|MANIPULACYJN[A-Z]*|KREDYTOW[A-Z]*|BANKOW[A-Z]*))\b"
 )
+_REPAYMENT_TERM = r"\b(?:REPAYMENTS?|INSTAL+MENTS?|PAYMENTS?|RATA|SPLATA)\b"
+_JOINER = r"(?:\b(?:AND|WITH|PLUS|INCL(?:UDING)?|ORAZ)\b|\s+(?:I|Z)\s+|[+&])"
+_COMBINED_REPAYMENT_FEE = re.compile(
+    rf"{_REPAYMENT_TERM}[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_FEE.pattern}"
+    rf"|{_FEE.pattern}[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_REPAYMENT_TERM}"
+)
 _INSURANCE = r"\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\b"
 _LOAN_INSURANCE_TERM = rf"(?:{_INSURANCE}|\bPOLIC(?:Y|IES)\b)"
 _LOAN = r"\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LOAN|MORTGAGE)\b"
@@ -32,6 +38,9 @@ _BANK_LOAN_INSURANCE = re.compile(
     rf"{_LOAN_INSURANCE_TERM}.{{0,24}}{_LOAN}|{_LOAN}.{{0,24}}{_LOAN_INSURANCE_TERM}"
 )
 _OTHER_INSURANCE = re.compile(rf"{_INSURANCE}|\b(?:POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b")
+_NON_FEE_SCHEDULE = re.compile(
+    rf"{_LOAN}|\bLEASING[A-Z]*\b|{_OTHER_INSURANCE.pattern}|{_COMBINED_REPAYMENT_FEE.pattern}"
+)
 _LOAN_KEYWORDS = re.compile(r"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b")
 _KEY_DOMAIN = b"hestia/budget/loan-reference/key/v1\0"
 _PAYLOAD_PREFIX = b"hestia/budget/loan-reference/v1\n"
@@ -47,8 +56,16 @@ def normalized_loan_label(label: str) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
+def is_fee_debit(normalized: str) -> bool:
+    return bool(_FEE.search(normalized)) and not _COMBINED_REPAYMENT_FEE.search(normalized)
+
+
+def is_fee_only_schedule_label(normalized: str) -> bool:
+    return bool(_FEE.search(normalized)) and not _NON_FEE_SCHEDULE.search(normalized)
+
+
 def bank_loan_debit_kind(normalized: str) -> str | None:
-    if _FEE.search(normalized):
+    if is_fee_debit(normalized):
         return None
     if _BANK_LOAN_INSURANCE.search(normalized):
         return "insurance"
@@ -58,7 +75,7 @@ def bank_loan_debit_kind(normalized: str) -> str | None:
 
 
 def loan_debit_kind(normalized: str) -> str | None:
-    if _FEE.search(normalized):
+    if is_fee_debit(normalized):
         return "fee"
     bank_kind = bank_loan_debit_kind(normalized)
     if bank_kind is not None:
