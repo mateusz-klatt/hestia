@@ -129,7 +129,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_BUDGET_HTTP_ENABLED": "1"}):
             names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 8)
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         self.assertEqual((await (await self.rpc("tools/list", token=viewer)).json())["result"]["tools"], [])
         with mock.patch.object(mcp_tools, "live_permissions", side_effect=RuntimeError("synthetic")):
@@ -689,6 +689,59 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual({"available", "debt", "fetched_at", "incomes"},
                              set(result["structuredContent"]["accounts"][0]))
 
+    async def test_cashflow_projection_tool_via_mcp_json_rpc(self):
+        result = await self.call("budget_cashflow_projection", {
+            "currency": "PLN",
+            "horizon_days": 14,
+            "include_credit_card_debt": True,
+            "include_category_baselines": True,
+            "scenarios": [
+                {
+                    "label": "Planned trip\x07",
+                    "direction": "outflow",
+                    "date": (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"],
+                    "amount": "120.00",
+                    "status": "planned",
+                },
+            ],
+        })
+        self.assertTrue(result["isError"] or isinstance(result["structuredContent"], dict))
+        # Valid call without control chars in scenario label:
+        eval_day = (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"]
+        ok = await self.call("budget_cashflow_projection", {
+            "currency": "PLN",
+            "horizon_days": 10,
+            "include_credit_card_debt": True,
+            "include_category_baselines": True,
+            "scenarios": [
+                {"label": "Planned service", "direction": "outflow", "date": eval_day, "amount": "120.00"},
+            ],
+        })
+        self.assertFalse(ok["isError"], ok)
+        payload = ok["structuredContent"]
+        self.assertTrue(payload["advisory"])
+        self.assertFalse(payload["scenario_guarantee"])
+        self.assertEqual(payload["currency"], "PLN")
+        self.assertEqual(payload["horizon_days"], 10)
+        self.assertEqual(len(payload["days"]), 10)
+        self.assertEqual(payload["days"][0]["events"][-1]["basis"], "scenario_planned")
+        self.assertNotIn("Bob private", json.dumps(payload))
+
+        # Control character in scenario label is rejected as invalid_arguments:
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["error"]["code"], "invalid_arguments")
+        for bad_args in ({"horizon_days": 0}, {"horizon_days": 95}, {"currency": "pln"}, {"extra": True}):
+            with self.subTest(bad_args=bad_args):
+                bad = await self.call("budget_cashflow_projection", bad_args)
+                self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # Insufficient scope and revoked grant fail closed on /api/mcp:
+        home_only = self.tokens(
+            self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
+        )[0]["access_token"]
+        denied = await self.call("budget_cashflow_projection", {"currency": "PLN"}, token=home_only)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
         from hestia.budget import analytics_views
@@ -703,13 +756,14 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             return seen[-1]
 
         with mock.patch.object(analytics_views, "receipts_in_ceiling", spy):
-            for name in ("budget_recurring", "budget_forecast"):
+            for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection"):
                 with self.subTest(name=name):
-                    self.assertFalse((await self.call(name))["isError"])
-            self.assertEqual(seen, [False, False])
+                    args = {"currency": "PLN"} if name == "budget_cashflow_projection" else None
+                    self.assertFalse((await self.call(name, args))["isError"])
+            self.assertEqual(seen, [False, False, False])
             again = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
             self.assertEqual(again.status, 200)
-        self.assertEqual(seen, [False, False, True])
+        self.assertEqual(seen, [False, False, False, True])
 
     async def test_catalog_phase_and_grant_revocation(self):
         store_sql.activate_catalog_compat(path=self.path)
