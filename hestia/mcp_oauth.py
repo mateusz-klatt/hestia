@@ -52,13 +52,14 @@ SCOPE_HOME = "hestia.home.read"
 SCOPE_RECEIPTS = "hestia.receipts.write"
 SCOPE_OFFLINE = "offline_access"
 SCOPE_PERMISSIONS = {
-    SCOPE_BUDGET: frozenset({"budget.view"}),
+    SCOPE_BUDGET: frozenset({"budget.view", "budget.receipts.view"}),
     SCOPE_HOME: frozenset({"alarm.view"}),
     SCOPE_RECEIPTS: frozenset({"budget.receipts.add"}),
     SCOPE_OFFLINE: frozenset(),
 }
 SCOPE_DESCRIPTIONS = {
-    SCOPE_BUDGET: "Read your budget: overview, month budget, transactions, recurring payments and forecast.",
+    SCOPE_BUDGET: ("Read your budget and receipts: overview, month budget, transactions, recurring payments, "
+                   "forecast, and receipt status."),
     SCOPE_HOME: "Read the away-alarm status: mode, armed state, household presence and the last event.",
     SCOPE_RECEIPTS: "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one "
                     "in Hestia. The photo or PDF goes to the assistant's provider, never to Hestia, so cover "

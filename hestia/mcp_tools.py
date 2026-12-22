@@ -25,7 +25,11 @@ from pydantic import ValidationError
 
 from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
+<<<<<<< HEAD
 from .budget import analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api
+=======
+from .budget import analytics_api, api as budget_api, ingress_credential, receipt_api, receipt_mcp
+>>>>>>> bb61e268 (feat(mcp): add read-only list_receipts and get_receipt_status tools (#597))
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
@@ -35,7 +39,10 @@ from .budget.views import BudgetAccessDenied
 log = logging.getLogger("hestia.mcp_tools")
 
 BUDGET_VIEW = "budget.view"
+RECEIPTS_VIEW = "budget.receipts.view"
 RECEIPTS_ADD = "budget.receipts.add"
+_OP_LIST_RECEIPTS = "receipts/list"
+_OP_RECEIPT_STATUS = "receipts/status"
 MAX_STRING = 4096
 MAX_RESULT_BYTES = 1024 * 1024
 _UNCLIPPED_KEYS = frozenset({"cursor", "next_cursor"})
@@ -237,6 +244,17 @@ TOOLS = {tool.name: tool for tool in (
                          "description": "Optional planned or verified hypothetical items in the projection currency.",
                      },
                  }, parser=_cashflow_arguments),
+    Tool(name="list_receipts", title="List receipts",
+         description=("List or search receipts and invoices in the household budget (draft, imported, needs_review, "
+                      "and confirmed) with cursor pagination. Omit month, status, document_kind, and linked when "
+                      "using query."),
+         scope=mcp_oauth.SCOPE_BUDGET, permission=RECEIPTS_VIEW, properties=receipt_mcp.LIST_RECEIPTS_PROPERTIES,
+         operation=_OP_LIST_RECEIPTS, integers=("limit",)),
+    Tool(name="get_receipt_status", title="Receipt status",
+         description=("Inspect one receipt or invoice by receipt_id: lifecycle status, totals, line items and math "
+                      "difference, review reason, and expiry timestamps, without raw OCR text or confirmation tokens."),
+         scope=mcp_oauth.SCOPE_BUDGET, permission=RECEIPTS_VIEW, properties=receipt_mcp.GET_RECEIPT_STATUS_PROPERTIES,
+         required=("receipt_id",), operation=_OP_RECEIPT_STATUS),
     Tool(name="alarm_status", title="Away-alarm status",
          description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
                       "does not count and the last event."),
@@ -251,7 +269,7 @@ TOOLS = {tool.name: tool for tool in (
 )}
 
 
-_TOOL_PERMISSIONS = frozenset({BUDGET_VIEW, ALARM_VIEW, RECEIPTS_ADD})
+_TOOL_PERMISSIONS = frozenset({BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD})
 
 
 def permissions_in(session, username) -> frozenset:
@@ -281,7 +299,7 @@ def receipts_available() -> bool:
 
 
 def _available(tool) -> bool:
-    if tool.writes:
+    if tool.writes or tool.permission == RECEIPTS_VIEW:
         return receipts_available()
     return tool.operation is None or budget_available()
 
@@ -381,6 +399,15 @@ def _read_budget(access, operation, pairs, secret):
     return json.loads(result) if isinstance(result, (bytes, bytearray)) else result
 
 
+def _read_receipt(access, operation, pairs, secret) -> dict:
+    owner = _budget_owner(access.username)
+    with ingress_credential.bound(_credential(access, owner)):
+        store = receipt_api._store(secret, actor=access.username, extended_matching=True)
+        if operation == _OP_LIST_RECEIPTS:
+            return receipt_mcp.read_list_receipts(store, owner, pairs)
+        return receipt_mcp.read_receipt_status(store, owner, pairs)
+
+
 def _alarm_status(access, engine) -> dict:
     """The side-effect-free alarm projection, with the token liveness and ``alarm.view`` checked in
     the same read snapshot that serves it."""
@@ -446,6 +473,7 @@ def _receipt_failure_code(exc) -> str:
     if isinstance(exc, SubmissionRefusedError):
         return exc.reason
     return {"budget_receipt_total_mismatch": "invalid_amount", "budget_receipt_quota_exceeded": "too_many_drafts",
+            "budget_receipt_not_found": "not_found",
             "budget_receipt_unavailable": "unavailable"}.get(exc.code, "invalid_arguments")
 
 
@@ -495,6 +523,8 @@ async def call(access, name, args, *, secret, alarm_engine) -> dict:
             if engine is None:
                 return error_result("unavailable")
             payload = await asyncio.to_thread(_alarm_status, access, engine)
+        elif tool.permission == RECEIPTS_VIEW:
+            payload = await asyncio.to_thread(_read_receipt, access, tool.operation, pairs, budget_api._secret(secret))
         else:
             payload = await asyncio.to_thread(_read_budget, access, tool.operation, pairs, budget_api._secret(secret))
     except Exception as exc:  # every failure maps onto the closed vocabulary

@@ -39,7 +39,7 @@ from .analytics_core import _parts, AnalyticsError, canonical_money, compare_mon
 from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
                            update_issued_permissions, write_device_audit)
 from .gmail_address import canonical_domain
-from .ingress_credential import verify_bound_credential, verify_request_binding
+from .ingress_credential import bound_credential, verify_bound_credential, verify_request_binding
 from .gmail_config import normalize_card_accounts
 from .gmail_payment import _payee_key, bank_payee_texts, bank_ref_tokens, canonical_gateway
 from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key,
@@ -1260,6 +1260,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     raise DeviceTokenError(403, "budget_forbidden")
                 if allowed != issued and write:
                     update_issued_permissions(session, token, allowed)
+        credential = bound_credential()
+        if credential is not None and credential.mcp_ceiling is not None:
+            permissions = permissions & credential.mcp_ceiling
         if permission is not None and permission not in permissions:
             raise DeviceTokenError(403, "budget_forbidden")
         self._permissions = permissions
