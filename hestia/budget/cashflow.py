@@ -21,6 +21,7 @@ from . import analytics_core as core
 from . import forecast as forecast_mod
 from . import money as money_mod
 from . import month_budget as month
+from . import recurring as recurring_mod
 from .mortgage_reminders import MortgageSchedule
 from .recurring import RecurringHint
 
@@ -282,26 +283,37 @@ def _cutoff_hints(
         if not has_future_ev and not has_future_mev and hint.last_date <= evaluation_date:
             sanitized.append(hint)
             continue
-        ev = tuple(occ for occ in hint.evidence if occ.date <= evaluation_date)
+        kept_indices = [idx for idx, occ in enumerate(hint.evidence) if occ.date <= evaluation_date]
+        ev = tuple(hint.evidence[idx] for idx in kept_indices)
         mev = tuple(occ for occ in hint.match_evidence if occ.date <= evaluation_date)
-        if hint.evidence:
-            if len(ev) < 2:
+        if len(ev) < recurring_mod.MIN_OCCURRENCES:
+            continue
+        days = [date.fromisoformat(occ.date).toordinal() for occ in ev]
+        gaps = [right - left for left, right in zip(days, days[1:])]
+        months = [occ.date[:7] for occ in ev]
+        if (any(left_m >= right_m for left_m, right_m in zip(months, months[1:]))
+                or any(not (recurring_mod.MIN_GAP_DAYS <= gap <= recurring_mod.MAX_GAP_DAYS) for gap in gaps)):
+            continue
+        if has_future_ev:
+            if len(hint.observed_amounts) != len(hint.evidence):
                 continue
-            new_last = ev[-1].date
-            occ_count = len(ev)
-            dist_months = len({occ.date[:7] for occ in ev})
+            obs_amounts = tuple(hint.observed_amounts[idx] for idx in kept_indices)
+            new_amount = obs_amounts[-1]
         else:
-            if not mev:
-                continue
-            new_last = mev[-1].date
-            occ_count = hint.occurrence_count
-            dist_months = hint.distinct_months
+            obs_amounts = hint.observed_amounts
+            new_amount = hint.amount
         sanitized.append(replace(
             hint,
-            last_date=new_last,
-            occurrence_count=occ_count,
-            distinct_months=dist_months,
+            amount=new_amount,
+            occurrence_count=len(ev),
+            distinct_months=len(set(months)),
+            first_date=ev[0].date,
+            last_date=ev[-1].date,
+            min_gap_days=min(gaps),
+            max_gap_days=max(gaps),
+            account_ids=tuple(sorted({occ.account_id for occ in ev})),
             evidence=ev,
+            observed_amounts=obs_amounts,
             match_evidence=mev,
         ))
     return tuple(sanitized)
@@ -546,6 +558,10 @@ def _project_expected_inflows(
     unscheduled: list[dict] = []
 
     def _emit_inflow_item(cat_id: str, budget_period: str, amount: str, exp_date: str | None, source: str) -> None:
+        if exp_date is not None and exp_date > end_date:
+            return
+        if len(dated_inflows) + len(unscheduled) >= MAX_CASHFLOW_EVENTS:
+            raise CashflowLimitError()
         if exp_date is None:
             reasons.add("undated_expected_income")
             unscheduled.append({
@@ -575,7 +591,7 @@ def _project_expected_inflows(
                 "original_expected_date": exp_date,
                 "past_due": True,
             })
-        elif exp_date <= end_date:
+        else:
             dated_inflows.append((exp_date, {
                 "direction": "inflow",
                 "source": source,

@@ -1948,7 +1948,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)
                 schedule_models = _mortgage_models(owner, schedules)
-                hint_snapshot = (
+                cutoff_snapshot = (
                     {
                         **{k: v for k, v in snapshot.items() if k not in ("_recurring", "_forecast_recurring")},
                         "transactions": [
@@ -1960,10 +1960,10 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                            for row in snapshot["transactions"])
                     else snapshot
                 )
-                hints = _forecast_recurring(hint_snapshot)
+                hints = _forecast_recurring(cutoff_snapshot)
             baselines, estimator, conflicts = (
                 forecast_mod.baselines_for_snapshot(
-                    snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps,
+                    cutoff_snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps,
                 )
                 if parsed["include_category_baselines"]
                 else ((), "median", ())

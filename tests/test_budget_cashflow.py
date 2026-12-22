@@ -848,6 +848,16 @@ class CashflowPureTests(unittest.TestCase):
                 ),
             )
 
+        # Inflow materialization aborts immediately inside _emit_inflow_item when MAX_CASHFLOW_EVENTS is reached:
+        with mock.patch.object(cashflow, "MAX_CASHFLOW_EVENTS", 1), self.assertRaises(cashflow.CashflowLimitError):
+            _evaluate(
+                transactions=[
+                    _tx("sal-a", "3000.00", "2026-11-20", category_id="salary", debtor_name="Employer A"),
+                    _tx("sal-b", "2000.00", "2026-11-22", category_id="salary", debtor_name="Employer B"),
+                ],
+                horizon_days=20,
+            )
+
     def test_future_dated_debit_never_clears_prior_overdue_instalment(self):
         from dataclasses import replace
         from hestia.budget import loan_references
@@ -862,54 +872,98 @@ class CashflowPureTests(unittest.TestCase):
             paid_months=("2026-09", "2026-10"),
             match_references=[{"hash": ref_cand["hash"], "last4": ref_cand["last4"]}],
         )
-        # Future-dated occurrence on 2026-12-02 (within 5 days of 2026-11-30!) must be cut off on 2026-12-01:
+        # Future-dated occurrence on 2026-12-02 (within 5 days of 2026-11-30!) must be cut off on 2026-12-01,
+        # AND retained 3 past occurrences (Aug/Sep/Oct) must project the past amount (1200), never the future amount (1250):
         future_linked_hint = RecurringHint(
             label="RATA KREDYTU NR KRD/2024/998877",
             normalized_label="rata kredytu nr krd/2024/998877",
             label_source="remittance",
-            amount="1200.00",
+            amount="1250.00",
             currency="PLN",
             cadence="monthly",
-            occurrence_count=3,
-            distinct_months=3,
-            first_date="2026-09-30",
+            occurrence_count=4,
+            distinct_months=4,
+            first_date="2026-08-30",
             last_date="2026-12-02",
             min_gap_days=28,
             max_gap_days=33,
             account_ids=("acc-cur",),
             evidence=(
+                RecurringOccurrence("acc-cur", "m-aug", "2026-08-30", "fp0"),
                 RecurringOccurrence("acc-cur", "m-sep", "2026-09-30", "fp1"),
                 RecurringOccurrence("acc-cur", "m-oct", "2026-10-30", "fp2"),
                 RecurringOccurrence("acc-cur", "m-dec-fut", "2026-12-02", "fp3"),
             ),
+            observed_amounts=("1200.00", "1200.00", "1200.00", "1250.00"),
         )
-        # Also cover _cutoff_hints edge branches (first_date > eval, <2 remaining evidence, match_evidence-only):
+        # Non-mortgage subscription with 3 past occurrences ending at 120.00 and future 125.00 projects 120.00:
+        sub_hint = RecurringHint(
+            label="Cloud Stream",
+            normalized_label="cloud stream",
+            label_source="counterparty_name",
+            amount="125.00",
+            currency="PLN",
+            cadence="monthly",
+            occurrence_count=4,
+            distinct_months=4,
+            first_date="2026-09-03",
+            last_date="2026-12-03",
+            min_gap_days=30,
+            max_gap_days=31,
+            account_ids=("acc-cur",),
+            evidence=(
+                RecurringOccurrence("acc-cur", "s-sep", "2026-09-03", "fps1"),
+                RecurringOccurrence("acc-cur", "s-oct", "2026-10-03", "fps2"),
+                RecurringOccurrence("acc-cur", "s-nov", "2026-11-03", "fps3"),
+                RecurringOccurrence("acc-cur", "s-dec-fut", "2026-12-03", "fps4"),
+            ),
+            observed_amounts=("110.00", "115.00", "120.00", "125.00"),
+        )
+        # Cover all _cutoff_hints branches: first_date > eval, <3 retained occurrences (discarded!),
+        # broken monthly gap after cutoff (discarded!), missing observed_amounts on future evidence (discarded!),
+        # and future match_evidence-only (retained with original amount):
         extra_hints = (
-            replace(future_linked_hint, first_date="2026-12-05", last_date="2026-12-05"),
+            replace(sub_hint, first_date="2026-12-05", last_date="2026-12-05"),
             replace(
-                future_linked_hint,
+                sub_hint,
+                label="Two Past Only",
+                normalized_label="two past only",
                 evidence=(
-                    RecurringOccurrence("acc-cur", "one-past", "2026-10-30", "fp2"),
-                    RecurringOccurrence("acc-cur", "one-fut", "2026-12-02", "fp3"),
+                    RecurringOccurrence("acc-cur", "two-1", "2026-10-03", "fp2"),
+                    RecurringOccurrence("acc-cur", "two-2", "2026-11-03", "fp3"),
+                    RecurringOccurrence("acc-cur", "two-fut", "2026-12-03", "fp4"),
                 ),
+                observed_amounts=("80.00", "80.00", "90.00"),
             ),
             replace(
-                future_linked_hint,
-                label="Synthetic Match Only",
-                normalized_label="synthetic match only",
-                evidence=(),
+                sub_hint,
+                label="Gap Broken",
+                normalized_label="gap broken",
+                evidence=(
+                    RecurringOccurrence("acc-cur", "g-1", "2026-07-03", "fg1"),
+                    RecurringOccurrence("acc-cur", "g-2", "2026-08-03", "fg2"),
+                    RecurringOccurrence("acc-cur", "g-3", "2026-11-03", "fg3"),
+                    RecurringOccurrence("acc-cur", "g-fut", "2026-12-03", "fg4"),
+                ),
+                observed_amounts=("50.00", "50.00", "50.00", "50.00"),
+            ),
+            replace(sub_hint, label="No Obs Amounts", normalized_label="no obs amounts", observed_amounts=()),
+            replace(
+                sub_hint,
+                label="Future Match Evidence Only",
+                normalized_label="future match evidence only",
+                amount="75.00",
+                last_date="2026-11-04",
+                evidence=(
+                    RecurringOccurrence("acc-cur", "fm-1", "2026-09-04", "fm1"),
+                    RecurringOccurrence("acc-cur", "fm-2", "2026-10-04", "fm2"),
+                    RecurringOccurrence("acc-cur", "fm-3", "2026-11-04", "fm3"),
+                ),
+                observed_amounts=("75.00", "75.00", "75.00"),
                 match_evidence=(
-                    RecurringOccurrence("acc-cur", "me-past", "2026-10-20", "fp2"),
-                    RecurringOccurrence("acc-cur", "me-fut", "2026-12-03", "fp3"),
+                    RecurringOccurrence("acc-cur", "me-past", "2026-08-04", "fm0"),
+                    RecurringOccurrence("acc-cur", "me-fut", "2026-12-04", "fm4"),
                 ),
-            ),
-            replace(
-                future_linked_hint,
-                label="Synthetic Empty Future",
-                normalized_label="synthetic empty future",
-                evidence=(),
-                match_evidence=(),
-                last_date="2026-12-04",
             ),
         )
         dec1_acc = _account("acc-cur", "current", [_balance("ITAV", "5000.00")], now=dec1_now)
@@ -918,7 +972,7 @@ class CashflowPureTests(unittest.TestCase):
             accounts=[dec1_acc],
             account_timestamps={"acc-cur": (dec1_now - 1800, dec1_now - 1800)},
             schedules=(sched,),
-            hints=(future_linked_hint, *extra_hints),
+            hints=(future_linked_hint, sub_hint, *extra_hints),
             reference_secret=ref_secret,
             settings=None,
             horizon_days=5,
@@ -929,6 +983,11 @@ class CashflowPureTests(unittest.TestCase):
             for ev in res["days"][0]["events"]
         ]
         self.assertEqual(day0_overdue, [("mort-nov30", "2026-11-30", True)])
+        dec3_events = next(day["events"] for day in res["days"] if day["date"] == "2026-12-03")
+        self.assertEqual([(ev["label"], ev["amount"]) for ev in dec3_events], [("Cloud Stream", "120")])
+        all_labels = {ev["label"] for day in res["days"] for ev in day["events"]}
+        self.assertNotIn("Two Past Only", all_labels)
+        self.assertIn("Future Match Evidence Only", all_labels)
 
 
 class CashflowStoreSnapshotTests(ProjectionCase):
@@ -1020,8 +1079,13 @@ class CashflowStoreSnapshotTests(ProjectionCase):
             "owner", self.accounts["a"], "sal-nov", mode="manual", kind="income", category_id=salary_id,
             expected_version=0, expected_fingerprint=self.fingerprint("a", "sal-nov"),
         )
-        # Future-dated transaction (> evaluation_date 2026-12-19) exercises the store-level hint_snapshot cutoff:
-        self._add_named_tx("a", "fut-debit", "45.00", "2026-12-28", direction="DBIT", party_name="Future Bill")
+        # Future-dated transaction (> evaluation_date 2026-12-19) in the baseline category (groceries_id!)
+        # must NOT be counted as already-incurred December spending, so the 300.00 median baseline remains intact:
+        self._add_named_tx("a", "fut-debit", "400.00", "2026-12-28", direction="DBIT", party_name="Future Market")
+        self.views.annotate(
+            "owner", self.accounts["a"], "fut-debit", mode="manual", category_id=groceries_id,
+            kind="expense", expected_version=0, expected_fingerprint=self.fingerprint("a", "fut-debit"),
+        )
 
         cfg = {
             "owner": month_budget.MonthBudgetSettings(
@@ -1040,10 +1104,11 @@ class CashflowStoreSnapshotTests(ProjectionCase):
         # Only the 5000 salary is projected (on 2026-12-20); the 1500 cross-month transfer is excluded!
         self.assertEqual(without_base["summary"]["total_inflows"], "5000")
         self.assertEqual(without_base["summary"]["total_outflows"], "0")
-        self.assertGreater(float(with_base["summary"]["total_outflows"]), 0.0)
+        self.assertEqual(with_base["summary"]["total_outflows"], "300")
 
         # Also exercise the no-future-transaction branch of cashflow_projection:
         with self.sessions.begin() as session:
+            session.query(db.BudgetAnnotation).filter_by(entry_reference="fut-debit").delete()
             session.query(db.BudgetTransactionMetadata).filter_by(entry_reference="fut-debit").delete()
             session.query(db.BudgetTransaction).filter_by(entry_reference="fut-debit").delete()
         analytics_views.clear_projection_cache()
