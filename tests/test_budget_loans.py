@@ -345,6 +345,7 @@ class LoansPureTests(unittest.TestCase):
             "MONTHLY MORTGAGE REPAYMENT SERVICE FEE REF LN/2025/778899",
             "PROWIZJA ZA KREDYT NR LN/2025/778899",
             "OPLATA ZA OBSLUGE KREDYTU NR LN/2025/778899",
+            "ACCOUNT SERVICE FEE REF LN/2025/778899",
         ):
             norm = loan_references.normalized_loan_label(fee_label)
             self.assertIsNone(loan_references.bank_loan_debit_kind(norm))
@@ -369,23 +370,31 @@ class LoansPureTests(unittest.TestCase):
             last_date="2026-12-05",
             account_id="acc-1",
         )
-        # Servicing fee shares the exact same loan reference on another account AND outside the 7-day window of Dec 5:
+        # Servicing fees on Dec 15 are INSIDE the 5-day due-date window of Dec 10 (|15 - 10| == 5)
+        # yet 10 days apart from the Dec 5 repayment (|15 - 5| == 10 > 5, different debit window!):
         fee_other_account = _hint(
             "MONTHLY MORTGAGE REPAYMENT SERVICE FEE REF LN/2025/778899",
             amount="15.00",
             currency="GBP",
-            last_date="2026-12-16",
+            last_date="2026-12-15",
             account_id="acc-2",
         )
         fee_same_account = _hint(
             "MONTHLY MORTGAGE REPAYMENT SERVICE FEE REF LN/2025/778899",
             amount="15.00",
             currency="GBP",
-            last_date="2026-12-16",
+            last_date="2026-12-15",
             account_id="acc-1",
         )
-        for fee_hint in (fee_other_account, fee_same_account):
-            with self.subTest(fee_accounts=fee_hint.account_ids):
+        generic_ref_fee = _hint(
+            "ACCOUNT SERVICE FEE REF LN/2025/778899",
+            amount="15.00",
+            currency="GBP",
+            last_date="2026-12-15",
+            account_id="acc-2",
+        )
+        for fee_hint in (fee_other_account, fee_same_account, generic_ref_fee):
+            with self.subTest(label=fee_hint.label, fee_accounts=fee_hint.account_ids):
                 res = loans.evaluate_loans(
                     owner="alice",
                     evaluation_date=EVAL_DATE,
@@ -407,6 +416,50 @@ class LoansPureTests(unittest.TestCase):
                 self.assertEqual(len(row["matched_installments"]), 1)
                 self.assertEqual(row["matched_installments"][0]["amount"], "900")
                 self.assertEqual(res["unlinked_loan_series"], [])
+
+        # Even on a reference-free schedule or in keyless mode (reference_secret=None), an equal-amount
+        # loan servicing fee on the exact due date is NEVER deduplicated against an unpaid instalment:
+        unlinked_sched = _schedule(
+            "loan-ref-free",
+            label="Reference Free Mortgage",
+            amount="900.00",
+            currency="GBP",
+            due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=None,
+        )
+        equal_amount_loan_fee = _hint(
+            "MORTGAGE LOAN SERVICING FEE",
+            amount="900.00",
+            currency="GBP",
+            last_date="2026-11-10",
+            account_id="acc-1",
+        )
+        for target_sched, secret in ((unlinked_sched, SECRET), (sched, None)):
+            with self.subTest(sched=target_sched.schedule_id, keyless=secret is None):
+                fc = forecast.evaluate_forecast(
+                    owner="alice",
+                    evaluation_date=EVAL_DATE,
+                    months=1,
+                    currency="GBP",
+                    account_timestamps={"acc-1": (NOW - 1800, NOW - 1800)},
+                    excluded_accounts=0,
+                    schedules=(target_sched,),
+                    hints=(equal_amount_loan_fee,),
+                    baselines=(),
+                    snapshot_digest="a" * 64,
+                    schedules_version="b" * 64,
+                    reference_secret=secret,
+                )
+                self.assertEqual(fc["deduplications"], [])
+                self.assertEqual(
+                    fc["months"][0]["currencies"],
+                    [{"currency": "GBP", "total": "1800", "scheduled_total": "900", "estimated_total": "900"}],
+                )
+                self.assertEqual(
+                    sorted(item["source"] for item in fc["months"][0]["items"]),
+                    ["mortgage", "recurring"],
+                )
 
     def test_error_translations_in_pure_engine(self):
         for exc, expected in (
