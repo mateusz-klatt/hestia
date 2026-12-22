@@ -129,7 +129,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_BUDGET_HTTP_ENABLED": "1"}):
             names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 9)
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         self.assertEqual((await (await self.rpc("tools/list", token=viewer)).json())["result"]["tools"], [])
         with mock.patch.object(mcp_tools, "live_permissions", side_effect=RuntimeError("synthetic")):
@@ -850,6 +850,104 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(mcp_oauth, "is_live", return_value=False):
             revoked = await self.call("budget_cashflow_projection", {"currency": "PLN"})
+        self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
+
+    async def test_bank_sync_status_tool_via_mcp_json_rpc(self):
+        now_ts = web._now()
+        with self.sessions.begin() as session:
+            session.merge(db.BudgetAccountDisplay(
+                account_id=self.alice_id,
+                product="Alice Main",
+                currency="PLN",
+                masked_suffix="4411",
+                source="offline_import",
+                observed_at=now_ts,
+                imported_at=now_ts,
+                digest="0" * 64,
+            ))
+            session.merge(db.BudgetComponent(
+                account_id=self.alice_id,
+                operation="balances",
+                last_attempt=now_ts - 60,
+                last_success=now_ts - 120,
+                last_error="provider_timeout",
+                failures=2,
+                next_attempt=0,
+            ))
+
+        result = await self.call("bank_sync_status")
+        self.assertFalse(result["isError"], result)
+        payload = result["structuredContent"]
+        self.assertFalse(payload["delegated"])
+        self.assertGreaterEqual(payload["summary"]["connection_count"], 1)
+        self.assertGreaterEqual(payload["summary"]["error_account_count"], 1)
+        conn_id = payload["connections"][0]["connection_id"]
+        alice_acc = next(
+            acc for acc in payload["connections"][0]["accounts"] if acc["account_id"] == self.alice_id
+        )
+        self.assertIn("4411", alice_acc["account_label"])
+        self.assertNotIn("Bob private", json.dumps(payload))
+
+        single = await self.call("bank_sync_status", {"connection_id": conn_id})
+        self.assertFalse(single["isError"], single)
+        self.assertEqual(len(single["structuredContent"]["connections"]), 1)
+
+        missing = await self.call("bank_sync_status", {"connection_id": "unknown-connection"})
+        self.assertTrue(missing["isError"])
+        self.assertEqual(missing["structuredContent"]["error"]["code"], "not_found")
+
+        for bad_args in ({"connection_id": ""}, {"connection_id": "   "}, {"extra": "1"}):
+            with self.subTest(bad_args=bad_args):
+                bad = await self.call("bank_sync_status", bad_args)
+                self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        home_only = self.tokens(
+            self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
+        )[0]["access_token"]
+        denied = await self.call("bank_sync_status", token=home_only)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
+        # budget_http_available() disabled hides tool and returns unavailable:
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_HTTP_ENABLED": "0"}):
+            off_tools = (await (await self.rpc("tools/list")).json())["result"]["tools"]
+            self.assertNotIn("bank_sync_status", [t["name"] for t in off_tools])
+            unavail = await self.call("bank_sync_status")
+        self.assertEqual(unavail["structuredContent"]["error"]["code"], "unavailable")
+
+        # Delegate call over /api/mcp masks component failures/errors, records delegated audit,
+        # and refuses retargeting or mid-read revocation:
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.provision_budget_owner("alice", path=self.path)
+        store_sql.provision_budget_owner("bob", path=self.path)
+        with self.sessions.begin() as session:
+            session.add(db.User(username="helper", password_hash="unused", role="viewer"))
+            session.flush()
+            session.add(db.PermissionGrant(username="helper", permission_id="budget.view", target_owner="alice"))
+        helper_tok = self.tokens(self.client_id, self.secret, user="helper")[0]["access_token"]
+        del_res = await self.call("bank_sync_status", token=helper_tok)
+        self.assertFalse(del_res["isError"], del_res)
+        del_payload = del_res["structuredContent"]
+        self.assertTrue(del_payload["delegated"])
+        self.assertEqual(del_payload["summary"]["error_account_count"], 0)
+        del_alice_acc = next(
+            acc for acc in del_payload["connections"][0]["accounts"] if acc["account_id"] == self.alice_id
+        )
+        self.assertEqual(del_alice_acc["components"]["balances"]["failures"], 0)
+        self.assertEqual(del_alice_acc["components"]["balances"]["state"], "ok")
+        audits = [
+            row for row in self.rows(db.BudgetAnalyticsAudit)
+            if row.action == "bank_sync_status" and row.subject_id == "helper"
+        ]
+        self.assertEqual(len(audits), 1)
+
+        # Mid-call retargeting to another owner after _budget_owner resolution fails closed with forbidden:
+        with mock.patch.object(mcp_tools, "_budget_owner", return_value="bob"):
+            retargeted = await self.call("bank_sync_status", token=helper_tok)
+        self.assertEqual(retargeted["structuredContent"]["error"]["code"], "forbidden")
+
+        # Mid-read grant revocation fails closed with unauthorized:
+        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+            revoked = await self.call("bank_sync_status", token=helper_tok)
         self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
 
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):

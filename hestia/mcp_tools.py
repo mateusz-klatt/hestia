@@ -25,7 +25,10 @@ from pydantic import ValidationError
 
 from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
-from .budget import analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api
+from .budget import (
+    analytics_api, api as budget_api, cashflow as cashflow_mod,
+    ingress_credential, receipt_api, sync_status as sync_status_mod,
+)
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
@@ -237,6 +240,15 @@ TOOLS = {tool.name: tool for tool in (
                          "description": "Optional planned or verified hypothetical items in the projection currency.",
                      },
                  }, parser=_cashflow_arguments),
+    Tool(name="bank_sync_status", title="Bank sync status",
+         description=("Per-connection and per-account bank synchronisation freshness (balances and transactions), "
+                      "staleness, consent renewal status, ledger coverage readiness, and symbolic error status."),
+         scope=mcp_oauth.SCOPE_BUDGET, permission=BUDGET_VIEW,
+         properties={
+             "connection_id": {"type": "string", "minLength": 1, "maxLength": sync_status_mod.MAX_CONNECTION_ID,
+                               "description": "Optional connection id to inspect one bank connection."},
+         },
+         operation="bank_sync_status"),
     Tool(name="alarm_status", title="Away-alarm status",
          description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
                       "does not count and the last event."),
@@ -270,19 +282,24 @@ def live_permissions(username) -> frozenset:
         return permissions_in(session, username)
 
 
-def budget_available() -> bool:
-    return (analytics_api.enabled() and os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
+def budget_http_available() -> bool:
+    return (os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
             and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite")
+
+
+def budget_available() -> bool:
+    return analytics_api.enabled() and budget_http_available()
 
 
 def receipts_available() -> bool:
-    return (receipt_api.enabled() and os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
-            and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite")
+    return receipt_api.enabled() and budget_http_available()
 
 
 def _available(tool) -> bool:
     if tool.writes:
         return receipts_available()
+    if tool.operation == "bank_sync_status":
+        return budget_http_available()
     return tool.operation is None or budget_available()
 
 
@@ -373,7 +390,19 @@ def _budget_owner(username) -> str:
         return authz.resolve_budget_target(session, username) or username
 
 
+def _read_bank_sync_status(access, pairs, secret) -> dict:
+    parsed = sync_status_mod.parse_sync_status_arguments(dict(pairs))
+    owner = _budget_owner(access.username)
+    with ingress_credential.bound(_credential(access, owner)):
+        store = budget_api._store(secret)
+        return sync_status_mod.read_bank_sync_status(
+            store, owner, actor=access.username, connection_id=parsed["connection_id"],
+        )
+
+
 def _read_budget(access, operation, pairs, secret):
+    if operation == "bank_sync_status":
+        return _read_bank_sync_status(access, pairs, secret)
     query = pairs if isinstance(pairs, dict) else analytics_api.query_values(operation, pairs)
     owner = _budget_owner(access.username)
     with ingress_credential.bound(_credential(access, owner)):
