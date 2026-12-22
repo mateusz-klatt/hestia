@@ -1200,7 +1200,8 @@ DELEGATED_DELETE = "receipt_delegated_delete"
 
 class BudgetReceiptStore(BudgetHTTPStore):
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
-                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
+                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False,
+                 opportunistic_purge=True):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
@@ -1211,6 +1212,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._tx_summary_allowed = False
         self._extended_matching = extended_matching
         self._similar_amount_matching = similar_amount_matching
+        self._opportunistic_purge = opportunistic_purge
         self._ref_hmac_secret = ref_hmac_secret
         self._card_accounts = (
             normalize_card_accounts(card_accounts, allow_tuples=True) if card_accounts is not None else {}
@@ -1440,12 +1442,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @contextmanager
     def _read_with_opportunistic_purge(self, owner, permission):
-        """Serve reads from a WAL ``BEGIN`` snapshot; opportunistically purge expired rows only when present."""
+        """Serve reads from a WAL ``BEGIN`` snapshot; opportunistically purge expired rows only when enabled and present."""
         with self.sessions() as session:
             session.execute(text("BEGIN"))
             resolved_owner = self._owner(session, owner, permission, write=False)
             now = self._now()
-            if not self._has_expired_rows(session, resolved_owner, now):
+            if not self._opportunistic_purge or not self._has_expired_rows(session, resolved_owner, now):
                 yield session, resolved_owner, now
                 return
         with self.sessions() as prune_session:

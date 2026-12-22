@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Revogado",
   "mcp.showRevoked": "Mostrar clientes revogados ({count})",
   "mcp.hideRevoked": "Ocultar clientes revogados",
-  "mcp.scope.budget": "Ler o seu orçamento, incluindo transações, pagamentos recorrentes e previsões.",
+  "mcp.scope.budget": "Ler o seu orçamento e recibos, incluindo transações, pagamentos recorrentes, previsões e estado dos recibos.",
   "mcp.scope.home": "Ler o estado do alarme de ausência, incluindo a presença em casa e o evento mais recente.",
   "mcp.scope.offline": "Manter a ligação sem voltar a pedir autorização. Pode revogar o acesso a qualquer momento.",
   "mcp.scope.receipts": "Escrever no Hestia: adicionar recibos e faturas ao seu orçamento como rascunhos. Confirma cada um no Hestia. A foto ou o PDF vai para o fornecedor do assistente, nunca para o Hestia, por isso tape primeiro os números dos cartões.",

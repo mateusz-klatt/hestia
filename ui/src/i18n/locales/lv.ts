@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Atsaukts",
   "mcp.showRevoked": "Rādīt atsauktos klientus ({count})",
   "mcp.hideRevoked": "Paslēpt atsauktos klientus",
-  "mcp.scope.budget": "Lasīt jūsu budžetu, tostarp darījumus, regulāros maksājumus un prognozes.",
+  "mcp.scope.budget": "Lasīt jūsu budžetu un čekus, tostarp darījumus, regulāros maksājumus, prognozes un čeku statusu.",
   "mcp.scope.home": "Lasīt prombūtnes signalizācijas stāvokli, tostarp mājinieku klātbūtni un pēdējo notikumu.",
   "mcp.scope.offline": "Saglabāt savienojumu bez atkārtota atļaujas pieprasījuma. Piekļuvi var atsaukt jebkurā brīdī.",
   "mcp.scope.receipts": "Rakstīt Hestia: pievienot čekus un rēķinus jūsu budžetam kā melnrakstus. Katru no tiem apstiprināt Hestia. Fotoattēls vai PDF nonāk pie asistenta nodrošinātāja, nekad ne pie Hestia, tāpēc vispirms aizsedziet karšu numurus.",

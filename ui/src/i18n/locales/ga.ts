@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Cúlghairthe",
   "mcp.showRevoked": "Taispeáin cliaint chúlghairthe ({count})",
   "mcp.hideRevoked": "Folaigh cliaint chúlghairthe",
-  "mcp.scope.budget": "Do bhuiséad a léamh, lena n-áirítear idirbhearta, íocaíochtaí athfhillteacha agus réamhaisnéisí.",
+  "mcp.scope.budget": "Do bhuiséad agus d’admhálacha a léamh, lena n-áirítear idirbhearta, íocaíochtaí athfhillteacha, réamhaisnéisí agus stádas admhálacha.",
   "mcp.scope.home": "Stádas an aláraim as baile a léamh, lena n-áirítear cé atá sa bhaile agus an teagmhas is déanaí.",
   "mcp.scope.offline": "Fanacht nasctha gan cead a iarraidh arís. Is féidir leat rochtain a chúlghairm am ar bith.",
   "mcp.scope.receipts": "Scríobh chuig Hestia: admhálacha agus sonraisc a chur le do bhuiséad mar dhréachtaí. Deimhníonn tú gach ceann in Hestia. Téann an grianghraf nó an PDF chuig soláthraí an chúntóra, ní chuig Hestia riamh, mar sin clúdaigh uimhreacha cártaí ar dtús.",

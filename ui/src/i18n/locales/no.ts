@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Tilbakekalt",
   "mcp.showRevoked": "Vis tilbakekalte klienter ({count})",
   "mcp.hideRevoked": "Skjul tilbakekalte klienter",
-  "mcp.scope.budget": "Les budsjettet ditt, inkludert transaksjoner, faste betalinger og prognoser.",
+  "mcp.scope.budget": "Les budsjettet og kvitteringene dine, inkludert transaksjoner, faste betalinger, prognoser og kvitteringsstatus.",
   "mcp.scope.home": "Les statusen til bortealarmen, inkludert hvem som er hjemme og den nyeste hendelsen.",
   "mcp.scope.offline": "Behold tilkoblingen uten å spørre på nytt. Du kan når som helst tilbakekalle tilgangen.",
   "mcp.scope.receipts": "Skriv til Hestia: legg til kvitteringer og fakturaer i budsjettet ditt som utkast. Du bekrefter hvert av dem i Hestia. Bildet eller PDF-en går til leverandøren av assistenten, aldri til Hestia, så dekk til kortnumre først.",

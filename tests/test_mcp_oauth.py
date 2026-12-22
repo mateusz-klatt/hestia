@@ -25,7 +25,10 @@ class FlagAndHelperTests(McpServiceBase):
             self.assertEqual(mcp_oauth.resource(), RESOURCE)
 
     def test_scope_ceiling_and_redirect_uri_rules(self):
-        self.assertEqual(mcp_oauth.scope_ceiling(ALL_SCOPES.split()), {"budget.view", "alarm.view"})
+        self.assertEqual(
+            mcp_oauth.scope_ceiling(ALL_SCOPES.split()),
+            {"budget.view", "budget.receipts.view", "alarm.view"},
+        )
         self.assertEqual(mcp_oauth.scope_ceiling(["offline_access", "unknown"]), frozenset())
         self.assertTrue(mcp_oauth.valid_redirect_uri("https://assistant.example.test/callback?x=1"))
         for uri in (None, "", "https://a.example.test/" + "x" * 2048, "https://a.example.test/\x01",

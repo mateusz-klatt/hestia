@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Ingetrokken",
   "mcp.showRevoked": "Ingetrokken clients tonen ({count})",
   "mcp.hideRevoked": "Ingetrokken clients verbergen",
-  "mcp.scope.budget": "Je budget lezen, inclusief transacties, terugkerende betalingen en prognoses.",
+  "mcp.scope.budget": "Je budget en bonnen lezen, inclusief transacties, terugkerende betalingen, prognoses en bonstatus.",
   "mcp.scope.home": "De status van het afwezigheidsalarm lezen, inclusief aanwezigheid thuis en de laatste gebeurtenis.",
   "mcp.scope.offline": "Verbonden blijven zonder opnieuw toestemming te vragen. Je kunt toegang op elk moment intrekken.",
   "mcp.scope.receipts": "Schrijven naar Hestia: bonnen en facturen als concept aan je budget toevoegen. Je bevestigt elk concept in Hestia. De foto of pdf gaat naar de aanbieder van de assistent, nooit naar Hestia, dus dek kaartnummers eerst af.",

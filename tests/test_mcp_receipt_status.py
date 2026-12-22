@@ -371,7 +371,64 @@ class ReceiptStatusMcpRpcTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             self.assert_error(await self.call("list_receipts"), "unauthorized")
             self.assert_error(await self.call("get_receipt_status", {"receipt_id": draft_id}), "unauthorized")
 
-        # 5. Concurrent BEGIN IMMEDIATE writer lock (#598) on the receipts DB never stalls or fails MCP read tools:
+        # 5. Pure read-only snapshot: expired drafts and expired raw OCR text are hidden from MCP responses
+        # yet remain physically untouched in SQLite (no opportunistic purge writes on MCP read tools):
+        expired_draft_id = "11111111-2222-4333-8444-555555555555"
+        expired_ocr_id = "22222222-3333-4444-8555-666666666666"
+        now_ts = web._now()
+        with self.sessions.begin() as session:
+            session.add(db.BudgetReceipt(
+                id=expired_draft_id,
+                owner="alice",
+                status="draft",
+                source_kind="photo",
+                document_kind="receipt",
+                receipt_date="2026-12-01",
+                total_amount="19.99",
+                currency="PLN",
+                payment_method="card",
+                raw_shop_name="Expired Synthetic Draft",
+                created_at=now_ts - receipt_store.RECEIPT_DRAFT_TTL_SECONDS - 3600,
+                updated_at=now_ts - receipt_store.RECEIPT_DRAFT_TTL_SECONDS - 3600,
+                raw_text_expires_at=now_ts - 60,
+                version=1,
+            ))
+            session.add(db.BudgetReceipt(
+                id=expired_ocr_id,
+                owner="alice",
+                status="confirmed",
+                source_kind="photo",
+                document_kind="receipt",
+                receipt_date="2026-12-02",
+                total_amount="29.99",
+                currency="PLN",
+                payment_method="card",
+                raw_shop_name="Expired OCR Synthetic Shop",
+                raw_ocr_text="EXPIRED OCR TEXT STILL IN DB",
+                raw_text_expires_at=now_ts - 60,
+                created_at=now_ts - 7200,
+                updated_at=now_ts - 7200,
+                version=1,
+            ))
+
+        listed_after_expiry = (await self.call("list_receipts"))["structuredContent"]["receipts"]
+        listed_ids = {item["receipt_id"] for item in listed_after_expiry}
+        self.assertNotIn(expired_draft_id, listed_ids)
+        self.assertIn(expired_ocr_id, listed_ids)
+        self.assert_error(await self.call("get_receipt_status", {"receipt_id": expired_draft_id}), "not_found")
+        ocr_status = await self.call("get_receipt_status", {"receipt_id": expired_ocr_id})
+        self.assertFalse(ocr_status["isError"], ocr_status)
+        self.assertIsNone(ocr_status["structuredContent"]["receipt"]["raw_text_expires_at"])
+        self.assertNotIn("EXPIRED OCR TEXT STILL IN DB", json.dumps(ocr_status["structuredContent"]))
+
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.BudgetReceipt, expired_draft_id))
+            self.assertEqual(
+                session.get(db.BudgetReceipt, expired_ocr_id).raw_ocr_text,
+                "EXPIRED OCR TEXT STILL IN DB",
+            )
+
+        # 6. Concurrent BEGIN IMMEDIATE writer lock (#598) on the receipts DB never stalls or fails MCP read tools:
         separate_audit_engine = db.make_engine(self.path.parent / "separate_audit.db")
         db.Base.metadata.create_all(separate_audit_engine)
         self.addCleanup(separate_audit_engine.dispose)

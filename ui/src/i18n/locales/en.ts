@@ -111,7 +111,7 @@ const en = {
   "mcp.revoked": "Revoked",
   "mcp.showRevoked": "Show revoked ({count})",
   "mcp.hideRevoked": "Hide revoked",
-  "mcp.scope.budget": "Read your budget, including transactions, recurring payments and forecasts.",
+  "mcp.scope.budget": "Read your budget and receipts, including transactions, recurring payments, forecasts and receipt status.",
   "mcp.scope.home": "Read the away alarm status, including household presence and the latest event.",
   "mcp.scope.offline": "Stay connected without asking again. You can revoke access at any time.",
   "mcp.scope.receipts": "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one in Hestia. The photo or PDF goes to the assistant’s provider, never to Hestia, so cover card numbers first.",

@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "취소됨",
   "mcp.showRevoked": "취소된 클라이언트 표시 ({count})",
   "mcp.hideRevoked": "취소된 클라이언트 숨기기",
-  "mcp.scope.budget": "거래, 정기 결제, 예측을 포함한 예산 정보를 읽습니다.",
+  "mcp.scope.budget": "거래, 정기 결제, 예측 및 영수증 상태를 포함한 예산과 영수증 정보를 읽습니다.",
   "mcp.scope.home": "재실 여부와 최근 이벤트를 포함한 외출 경보 상태를 읽습니다.",
   "mcp.scope.offline": "다시 허락을 받지 않고 연결을 유지합니다. 언제든지 접근 권한을 취소할 수 있습니다.",
   "mcp.scope.receipts": "Hestia에 쓰기: 영수증과 청구서를 예산에 초안으로 추가합니다. 각 항목은 Hestia에서 직접 확인합니다. 사진이나 PDF는 Hestia가 아니라 어시스턴트 제공업체로 전송되므로 카드 번호를 먼저 가려 주세요.",

@@ -84,7 +84,7 @@ describe("MCP consent", () => {
     await vi.waitFor(() => { expect(page.textContent).toContain(consentView.client_name); });
     expect(page.querySelector("img")).toBeNull();
     expect(page.textContent).toContain("assistant.example.test");
-    expect(page.textContent).toContain("Read your budget");
+    expect(page.textContent).toContain("Read your budget and receipts");
     expect(page.textContent).toContain("household presence");
     expect(page.textContent).toContain("Write to Hestia");
     expect(page.textContent).toContain("Stay connected");

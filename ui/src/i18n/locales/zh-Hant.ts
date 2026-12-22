@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "已撤銷",
   "mcp.showRevoked": "顯示已撤銷的用戶端（{count}）",
   "mcp.hideRevoked": "隱藏已撤銷的用戶端",
-  "mcp.scope.budget": "讀取你的預算，包括交易、定期付款和預測。",
+  "mcp.scope.budget": "讀取你的預算與收據，包括交易、定期付款、預測和收據狀態。",
   "mcp.scope.home": "讀取外出警報的狀態，包括家中成員是否在家和最新事件。",
   "mcp.scope.offline": "無須再次詢問即可保持連線。你可隨時撤銷存取權限。",
   "mcp.scope.receipts": "寫入 Hestia：將收據和發票以草稿形式加入你的預算。每一筆都由你在 Hestia 中確認。照片或 PDF 會傳送給助理的供應商，不會傳到 Hestia，請先遮住卡號。",

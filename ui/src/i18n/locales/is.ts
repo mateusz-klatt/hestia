@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Afturkallað",
   "mcp.showRevoked": "Sýna afturkallaða biðlara ({count})",
   "mcp.hideRevoked": "Fela afturkallaða biðlara",
-  "mcp.scope.budget": "Lesa fjárhagsáætlun þína, þ.m.t. færslur, reglulegar greiðslur og spár.",
+  "mcp.scope.budget": "Lesa fjárhagsáætlun þína og kvittanir, þ.m.t. færslur, reglulegar greiðslur, spár og stöðu kvittana.",
   "mcp.scope.home": "Lesa stöðu fjarveruviðvörunar, þ.m.t. viðveru á heimilinu og nýjasta atvik.",
   "mcp.scope.offline": "Halda tengingu án þess að biðja aftur um leyfi. Þú getur afturkallað aðgang hvenær sem er.",
   "mcp.scope.receipts": "Skrifa í Hestia: bæta kvittunum og reikningum við fjárhagsáætlun þína sem drögum. Þú staðfestir hvert og eitt í Hestia. Myndin eða PDF-skjalið fer til þjónustuaðila gervigreindarinnar, aldrei til Hestia, svo hyldu kortanúmer fyrst.",

@@ -25,11 +25,7 @@ from pydantic import ValidationError
 
 from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
-<<<<<<< HEAD
-from .budget import analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api
-=======
-from .budget import analytics_api, api as budget_api, ingress_credential, receipt_api, receipt_mcp
->>>>>>> bb61e268 (feat(mcp): add read-only list_receipts and get_receipt_status tools (#597))
+from .budget import analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api, receipt_mcp
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
@@ -402,7 +398,9 @@ def _read_budget(access, operation, pairs, secret):
 def _read_receipt(access, operation, pairs, secret) -> dict:
     owner = _budget_owner(access.username)
     with ingress_credential.bound(_credential(access, owner)):
-        store = receipt_api._store(secret, actor=access.username, extended_matching=True)
+        store = receipt_api._store(
+            secret, actor=access.username, extended_matching=True, opportunistic_purge=False,
+        )
         if operation == _OP_LIST_RECEIPTS:
             return receipt_mcp.read_list_receipts(store, owner, pairs)
         return receipt_mcp.read_receipt_status(store, owner, pairs)

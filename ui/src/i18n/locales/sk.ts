@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Zneplatnené",
   "mcp.showRevoked": "Zobraziť zneplatnených klientov ({count})",
   "mcp.hideRevoked": "Skryť zneplatnených klientov",
-  "mcp.scope.budget": "Čítať váš rozpočet vrátane transakcií, pravidelných platieb a prognóz.",
+  "mcp.scope.budget": "Čítať váš rozpočet a bločky vrátane transakcií, pravidelných platieb, prognóz a stavu bločkov.",
   "mcp.scope.home": "Čítať stav alarmu počas neprítomnosti vrátane prítomnosti členov domácnosti a poslednej udalosti.",
   "mcp.scope.offline": "Zostať pripojený bez ďalšej žiadosti o súhlas. Prístup môžete kedykoľvek odobrať.",
   "mcp.scope.receipts": "Zapisovať do Hestie: pridávať účtenky a faktúry do vášho rozpočtu ako koncepty. Každý z nich potvrdíte v Hestii. Fotografiu alebo PDF dostane poskytovateľ asistenta, nikdy Hestia, preto najprv zakryte čísla kariet.",

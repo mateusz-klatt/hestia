@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Dibatalkan",
   "mcp.showRevoked": "Tunjukkan klien yang dibatalkan ({count})",
   "mcp.hideRevoked": "Sembunyikan klien yang dibatalkan",
-  "mcp.scope.budget": "Membaca belanjawan anda, termasuk transaksi, bayaran berulang dan ramalan.",
+  "mcp.scope.budget": "Membaca belanjawan dan resit anda, termasuk transaksi, bayaran berulang, ramalan dan status resit.",
   "mcp.scope.home": "Membaca status penggera ketika tiada di rumah, termasuk kehadiran penghuni dan peristiwa terakhir.",
   "mcp.scope.offline": "Kekal bersambung tanpa meminta kebenaran sekali lagi. Anda boleh membatalkan akses pada bila-bila masa.",
   "mcp.scope.receipts": "Menulis ke Hestia: menambah resit dan invois pada belanjawan anda sebagai draf. Anda mengesahkan setiap satu dalam Hestia. Foto atau PDF dihantar kepada penyedia pembantu, bukan kepada Hestia, jadi tutup nombor kad dahulu.",

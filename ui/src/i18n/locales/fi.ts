@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Peruttu",
   "mcp.showRevoked": "Näytä perutut asiakkaat ({count})",
   "mcp.hideRevoked": "Piilota perutut asiakkaat",
-  "mcp.scope.budget": "Lukea budjettiasi, mukaan lukien tapahtumat, toistuvat maksut ja ennusteet.",
+  "mcp.scope.budget": "Lukea budjettiasi ja kuittejasi, mukaan lukien tapahtumat, toistuvat maksut, ennusteet ja kuittien tila.",
   "mcp.scope.home": "Lukea poissaolohälyttimen tilaa, mukaan lukien läsnäolo kotona ja uusin tapahtuma.",
   "mcp.scope.offline": "Säilyttää yhteyden kysymättä lupaa uudelleen. Voit perua käyttöoikeuden milloin tahansa.",
   "mcp.scope.receipts": "Kirjoittaa Hestiaan: lisätä kuitteja ja laskuja budjettiisi luonnoksina. Vahvistat jokaisen Hestiassa. Kuva tai PDF menee avustajan palveluntarjoajalle, ei koskaan Hestialle, joten peitä korttinumerot ensin.",

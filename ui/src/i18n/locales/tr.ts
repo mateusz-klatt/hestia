@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "İptal edildi",
   "mcp.showRevoked": "İptal edilen istemcileri göster ({count})",
   "mcp.hideRevoked": "İptal edilen istemcileri gizle",
-  "mcp.scope.budget": "İşlemler, düzenli ödemeler ve tahminler dâhil bütçenizi okuma.",
+  "mcp.scope.budget": "İşlemler, düzenli ödemeler, tahminler ve fiş durumu dâhil bütçenizi ve fişlerinizi okuma.",
   "mcp.scope.home": "Evde kimlerin olduğu ve son olay dâhil, evde kimse yokken devreye giren alarmın durumunu okuma.",
   "mcp.scope.offline": "Yeniden izin istemeden bağlı kalma. Erişimi dilediğiniz zaman iptal edebilirsiniz.",
   "mcp.scope.receipts": "Hestia'ya yazma: fiş ve faturaları bütçenize taslak olarak ekleme. Her birini Hestia'da siz onaylarsınız. Fotoğraf veya PDF, Hestia'ya değil asistanın sağlayıcısına gider; bu yüzden önce kart numaralarını kapatın.",

@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Dicabut",
   "mcp.showRevoked": "Tampilkan klien yang dicabut ({count})",
   "mcp.hideRevoked": "Sembunyikan klien yang dicabut",
-  "mcp.scope.budget": "Membaca anggaran Anda, termasuk transaksi, pembayaran rutin, dan prakiraan.",
+  "mcp.scope.budget": "Membaca anggaran dan struk Anda, termasuk transaksi, pembayaran rutin, prakiraan, dan status struk.",
   "mcp.scope.home": "Membaca status alarm saat rumah ditinggal, termasuk keberadaan penghuni dan kejadian terbaru.",
   "mcp.scope.offline": "Tetap terhubung tanpa meminta izin lagi. Anda dapat mencabut akses kapan saja.",
   "mcp.scope.receipts": "Menulis ke Hestia: menambahkan struk dan faktur ke anggaran Anda sebagai draf. Anda mengonfirmasi masing-masing di Hestia. Foto atau PDF dikirim ke penyedia asisten, tidak pernah ke Hestia, jadi tutupi dulu nomor kartu.",

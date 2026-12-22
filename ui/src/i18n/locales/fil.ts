@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Binawi",
   "mcp.showRevoked": "Ipakita ang mga binawing kliyente ({count})",
   "mcp.hideRevoked": "Itago ang mga binawing kliyente",
-  "mcp.scope.budget": "Basahin ang badyet mo, kasama ang mga transaksyon, paulit-ulit na bayad at pagtataya.",
+  "mcp.scope.budget": "Basahin ang badyet at mga resibo mo, kasama ang mga transaksyon, paulit-ulit na bayad, pagtataya at status ng resibo.",
   "mcp.scope.home": "Basahin ang katayuan ng alarma kapag wala sa bahay, kasama kung sino ang nasa bahay at ang pinakahuling pangyayari.",
   "mcp.scope.offline": "Manatiling nakakonekta nang hindi humihingi ulit ng pahintulot. Maaari mong bawiin ang access anumang oras.",
   "mcp.scope.receipts": "Magsulat sa Hestia: magdagdag ng mga resibo at invoice sa badyet mo bilang burador. Ikaw ang magkukumpirma ng bawat isa sa Hestia. Sa provider ng katulong mapupunta ang larawan o PDF, hindi kailanman sa Hestia, kaya takpan muna ang mga numero ng card.",

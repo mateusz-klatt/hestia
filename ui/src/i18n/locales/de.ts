@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Widerrufen",
   "mcp.showRevoked": "Widerrufene Clients anzeigen ({count})",
   "mcp.hideRevoked": "Widerrufene Clients ausblenden",
-  "mcp.scope.budget": "Dein Budget lesen, einschließlich Transaktionen, wiederkehrender Zahlungen und Prognosen.",
+  "mcp.scope.budget": "Dein Budget und deine Belege lesen, einschließlich Transaktionen, wiederkehrender Zahlungen, Prognosen und Belegstatus.",
   "mcp.scope.home": "Den Status des Abwesenheitsalarms lesen, einschließlich Anwesenheit im Haushalt und letztem Ereignis.",
   "mcp.scope.offline": "Ohne erneute Nachfrage verbunden bleiben. Du kannst den Zugriff jederzeit widerrufen.",
   "mcp.scope.receipts": "In Hestia schreiben: Belege und Rechnungen als Entwürfe zu deinem Budget hinzufügen. Du bestätigst jeden einzeln in Hestia. Das Foto oder PDF geht an den Anbieter des Assistenten, nie an Hestia. Verdecke deshalb vorher Kartennummern.",

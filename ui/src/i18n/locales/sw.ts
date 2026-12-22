@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Imebatilishwa",
   "mcp.showRevoked": "Onyesha viteja vilivyobatilishwa ({count})",
   "mcp.hideRevoked": "Ficha viteja vilivyobatilishwa",
-  "mcp.scope.budget": "Kusoma bajeti yako, ikiwemo miamala, malipo ya mara kwa mara na makadirio.",
+  "mcp.scope.budget": "Kusoma bajeti na risiti zako, ikiwemo miamala, malipo ya mara kwa mara, makadirio na hali ya risiti.",
   "mcp.scope.home": "Kusoma hali ya kengele ya wakati hakuna mtu nyumbani, ikiwemo nani yuko nyumbani na tukio la hivi karibuni.",
   "mcp.scope.offline": "Kuendelea kuunganishwa bila kuomba ruhusa tena. Unaweza kubatilisha ufikiaji wakati wowote.",
   "mcp.scope.receipts": "Kuandika kwenye Hestia: kuongeza risiti na ankara kwenye bajeti yako kama rasimu. Unathibitisha kila moja kwenye Hestia. Picha au PDF huenda kwa mtoa huduma wa msaidizi, kamwe si kwa Hestia, kwa hiyo funika kwanza nambari za kadi.",

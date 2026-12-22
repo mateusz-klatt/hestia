@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Opozvano",
   "mcp.showRevoked": "Prikaži opozvane klijente ({count})",
   "mcp.hideRevoked": "Sakrij opozvane klijente",
-  "mcp.scope.budget": "Čitanje tvog budžeta, uključujući transakcije, redovna plaćanja i prognoze.",
+  "mcp.scope.budget": "Čitanje tvog budžeta i računa, uključujući transakcije, redovna plaćanja, prognoze i status računa.",
   "mcp.scope.home": "Čitanje stanja alarma za odsustvo, uključujući prisustvo u domaćinstvu i posljednji događaj.",
   "mcp.scope.offline": "Održavanje veze bez ponovnog traženja dozvole. Pristup možeš opozvati bilo kada.",
   "mcp.scope.receipts": "Upisivanje u Hestiju: dodavanje računa i faktura u tvoj budžet kao nacrta. Svaki potvrđuješ u Hestiji. Fotografija ili PDF ide pružaocu usluge asistenta, nikada Hestiji, zato prvo prekrij brojeve kartica.",

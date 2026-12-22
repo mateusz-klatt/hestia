@@ -109,7 +109,7 @@ const messages: Partial<Messages> = {
   "mcp.revoked": "Visszavonva",
   "mcp.showRevoked": "Visszavont kliensek megjelenítése ({count})",
   "mcp.hideRevoked": "Visszavont kliensek elrejtése",
-  "mcp.scope.budget": "A költségvetésed olvasása, beleértve a tranzakciókat, az ismétlődő fizetéseket és az előrejelzéseket.",
+  "mcp.scope.budget": "A költségvetésed és nyugtáid olvasása, beleértve a tranzakciókat, az ismétlődő fizetéseket, az előrejelzéseket és a nyugták állapotát.",
   "mcp.scope.home": "A távolléti riasztó állapotának olvasása, beleértve az otthoni jelenlétet és a legutóbbi eseményt.",
   "mcp.scope.offline": "A kapcsolat fenntartása újabb jóváhagyás kérése nélkül. A hozzáférést bármikor visszavonhatod.",
   "mcp.scope.receipts": "Írás a Hestiába: nyugták és számlák hozzáadása a költségvetésedhez piszkozatként. Mindegyiket te erősíted meg a Hestiában. A fotó vagy PDF az asszisztens szolgáltatójához kerül, soha nem a Hestiához, ezért előbb takard le a kártyaszámokat.",
