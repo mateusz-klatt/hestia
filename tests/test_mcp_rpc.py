@@ -129,7 +129,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_BUDGET_HTTP_ENABLED": "1"}):
             names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 8)
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         self.assertEqual((await (await self.rpc("tools/list", token=viewer)).json())["result"]["tools"], [])
         with mock.patch.object(mcp_tools, "live_permissions", side_effect=RuntimeError("synthetic")):
@@ -689,12 +689,231 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual({"available", "debt", "fetched_at", "incomes"},
                              set(result["structuredContent"]["accounts"][0]))
 
+    async def test_cashflow_projection_tool_via_mcp_json_rpc(self):
+        from dataclasses import replace as dc_replace
+        from hestia.budget.normalize import AccountSnapshot, Snapshot
+        from tests import test_budget_api as budget_fixture
+        from tests.test_budget_store import prepare_selected
+
+        first_conn = dc_replace(
+            self.config.connections[0],
+            accounts=(budget_fixture.PRIVATE_A, "ALICE-SYNTHETIC-CREDIT", "ALICE-SYNTHETIC-EUR"),
+        )
+        self.config = dc_replace(self.config, connections=(first_conn, self.config.connections[1]))
+        prepare_selected(self.store, self.config)
+        eur_id = next(
+            row.id for row in self.rows(db.BudgetAccount) if row.identification_hash == "ALICE-SYNTHETIC-EUR"
+        )
+        self.store.confirm_account_kind("alice", self.alice_id, "current", actor="alice")
+        self.store.confirm_account_kind("alice", self.credit_id, "savings", actor="alice")
+        self.store.confirm_account_kind("alice", eur_id, "current", actor="alice")
+        self.store.commit_snapshot(
+            "bank",
+            Snapshot(
+                web._now() + 31536000,
+                (
+                    AccountSnapshot(
+                        budget_fixture.PRIVATE_A,
+                        (
+                            {
+                                "name": "Available",
+                                "balance_type": "ITAV",
+                                "balance_amount": {"amount": "2500.00", "currency": "PLN"},
+                            },
+                            {
+                                "name": "Booked",
+                                "balance_type": "ITBD",
+                                "balance_amount": {"amount": "2700.00", "currency": "PLN"},
+                            },
+                        ),
+                        (self.debit,),
+                    ),
+                    AccountSnapshot(
+                        "ALICE-SYNTHETIC-CREDIT",
+                        (
+                            {
+                                "name": "Savings",
+                                "balance_type": "ITAV",
+                                "balance_amount": {"amount": "900.00", "currency": "PLN"},
+                            },
+                        ),
+                        (self.credit,),
+                    ),
+                    AccountSnapshot(
+                        "ALICE-SYNTHETIC-EUR",
+                        (
+                            {
+                                "name": "Euro",
+                                "balance_type": "ITAV",
+                                "balance_amount": {"amount": "400.00", "currency": "EUR"},
+                            },
+                        ),
+                        (),
+                    ),
+                ),
+                "2026-01-01",
+                "2026-12-31",
+            ),
+        )
+
+        eval_day = (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"]
+        bad_ctrl = await self.call("budget_cashflow_projection", {
+            "currency": "PLN",
+            "horizon_days": 14,
+            "include_credit_card_debt": True,
+            "include_category_baselines": True,
+            "scenarios": [
+                {
+                    "label": "Planned trip\x07",
+                    "direction": "outflow",
+                    "date": eval_day,
+                    "amount": "120.00",
+                    "status": "planned",
+                },
+            ],
+        })
+        self.assertTrue(bad_ctrl["isError"])
+        self.assertEqual(bad_ctrl["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # Multi-currency ambiguity (PLN + EUR) without currency parameter fails closed with invalid_arguments:
+        ambiguous = await self.call("budget_cashflow_projection", {"horizon_days": 5})
+        self.assertTrue(ambiguous["isError"])
+        self.assertEqual(ambiguous["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # Valid single-currency call verifies financial invariants (savings separate, holds not double-deducted,
+        # scenarios marked non-guaranteed):
+        accounts_payload = (await self.call("budget_accounts"))["structuredContent"]
+        pln_totals = next(row for row in accounts_payload["totals"] if row["currency"] == "PLN")
+        ok = await self.call("budget_cashflow_projection", {
+            "currency": "PLN",
+            "horizon_days": 10,
+            "include_credit_card_debt": False,
+            "include_category_baselines": True,
+            "scenarios": [
+                {"label": "Planned service", "direction": "outflow", "date": eval_day, "amount": "120.00"},
+            ],
+        })
+        self.assertFalse(ok["isError"], ok)
+        payload = ok["structuredContent"]
+        self.assertTrue(payload["advisory"])
+        self.assertFalse(payload["scenario_guarantee"])
+        self.assertEqual(payload["currency"], "PLN")
+        self.assertEqual(payload["horizon_days"], 10)
+        self.assertEqual(len(payload["days"]), 10)
+        self.assertEqual(payload["starting_position"]["current_available"], "2500")
+        self.assertEqual(payload["starting_position"]["pending_holds_already_deducted"], "200")
+        self.assertEqual(payload["starting_position"]["savings_available"], "900")
+        self.assertEqual(payload["starting_position"]["current_available"], pln_totals["current"])
+        self.assertEqual(payload["starting_position"]["savings_available"], pln_totals["savings"])
+        self.assertEqual(payload["starting_position"]["starting_balance"], "2500")
+        self.assertEqual(payload["days"][0]["opening_balance"], "2500")
+        self.assertEqual(payload["days"][0]["closing_balance"], "2380")
+        self.assertEqual(payload["days"][0]["events"][-1]["basis"], "scenario_planned")
+        self.assertNotIn("Bob private", json.dumps(payload))
+
+        for bad_args in ({"horizon_days": 0}, {"horizon_days": 95}, {"currency": "pln"}, {"extra": True}):
+            with self.subTest(bad_args=bad_args):
+                bad = await self.call("budget_cashflow_projection", bad_args)
+                self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # Both projection event cap (413 -> too_large) and MCP serialized byte cap map to too_large:
+        from hestia.budget import cashflow as cashflow_mod
+
+        with mock.patch.object(cashflow_mod, "MAX_CASHFLOW_EVENTS", 0):
+            event_cap = await self.call("budget_cashflow_projection", {
+                "currency": "PLN",
+                "horizon_days": 5,
+                "scenarios": [
+                    {"label": "Cap check", "direction": "outflow", "date": eval_day, "amount": "10.00"},
+                ],
+            })
+        self.assertEqual(event_cap["structuredContent"]["error"]["code"], "too_large")
+
+        with mock.patch.object(mcp_tools, "MAX_RESULT_BYTES", 64):
+            too_big = await self.call("budget_cashflow_projection", {"currency": "PLN", "horizon_days": 5})
+        self.assertEqual(too_big["structuredContent"]["error"]["code"], "too_large")
+
+        # Insufficient scope, outer + in-snapshot live permission loss, and live grant revocation fail closed:
+        home_only = self.tokens(
+            self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
+        )[0]["access_token"]
+        denied = await self.call("budget_cashflow_projection", {"currency": "PLN"}, token=home_only)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
+        with mock.patch.object(mcp_tools, "live_permissions", return_value=frozenset()):
+            no_perm = await self.call("budget_cashflow_projection", {"currency": "PLN"})
+        self.assertEqual(no_perm["structuredContent"]["error"]["code"], "forbidden")
+
+        with mock.patch.object(ingress_credential, "_held_permissions", return_value=frozenset()):
+            in_snapshot_no_perm = await self.call("budget_cashflow_projection", {"currency": "PLN"})
+        self.assertEqual(in_snapshot_no_perm["structuredContent"]["error"]["code"], "forbidden")
+
+        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+            revoked = await self.call("budget_cashflow_projection", {"currency": "PLN"})
+        self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
+
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
-        from hestia.budget import analytics_views
+        from hestia.budget import analytics_views, month_budget
+        from hestia.budget.analytics_core import financial_fingerprint
+        from tests.test_budget_store import transaction
+
+        eval_day = (await self.call("budget_accounts"))["structuredContent"]["evaluation_date"]
+        day_str = "10" if int(eval_day[8:10]) >= 10 else "01"
+        now_ts = web._now()
+        for idx, offset in enumerate((-3, -2, -1, 0)):
+            ym = month_budget._shift_period(eval_day[:7], offset)
+            bdate = f"{ym}-{day_str}"
+            ref = f"invoice-series-{idx}"
+            tx_payload = transaction(
+                ref,
+                amount="215.00",
+                currency="PLN",
+                booking_date=bdate,
+                remittance_information=[f"Opaque Transfer Ref {idx}"],
+            )
+            with self.sessions.begin() as session:
+                session.add(db.BudgetTransaction(
+                    account_id=self.alice_id,
+                    entry_reference=ref,
+                    payload_json=json.dumps(tx_payload),
+                    observed_at=now_ts,
+                    source="api",
+                    uncertain=False,
+                ))
+                session.flush()
+                session.add(db.BudgetReceipt(
+                    id=f"rcpt-{ref}",
+                    owner="alice",
+                    raw_shop_name="Invoice Shop",
+                    status="confirmed",
+                    source_kind="attachment",
+                    document_kind="invoice",
+                    receipt_date=bdate,
+                    total_amount="215.00",
+                    currency="PLN",
+                    payment_method="card",
+                    linked_account_id=self.alice_id,
+                    linked_entry_ref=ref,
+                    linked_fingerprint=financial_fingerprint(tx_payload),
+                    linked_evidence="{}",
+                    version=1,
+                    created_at=now_ts,
+                    updated_at=now_ts,
+                ))
+        analytics_views.clear_projection_cache()
 
         warm = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
-        self.assertEqual(warm.status, 200, await warm.text())
+        warm_text = await warm.text()
+        self.assertEqual(warm.status, 200, warm_text)
+        self.assertIn("Invoice Shop", warm_text)
+        warm_forecast = await analytics_fixture.BudgetAnalyticsAPITests.get(
+            self, "forecast", params={"months": "2"},
+        )
+        warm_forecast_text = await warm_forecast.text()
+        self.assertEqual(warm_forecast.status, 200, warm_forecast_text)
+        self.assertIn("Invoice Shop", warm_forecast_text)
+
         seen = []
         original = analytics_views.receipts_in_ceiling
 
@@ -703,13 +922,22 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             return seen[-1]
 
         with mock.patch.object(analytics_views, "receipts_in_ceiling", spy):
-            for name in ("budget_recurring", "budget_forecast"):
+            for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection"):
                 with self.subTest(name=name):
-                    self.assertFalse((await self.call(name))["isError"])
-            self.assertEqual(seen, [False, False])
+                    args = (
+                        {"currency": "PLN", "horizon_days": 45}
+                        if name == "budget_cashflow_projection"
+                        else ({"months": 2} if name == "budget_forecast" else None)
+                    )
+                    res = await self.call(name, args)
+                    self.assertFalse(res["isError"], res)
+                    self.assertNotIn("Invoice Shop", json.dumps(res["structuredContent"]))
+            self.assertEqual(seen, [False, False, False])
             again = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
-            self.assertEqual(again.status, 200)
-        self.assertEqual(seen, [False, False, True])
+            again_text = await again.text()
+            self.assertEqual(again.status, 200, again_text)
+            self.assertIn("Invoice Shop", again_text)
+        self.assertEqual(seen, [False, False, False, True])
 
     async def test_catalog_phase_and_grant_revocation(self):
         store_sql.activate_catalog_compat(path=self.path)

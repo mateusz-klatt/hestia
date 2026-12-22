@@ -34,6 +34,7 @@ from sqlalchemy.orm import aliased
 from .. import authz, db
 from . import account_label as account_label_mod
 from . import analytics_core as core
+from . import cashflow as cashflow_mod
 from . import device_token
 from . import ingress_credential
 from . import forecast as forecast_mod
@@ -1918,6 +1919,73 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         except month_budget_mod.MonthLimitError:
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
         except month_budget_mod.MonthDataError:
+            raise AnalyticsError(_DATA_ERROR, 500) from None
+        except AnalyticsError as exc:
+            if exc.status == 400:
+                raise AnalyticsError(_DATA_ERROR, 500) from None
+            raise
+
+    def cashflow_projection(self, owner, *, currency=None, horizon_days=cashflow_mod.DEFAULT_HORIZON_DAYS,
+                            include_credit_card_debt=False, include_category_baselines=False, scenarios=()):
+        """Project daily single-currency cashflow over 1..90 days from one read-only SQLite snapshot."""
+        parsed = cashflow_mod.parse_cashflow_arguments({
+            "currency": currency,
+            "horizon_days": horizon_days,
+            "include_credit_card_debt": include_credit_card_debt,
+            "include_category_baselines": include_category_baselines,
+            "scenarios": scenarios,
+        })
+        key_context = self._rule_key_context(required=False)
+        try:
+            with _read_lock, self._read(owner) as session:
+                evaluated_at = float(self._now())
+                evaluation_date = month_budget_mod.warsaw_date(evaluated_at)[0]
+                configs = month_budget_mod.load_month_config()
+                settings = None if configs is None else configs.get(owner)
+                snapshot = _merchant_snapshot(session, owner, self._projection(session, owner))
+                accounts = self._money_accounts(session, owner)
+                schedules = self._forecast_schedules(session, owner, key_context)
+                schedules_version = _schedules_version(owner, schedules)
+                account_timestamps = self._forecast_account_timestamps(session, owner)
+                schedule_models = _mortgage_models(owner, schedules)
+                cutoff_snapshot = (
+                    {
+                        **{k: v for k, v in snapshot.items() if k not in ("_recurring", "_forecast_recurring")},
+                        "transactions": [
+                            row for row in snapshot["transactions"]
+                            if (core.effective_date(row["payload"]) or "") <= evaluation_date
+                        ],
+                    }
+                    if any((core.effective_date(row["payload"]) or "") > evaluation_date
+                           for row in snapshot["transactions"])
+                    else snapshot
+                )
+                hints = _forecast_recurring(cutoff_snapshot)
+            baselines, estimator, conflicts = (
+                forecast_mod.baselines_for_snapshot(
+                    cutoff_snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps,
+                )
+                if parsed["include_category_baselines"]
+                else ((), "median", ())
+            )
+            return cashflow_mod.evaluate_cashflow_projection(
+                owner=owner, evaluated_at=evaluated_at, accounts=accounts,
+                transactions=snapshot["transactions"], categories=snapshot["categories"],
+                settings=settings, account_timestamps=account_timestamps,
+                excluded_accounts=snapshot["counts"]["excluded_accounts"],
+                schedules=schedule_models, hints=hints,
+                snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
+                identities=snapshot["identities"], transfers=snapshot["_transfers"],
+                scan_limited=snapshot["_scan_limited"],
+                baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
+                reference_secret=None if key_context is None else key_context[0],
+                **parsed,
+            )
+        except cashflow_mod.CashflowInputError:
+            raise AnalyticsError() from None
+        except (cashflow_mod.CashflowLimitError, forecast_mod.ForecastLimitError):
+            raise AnalyticsError(_LIMIT_ERROR, 413) from None
+        except (cashflow_mod.CashflowDataError, forecast_mod.ForecastDataError):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         except AnalyticsError as exc:
             if exc.status == 400:

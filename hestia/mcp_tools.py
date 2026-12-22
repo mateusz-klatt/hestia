@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
-from .budget import analytics_api, api as budget_api, ingress_credential, receipt_api
+from .budget import analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
@@ -91,6 +91,7 @@ class Tool:
     operation: str | None = None
     integers: frozenset = field(default_factory=frozenset)
     writes: bool = False
+    parser: object = None
 
     def descriptor(self) -> dict:
         schemes = [{"type": "oauth2", "scopes": [self.scope]}]
@@ -104,10 +105,17 @@ class Tool:
         }
 
 
-def _budget_tool(name, title, description, operation, properties, *, required=(), integers=()):
+def _budget_tool(name, title, description, operation, properties, *, required=(), integers=(), parser=None):
     return Tool(name=name, title=title, description=description, scope=mcp_oauth.SCOPE_BUDGET,
                 permission=BUDGET_VIEW, properties=properties, required=required, operation=operation,
-                integers=frozenset(integers))
+                integers=frozenset(integers), parser=parser)
+
+
+def _cashflow_arguments(args) -> dict | None:
+    try:
+        return cashflow_mod.parse_cashflow_arguments(args)
+    except cashflow_mod.CashflowInputError:
+        return None
 
 
 _AMOUNT = {"type": "string", "pattern": r"^-?[0-9]+(\.[0-9]+)?$"}
@@ -152,6 +160,22 @@ _IDEMPOTENCY_KEY = re.compile(_RECEIPT["idempotency_key"]["pattern"].strip("^$")
 _LINE_DEFAULTS = {"line_kind": "item", "quantity": "1", "raw_unit": None, "unit_price_raw": None,
                   "discount_amount": "0", "ptu_code": None}
 _RECEIPT_DEFAULTS = {"receipt_kind": "purchase", "receipt_time": None, "payment_method": "unknown", "lines": []}
+_CASHFLOW_SCENARIO = {
+    "type": "object", "additionalProperties": False,
+    "required": ["label", "direction", "date", "amount"],
+    "properties": {
+        "label": {"type": "string", "minLength": 1, "maxLength": cashflow_mod.MAX_SCENARIO_LABEL,
+                  "description": "Short label for the planned or verified cashflow item."},
+        "direction": {"type": "string", "enum": ["inflow", "outflow"],
+                      "description": "Whether the scenario adds to or subtracts from available cash."},
+        "date": {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                 "description": "Expected calendar date (YYYY-MM-DD) within the projection horizon."},
+        "amount": {"type": "string", "pattern": r"^[0-9]+(\.[0-9]+)?$",
+                   "description": "Positive decimal amount in the projection currency (for example 250.00)."},
+        "status": {"type": "string", "enum": ["planned", "verified"],
+                   "description": "Default planned. Use verified only for user-confirmed items not yet booked."},
+    },
+}
 
 TOOLS = {tool.name: tool for tool in (
     _budget_tool("budget_overview", "Budget overview",
@@ -189,6 +213,30 @@ TOOLS = {tool.name: tool for tool in (
                  "at most twice a day. Purchases the bank has not settled yet already lower the available amount, but "
                  "are not among the transactions.",
                  analytics_api._MONEY_OP, {}),
+    _budget_tool("budget_cashflow_projection", "Daily cashflow projection",
+                 "Projected daily available cash balance in one currency over 1..90 days (default 30), combining "
+                 "open current-account available balances (savings kept separate; pending holds never deducted twice), "
+                 "scheduled and recurring commitments, expected inflows (excluding internal transfers and income "
+                 "already booked into available), freshness/completeness flags, shortfall dates, and optional "
+                 "non-guaranteed planned or verified scenarios.",
+                 analytics_api._CASHFLOW_PROJECTION_OP, {
+                     "currency": _CURRENCY,
+                     "horizon_days": {"type": "integer", "minimum": cashflow_mod.MIN_HORIZON_DAYS,
+                                      "maximum": cashflow_mod.MAX_HORIZON_DAYS,
+                                      "description": "Projection horizon in calendar days (default 30, max 90)."},
+                     "include_credit_card_debt": {
+                         "type": "boolean",
+                         "description": "Default false. When true, start from current available minus credit-card debt.",
+                     },
+                     "include_category_baselines": {
+                         "type": "boolean",
+                         "description": "Default false. When true, include variable category baseline estimates.",
+                     },
+                     "scenarios": {
+                         "type": "array", "maxItems": cashflow_mod.MAX_SCENARIOS, "items": _CASHFLOW_SCENARIO,
+                         "description": "Optional planned or verified hypothetical items in the projection currency.",
+                     },
+                 }, parser=_cashflow_arguments),
     Tool(name="alarm_status", title="Away-alarm status",
          description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
                       "does not count and the last event."),
@@ -264,8 +312,10 @@ def _integer(value):
     return value
 
 
-def arguments(tool, args) -> "list | None":
+def arguments(tool, args) -> "list | dict | None":
     """Validate tool arguments against the declared schema; ``None`` when invalid."""
+    if tool.parser is not None:
+        return tool.parser(args)
     if args is None:
         args = {}
     if isinstance(args, dict):
@@ -324,7 +374,7 @@ def _budget_owner(username) -> str:
 
 
 def _read_budget(access, operation, pairs, secret):
-    query = analytics_api.query_values(operation, pairs)
+    query = pairs if isinstance(pairs, dict) else analytics_api.query_values(operation, pairs)
     owner = _budget_owner(access.username)
     with ingress_credential.bound(_credential(access, owner)):
         result = analytics_api._read(owner, operation, query, secret, actor=access.username)
