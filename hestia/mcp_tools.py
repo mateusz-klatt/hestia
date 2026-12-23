@@ -185,7 +185,12 @@ TOOLS = {tool.name: tool for tool in (
                  "Income, expenses and category totals for a month or a year of the household ledger.",
                  "overview", {"period": _PERIOD, "currency": _CURRENCY}, required=("period",)),
     _budget_tool("budget_month", "Month budget",
-                 "The month budget dashboard: planned versus actual spending, pace and remaining amounts.",
+                 "The month budget: planned versus actual spending and what remains. For the current month, forecast "
+                 "says how the month will end and how much can go to savings (savings.spare). month_result is what an "
+                 "ended month left over or was missing: the past month you ask for, otherwise the month before. Its "
+                 "move is the suggested transfer. It is already part of savings.spare, so don't add the two, and only "
+                 "free_now of it is free on the accounts now. savings_transfers is what went to and from savings. "
+                 "Hestia never moves money.",
                  "monthly-budget", {"period": _MONTH, "currency": _CURRENCY}),
     _budget_tool("budget_transactions", "Budget transactions",
                  "Categorised bank transactions for a period, newest first, with an optional text search "
@@ -412,6 +417,8 @@ def _read_budget(access, operation, pairs, secret):
         with ingress_credential.bound(_credential(access, owner)):
             return sync_status.read_bank_sync_status(budget_api._store(secret), owner, actor=access.username)
     query = pairs if isinstance(pairs, dict) else analytics_api.query_values(operation, pairs)
+    if operation == "monthly-budget":
+        query = {**query, "include_forecast": True, "include_month_result": True}
     with ingress_credential.bound(_credential(access, owner)):
         result = analytics_api._read(owner, operation, query, secret, actor=access.username)
     return json.loads(result) if isinstance(result, (bytes, bytearray)) else result
