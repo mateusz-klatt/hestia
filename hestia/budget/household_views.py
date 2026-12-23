@@ -291,7 +291,7 @@ class HouseholdReader:
             card_balances, card_limits, card_balance_ts = self.views._selected_card_exposure_inputs(session, owner)
             month_result = None if not include_month_result else self.views._month_result(
                 session, owner, snapshot, period=period, currency=currency, evaluated_at=evaluated_at,
-                settings=settings)
+                settings=settings, selected_only=True)
             return month_budget_mod.evaluate_monthly_budget(
                 owner=owner, period=period, currency=currency, evaluated_at=evaluated_at,
                 transactions=snapshot["transactions"], transfers=snapshot["_transfers"],

@@ -17,7 +17,8 @@ from datetime import date, timedelta
 
 from . import analytics_core as core
 from . import month_budget as month
-from .transfer_match import MAX_DAYS, TransferEntry, TransferMatchLimitError, match_transfers
+from .transfer_match import (MAX_DAYS, TransferEntry, TransferInputError, TransferMatchLimitError,
+                             match_transfers)
 
 # Banks book card purchases up to 4 days later. A week also covers public holidays.
 BOOKING_DAYS = 7
@@ -85,7 +86,8 @@ class MonthResult:
     """The result of the ended month ``period``, and the savings transfers in the month of the response.
 
     The month evaluation adds up ``period`` next to its own months. It passes every booked row of the budget's currency
-    to :meth:`observe`, and then the totals of ``period`` to :meth:`evaluate`.
+    to :meth:`observe`, and then the totals of ``period`` to :meth:`evaluate`. A transfer to an account that isn't in
+    ``accounts`` counts as one to an unknown account.
     """
 
     def __init__(self, *, owner: str, period: str | None, currency: str, evaluated_at: float,
@@ -167,9 +169,10 @@ class MonthResult:
         }
 
     def _unread(self, account_id: str, read_at: float | None, final_on: str) -> bool:
-        """A purchase of the ended month can still be missing on this account."""
-        return (self._kinds[account_id] in (_CURRENT, _CARD, _UNCONFIRMED)
-                and (read_at is None or month.warsaw_date(read_at)[0] < final_on))
+        """A payment of the ended month can still be missing on this account."""
+        if read_at is None:  # Some banks never send the payments of a savings account.
+            return self._kinds[account_id] in (_CURRENT, _CARD, _UNCONFIRMED)
+        return month.warsaw_date(read_at)[0] < final_on
 
     def _move(self, amount: str, spare: str | None) -> dict | None:
         """What still has to be moved so that nothing of the ended month is left or missing.
@@ -183,20 +186,24 @@ class MonthResult:
         sign = core.compare_money(amount, _ZERO)
         if sign == 0:
             return None
-        direction, amount = ("to_savings", amount) if sign > 0 else ("from_savings", core.negate_money(amount))
-        return {"direction": direction, "amount": amount, "free_now": self._free_part(amount, spare)}
+        if sign < 0:
+            amount, spare = core.negate_money(amount), None if spare is None else core.negate_money(spare)
+        return {"direction": "to_savings" if sign > 0 else "from_savings", "amount": amount,
+                "amount_now": self._part_now(amount, spare)}
 
     @staticmethod
-    def _free_part(amount: str, spare: str | None) -> str | None:
-        """How much of ``amount`` is free on the current accounts, or ``None`` if nobody knows.
+    def _part_now(amount: str, possible: str | None) -> str | None:
+        """The part of ``amount`` that has to be moved now, or ``None`` if nobody knows.
 
-        The money of the ended month may have gone to savings already, or the running month needs it.
+        To savings, ``possible`` is what the current accounts can spare: the money of the ended month may have gone to
+        savings already, or the running month needs it. From savings, it is what the accounts lack. The overspent money
+        has left them already, so they may still have enough for the running month.
         """
-        if spare is None:
+        if possible is None:
             return None
-        if core.compare_money(spare, _ZERO) <= 0:
+        if core.compare_money(possible, _ZERO) <= 0:
             return _ZERO
-        return spare if core.compare_money(spare, amount) < 0 else amount
+        return possible if core.compare_money(possible, amount) < 0 else amount
 
     # Transfers to and from savings
 
@@ -205,7 +212,8 @@ class MonthResult:
         totals = _Totals()
         try:
             pairs, singles = self._match()
-        except TransferMatchLimitError:  # Too many equal payments to tell them apart.
+        except (TransferMatchLimitError, TransferInputError):
+            # Too many equal payments to tell them apart, or a payment that names more accounts than can be compared.
             return totals.wire(savings_known=False)
         for debit, credit in pairs:
             if self._counts(debit) and not credit.in_budget:
@@ -274,6 +282,6 @@ class MonthResult:
         """The account that the owner paired the payment with, or else their accounts that it names."""
         partner = self._partners.get(side.entry.key)
         if partner is not None:
-            return [partner[0]]
+            return [partner[0]] if partner[0] in self._kinds else []
         return [account_id for account_id, identities in self._identities.items()
                 if account_id != side.entry.account_id and not identities.isdisjoint(side.entry.counterparty_accounts)]

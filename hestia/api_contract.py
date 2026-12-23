@@ -4089,10 +4089,11 @@ class BudgetAnalyticsMonthResultMove(BaseModel):
     model_config = _READ
     direction: Literal["to_savings", "from_savings"]
     amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="Always above 0.")]
-    free_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
-        description="How much of amount is free on the current accounts now: at most forecast.savings.spare, never below "
-                    "0. Show it with amount. To savings, only this much can go now. From savings, the accounts can cover "
-                    "this much themselves. Null if the balances aren't known or the response has no forecast.")]
+    amount_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="The part of amount that has to be moved now, from 0 to amount. Show it with amount. To savings: at "
+                    "most forecast.savings.spare, because the current accounts need the rest. From savings: at most what "
+                    "forecast.savings.spare is below 0, because the accounts have the rest already. Null if the balances "
+                    "aren't known or the response has no forecast.")]
 
 
 class BudgetAnalyticsMonthSettled(BaseModel):
@@ -4116,7 +4117,7 @@ class BudgetAnalyticsMonthResult(BaseModel):
     status: Annotated[Literal["provisional", "final"], Field(description="provisional: see waiting_for.")]
     waiting_for: Annotated[list[Literal["late_purchases", "unread_accounts", "transfers_to_review"]], Field(
         description="Why the amount can still change. late_purchases: before final_on, banks may still book purchases "
-                    "of that month. unread_accounts: a current account or a card was not read since final_on. "
+                    "of that month. unread_accounts: an account was not read since final_on. "
                     "transfers_to_review: some payments of that month may be transfers.")]
     final_on: Annotated[str, Field(description="The first day on which no late purchases are expected any more.")]
     settled: BudgetAnalyticsMonthSettled | None

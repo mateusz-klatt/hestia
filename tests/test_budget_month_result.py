@@ -20,7 +20,7 @@ from hestia import api_contract, db
 from hestia.budget import analytics_core as core
 from hestia.budget import analytics_views as views
 from hestia.budget import month_budget, month_result
-from hestia.budget.transfer_match import TransferMatchLimitError
+from hestia.budget.transfer_match import MAX_IDENTIFIERS, TransferMatchLimitError
 from tests.migration_head import HEAD
 from tests.test_budget_analytics_views import ProjectionCase
 from tests.test_budget_money import balance
@@ -74,8 +74,8 @@ def came(amount, day, account="daily", **changes):
     return row(f"came-{account}-{day}-{amount}", amount, day, account, credit=True, **changes)
 
 
-def moving(direction, amount, free_now=None):
-    return {"direction": direction, "amount": amount, "free_now": free_now}
+def moving(direction, amount, amount_now=None):
+    return {"direction": direction, "amount": amount, "amount_now": amount_now}
 
 
 def pair(debit, credit, status="accepted"):
@@ -152,7 +152,8 @@ class MonthResultTests(ResultCase):
             (at("2027-01-20"), {"daily": at("2027-01-07", 23)}, []),
             (at("2027-01-20"), {"card": at("2026-12-31")}, ["unread_accounts"]),
             (at("2027-01-20"), {"new": None}, ["unread_accounts"]),
-            (at("2027-01-20"), {"savings": at("2026-12-31"), "deposit": None, "broker": None}, []),
+            (at("2027-01-20"), {"savings": at("2026-12-31")}, ["unread_accounts"]),
+            (at("2027-01-20"), {"savings": None, "deposit": None, "broker": None}, []),  # They never had payments.
         ):
             with self.subTest(now=now, read=read):
                 result = self.result(*rows, now=now, read=read)
@@ -214,16 +215,20 @@ class MonthResultTests(ResultCase):
                 self.assertEqual((result["amount"], result["move"]), (
                     "-350", None if amount is None else moving("from_savings", amount)))
 
-    def test_the_part_that_is_free_on_the_accounts(self):
+    def test_only_a_part_may_have_to_be_moved_now(self):
         result = month_result.MonthResult(
             owner="owner", period=None, currency="PLN", evaluated_at=at("2027-01-03"), settings=SETTINGS, accounts=(),
             identities={}, transfers=(), savings_known=True, settled=None)
-        for spent, direction in (("1800", "to_savings"), ("2200", "from_savings")):
-            for spare, free_now in (("200.01", "200"), ("200", "200"), ("199.99", "199.99"), ("0", "0"), ("-0.01", "0"),
-                                    (None, None)):
+        for direction, spent, cases in (
+            ("to_savings", "1800", (("200.01", "200"), ("200", "200"), ("199.99", "199.99"), ("0", "0"), ("-0.01", "0"))),
+            # The accounts have paid the missing 200 already. If they still have enough, nothing has to come from savings.
+            ("from_savings", "2200", (("50", "0"), ("0", "0"), ("-0.01", "0.01"), ("-150", "150"), ("-200", "200"),
+                                      ("-200.01", "200"))),
+        ):
+            for spare, amount_now in (*cases, (None, None)):
                 with self.subTest(direction=direction, spare=spare):
                     found = result.evaluate(start_budget="2000", spent=spent, to_review=False, read_times={}, spare=spare)
-                    self.assertEqual(found["move"], moving(direction, "200", free_now))
+                    self.assertEqual(found["move"], moving(direction, "200", amount_now))
 
     def test_a_surplus_moved_during_the_month_changes_nothing(self):
         rows = (salary("8000", "2026-12-01"), spend("7800", "2026-12-10"))
@@ -285,6 +290,8 @@ class SavingsTransferTests(ResultCase):
         decision = pair(debit, credit, "boundary")
         self.assert_moved(self.transfers(debit, transfers=[decision]), to="700")
         self.assert_moved(self.transfers(credit, transfers=[decision]), to="700")
+        # In the household view, an account that isn't selected is unknown.
+        self.assert_moved(self.transfers(debit, transfers=[decision], kinds={"daily": "current"}), out="700")
 
     def test_a_pair_that_the_owner_rejected_stays_apart(self):
         for status in ("rejected", "undone"):
@@ -361,6 +368,9 @@ class SavingsTransferTests(ResultCase):
         self.assert_moved(self.transfers(left("300", "2026-12-10", names="savings"), savings_known=False), to="300")
         with mock.patch.object(month_result, "match_transfers", side_effect=TransferMatchLimitError):
             self.assertEqual(self.transfers(left("300", "2026-12-10", names="savings")), unavailable("0"))
+        unusual = left("300", "2026-12-10")
+        unusual["metadata"] = {"creditor_accounts": [number(f"bank-{index}") for index in range(MAX_IDENTIFIERS + 1)]}
+        self.assertEqual(self.transfers(unusual), unavailable("0"))
 
     def test_only_this_currency_and_real_amounts_count(self):
         rows = (left("300", "2026-12-10", names="savings", currency="EUR"), left("0.00", "2026-12-10", names="savings"))
@@ -446,7 +456,7 @@ class StoredResultTests(StoredCase):
             self.assertEqual(self.read()["month_result"]["move"], moving("to_savings", "6161"))
             move = january["month_result"]["move"]
             self.assertEqual((move["direction"], move["amount"]), ("to_savings", "6161"))
-            found[left_now] = (move["free_now"], spare)
+            found[left_now] = (move["amount_now"], spare)
         self.assertEqual(found["30000"][0], "6161")
         self.assertEqual(found["9000"][0], found["9000"][1])
         self.assertTrue(0 < Decimal(found["9000"][0]) < 6161)

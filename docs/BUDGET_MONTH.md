@@ -142,14 +142,19 @@ At the end of a month its result is settled with savings: a month below zero is 
 
 **The result.** `amount` is `summary.remaining` of that month, and `move` is what still has to be moved. Only the month that ended last asks for a transfer. An older month that nobody marked as settled shows its result with a null `move`, because Hestia doesn't know whether it was dealt with at the time. The result is null without a configured budget, and for a month without income in this currency, because then nothing says how much it could spend.
 
-**How much can go now.** `move.amount` can be more than the accounts can spare: some of the money may have gone to savings before anybody marked the month as settled, or the running month needs more than its own income. `move.free_now` is the part of `amount` that is free on the current accounts now. It is never more than `forecast.savings.spare` and never below 0. A client that shows the suggestion shows `free_now` with it. To savings, only this much can go now. From savings, the accounts can cover this much themselves. It is null if the balances aren't known, and in a response without a forecast: a past month and the household view.
+**How much to move now.** `move.amount` settles the ended month, but often not all of it has to be moved now. `move.amount_now` is the part that does, from 0 to `amount`. A client that shows the suggestion shows `amount_now` with it.
+
+- To savings, it is at most `forecast.savings.spare`: some of the money may have gone to savings before anybody marked the month as settled, or the running month needs more than its own income.
+- From savings, it is at most what `forecast.savings.spare` is below 0. The overspent money has already left the current accounts, so if they still have enough for the running month, nothing has to come from savings. Example: the month ended at -350. If the accounts lack 100, only 100 has to come from savings. If they can spare something, nothing has to.
+
+It is null if the balances aren't known, and in a response without a forecast: a past month and the household view.
 
 The result is `final` once `waiting_for` is empty:
 
 | `waiting_for` | Meaning |
 | --- | --- |
 | `late_purchases` | Today is before `final_on`, the 8th of the next month. Banks book some purchases up to four days later, and a week also covers public holidays. |
-| `unread_accounts` | `final_on` has come, but a current account, a credit card or an account without a confirmed kind was not read since then. |
+| `unread_accounts` | `final_on` has come, but an account was not read since then. A savings or other account that was never read doesn't count, because some banks never send its payments. |
 | `transfers_to_review` | Some payments of that month may be transfers. This is the month's `coverage.provisional`. |
 
 **Settled.** Only a person can mark a month as settled. A transfer to savings doesn't settle anything by itself, because it can just as well be a surplus of earlier months. `POST /month-settled` sends the amount that the person saw. If the result has changed since, the answer is `409` and nothing is saved. Otherwise Hestia remembers the amount and the day, and from then on `move` is only the difference: if a month was settled at -350 and a purchase of 20 is booked later, 20 more has to come from savings. A null amount takes the mark back. Both are written to the audit log. Migration `0060` adds the table `budget_month_settlements`. A downgrade drops it with all marks.
@@ -163,6 +168,7 @@ The result is `final` once `waiting_for` is empty:
 - If only one side is in the ledger, the account that it names decides.
 - `unknown` holds what may have been savings: payments of a current account that are marked as a transfer or as excluded and whose other account isn't in Hestia, and transfers from or to an account without a confirmed kind. If there are any, `status` is `partial`. A credit that nobody has classified yet isn't counted.
 - `status` is `unavailable`, with null amounts, if Hestia knows no savings account in this currency. That is unknown, not zero.
+- For the owner, accounts that aren't selected count as well. The household view knows only the selected ones, like the rest of it, so a transfer to another account is `unknown` there.
 
 **Known limits**
 

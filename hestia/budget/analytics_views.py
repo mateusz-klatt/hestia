@@ -1852,25 +1852,27 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         )
 
     @staticmethod
-    def _knows_savings(session, owner, currency):
-        """Whether there is a savings account in ``currency``, selected or not. An unknown currency can be this one."""
+    def _knows_savings(session, account_ids, currency):
+        """Whether one of the accounts is for savings in ``currency``. An unknown currency can be this one."""
         account, display = db.BudgetAccount, db.BudgetAccountDisplay
         rows = session.execute(
             select(account.balances_json, display.currency).outerjoin(display, display.account_id == account.id)
-            .where(account.owner == owner, account.kind == "savings", account.kind_confirmed_at.is_not(None)))
+            .where(account.id.in_(account_ids), account.kind == "savings", account.kind_confirmed_at.is_not(None)))
         try:
             currencies = [{row.currency, *observed_balance_currencies(row)} - {None} for row in rows]
         except (KeyError, TypeError, ValueError):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         return any(currency in known or not known for known in currencies)
 
-    def _month_result(self, session, owner, snapshot, *, period, currency, evaluated_at, settings):
+    def _month_result(self, session, owner, snapshot, *, period, currency, evaluated_at, settings, selected_only=False):
+        """``selected_only`` leaves out the accounts that the owner hasn't selected, for a view that isn't the owner's."""
         currency = month_budget_mod.validate_monthly_budget_query(None, currency)[1]
         ended = month_result_mod.ended_period(period, month_budget_mod.warsaw_date(evaluated_at)[1])
+        accounts = [row for row in snapshot["accounts"] if row["enabled"] or not selected_only]
         return month_result_mod.MonthResult(
             owner=owner, period=period, currency=currency, evaluated_at=evaluated_at, settings=settings,
-            accounts=snapshot["accounts"], identities=snapshot["identities"], transfers=snapshot["_transfers"],
-            savings_known=self._knows_savings(session, owner, currency),
+            accounts=accounts, identities=snapshot["identities"], transfers=snapshot["_transfers"],
+            savings_known=self._knows_savings(session, [row["id"] for row in accounts], currency),
             settled=_settled_mark(session.get(db.BudgetMonthSettlement, (owner, ended, currency))))
 
     def _evaluate_monthly_budget_snapshot(self, owner, *, period, currency, evaluator, include_pass_through_evidence,
