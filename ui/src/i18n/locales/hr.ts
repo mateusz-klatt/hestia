@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Čitanje tvog proračuna, uključujući transakcije, periodična plaćanja i prognoze.",
   "mcp.scope.home": "Čitanje stanja alarma za odsutnost, uključujući prisutnost u kućanstvu i posljednji događaj.",
   "mcp.scope.offline": "Održavanje veze bez ponovnog traženja dopuštenja. Pristup možeš opozvati u bilo kojem trenutku.",
+  "mcp.scope.receiptsRead": "Čitanje tvojih računa i faktura, uključujući trgovinu, datum i iznos, i pretraživanje po artiklu. Dokumenti uvezeni iz Gmaila nisu uključeni.",
   "mcp.scope.receipts": "Upisivanje u Hestiju: dodavanje računa i faktura u tvoj proračun kao skica. Svaku potvrđuješ u Hestiji. Fotografija ili PDF ide pružatelju usluge asistenta, nikada Hestiji, zato prvo prekrij brojeve kartica.",
   "mcp.secret": "Tajna klijenta",
   "mcp.secretOnce": "Spremi ovu tajnu sada. Neće se ponovno prikazati.",

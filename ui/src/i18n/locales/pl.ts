@@ -114,6 +114,7 @@ const pl: Partial<Messages> = {
   "mcp.scope.budget": "Odczyt budżetu, w tym transakcji, płatności cyklicznych i prognoz.",
   "mcp.scope.home": "Odczyt stanu alarmu na czas nieobecności, w tym obecności domowników i ostatniego zdarzenia.",
   "mcp.scope.offline": "Utrzymanie połączenia bez ponownego pytania o zgodę. Dostęp możesz cofnąć w każdej chwili.",
+  "mcp.scope.receiptsRead": "Odczyt paragonów i faktur, w tym sklepu, daty i kwoty, oraz wyszukiwanie ich po pozycjach. Nie obejmuje dokumentów zaimportowanych z Gmaila.",
   "mcp.scope.receipts": "Zapis w Hestii: dodawanie paragonów i faktur do budżetu jako szkiców. Każdy z nich zatwierdzasz w Hestii. Zdjęcie lub PDF trafia do dostawcy asystenta, nigdy do Hestii, więc najpierw zasłoń numery kart.",
   "mcp.secret": "Sekret klienta",
   "mcp.secretOnce": "Zapisz ten sekret teraz. Nie zostanie ponownie wyświetlony.",

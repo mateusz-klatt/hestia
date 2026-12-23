@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Čítať váš rozpočet vrátane transakcií, pravidelných platieb a prognóz.",
   "mcp.scope.home": "Čítať stav alarmu počas neprítomnosti vrátane prítomnosti členov domácnosti a poslednej udalosti.",
   "mcp.scope.offline": "Zostať pripojený bez ďalšej žiadosti o súhlas. Prístup môžete kedykoľvek odobrať.",
+  "mcp.scope.receiptsRead": "Čítať vaše účtenky a faktúry vrátane obchodu, dátumu a sumy a vyhľadávať v nich podľa položiek. Doklady importované z Gmailu nie sú zahrnuté.",
   "mcp.scope.receipts": "Zapisovať do Hestie: pridávať účtenky a faktúry do vášho rozpočtu ako koncepty. Každý z nich potvrdíte v Hestii. Fotografiu alebo PDF dostane poskytovateľ asistenta, nikdy Hestia, preto najprv zakryte čísla kariet.",
   "mcp.secret": "Tajný kľúč klienta",
   "mcp.secretOnce": "Tajný kľúč si uložte teraz. Znova sa nezobrazí.",

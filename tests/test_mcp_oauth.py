@@ -26,6 +26,7 @@ class FlagAndHelperTests(McpServiceBase):
 
     def test_scope_ceiling_and_redirect_uri_rules(self):
         self.assertEqual(mcp_oauth.scope_ceiling(ALL_SCOPES.split()), {"budget.view", "alarm.view"})
+        self.assertEqual(mcp_oauth.scope_ceiling([mcp_oauth.SCOPE_RECEIPTS_READ]), {"budget.receipts.view"})
         self.assertEqual(mcp_oauth.scope_ceiling(["offline_access", "unknown"]), frozenset())
         self.assertTrue(mcp_oauth.valid_redirect_uri("https://assistant.example.test/callback?x=1"))
         for uri in (None, "", "https://a.example.test/" + "x" * 2048, "https://a.example.test/\x01",
@@ -60,7 +61,8 @@ class ClientTests(McpServiceBase):
         self.assertTrue(secret.startswith("hmcs1."))
         self.assertEqual(view["name"], "Synthetic")
         self.assertEqual(view["redirect_uris"], [*mcp_oauth.PRESETS["chatgpt"], "https://assistant.example.test/second"])
-        self.assertEqual(view["scopes"], ALL_SCOPES.split())
+        self.assertEqual(view["scopes"], [mcp_oauth.SCOPE_BUDGET, mcp_oauth.SCOPE_HOME, mcp_oauth.SCOPE_RECEIPTS_READ,
+                                          mcp_oauth.SCOPE_OFFLINE])
         with self.sessions() as session:
             row = session.get(db.McpOAuthClient, view["client_id"])
             self.assertEqual(row.secret_hash, mcp_oauth.digest(secret))

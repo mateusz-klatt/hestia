@@ -39,7 +39,7 @@ from .analytics_core import _parts, AnalyticsError, canonical_money, compare_mon
 from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
                            update_issued_permissions, write_device_audit)
 from .gmail_address import canonical_domain
-from .ingress_credential import verify_bound_credential, verify_request_binding
+from .ingress_credential import bound_credential, verify_bound_credential, verify_request_binding
 from .gmail_config import normalize_card_accounts
 from .gmail_payment import _payee_key, bank_payee_texts, bank_ref_tokens, canonical_gateway
 from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_order_key, _payment_payee_key,
@@ -1202,6 +1202,10 @@ DELEGATED_DELETE = "receipt_delegated_delete"
 
 
 class BudgetReceiptStore(BudgetHTTPStore):
+    # What ``receipt_mcp`` changes for assistants.
+    _purges_on_read = True
+    _hidden_sources = ()
+
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
                  ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
@@ -1263,6 +1267,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     raise DeviceTokenError(403, "budget_forbidden")
                 if allowed != issued and write:
                     update_issued_permissions(session, token, allowed)
+        credential = bound_credential()
+        if credential is not None and credential.mcp_ceiling is not None:
+            permissions = permissions & credential.mcp_ceiling
         if permission is not None and permission not in permissions:
             raise DeviceTokenError(403, "budget_forbidden")
         self._permissions = permissions
@@ -1291,7 +1298,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if not isinstance(receipt_id, str) or not _UUID.fullmatch(receipt_id):
             raise ReceiptError("budget_receipt_not_found", 404)
         row = session.get(Receipt, receipt_id)
-        if row is None or row.owner != owner or (now is not None and cls._is_expired_draft(row, now)):
+        if (row is None or row.owner != owner or row.source_kind in cls._hidden_sources
+                or (now is not None and cls._is_expired_draft(row, now))):
             raise ReceiptError("budget_receipt_not_found", 404)
         return row
 
@@ -1445,7 +1453,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             session.execute(text("BEGIN"))
             resolved_owner = self._owner(session, owner, permission, write=False)
             now = self._now()
-            if not self._has_expired_rows(session, resolved_owner, now):
+            if not self._purges_on_read or not self._has_expired_rows(session, resolved_owner, now):
                 yield session, resolved_owner, now
                 return
         with self.sessions() as prune_session:
@@ -2715,6 +2723,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         with self._read_with_opportunistic_purge(owner, "budget.receipts.view") as (session, owner, now):
             cursor = self._decode_cursor(owner, context, values.get("cursor"))
             query_obj = select(Receipt).where(Receipt.owner == owner, self._not_expired_draft_clause(now))
+            if self._hidden_sources:
+                query_obj = query_obj.where(Receipt.source_kind.not_in(self._hidden_sources))
             if month is not None:
                 query_obj = query_obj.where(Receipt.receipt_date >= month + "-01", Receipt.receipt_date <= month + "-31")
             if status is not None:

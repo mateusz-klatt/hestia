@@ -114,6 +114,7 @@ const en = {
   "mcp.scope.budget": "Read your budget, including transactions, recurring payments and forecasts.",
   "mcp.scope.home": "Read the away alarm status, including household presence and the latest event.",
   "mcp.scope.offline": "Stay connected without asking again. You can revoke access at any time.",
+  "mcp.scope.receiptsRead": "Read your receipts and invoices, including shop, date and amount, and search them by item. Documents imported from Gmail are not included.",
   "mcp.scope.receipts": "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one in Hestia. The photo or PDF goes to the assistant’s provider, never to Hestia, so cover card numbers first.",
   "mcp.secret": "Client secret",
   "mcp.secretOnce": "Save this secret now. It won’t be shown again.",
