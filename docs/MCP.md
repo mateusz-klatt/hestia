@@ -372,7 +372,10 @@ the automation and sends back only what should be different.
 - **You can go back.** The answer has the earlier values of the changed fields in `previous`, so the assistant can tell
   you what it changed, and undo it. An administrator also finds the old and the new values in the event log.
 - **At most 30 changes an hour** through one connection. Then the answer is `too_many_changes`, so an assistant that
-  goes round in circles cannot fill the household's event log.
+  goes round in circles cannot fill the household's event log with changes. An automation that runs often can still
+  fill it, because each run records every action.
+- **At most 20 conditions and 20 actions** in a change. Otherwise the answer is `invalid_arguments`. An automation
+  that already has more can still be switched on or off, and its other fields can be changed.
 - **Whole fields.** `patch` holds one or more of `enabled`, `modes`, `debounce`, `trigger`, `conditions` and
   `actions`. Each one replaces the whole field, so `conditions` and `actions` must repeat what should stay. The
   result lists the fields that really changed; if there are none, nothing is saved.

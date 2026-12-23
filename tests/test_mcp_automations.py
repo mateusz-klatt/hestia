@@ -30,6 +30,7 @@ PHONE = "02:00:00:00:00:0a"
 RAW = {"op": "raw", "hex": "7e01027e"}
 INFRARED = {"op": "ir", "file": "/ext/infrared/Synthetic.ir", "button": "Power"}
 COVER = {"op": "cover", "node": 11, "value": 0}
+LEVEL = {"node": 12, "field": "level", "op": "gt", "value": 5}
 CLOSED = {"node": 7, "field": "door", "op": "eq", "value": "closed"}
 SWITCH = {"type": "state", "node": 20, "field": "switch", "op": "eq", "value": True}
 RULES = (
@@ -571,12 +572,19 @@ class UpdateTests(_Automations):
             for actions, index in (([action], 0), ([COVER, action], 1), ([{**action, "node": 11}], 0)):
                 await self.refused("action_not_allowed", EVENING, {"actions": actions}, f"actions[{index}]")
 
+    async def test_a_change_has_at_most_twenty_conditions_and_twenty_actions(self):
+        for name, part in (("conditions", LEVEL), ("actions", COVER)):
+            await self.refused("invalid_arguments", EVENING, {name: [part] * 21}, name)
+            await self.saved(EVENING, {name: [part] * 20})
+        self.put(id="synthetic-many", trigger=SWITCH, conditions=[LEVEL] * 21, actions=[COVER] * 21)
+        await self.saved("synthetic-many", {"enabled": False, "debounce": 5})
+
     async def test_the_result_must_fit_before_anything_is_saved(self):
         with mock.patch.object(mcp_tools, "MAX_RESULT_BYTES", 300):
             await self.refused("too_large", EVENING, {"enabled": False})
-        self.put(id="synthetic-large", trigger=SWITCH, actions=[COVER] * 1500)
-        level = {"node": 12, "field": "level", "op": "gt", "value": 5}
-        await self.refused("invalid_arguments", "synthetic-large", {"conditions": [level] * 500})
+        self.put(id="synthetic-large", trigger=SWITCH, actions=[COVER] * 1580)
+        await self.saved("synthetic-large", {"conditions": [LEVEL]})
+        await self.refused("invalid_arguments", "synthetic-large", {"conditions": [LEVEL] * 20})
         self.put(id="synthetic-huge", trigger=SWITCH, actions=[{"op": "raw", "hex": "00" * 40000}])
         await self.saved("synthetic-huge", {"enabled": False})  # it was too large before, and can still be switched off
 
@@ -694,6 +702,9 @@ class AuditTests(_Automations):
         await self.refused("insufficient_scope", BUTTON, {"enabled": False}, token=self.sign_in(scope=READ))
         await self.refused("forbidden", BUTTON, {"enabled": False}, token=self.sign_in("viewer"))
         await self.saved("synthetic" * 40, {"enabled": False})
+        with self.assertLogs("hestia.mcp_automations", "WARNING"), mock.patch.object(
+                self.rt.engine.store, "write_payload", side_effect=OSError("secret detail")):
+            await self.refused("save_failed", EVENING, {"enabled": True})
         saved, tool, other = "automation_set", "tool=automation_update", store_sql.AUDIT_TOOL_CALL
         off = f"{tool} fields=enabled; enabled: true → false"
         self.assertEqual(self.rows(), [
@@ -703,7 +714,7 @@ class AuditTests(_Automations):
             (other, BUTTON, f"{tool} fields=actions", "invalid_arguments"), (other, None, tool, "invalid_arguments"),
             (other, BUTTON, f"{tool} fields=actions", "unknown_device"), (other, None, tool, "insufficient_scope"),
             (other, None, f"{tool} fields=enabled", "forbidden"),
-            (saved, ("synthetic" * 40)[:256], off, "ok")])
+            (saved, ("synthetic" * 40)[:256], off, "ok"), (other, EVENING, f"{tool} fields=enabled", "save_failed")])
         self.assertNotIn("secret", str(self.audit_rows()))
 
     async def feed(self, user):
@@ -719,7 +730,7 @@ class AuditTests(_Automations):
         phone = (await self.get("synthetic-other"))["automation"]["trigger"]["phone"]
         await self.saved(EVENING, {"debounce": 10, "trigger": {"type": "time", "at": "22:00"}})
         await self.saved(ARRIVAL, {"trigger": {"type": "presence", "phone": phone, "event": "leave"}})
-        await self.saved(BUTTON, {"actions": [COVER] * 100})
+        await self.saved(BUTTON, {"actions": [COVER] * 20})
         for detail in ("rule update", None):  # saved in the web, which records no values
             store_sql.append_audit(self.audit_engine, actor="admin", action="automation_set", target=EVENING,
                                    detail=detail, result="ok", ts=time.time())
@@ -731,7 +742,7 @@ class AuditTests(_Automations):
             # Whoever picks the phone in the web sees its whole address there.
             tool + 'trigger; trigger: {"type": "presence", "event": "arrive", "phone": "…00:0a"} → '
                    '{"type": "presence", "event": "leave", "phone": "…00:0b"}',
-            tool + f"actions; actions: {button} → {json.dumps([COVER] * 100)[:600]}…", "rule update", None])
+            tool + f"actions; actions: {button} → {json.dumps([COVER] * 20)[:600]}…", "rule update", None])
         self.assertEqual(await self.feed("viewer"),
                          [tool + "debounce,trigger", tool + "trigger", tool + "actions", "rule update", None])
 
