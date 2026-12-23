@@ -421,12 +421,7 @@ class LoansPureTests(unittest.TestCase):
         combined_norm = loan_references.normalized_loan_label("MONTHLY MORTGAGE REPAYMENT AND SERVICING FEE")
         self.assertEqual(loan_references.bank_loan_debit_kind(combined_norm), "instalment")
         self.assertEqual(loan_references.loan_debit_kind(combined_norm), "instalment")
-        self.assertFalse(loan_references.is_fee_only_schedule_label(combined_norm))
-        self.assertTrue(
-            loan_references.is_fee_only_schedule_label(
-                loan_references.normalized_loan_label("Monthly servicing fee"),
-            )
-        )
+        self.assertEqual(loan_references.schedule_label_kind(combined_norm), "loan")
 
         # Even on a reference-free schedule, a mixed "repayment and servicing fee" schedule, or in keyless
         # mode (reference_secret=None), an equal-amount servicing fee (including when bank supplies a generic
@@ -544,6 +539,66 @@ class LoansPureTests(unittest.TestCase):
         )
         self.assertEqual(len(fee_only_fc["deduplications"]), 1)
         self.assertEqual(fee_only_fc["months"][0]["currencies"][0]["total"], "900")
+
+    def _december(self, title, *, label, linked, amount="1000.00"):
+        entries = [
+            RecurringEntry(
+                owner="alice", account_id="acc-1", entry_reference=f"debit-{index}", amount=amount, currency="PLN",
+                direction="DBIT", effective_kind="expense", date=day, fingerprint=str(index) * 64,
+                counterparty_name=None, description=title,
+            )
+            for index, day in enumerate(("2026-10-10", "2026-11-10", "2026-12-10"), 1)
+        ]
+        reference = loan_references.loan_reference_candidates("NR 1234567890", owner="alice", secret=SECRET)[0]
+        schedule = _schedule(
+            "loan", label=label, amount="1000.00", currency="PLN", due_day=10,
+            paid_months=("2026-09", "2026-10", "2026-11"),
+            match_references=[{"hash": reference["hash"], "last4": reference["last4"]}] if linked else None,
+        )
+        return loans.evaluate_loans(
+            owner="alice", evaluation_date="2026-12-20", ledger_as_of="2026-12-20", months=2, currency=None,
+            account_timestamps={"acc-1": (NOW, NOW)}, excluded_accounts=0, schedules=(schedule,),
+            hints=detect_recurring_charges("alice", entries, {"acc-1"}), snapshot_digest="a" * 64,
+            schedules_version="b" * 64, reference_secret=SECRET,
+        ), forecast.evaluate_forecast(
+            owner="alice", evaluation_date="2026-12-20", months=2, currency=None,
+            account_timestamps={"acc-1": (NOW, NOW)}, excluded_accounts=0, schedules=(schedule,),
+            hints=detect_recurring_charges("alice", entries, {"acc-1"}), snapshot_digest="a" * 64,
+            schedules_version="b" * 64, include_late_paid_links=True, reference_secret=SECRET,
+        )
+
+    def test_an_instalment_that_lists_a_commission_is_paid_and_counted_once(self):
+        for title in (
+            "SPŁATA KREDYTU NR 1234567890 PROWIZJA 0,00",
+            "SPŁATA KREDYTU NR 1234567890 KAPITAŁ 890,00 ODSETKI 100,00 PROWIZJA 10,00",
+            "RATA KREDYTU NR 1234567890, OPŁATA BANKOWA 0,00",
+        ):
+            with self.subTest(title=title):
+                view, projected = self._december(title, label="Kredyt na dom", linked=True)
+                (loan,) = view["loans"]
+                self.assertEqual(loan["auto_paid_months"], ["2026-10", "2026-11", "2026-12"])
+                self.assertEqual(loan["status"], "upcoming")
+                self.assertEqual([row["amount"] for row in loan["matched_installments"]], ["1000"])
+                self.assertEqual([item["month"] for item in loan["upcoming_installments"]], ["2027-01"])
+                self.assertEqual([[item["source"] for item in month["items"]] for month in projected["months"]],
+                                 [[], ["mortgage"]])
+
+    def test_a_fee_pays_its_own_schedule_but_never_a_loan(self):
+        title = "OPŁATA ZA OBSŁUGĘ KREDYTU NR 1234567890"
+        for label, linked, amount, sources in (
+            ("Opłata za obsługę kredytu", True, "1000.00", ["mortgage"]),
+            ("Opłata za obsługę kredytu", False, "1000.00", ["mortgage"]),
+            ("Opłata za obsługę kredytu", True, "15.00", ["mortgage"]),
+            ("Kredyt na dom", True, "1000.00", ["mortgage", "recurring"]),
+            ("Kredyt na dom", False, "1000.00", ["mortgage", "recurring"]),
+            # These labels don't say whether the owner plans a loan or a fee.
+            ("Wspólnota mieszkaniowa", True, "1050.00", ["mortgage"]),
+            ("Wspólnota mieszkaniowa", False, "1000.00", ["mortgage"]),
+            ("Dom", True, "15.00", ["mortgage", "recurring"]),
+        ):
+            with self.subTest(label=label, linked=linked, amount=amount):
+                _view, projected = self._december(title, label=label, linked=linked, amount=amount)
+                self.assertEqual(sorted(item["source"] for item in projected["months"][1]["items"]), sources)
 
     def test_error_translations_in_pure_engine(self):
         for exc, expected in (

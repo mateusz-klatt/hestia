@@ -28,8 +28,17 @@ _FEE = re.compile(
 _REPAYMENT_TERM = r"\b(?:REPAYMENTS?|INSTAL+MENTS?|PAYMENTS?|RATA|SPLATA)\b"
 _JOINER = r"(?:\b(?:AND|WITH|PLUS|INCL(?:UDING)?|ORAZ)\b|\s+(?:I|Z)\s+|[+&])"
 _COMBINED_REPAYMENT_FEE = re.compile(
-    rf"{_REPAYMENT_TERM}[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_FEE.pattern}"
+    rf"(?:{_REPAYMENT_TERM}|\b(?:MORTGAGE|LOAN)\b)[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_FEE.pattern}"
     rf"|{_FEE.pattern}[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_REPAYMENT_TERM}"
+)
+# Banks also list the commission as one part of an instalment. Such a debit isn't a fee when a Polish title names
+# the loan first ("SPLATA KREDYTU 123 PROWIZJA 0,00"), when it lists the principal, or when the fee is zero.
+# "KREDYT 123 PROWIZJA ZA ..." says what the bank charges for, so it stays a fee.
+_FEE_AS_PART = re.compile(
+    r"\b(?:RAT[AY]|SPLAT[AY]|KREDYT[A-Z]*|POZYCZK[A-Z]*|LEASING[A-Z]*)\b.{0,160}"
+    r"\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*\s+(?:MANIPULACYJN[A-Z]*|KREDYTOW[A-Z]*|BANKOW[A-Z]*))\b(?!\s+(?:ZA|OD)\b)"
+    r"|\b(?:KAPITAL[A-Z]*|PRINCIPAL)\b"
+    rf"|{_FEE.pattern}\W*(?:(?:PLN|EUR|GBP|USD|CHF)\W+)?0+(?:[.,]0+)?(?![.,]?[0-9])"
 )
 _INSURANCE = r"\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\b"
 _LOAN_INSURANCE_TERM = rf"(?:{_INSURANCE}|\bPOLIC(?:Y|IES)\b)"
@@ -38,9 +47,7 @@ _BANK_LOAN_INSURANCE = re.compile(
     rf"{_LOAN_INSURANCE_TERM}.{{0,24}}{_LOAN}|{_LOAN}.{{0,24}}{_LOAN_INSURANCE_TERM}"
 )
 _OTHER_INSURANCE = re.compile(rf"{_INSURANCE}|\b(?:POLIS[A-Z]*|SKLADK[A-Z]*|POLICY)\b")
-_NON_FEE_SCHEDULE = re.compile(
-    rf"{_LOAN}|\bLEASING[A-Z]*\b|{_OTHER_INSURANCE.pattern}|{_COMBINED_REPAYMENT_FEE.pattern}"
-)
+_LOAN_SCHEDULE = re.compile(rf"{_LOAN}|\bLEASING[A-Z]*\b|{_OTHER_INSURANCE.pattern}|{_REPAYMENT_TERM}")
 _LOAN_KEYWORDS = re.compile(r"\b(?:RATA\s+KREDYTU|KREDYT|POZYCZKA|LEASING)\b")
 _KEY_DOMAIN = b"hestia/budget/loan-reference/key/v1\0"
 _PAYLOAD_PREFIX = b"hestia/budget/loan-reference/v1\n"
@@ -57,11 +64,15 @@ def normalized_loan_label(label: str) -> str:
 
 
 def is_fee_debit(normalized: str) -> bool:
-    return bool(_FEE.search(normalized)) and not _COMBINED_REPAYMENT_FEE.search(normalized)
+    return (bool(_FEE.search(normalized)) and not _COMBINED_REPAYMENT_FEE.search(normalized)
+            and not _FEE_AS_PART.search(normalized))
 
 
-def is_fee_only_schedule_label(normalized: str) -> bool:
-    return bool(_FEE.search(normalized)) and not _NON_FEE_SCHEDULE.search(normalized)
+def schedule_label_kind(normalized: str) -> str | None:
+    """What the owner's schedule label names: a fee of its own, a loan (or its insurance), or neither."""
+    if is_fee_debit(normalized):
+        return "fee"
+    return "loan" if _LOAN_SCHEDULE.search(normalized) else None
 
 
 def bank_loan_debit_kind(normalized: str) -> str | None:

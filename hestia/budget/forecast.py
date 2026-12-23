@@ -21,8 +21,8 @@ from . import analytics_core as core
 from .analytics_core import AnalyticsError, MAX_ROWS, canonical_money, compare_money, negate_money, sum_money
 from .config import BudgetConfigError
 from .loan_references import (
-    MAX_MATCH_REFERENCES, is_fee_only_schedule_label, loan_debit_kind, loan_reference_candidates,
-    mask_loan_references, normalized_loan_label,
+    MAX_MATCH_REFERENCES, loan_debit_kind, loan_reference_candidates, mask_loan_references, normalized_loan_label,
+    schedule_label_kind,
 )
 from .mortgage_reminders import (DEFAULT_STALE_AFTER_DAYS, MortgageInputError, MortgageLimitError,
                                  MortgageSchedule, evaluate_mortgage_reminders, installment_due_date)
@@ -916,8 +916,10 @@ def _late_paid_link(schedule, active):
     return _DeduplicationMatch(schedule, active, due, distance, "linked", late_paid=True)
 
 
-def _match_type(schedule, active, references, includes_insurance, *, schedule_is_fee=False):
-    if active.loan_kind == "fee" and (references or not schedule_is_fee):
+def _match_type(schedule, active, references, includes_insurance, *, label_kind=None):
+    # A fee never pays a loan. If the schedule's label names neither, the amount decides: a loan's fee is far smaller.
+    if (active.loan_kind == "fee" and label_kind != "fee"
+            and (label_kind == "loan" or not _within_inferred_amount(active.amount, schedule.amount))):
         return None
     if not references.isdisjoint(active.references):
         return "linked"
@@ -1231,11 +1233,11 @@ def _candidate_matches(schedules, active_hints, *, include_late_paid_links):
         references = {reference["hash"] for reference in schedule.match_references or ()}
         schedule_label = normalized_loan_label(schedule.label)
         includes_insurance = bool(_SCHEDULE_INSURANCE.search(schedule_label))
-        schedule_is_fee = is_fee_only_schedule_label(schedule_label)
+        label_kind = schedule_label_kind(schedule_label)
         for active in active_hints:
             if active.hint.receipt_label or schedule.currency != active.hint.currency or active.hint.cadence != "monthly":
                 continue
-            match_type = _match_type(schedule, active, references, includes_insurance, schedule_is_fee=schedule_is_fee)
+            match_type = _match_type(schedule, active, references, includes_insurance, label_kind=label_kind)
             if match_type is None:
                 continue
             match = _due_match(schedule, active, match_type)
@@ -1245,7 +1247,7 @@ def _candidate_matches(schedules, active_hints, *, include_late_paid_links):
                 continue
             yield match
             if (match_type == "pair" and match.distance <= _INFERRED_MAX_MATCH_DISTANCE
-                    and _match_type(schedule, active, references, False, schedule_is_fee=schedule_is_fee) == "inferred"):
+                    and _match_type(schedule, active, references, False, label_kind=label_kind) == "inferred"):
                 yield replace(match, match_type="inferred")
 
 
