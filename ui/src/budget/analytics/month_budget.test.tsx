@@ -11,9 +11,9 @@ import type { BudgetApi, BudgetResult } from "../api";
 import { account } from "../fixtures";
 import { categoryList, monthForecastDays, monthForecastOf, monthForecastPayment, monthlyBudgetCategoryLimit,
   monthlyBudgetCategorySpend, monthlyBudgetChartsOf, monthlyBudgetExpectedIncome, monthlyBudgetPace,
-  monthlyBudgetPassThrough, monthlyBudgetSeriesOf } from "./fixtures";
+  monthResultOf, monthlyBudgetPassThrough, monthlyBudgetSeriesOf } from "./fixtures";
 import { ANALYTICS_ERROR, MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS } from "./model";
-import type { AnalyticsCategory, AnalyticsMonthlyBudgetCharts } from "./model";
+import type { AnalyticsCategory, AnalyticsMonthSettlement, AnalyticsMonthlyBudgetCharts } from "./model";
 import { MonthBudgetView } from "./month_budget";
 import { alignDecimals, buildCategoryChartModel, buildYScale, formatTickDecimal } from "./month_budget_charts";
 
@@ -43,7 +43,8 @@ function fakeApi() {
       { id: "cat-mortgage", name: "Synthetic Mortgage", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
       { id: "cat-lookup", name: "Synthetic Lookup", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
     ] })),
-  } satisfies Pick<BudgetApi, "monthlyBudgetCharts" | "categories">;
+    settleMonth: vi.fn<BudgetApi["settleMonth"]>(),
+  } satisfies Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "settleMonth">;
 }
 
 let host: HTMLElement;
@@ -69,8 +70,9 @@ async function settle(): Promise<void> {
 }
 
 async function show(
-  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories">,
+  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "settleMonth">,
   options: {
+    readOnly?: boolean;
     locale?: string;
     revision?: number;
     onAccessLoss?: (result: AccessResult) => boolean;
@@ -89,6 +91,7 @@ async function show(
         revision={options.revision ?? 0}
         onAccessLoss={options.onAccessLoss ?? (() => false)}
         onOpenMonth={options.onOpenMonth ?? (() => undefined)}
+        readOnly={options.readOnly}
       >
         {options.children}
       </MonthBudgetView>,
@@ -119,6 +122,12 @@ function button(label: string): HTMLButtonElement {
 function labelledButton(label: string): HTMLButtonElement {
   const found = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   if (found === null) throw new Error(`Missing button aria-label=${label}`);
+  return found;
+}
+
+function textButton(text: string): HTMLButtonElement {
+  const found = [...host.querySelectorAll("button")].find((button) => button.textContent === text);
+  if (found === undefined) throw new Error(`Missing button ${text}`);
   return found;
 }
 
@@ -1786,5 +1795,108 @@ describe("MonthBudgetView", () => {
     } finally {
       styleEl.remove();
     }
+  });
+
+  describe("settling the last month", () => {
+    const october = (changes: Parameters<typeof monthResultOf>[0] = {}) =>
+      ok(monthlyBudgetChartsOf({ month_result: monthResultOf(changes) }));
+    const mark = { on: "2026-11-22", amount: "-350" };
+    const saved = ok({ settlement: { period: "2026-10", currency: "PLN", settled: mark, changed: true } });
+    const result = (title = "Result: October 2026") => host.querySelector(`article[aria-label="${title}"]`)?.textContent ?? "";
+
+    it("saves the shown amount and reads the month again without hiding it", async () => {
+      const [answer, again] = [deferred<{ settlement: AnalyticsMonthSettlement }>(), deferred<AnalyticsMonthlyBudgetCharts>()];
+      const api = fakeApi();
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october()).mockReturnValueOnce(again.promise);
+      api.settleMonth.mockReturnValueOnce(answer.promise);
+      await show(api);
+      expect(host.querySelector(".budget-chip")?.textContent).not.toBe("Read only");
+
+      await click(textButton("Mark as settled"));
+      expect(api.settleMonth).toHaveBeenCalledWith({ period: "2026-10", currency: "PLN", amount: "-350" });
+      expect(textButton("Mark as settled").disabled).toBe(true);
+      await act(async () => { answer.resolve(saved); await Promise.resolve(); });
+      await settle();
+      expect(api.monthlyBudgetCharts).toHaveBeenCalledTimes(2);
+      expect(textButton("Mark as settled").disabled).toBe(true);
+      expect(host.querySelector('[role="status"]')).toBeNull();
+
+      await act(async () => { again.resolve(october({ move: null, settled: mark })); await Promise.resolve(); });
+      await settle();
+      expect(result()).toContain("Settled on Nov 22.");
+      expect(textButton("Undo").disabled).toBe(false);
+
+      api.settleMonth.mockResolvedValueOnce(saved);
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october());
+      await click(textButton("Undo"));
+      expect(api.settleMonth).toHaveBeenLastCalledWith({ period: "2026-10", currency: "PLN", amount: null });
+      expect(result()).toContain("Suggestion: move 350.00 PLN from savings.");
+    });
+
+    it("shows the new amount when the result has changed in the meantime", async () => {
+      const api = fakeApi();
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october())
+        .mockResolvedValueOnce(october({ amount: "-370", move: { direction: "from_savings", amount: "370", amount_now: null } }));
+      api.settleMonth.mockResolvedValueOnce(fail(409, "budget_analytics_conflict"));
+      await show(api);
+      await click(textButton("Mark as settled"));
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe("The result has changed. This is the new amount.");
+      expect(result()).toContain("−370.00 PLN");
+      expect(textButton("Mark as settled").disabled).toBe(false);
+
+      await click(labelledButton("Previous month"));
+      expect(host.querySelector('[role="alert"]')?.textContent).not.toBe("The result has changed. This is the new amount.");
+    });
+
+    it("keeps the screen when the change couldn't be saved", async () => {
+      const api = fakeApi();
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october());
+      api.settleMonth.mockResolvedValueOnce(fail(0, "budget_network"));
+      await show(api);
+      await click(textButton("Mark as settled"));
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not save. Try again.");
+      expect(textButton("Mark as settled").disabled).toBe(false);
+      expect(api.monthlyBudgetCharts).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads another month again if the answer comes after the person went there", async () => {
+      const answer = deferred<{ settlement: AnalyticsMonthSettlement }>();
+      const api = fakeApi();
+      const past = { period: "2026-10", summary: { start_budget: "1000", spent: "1350", remaining: "-350" }, forecast: null };
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october())
+        .mockResolvedValueOnce(ok(monthlyBudgetChartsOf({ ...past, month_result: monthResultOf() })))
+        .mockResolvedValueOnce(ok(monthlyBudgetChartsOf({ ...past, month_result: monthResultOf({ move: null, settled: mark }) })));
+      api.settleMonth.mockReturnValueOnce(answer.promise);
+      await show(api);
+      await click(textButton("Mark as settled"));
+      await click(labelledButton("Previous month"));
+      expect(textButton("Mark as settled").disabled).toBe(false);
+      await act(async () => { answer.resolve(saved); await Promise.resolve(); });
+      await settle();
+      expect(api.monthlyBudgetCharts.mock.calls.map(([period]) => period)).toEqual([undefined, "2026-10", "2026-10"]);
+      expect(result("Remaining")).toContain("Settled on Nov 22.");
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it("leaves the budget when saving shows that access is gone", async () => {
+      const api = fakeApi();
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october());
+      api.settleMonth.mockResolvedValueOnce(fail(403, "forbidden"));
+      const onAccessLoss = vi.fn((answer: AccessResult) => !answer.ok);
+      await show(api, { onAccessLoss });
+      await click(textButton("Mark as settled"));
+      expect(onAccessLoss).toHaveBeenLastCalledWith(fail(403, "forbidden"));
+      expect(api.monthlyBudgetCharts).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it("shows the result without buttons to a person who can only read", async () => {
+      const api = fakeApi();
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october());
+      await show(api, { readOnly: true });
+      expect(host.querySelector(".budget-chip")?.textContent).toBe("Read only");
+      expect(result()).toContain("Suggestion: move 350.00 PLN from savings.");
+      expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("Mark as settled");
+    });
   });
 });
