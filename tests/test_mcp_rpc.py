@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 import os
 import time
@@ -14,13 +15,17 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from hestia import alarm, alarm_api, auth, authz, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
-from hestia.budget import ingress_credential
+from hestia import alarm, alarm_api, api_contract, auth, authz, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
+from hestia.budget import analytics_views, ingress_credential, month_budget
+from hestia.budget.analytics_core import financial_fingerprint
+from hestia.budget.normalize import AccountSnapshot, Snapshot
 from hestia.budget.store import ledger_coverage_meta_key
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
+from tests import test_budget_api as budget_fixture
 from tests.app_startup import quiet_startup
 from tests.mcp_fixture import ORIGIN, RESOURCE, SECRET, McpHttpBase, McpServiceBase, env
+from tests.test_budget_store import transaction
 
 JSON = {"Content-Type": "application/json"}
 
@@ -648,6 +653,8 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
     rows = analytics_fixture.BudgetAnalyticsAPITests.rows
     token = analytics_fixture.BudgetAnalyticsAPITests.token
     headers = analytics_fixture.BudgetAnalyticsAPITests.headers
+    post = analytics_fixture.BudgetAnalyticsAPITests.post
+    annotation = analytics_fixture.BudgetAnalyticsAPITests.annotation
     new_client = McpServiceBase.new_client
     pending = McpServiceBase.pending
     code = McpServiceBase.code
@@ -682,6 +689,35 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["structuredContent"]["error"]["code"], "invalid_arguments")
         unknown = await self.call("budget_transactions", {"period": "2026", "category_id": "unknown"})
         self.assertTrue(unknown["isError"])
+
+    async def test_the_month_tool_says_the_same_as_the_web(self):
+        saved = await self.post("category-create", {"name": "Synthetic salary"})
+        salary = (await saved.json())["category"]["id"]
+        income = transaction("synthetic-salary", amount="8000", booking_date="2026-10-28",
+                             credit_debit_indicator="CRDT", remittance_information=["Synthetic salary"])
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000, (
+            AccountSnapshot(budget_fixture.PRIVATE_A, (), (self.debit, income)),
+            AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        annotated = await self.post("annotation", self.annotation(
+            entry_reference="synthetic-salary", expected_fingerprint=financial_fingerprint(income), category_id=salary,
+            kind="income"))
+        self.assertEqual(annotated.status, 200, await annotated.text())
+        config = json.dumps({"alice": {"income_category_ids": [salary]}})
+        now = datetime(2026, 11, 28, 12, tzinfo=timezone.utc).timestamp()
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            for period in (None, "2026-10"):
+                with self.subTest(period=period):
+                    arguments = {} if period is None else {"period": period}
+                    response = await self.client.get("/api/budget/analytics/monthly-budget", params=arguments, headers={
+                        **self.headers(), "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
+                    page = await response.json()
+                    found = (await self.call("budget_month", arguments))["structuredContent"]
+                    for name in ("summary", "forecast", "month_result", "savings_transfers"):
+                        self.assertEqual(found[name], page[name])
+                    self.assertEqual((found["month_result"]["period"], found["month_result"]["move"]["direction"]),
+                                     ("2026-10", "from_savings"))
+                    self.assertEqual(found["forecast"] is None, period is not None)
 
     async def test_the_accounts_tool_returns_balances(self):
         result = await self.call("budget_accounts")
