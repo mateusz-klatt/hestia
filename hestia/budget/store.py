@@ -24,6 +24,7 @@ from ..db import AppMeta, BudgetComponent as Component
 from . import analytics_core as core
 from .account_holder import HOLDER_META_PREFIX, holder_meta_key, load_holders, parse_holder
 from .account_metadata import BudgetMetadataError, apply_account_metadata
+from .balance_history import record_day
 from .bank_metadata import apply_bank_metadata
 from .ingress_credential import verify_bound_credential
 from .client import _reject_constant, _unique_error_fields, safe_http_status, safe_provider_error
@@ -818,6 +819,7 @@ class BudgetStore:
             return 0, 1
         if operation == "balances":
             account.balances_json = _json(data)
+            record_day(session, account.id, data, now)
         else:
             self._import_transactions(session, account, data, now, window)
         component.last_success, component.last_error, component.failures = now, None, 0

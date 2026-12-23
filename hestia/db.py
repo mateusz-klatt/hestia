@@ -396,6 +396,19 @@ class BudgetAccountDisplay(Base):
     digest: Mapped[str]
 
 
+class BudgetBalanceDay(Base):
+    """The last balance that a bank told on a day in Europe/Warsaw. It can't tell the balance of an earlier day (#627)."""
+
+    __tablename__ = "budget_balance_days"
+    account_id: Mapped[str] = mapped_column(ForeignKey("budget_accounts.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[str] = mapped_column(primary_key=True)
+    balance_type: Mapped[str] = mapped_column(primary_key=True)
+    currency: Mapped[str] = mapped_column(primary_key=True)
+    amount: Mapped[str]
+    reference_date: Mapped[str | None]
+    fetched_at: Mapped[float]
+
+
 class BudgetComponent(Base):
     """Independent complete API observations and crash-safe in-flight markers."""
 
