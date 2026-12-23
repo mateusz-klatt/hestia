@@ -46,6 +46,7 @@ from .gmail_store import (GATEWAY_REF_DOMAIN, PAYMENT_PAYEE_DOMAIN, _payment_ord
                           _payment_strong_order_key,
                           digest, receipt_ref_hmacs,
                           retain_imports, tombstone_receipt)
+from .receipt_bank_text import suggestion_texts
 from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, is_pln_debit, receipt_conversion_fields,
                          write_receipt_conversion)
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
@@ -1207,7 +1208,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
     _hidden_sources = ()
 
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
-                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
+                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False,
+                 candidate_texts=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
@@ -1218,6 +1220,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._tx_summary_allowed = False
         self._extended_matching = extended_matching
         self._similar_amount_matching = similar_amount_matching
+        self._candidate_texts = candidate_texts
         self._ref_hmac_secret = ref_hmac_secret
         self._card_accounts = (
             normalize_card_accounts(card_accounts, allow_tuples=True) if card_accounts is not None else {}
@@ -2098,6 +2101,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 "booking_date": evidence["booking_date"], "value_date": evidence["value_date"],
                 "merchant_token_hit": hit, "match_strength": strength, "date_distance": distance,
                 "candidate_token": token,
+                **self._bank_texts(payload, debtor if direction == "CRDT" else creditor),
             }
             if fx is not None:
                 candidate["fx"] = fx
@@ -2158,6 +2162,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
             item[-1] for item in fx_ranked[:remaining]
             if uncapped or not (item[2] and is_pln_debit(item[-1]) and item[-1]["match_strength"] == "ambiguous")
         ]
+
+    def _bank_texts(self, payload, party):
+        """What the bank calls a suggestion, only if the caller asked for it: no internal caller or AI tool does."""
+        return suggestion_texts(payload, party) if self._candidate_texts else {}
 
     def _mark_fx_ambiguity(self, session, owner, row, ranked, *, limit, now=None):
         if not ranked or limit <= 0:
