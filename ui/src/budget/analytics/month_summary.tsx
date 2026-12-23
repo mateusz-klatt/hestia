@@ -1,13 +1,14 @@
-// The month at a glance: what is left now, what will be left when the month ends, and what can go to savings.
-// The server calculates every figure (#561). Here they only get a sign, a format and a place.
-import { Fragment } from "react";
+// The month at a glance: what is left now, what will be left when the month ends, what can go to savings, and how the
+// last month ended. The server calculates every figure (#561, #560). Here they only get a sign, a format and a place.
+import { Fragment, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { t } from "../../i18n";
 import { formatAmount, formatEstimate } from "../model";
-import { clampPercentString, formatShortDate, isPositiveDecimal, isZero, ratioPercentFloor } from "./model";
-import type { AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings,
-  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough,
-  AnalyticsMonthlyBudgetSummary } from "./model";
+import { clampPercentString, compareCanonical, formatShortDate, isPositiveDecimal, isZero, monthLabel,
+  ratioPercentFloor } from "./model";
+import type { AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings, AnalyticsMonthResult,
+  AnalyticsMonthResultMove, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough,
+  AnalyticsMonthlyBudgetSummary, AnalyticsSavingsTransfers } from "./model";
 import { holderName } from "./money";
 
 const isNegative = (amount: string) => amount.startsWith("-");
@@ -56,8 +57,9 @@ function Headline({ amount, alarm = isNegative(amount), currency, locale }: {
   );
 }
 
-function RemainingTile({ data, summary, chips, locale }: {
+function RemainingTile({ data, summary, chips, locale, children }: {
   data: AnalyticsMonthlyBudget; summary: AnalyticsMonthlyBudgetSummary; chips: readonly string[]; locale: string;
+  children: ReactNode;
 }) {
   const money = (amount: string) => formatAmount(amount, data.currency, locale);
   const isCurrent = data.period === data.current_month;
@@ -92,6 +94,7 @@ function RemainingTile({ data, summary, chips, locale }: {
           <span className="budget-muted">{meterLabel}: {percentFloor}%</span>
         </div>
       ) : null}
+      {children}
     </Tile>
   );
 }
@@ -155,16 +158,20 @@ const rentCoversMortgage = (forecast: AnalyticsMonthForecast, passThrough: Analy
   isPositiveDecimal(passThrough?.unapplied_rent ?? "0")
   && forecast.fixed.items.some((item) => item.source === "mortgage" && item.budget_amount !== item.amount);
 
+const isMissing = (spare: string | null) => spare !== null && isNegative(spare);
+const savingsTitle = ({ spare }: AnalyticsMonthForecastSavings) =>
+  t(isMissing(spare) ? "budget.monthBudget.missingOnAccounts" : "budget.monthBudget.moveToSavings");
+
 function SavingsTile({ savings, rentCovers, currency, locale }: {
   savings: AnalyticsMonthForecastSavings; rentCovers: boolean; currency: string; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, currency, locale);
   const { spare, left_now: leftNow } = savings;
-  const missing = spare !== null && isNegative(spare);
+  const missing = isMissing(spare);
   // Below a title about missing money, a plus marks what somebody has to spare.
   const share = (amount: string) => `${missing && isPositiveDecimal(amount) ? "+" : ""}${money(amount)}`;
   return (
-    <Tile title={t(missing ? "budget.monthBudget.missingOnAccounts" : "budget.monthBudget.moveToSavings")}
+    <Tile title={savingsTitle(savings)}
       chips={savings.status === "partial" ? [t("budget.money.partial")] : []}>
       {spare === null
         ? <p className="budget-muted">{t("budget.money.leftUnknown")}</p>
@@ -196,15 +203,165 @@ function SavingsTile({ savings, rentCovers, currency, locale }: {
   );
 }
 
-export function MonthSummary({ data, summary, locale }: {
+/** Saves that a month is settled with savings. Only for people who may edit the budget. */
+export interface MonthSettling {
+  busy: boolean;
+  notice: string | null;
+  /** `amount` is the result that the person sees. Null takes the mark back. */
+  save: (result: AnalyticsMonthResult, amount: string | null) => void;
+}
+
+function whyResultCanChange(reason: AnalyticsMonthResult["waiting_for"][number], date: string): string {
+  if (reason === "late_purchases") return t("budget.monthBudget.resultLate", { date });
+  return reason === "unread_accounts" ? t("budget.monthBudget.resultUnread", { date }) : t("budget.monthBudget.resultReview");
+}
+
+/** What to do about a result, and whether the tile about the accounts already counts all of it. */
+interface Advice { text: string; nothingToMove?: boolean; notes: string[]; counted: boolean }
+
+/** The accounts may hold less than a good month left, or enough to pay for a bad one. */
+function whatToMove(move: AnalyticsMonthResultMove, canSettle: boolean, money: (amount: string) => string): Advice {
+  const { amount, amount_now: now } = move;
+  const partly = now !== null && compareCanonical(now, amount) < 0;
+  if (move.direction === "from_savings") {
+    if (partly && isZero(now)) {
+      return { text: t("budget.monthBudget.resultCovered"), nothingToMove: true, notes: [], counted: true };
+    }
+    return { text: t("budget.monthBudget.resultFromSavings", { amount: money(partly ? now : amount) }),
+      notes: partly ? [t("budget.monthBudget.resultRest")] : [], counted: true };
+  }
+  const text = t("budget.monthBudget.resultToSavings", { amount: money(amount) });
+  if (now === null) return { text, notes: [t("budget.monthBudget.resultCheck")], counted: false };
+  if (!partly) return { text, notes: [], counted: true };
+  return { text, counted: false, notes: [
+    isZero(now) ? t("budget.monthBudget.resultNoneFree") : t("budget.monthBudget.resultFree", { amount: money(now) }),
+    ...(canSettle ? [t("budget.monthBudget.resultMoved")] : []),
+  ] };
+}
+
+interface ResultProps {
+  result: AnalyticsMonthResult; countedIn: string | null; settling: MonthSettling | undefined; currency: string; locale: string;
+}
+
+/** How an ended month is settled with savings. A suggestion only: Hestia never moves money. */
+function ResultDetails({ result, countedIn, settling, currency, locale }: ResultProps) {
+  const { amount, move, settled } = result;
+  const money = (value: string) => formatAmount(value, currency, locale);
+  const day = (value: string) => formatShortDate(value, locale);
+  const todo = move === null ? null : whatToMove(move, settling !== undefined, money);
+  const actions = useRef<HTMLDivElement>(null);
+  const busy = settling?.busy ?? false;
+  const wasBusy = useRef(busy);
+  useEffect(() => {
+    // The pressed button is gone, so the keyboard would have to start at the top of the page again.
+    if (wasBusy.current && !busy && document.activeElement === document.body) actions.current?.querySelector("button")?.focus();
+    wasBusy.current = busy;
+  }, [busy]);
+  return (
+    <>
+      {settled === null ? null : (
+        <p>
+          {move === null
+            ? t("budget.monthBudget.resultSettled", { date: day(settled.on) })
+            : t("budget.monthBudget.resultChanged", { date: day(settled.on), amount: money(settled.amount) })}
+        </p>
+      )}
+      {todo === null ? null : (
+        <>
+          <p>{todo.nothingToMove ? todo.text : <strong>{todo.text}</strong>}{todo.notes.map((note) => ` ${note}`)}</p>
+          <p className="budget-muted">
+            {[...(todo.nothingToMove ? [] : [t("budget.monthBudget.resultOnlyShown")]),
+              ...(countedIn !== null && todo.counted ? [t("budget.monthBudget.resultCounted", { title: countedIn })] : []),
+            ].join(" ")}
+          </p>
+        </>
+      )}
+      {settled === null && isZero(amount) ? <p>{t("budget.monthBudget.resultNothing")}</p> : null}
+      {result.waiting_for.map((reason) => (
+        <p key={reason} className="budget-muted">{whyResultCanChange(reason, day(result.final_on))}</p>
+      ))}
+      {settling === undefined || (move === null && settled === null) ? null : (
+        <div className="budget-actions" ref={actions}>
+          {move === null ? null : (
+            <button type="button" disabled={busy} onClick={() => { settling.save(result, amount); }}>
+              {t("budget.monthBudget.resultSettle")}
+            </button>
+          )}
+          {settled === null ? null : (
+            <button type="button" disabled={busy} onClick={() => { settling.save(result, null); }}>
+              {t("budget.transfers.actions.undo")}
+            </button>
+          )}
+        </div>
+      )}
+      {settling === undefined || settling.notice === null ? null : (
+        <p className="budget-notice" role="alert">{settling.notice}</p>
+      )}
+    </>
+  );
+}
+
+function ResultTile(props: ResultProps) {
+  const { result, currency, locale } = props;
+  return (
+    <Tile title={t("budget.monthBudget.resultTitle", { month: monthLabel(result.period, locale) })}
+      chips={result.status === "provisional" ? [t("budget.monthBudget.provisional")] : []}>
+      <Headline amount={result.amount} alarm={result.move !== null && isNegative(result.amount)} currency={currency} locale={locale} />
+      <ResultDetails {...props} />
+    </Tile>
+  );
+}
+
+/** What went to savings and came from there. It is neither spending nor income, so it has its own place. */
+function TransfersTile({ transfers, currency, locale }: {
+  transfers: AnalyticsSavingsTransfers; currency: string; locale: string;
+}) {
+  const { to_savings: saved, from_savings: taken, net, unknown } = transfers;
+  const known = saved === null || taken === null || net === null ? null : [
+    { label: t("budget.monthBudget.toSavings"), amount: saved },
+    { label: t("budget.monthBudget.fromSavings"), amount: taken },
+    ...(isZero(saved) || isZero(taken) ? [] : [{ label: t("budget.monthBudget.savingsDifference"), amount: net }]),
+  ];
+  const unclear = [
+    { label: t("budget.monthBudget.toUnknown"), amount: unknown.outgoing },
+    { label: t("budget.monthBudget.fromUnknown"), amount: unknown.incoming },
+  ].filter((row) => !isZero(row.amount));
+  if (known === null && unclear.length === 0) return null;
+  return (
+    <Tile title={t("budget.monthBudget.savingsTransfers")}
+      chips={transfers.status === "partial" ? [t("budget.money.partial")] : []}>
+      {known === null ? <p className="budget-muted">{t("budget.monthBudget.savingsUnknown")}</p> : null}
+      <dl>
+        {[...(known ?? []), ...unclear].map((row) => (
+          <Fragment key={row.label}><dt>{row.label}</dt><dd>{formatAmount(row.amount, currency, locale)}</dd></Fragment>
+        ))}
+      </dl>
+      <p className="budget-muted">{t("budget.monthBudget.savingsNote")}</p>
+    </Tile>
+  );
+}
+
+export function MonthSummary({ data, summary, locale, settling }: {
   data: AnalyticsMonthlyBudget; summary: AnalyticsMonthlyBudgetSummary; locale: string;
+  settling?: MonthSettling | undefined;
 }) {
   const forecast = data.period === data.current_month ? data.forecast : undefined;
-  const provisional = data.coverage.provisional ? [t("budget.monthBudget.provisional")] : [];
+  const savings = forecast?.savings ?? null;
+  const result = data.month_result ?? null;
+  const resultProps = result === null ? null : {
+    result, settling, locale, currency: data.currency,
+    countedIn: savings === null || savings.spare === null ? null : savingsTitle(savings),
+  };
+  // A month that has ended shows its own result: that is the same amount as what remains, so one tile says both.
+  const own = result?.period === data.period ? resultProps : null;
+  const provisional = data.coverage.provisional || own?.result.status === "provisional"
+    ? [t("budget.monthBudget.provisional")] : [];
   const partialIncome = data.expected_income?.status === "partial" ? [t("budget.monthBudget.partialIncome")] : [];
   return (
     <section className="budget-summary" aria-label={t("budget.monthBudget.summaryTitle")}>
-      <RemainingTile data={data} summary={summary} chips={provisional} locale={locale} />
+      <RemainingTile data={data} summary={summary} chips={provisional} locale={locale}>
+        {own === null ? null : <ResultDetails {...own} />}
+      </RemainingTile>
       {forecast === undefined ? null : (
         <ForecastTile forecast={forecast} remaining={summary.remaining} currency={data.currency} locale={locale}
           chips={[...provisional, ...partialIncome]} />
@@ -213,6 +370,10 @@ export function MonthSummary({ data, summary, locale }: {
         <SavingsTile savings={forecast.savings} currency={data.currency} locale={locale}
           rentCovers={rentCoversMortgage(forecast, data.pass_through)} />
       ) : null}
+      {resultProps === null || own !== null ? null : <ResultTile {...resultProps} />}
+      {data.savings_transfers === undefined ? null : (
+        <TransfersTile transfers={data.savings_transfers} currency={data.currency} locale={locale} />
+      )}
     </section>
   );
 }

@@ -3,7 +3,8 @@ import { component } from "../fixtures";
 import type { AnalyticsCategory, AnalyticsForecast, AnalyticsForecastCurrencyTotal, AnalyticsForecastDeduplication,
   AnalyticsForecastItem, AnalyticsInbox, AnalyticsInboxConsentItem, AnalyticsInboxItem,
   AnalyticsInboxMarkSaved, AnalyticsInboxMortgageItem, AnalyticsInboxSpendingLimitItem,
-  AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthlyBudget,
+  AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthResult, AnalyticsMonthlyBudget,
+  AnalyticsSavingsTransfers,
   AnalyticsMonthlyBudgetCategoryLimit, AnalyticsMonthlyBudgetCategorySpend,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPace,
   AnalyticsMonthlyBudgetPassThrough, AnalyticsMonthlyBudgetSeries, AnalyticsMortgageReminder, AnalyticsMortgages,
@@ -430,6 +431,29 @@ export function monthForecastOf(changes: Partial<AnalyticsMonthForecast> = {}): 
   };
 }
 
+/** October as November shows it: 350 is missing, and purchases can still be booked late. */
+export function monthResultOf(changes: Partial<AnalyticsMonthResult> = {}): AnalyticsMonthResult {
+  return {
+    period: "2026-10",
+    amount: "-350",
+    move: { direction: "from_savings", amount: "350", amount_now: null },
+    status: "provisional",
+    waiting_for: ["late_purchases"],
+    final_on: "2026-11-08",
+    settled: null,
+    ...changes,
+  };
+}
+
+export function savingsTransfersOf(changes: Partial<AnalyticsSavingsTransfers> = {}): AnalyticsSavingsTransfers {
+  return {
+    status: "available", to_savings: "2000", from_savings: "500", net: "1500",
+    unknown: { outgoing: "0", incoming: "0" },
+    ...changes,
+  };
+}
+
+/** Without `month_result` and `savings_transfers`, as a server before 0.113.0 answers. */
 export function monthlyBudgetOf(changes: Partial<AnalyticsMonthlyBudget> = {}): AnalyticsMonthlyBudget {
   return {
     period: "2026-11",

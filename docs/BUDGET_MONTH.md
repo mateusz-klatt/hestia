@@ -273,7 +273,7 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 | Placement | Polski | English |
 | --- | --- | --- |
 | Heading and filters | Budżet miesiąca · Miesiąc · Waluta | Monthly budget · Month · Currency |
-| Month summary | Pozostało teraz · Prognoza na koniec miesiąca · Możesz przelać na oszczędności (or Brakuje na kontach) | Remaining now · Forecast for the month end · You can move to savings (or Missing on the accounts) |
+| Month summary | Pozostało teraz · Prognoza na koniec miesiąca · Możesz przelać na oszczędności (or Brakuje na kontach) · Wynik: listopad 2026 · Przelewy na oszczędności i z oszczędności | Remaining now · Forecast for the month end · You can move to savings (or Missing on the accounts) · Result: November 2026 · Transfers to and from savings |
 | Primary figures | Budżet z wpływów · Wydano do dziś · Pozostało | Budget received · Spent to date · Remaining |
 | Estimates and warnings | Oczekiwane wpływy · Według obecnego tempa budżet wyczerpie się około dnia N · Wynik wstępny · Niepełne dane o wpływach | Expected income · At this pace the budget runs out around day N · Provisional totals · Partial income evidence |
 | Details | Wydatki i limity · Najem i rata · Niespłacone wydatki kartą · Niedostępne | Spending and limits · Rent and mortgage · Unpaid card spending · Unavailable |
@@ -282,7 +282,12 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 
 When `configuration.income_window` is present, append its localized short day-month range to **Budżet z wpływów / Budget received**, for example **20 paź – 19 lis / 20 Oct – 19 Nov**. Omit the range when the window is absent. `ui/src/budget/analytics/month_budget.tsx`
 
-The current month starts with three tiles. **Remaining now** shows the booked budget minus what is spent, with a meter. **Forecast for the month end** shows `forecast.month_end.remaining` and one sentence about the status. Its details show how the amount adds up and list the fixed payments that are still due. **You can move to savings** shows `savings.spare`, in total and by account holder. The web calculates none of these amounts. A server without `forecast` gets only the first tile, and so does a closed month. `ui/src/budget/analytics/month_summary.tsx`
+The current month starts with three tiles. **Remaining now** shows the booked budget minus what is spent, with a meter. **Forecast for the month end** shows `forecast.month_end.remaining` and one sentence about the status. Its details show how the amount adds up and list the fixed payments that are still due. **You can move to savings** shows `savings.spare`, in total and by account holder. The web calculates none of these amounts. A server without `forecast` gets only the first of them, and so does a closed month. `ui/src/budget/analytics/month_summary.tsx`
+
+Two more tiles follow (#560):
+
+- **Result** shows how the last month ended and what to do about it, from `month_result`. A transfer to savings is shown with its whole amount, and with the part that is free on the accounts now (`move.amount_now`) if that is less. From savings, the screen asks only for `move.amount_now`, because the rest is on the accounts already. If that is 0, it says that nothing has to come from savings, so that the screen never suggests transfers in both directions. A person with edit rights can mark the month as settled and take that back. After a change, and after a `409`, the web reads the month again and keeps the screen. A closed month has all this in its first tile, because its result is what remains of its budget.
+- **Transfers to and from savings** shows `savings_transfers`, with a line for each payment to or from an unknown account. The tile is missing if the transfers are unavailable and there is no such payment.
 
 Show booked and expected income separately. Put provisional transfer and partial income warnings next to the affected totals and pace. Use **Wydano / Spent** for closed months. Distinguish no configuration, no stored rows and observed zero. Show both pass-through legs and the uncovered mortgage in category spending. `ui/src/budget/analytics/overview.tsx:46–59`, `ui/src/budget/budget.css:54–69`, `hestia/budget/analytics_views.py:510–542`
 

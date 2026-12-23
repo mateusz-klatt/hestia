@@ -9,9 +9,9 @@ import type { BudgetAccount, BudgetCapabilities, BudgetConnection, BudgetConsent
   BudgetLimit, BudgetOperation, BudgetTransactions, ConsentIntent } from "./model";
 import { idempotencyKey } from "./model";
 import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInboxMarkRequest, AnalyticsInboxMarkSaved,
-  AnalyticsMoney, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCharts, AnalyticsMortgages, AnalyticsOverview, AnalyticsQuarantine,
+  AnalyticsMoney, AnalyticsMonthSettlement, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCharts, AnalyticsMortgages, AnalyticsOverview, AnalyticsQuarantine,
   AnalyticsRecurring, AnalyticsRule, AnalyticsSpendingLimits, AnalyticsTransactions, AnalyticsTransactionsByKeysRequest,
-  AnnotationRequest, AnnotationSaved, CategoryCreateRequest, CategorySaved, CategoryUpdateRequest, MortgagePaymentSaved,
+  AnnotationRequest, AnnotationSaved, CategoryCreateRequest, CategorySaved, CategoryUpdateRequest, MonthSettledRequest, MortgagePaymentSaved,
   MortgagePaymentSetRequest, MortgageReferenceCandidates, MortgageSaveRequest, MortgageScheduleSaved, RuleCandidate, RulePreview, RuleSaved,
   SpendingLimitSaveRequest, SpendingLimitSaved, TransactionFilter, TransferDecisionRequest, TransferDecisionResult,
   TransferList, TransferQueue, UncategorisedGroups } from "./analytics/model";
@@ -84,6 +84,7 @@ export const ACCOUNT_HOLDER_CONTRACT_VERSION = "0.110.0";
 const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOLDER_CONTRACT_VERSION } as const;
 /** Adds the month-end forecast to the current month (#561). */
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
+const MONTH_RESULT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.113.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -470,15 +471,20 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
-      url("analytics/monthly-budget", { period, currency }), MONTH_FORECAST_CONTRACT_HEADERS,
-      undefined, EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget", { period, currency }), MONTH_RESULT_CONTRACT_HEADERS,
+      undefined, MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard and chart series evaluated from one snapshot. */
   monthlyBudgetCharts: (period?: string, currency?: string, history?: 6 | 12) =>
     readVersionedAnalytics<AnalyticsMonthlyBudgetCharts>(
-      url("analytics/monthly-budget/charts", { period, currency, history }), MONTH_FORECAST_CONTRACT_HEADERS,
-      undefined, EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget/charts", { period, currency, history }), MONTH_RESULT_CONTRACT_HEADERS,
+      undefined, MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
+  /** Marks an ended month as settled with savings, or takes the mark back (amount null). It moves no money. */
+  settleMonth: (request: MonthSettledRequest) =>
+    post<{ settlement: AnalyticsMonthSettlement }>("analytics/month-settled", request),
   /** Creates (schedule_id=null, expected_version=0) or updates one private mortgage schedule. */
   saveMortgage: (request: MortgageSaveRequest) =>
     post<{ schedule: MortgageScheduleSaved }>("analytics/mortgage-save", request,
