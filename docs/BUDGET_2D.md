@@ -228,6 +228,8 @@ outflow without a known accepted relationship remains spending within that scope
 - `GET /api/budget/analytics/recurring` (optional `currency`) exposes bounded,
   evidence-backed monthly recurring-charge hints from selected eligible expenses,
   omitting accepted own transfers, excluded entries and internal fingerprints.
+  The web shows those with a payment in the last 45 days first, PLN and the largest amounts on top,
+  and folds the others away.
 - Migration 0017 adds the owner-private `budget_category_limits` table (`(owner, category_id, currency)` unique,
   restrictive foreign keys, `category_id NOT NULL` — uncategorised limits are not supported in 0017,
   and CHECK constraints on `version`, `warning_percent`, `enabled` and `monthly_limit` length).

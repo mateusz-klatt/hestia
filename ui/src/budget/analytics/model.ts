@@ -756,9 +756,14 @@ export function monthLabel(month: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
 }
 
+/** For sorting by currency. The household's budget is in PLN, so PLN comes first. */
+export function compareCurrencies(a: string, b: string): number {
+  return Number(b === "PLN") - Number(a === "PLN") || a.localeCompare(b);
+}
+
 /** Sorted distinct currencies observed in recurring-charge hints. */
 export function recurringCurrencies(hints: readonly AnalyticsRecurringHint[]): string[] {
-  return [...new Set(hints.map((hint) => hint.currency))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(hints.map((hint) => hint.currency))].sort(compareCurrencies);
 }
 
 /** Sorted distinct currencies across saved spending limits and optionally known accounts. */

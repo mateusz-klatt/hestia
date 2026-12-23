@@ -42,6 +42,8 @@ async function click(element: HTMLElement): Promise<void> {
   await settle();
 }
 
+const today = () => new Date("2026-11-20T12:00:00Z");
+
 describe("RecurringView", () => {
   const accounts = [account({ id: "acc-1", display: { product: "Synthetic Main", currency: "PLN",
     masked_suffix: "0001", source: "offline_import", observed_at: 1, imported_at: 2 } })];
@@ -68,7 +70,7 @@ describe("RecurringView", () => {
     // English rendering
     await act(async () => {
       root.render(<RecurringView api={api} accounts={accounts} connections={[connection]}
-        locale="en-US" revision={1} onAccessLoss={onAccessLoss} />);
+        locale="en-US" revision={1} onAccessLoss={onAccessLoss} today={today} />);
       await Promise.resolve();
     });
     await settle();
@@ -97,7 +99,7 @@ describe("RecurringView", () => {
     await loadLocale("pl");
     await act(async () => {
       root.render(<RecurringView api={apiPl} accounts={accounts} connections={[connection]}
-        locale="pl-PL" revision={2} onAccessLoss={onAccessLoss} />);
+        locale="pl-PL" revision={2} onAccessLoss={onAccessLoss} today={today} />);
       await Promise.resolve();
     });
     await settle();
@@ -112,6 +114,41 @@ describe("RecurringView", () => {
     expect(host.textContent).toContain("5 wystąpień");
     expect(host.textContent).toContain("5 miesięcy");
     expect(host.textContent).toContain("co 29–31 dni");
+  });
+
+  it("shows what still runs with the largest first, and folds the rest away", async () => {
+    const hints = [
+      recurringHint({ label: "Small", amount: "9.99" }),
+      recurringHint({ label: "Old rent", amount: "1250", last_date: "2015-09-30" }),
+      recurringHint({ label: "Large", amount: "100", last_date: "2026-10-06" }), // 45 days ago
+      recurringHint({ label: "Euro", amount: "5", currency: "EUR", last_date: "2026-11-21" }),
+      recurringHint({ label: "Just ended", amount: "20", last_date: "2026-10-05" }),
+    ];
+    const show = async (shown: typeof hints, revision: number) => {
+      await act(async () => {
+        root.render(<RecurringView api={{ recurring: () => ok(recurringOf(shown)) }} accounts={accounts}
+          connections={[connection]} locale="en-US" revision={revision} onAccessLoss={() => false} today={today} />);
+        await Promise.resolve();
+      });
+      await settle();
+      const fold = host.querySelector<HTMLDetailsElement>(".budget-recurring-ended");
+      const labels = (list: Element | null | undefined) =>
+        [...list?.querySelectorAll(":scope > li .budget-entry-text") ?? []].map((item) => item.textContent);
+      return { fold, running: labels(host.querySelector(".budget-entry-list")), ended: labels(fold?.querySelector("ul")) };
+    };
+
+    const all = await show(hints, 1);
+    expect(all.running).toEqual(["Large", "Small", "Euro"]);
+    expect(all.ended).toEqual(["Just ended", "Old rent"]);
+    expect(all.fold?.open).toBe(false);
+    expect(all.fold?.querySelector("summary")?.textContent).toBe("No payment for over 45 days (2)");
+    expect(host.querySelector(".budget-entry-list > li")?.textContent).toContain("Last observed Oct 6, 2026");
+    expect([...host.querySelectorAll(".budget-views button")].map((item) => item.textContent)).toEqual(["All currencies", "PLN", "EUR"]);
+
+    expect((await show(hints.slice(0, 1), 2)).fold).toBeNull();
+    const onlyOld = await show(hints.slice(1, 2), 3);
+    expect(onlyOld.fold?.open).toBe(true);
+    expect(onlyOld.ended).toEqual(["Old rent"]);
   });
 
   it("filters by currency and drops late answers from earlier generations while still checking access loss", async () => {
@@ -130,7 +167,7 @@ describe("RecurringView", () => {
 
     await act(async () => {
       root.render(<RecurringView api={{ recurring }} accounts={accounts} connections={[connection]}
-        locale="en-US" revision={1} onAccessLoss={onAccessLoss} />);
+        locale="en-US" revision={1} onAccessLoss={onAccessLoss} today={today} />);
       await Promise.resolve();
     });
     await settle();
@@ -182,7 +219,7 @@ describe("RecurringView", () => {
     const emptyApi: Pick<BudgetApi, "recurring"> = { recurring: vi.fn(() => ok(recurringOf([]))) };
     await act(async () => {
       root.render(<RecurringView api={emptyApi} accounts={accounts} connections={[connection]}
-        locale="en-US" revision={1} onAccessLoss={() => false} />);
+        locale="en-US" revision={1} onAccessLoss={() => false} today={today} />);
       await Promise.resolve();
     });
     await settle();
@@ -193,7 +230,7 @@ describe("RecurringView", () => {
     };
     await act(async () => {
       root.render(<RecurringView api={errApi} accounts={accounts} connections={[connection]}
-        locale="en-US" revision={2} onAccessLoss={() => false} />);
+        locale="en-US" revision={2} onAccessLoss={() => false} today={today} />);
       await Promise.resolve();
     });
     await settle();

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import { account } from "../fixtures";
+import { formatDay } from "../payslips_model";
 import { categoryList, forecastCurrencyTotal, forecastDeduplication, forecastItem, forecastOf, mortgageSaved,
   mortgageSchedule, mortgagesOf } from "./fixtures";
 import { ForecastView } from "./forecast";
@@ -170,8 +171,8 @@ describe("ForecastView", () => {
     expect(details.textContent).toContain("Synthetic Bank Mortgage");
     expect(details.textContent).toContain("Synthetic Home Loan");
     expect(details.textContent).toContain(covered);
-    expect(details.textContent).toContain("2026-10-15");
-    expect(details.textContent).toContain("2026-10-16");
+    expect(details.textContent).toContain(formatDay("2026-10-15", locale));
+    expect(details.textContent).toContain(formatDay("2026-10-16", locale));
     expect(details.querySelector(".budget-chip")?.textContent).toBe(stale);
     expect(details.querySelector("button, input, select")).toBeNull();
   });
@@ -300,7 +301,7 @@ describe("ForecastView", () => {
     const month = requireElement(host.querySelector("section.budget-month"), "month");
     expect([...month.querySelectorAll(".budget-chip")].map((chip) => chip.textContent)).toEqual([badge]);
     expect(month.textContent).toContain("Electricity");
-    expect(month.textContent).toContain("2026-11-28");
+    expect(month.textContent).toContain(formatDay("2026-11-28", locale));
     expect(host.textContent).not.toContain(locale === "pl-PL" ? "Korekty szacunku" : "Category estimate adjustments");
     expect(host.textContent).not.toContain(locale === "pl-PL" ? "Uwzględniono" : "Counted on");
 
@@ -707,10 +708,8 @@ describe("ForecastView", () => {
     api.forecast.mockResolvedValue(ok(populatedForecast()));
     await show(api, "en-US", () => false, openMortgages);
 
-    expect(host.textContent).toContain("Evaluated for 2026-11-22 (UTC)");
-    expect(host.textContent).toContain("Ledger data as of 2026-11-08");
+    expect(host.textContent).toContain("Ledger data as of Nov 8, 2026");
     expect(host.textContent).toContain("1 mortgage schedule overdue from prior months");
-    expect(host.textContent).toContain("1 lapsed recurring hint");
     expect(host.textContent).toContain("2 recurring hints from stale accounts");
     expect(host.textContent).toContain("3 stale accounts");
     expect(host.textContent).toContain("2 more stale accounts omitted from this list.");
@@ -718,6 +717,20 @@ describe("ForecastView", () => {
     expect(host.textContent).not.toContain("acc-1");
     await update(() => { button("Open mortgage reminders").click(); });
     expect(openMortgages).toHaveBeenCalledOnce();
+  });
+
+  it("names no problem when there is none, and labels the chart with month names", async () => {
+    const api = fakeApi();
+    const { stale_accounts, stale_recurring_count, overdue_mortgage_schedule_count, ...summary } = populatedForecast().summary;
+    expect([stale_accounts, stale_recurring_count, overdue_mortgage_schedule_count]).not.toContain(0);
+    api.forecast.mockResolvedValue(ok({ ...populatedForecast(), freshness_stale: false, stale_account_ids: [],
+      stale_account_ids_truncated: false,
+      summary: { ...summary, stale_accounts: 0, stale_recurring_count: 0, overdue_mortgage_schedule_count: 0 } }));
+    await show(api);
+
+    expect(host.querySelector(".budget-facts, .budget-warn, .budget-notice")).toBeNull();
+    const chart = requireElement(host.querySelector('svg[role="img"]'), "chart");
+    expect(chart.querySelector("text")?.textContent).toBe("Nov");
   });
 
   it("shows an empty state for both all-currency and filtered responses", async () => {
