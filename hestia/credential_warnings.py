@@ -52,8 +52,11 @@ class CredentialWarning:
         Up to the dot it is the same: a phone that has the warning is spared, see :func:`alarm.notice_base`."""
         return f"{self.device_id}:{self.days}" + (".managers" if self.to_managers else "")
 
-    def idle_notice(self, _target: str) -> "str | None":
-        return self.notice if replace(self, to_managers=False) in due(self.engine) else None
+    def idle_notice(self, _target: str, session) -> "str | None":
+        """Asked for each phone, in the session that is open for it. It reads only the phones of this member, since a
+        newer one can end the warning."""
+        warnings = _due(self.engine, session, AlarmPresence.username == self.username)
+        return self.notice if replace(self, to_managers=False) in warnings else None
 
     def idle_notice_sent(self, _notice: str, _target: str) -> None:
         self._update(lambda entry: entry.update(told=[*entry["told"], self.days], progress=None))
@@ -79,15 +82,19 @@ class CredentialWarning:
 
 def due(engine: alarm.AlarmEngine) -> list[CredentialWarning]:
     """The warnings still to be sent, at most one for each device: a later stage replaces an earlier one."""
-    now = engine._clock()
     with engine._factory()() as session:
-        phase = authz.require_supported_policy_phase(session)
-        reporting = [
-            (row, token)
-            for row, token in session.execute(alarm._presence_enrollments(phase).order_by(AlarmPresence.device_id))
-            if alarm.device_token_live(token, now) and alarm.PERMISSION_REPORT in _issued_mask(token)
-        ]
-        stored = _stored(session)
+        return _due(engine, session)
+
+
+def _due(engine: alarm.AlarmEngine, session, *conditions) -> list[CredentialWarning]:
+    now = engine._clock()
+    phase = authz.require_supported_policy_phase(session)
+    enrollments = alarm._presence_enrollments(phase).where(*conditions).order_by(AlarmPresence.device_id)
+    reporting = [
+        (row, token) for row, token in session.execute(enrollments)
+        if alarm.device_token_live(token, now) and alarm.PERMISSION_REPORT in _issued_mask(token)
+    ]
+    stored = _stored(session)
     warnings = []
     for row, token in reporting:
         left = token.hard_expires_at - now

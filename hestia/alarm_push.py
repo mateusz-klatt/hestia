@@ -251,7 +251,7 @@ def _event_wanted(event_id, clock, fired_at, session) -> bool:
 def _idle_notice_wanted(engine, notice, target, session) -> bool:
     if isinstance(engine, alarm.AlarmEngine):
         return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEYS[target])) == notice
-    return engine.idle_notice(target) == notice
+    return engine.idle_notice(target, session) == notice
 
 
 def _prune_seen(seen: dict[str, float], now: float) -> None:

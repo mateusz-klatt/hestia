@@ -56,7 +56,7 @@ class IdleNotices:
     def credential_warnings(self):
         return []
 
-    def idle_notice(self, target):
+    def idle_notice(self, target, _session=None):
         return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
 
     def idle_notice_sent(self, notice, target):
