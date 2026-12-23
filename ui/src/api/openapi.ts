@@ -7395,6 +7395,11 @@ export interface components {
             capabilities: components["schemas"]["BudgetCapabilities"];
             /** Connections */
             connections: components["schemas"]["BudgetConnection"][];
+            /**
+             * Receipt Link Check Failing
+             * @description True while the check of the links between receipts and payments keeps failing after a bank import. Some links may then be out of date, but the bank data itself is fine. Omitted for a delegate, and before 0.121.0 in X-Hestia-Contract-Version.
+             */
+            receipt_link_check_failing?: boolean;
         };
         /** BudgetConsent */
         BudgetConsent: {

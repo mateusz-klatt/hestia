@@ -1036,7 +1036,9 @@ class BudgetProviderBindingTests(unittest.TestCase):
         self.directory.cleanup()
 
     def assert_reads_match(self):
-        reads = ((contract.BudgetConnections, {"connections": self.views.connections("owner"), "capabilities": CAPABILITIES}),
+        reads = ((contract.BudgetConnections, {
+                      "connections": self.views.connections("owner"), "capabilities": CAPABILITIES,
+                      "receipt_link_check_failing": self.views.receipt_link_check_failing("owner")}),
                  (contract.BudgetAccounts, {"accounts": self.views.accounts("owner")}),
                  (contract.BudgetStatus, {"status": self.views.status("owner")}),
                  (contract.BudgetLimits, {"limits": self.views.limits("owner")}),
