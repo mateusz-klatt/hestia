@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.115.0 (#606): an ended or revoked prior_token, in descriptions only.
+        self.assertIn(api_contract.PHONE_RENEWAL_VERSION_LABEL,
+                      schemas["AuthDeviceTokenRequest"]["properties"]["prior_token"].pop("description"))
+        header = paths["/api/auth/device-token"]["post"]["parameters"][0]
+        self.assertTrue(header["description"].endswith(api_contract._PHONE_RENEWAL_NOTE))
+        header["description"] = header["description"].removesuffix(api_contract._PHONE_RENEWAL_NOTE)
         # 0.113.0 (#560): the result of an ended month, the savings transfers and the mark that a month is settled.
         month = schemas["BudgetAnalyticsMonthlyBudget"]
         for name in ("month_result", "savings_transfers"):

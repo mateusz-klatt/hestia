@@ -460,6 +460,11 @@ These details complete Parts A and B for client implementers. Each field below i
      - Only this code tells the client it may drop the prior token locally. It then repeats the exchange without `prior_token`, which gets a fresh `token_id` and raises the "Nowe urządzenie" alert.
      - After the fresh exchange succeeds, the client may self-revoke the old `token_id` as a best-effort step.
    - Any 401 (native session missing or stale) or 403 (`budget_forbidden`) leaves the prior token as it is. The client keeps it, retries later, and never revokes it on these codes.
+   - **From 0.115.0 (#606)** an expired or revoked proof of the same actor and owner is no longer rejected. It only says which phone is asking, and the answer is a new token with a fresh `token_id`:
+     - The new token has the permissions that the session alone would give. It never has more than that.
+     - It has `presence.report` only if the client asks for it and the old token still had it when it expired. A phone that was taken out of the alarm therefore can't come back by itself.
+     - After a revocation, the phone stays out of the alarm. That includes a password change, which revokes all devices of the account. The person turns the phone on again with an exchange without `prior_token`.
+     - A session from before the owner's revoke still gets 401.
 11. **Native budget read (PR 3):**
    - The same exchange covers it. There is no separate request or scope parameter.
    - Device-eligible permissions are `budget.view` plus the `budget.receipts.*` set.

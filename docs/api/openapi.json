@@ -1344,6 +1344,7 @@
                 "type": "null"
               }
             ],
+            "description": "The last device token of this phone. A live one is rotated, and its permissions never grow. From 0.115.0 it may also have ended or been revoked, and the answer is a new token. That one has presence.report only if presence_opt_in is true and the old one still had it when it ended. After a revocation, also by a password change, the phone stays out of the alarm until the person turns it on, which is an exchange without prior_token. If no permission is left, the answer is 403 budget_forbidden. An unknown token, or one of another person or budget, gives 409 device_token_prior_invalid. So does an ended or revoked one before 0.115.0.",
             "title": "Prior Token"
           }
         },
@@ -23781,7 +23782,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.113.0"
+    "version": "0.115.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -25221,7 +25222,7 @@
         "operationId": "exchangeNativeSession",
         "parameters": [
           {
-            "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit.",
+            "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit. From 0.115.0, prior_token may have ended or been revoked.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

@@ -164,6 +164,8 @@ at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. With nobody to tell, it
 waits. Each is sent once for a credential, and retried like the other notices. There is none if the member has since
 paired a phone of the same name and the old one has not reported since. The alarm screen shows the date for each phone.
+An app that knows contract 0.115.0 can pair again by itself after that date (#606). The phone then counts for the alarm
+again, unless it had been taken out of it or its credential was revoked.
 
 If no device can report at all, only “There is no active presence device” is sent. The journal records each member who
 drops out (`alarm_member_uncounted`), and why each presence device left: `withdrawn` by the phone (also by a

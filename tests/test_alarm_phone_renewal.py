@@ -1,0 +1,155 @@
+"""A phone that pairs again by itself, with the last token it had: ended, withdrawn or revoked (#606)."""
+from __future__ import annotations
+
+import json
+import unittest
+
+from hestia import alarm, api_contract, db, store_sql, web
+from hestia.budget import device_token
+from tests import test_alarm_api
+
+NEW = api_contract.PHONE_RENEWAL_VERSION_LABEL
+OLD = api_contract.MONTH_RESULT_VERSION_LABEL
+PRESENCE = alarm.PERMISSION_REPORT
+
+
+class PhoneRenewalTests(unittest.IsolatedAsyncioTestCase):
+    # Reuse the alarm API fixture without importing the TestCase (unittest would run it twice).
+    headers = test_alarm_api.AlarmApiTests.headers
+
+    async def asyncSetUp(self):
+        await test_alarm_api.AlarmApiTests.asyncSetUp(self)
+        with self.sessions.begin() as session:
+            session.add(db.User(username="other", password_hash="unused", role="admin", disabled=False))
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.activate_sessions_v2(path=self.path)
+
+    def change(self, device, **values):
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+            for name, value in values.items():
+                setattr(row, name, value)
+
+    def end(self, device):
+        self.change(device, expires_at=web._now() - 1)
+
+    def presence_only(self, device):
+        self.change(device, issued_permissions=json.dumps([PRESENCE]))
+
+    def stored(self, device):
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+            return row.token_hmac, row.issued_permissions, row.expires_at, row.revoked_at
+
+    def counted(self):
+        return [device["device_id"] for device in self.rt.alarm_engine.list_devices()["devices"]]
+
+    async def pair(self, prior=None, *, user="admin", version=NEW, **request):
+        body = {"device_name": "Phone", "presence_opt_in": True, **request}
+        if prior is not None:
+            body["prior_token"] = prior
+        response = await self.client.post(device_token.EXCHANGE_PATH, json=body, headers={
+            **self.headers(user), "X-Hestia-Contract-Version": version})
+        return response.status, await response.json()
+
+    async def paired(self, prior=None, **request):
+        status, body = await self.pair(prior, **request)
+        self.assertEqual(status, 200, body)
+        return body
+
+    async def assert_refused(self, status, code, prior, **request):
+        self.assertEqual(await self.pair(prior, **request), (status, {"error": {"code": code}}))
+
+    async def test_an_ended_phone_takes_its_own_place_again(self):
+        phone = await self.paired()
+        reported = await self.client.post(alarm.PATH_PRESENCE, json={"state": "away"}, headers={
+            "Authorization": "Bearer " + phone["token"]})
+        self.assertEqual(reported.status, 200)
+        self.end(phone)
+        before = self.stored(phone)
+        await self.assert_refused(409, "device_token_prior_invalid", phone["token"], version=OLD)
+        self.assertEqual((self.stored(phone), self.counted()), (before, [phone["token_id"]]))
+        fresh = await self.paired(phone["token"])
+        self.assertNotIn(fresh["token_id"], (None, phone["token_id"]))
+        self.assertEqual(fresh["issued_permissions"], phone["issued_permissions"])
+        self.assertIn(PRESENCE, fresh["issued_permissions"])
+        self.assertEqual(self.stored(phone), before)
+        # The person is counted once, by the new token, and unknown until it reports.
+        self.assertEqual(self.counted(), [fresh["token_id"]])
+        self.assertEqual(self.rt.alarm_engine.status()["members"], [{"username": "admin", "presence": "unknown"}])
+        # A second try after a lost answer: the ended token still says the same.
+        again = await self.paired(phone["token"])
+        self.assertIn(PRESENCE, again["issued_permissions"])
+        # Without the opt-in it is a token like any other.
+        self.assertNotIn(PRESENCE, (await self.paired(phone["token"], presence_opt_in=False))["issued_permissions"])
+
+    async def test_a_phone_that_left_the_alarm_does_not_come_back_by_itself(self):
+        engine = self.rt.alarm_engine
+
+        def removed(phone):
+            engine.remove_device(phone["token_id"], "admin")
+
+        def removed_after_the_end(phone):
+            self.end(phone)
+            engine.remove_device(phone["token_id"], "admin")
+
+        def withdrawn(phone):
+            engine.withdraw_presence(phone["token_id"], "admin")
+
+        def new_password(_phone):
+            self.assertTrue(store_sql.set_user_password("admin", "changed", path=self.path))
+
+        for leave in (removed, removed_after_the_end, withdrawn, new_password):
+            for only in (False, True):
+                with self.subTest(leave.__name__, presence_only=only):
+                    phone = await self.paired()
+                    if only:
+                        self.presence_only(phone)
+                    leave(phone)
+                    self.end(phone)
+                    self.assertEqual(self.counted(), [])
+                    fresh = await self.paired(phone["token"])
+                    self.assertIn("budget.view", fresh["issued_permissions"])
+                    self.assertNotIn(PRESENCE, fresh["issued_permissions"])
+                    self.assertEqual(self.counted(), [])
+                    # The person turns it on again.
+                    chosen = await self.paired()
+                    self.assertIn(PRESENCE, chosen["issued_permissions"])
+                    self.assertEqual(self.counted(), [chosen["token_id"]])
+                    engine.remove_device(chosen["token_id"], "admin")
+                    for device in (fresh, chosen):
+                        self.change(device, revoked_at=web._now())
+
+    async def test_nothing_is_left_for_a_removed_phone_that_only_reported_presence(self):
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="admin", target_owner="admin").delete()
+        phone = await self.paired()
+        self.assertEqual(phone["issued_permissions"], [PRESENCE])
+        self.end(phone)
+        phone = await self.paired(phone["token"])
+        self.assertEqual(phone["issued_permissions"], [PRESENCE])
+        self.rt.alarm_engine.remove_device(phone["token_id"], "admin")
+        await self.assert_refused(403, "budget_forbidden", phone["token"])
+
+    async def test_a_live_token_is_rotated_as_before(self):
+        phone = await self.paired()
+        rotated = await self.paired(phone["token"])
+        self.assertEqual((rotated["token_id"], rotated["issued_permissions"]),
+                         (phone["token_id"], phone["issued_permissions"]))
+        self.assertEqual(self.counted(), [phone["token_id"]])
+        # The rotation replaced the token, so the one before is unknown now, also once the phone has ended.
+        await self.assert_refused(409, "device_token_prior_invalid", phone["token"])
+        self.rt.alarm_engine.remove_device(phone["token_id"], "admin")
+        self.assertNotIn(PRESENCE, (await self.paired(rotated["token"]))["issued_permissions"])
+
+    async def test_a_token_that_is_not_this_phones_is_refused_in_every_state(self):
+        phone, other, elsewhere = await self.paired(), await self.paired(user="other"), await self.paired()
+        self.change(elsewhere, owner="other")
+        for state in ({}, {"expires_at": 1.0}, {"revoked_at": 1.0}):
+            for label, device in (("another person", other), ("another budget", elsewhere)):
+                with self.subTest(label, **state):
+                    self.change(device, **state)
+                    await self.assert_refused(409, "device_token_prior_invalid", device["token"])
+        for unknown in (phone["token"] + "A", phone["token"][:-1] + "!", "synthetic"):
+            with self.subTest(unknown=unknown[-1]):
+                await self.assert_refused(409, "device_token_prior_invalid", unknown)
