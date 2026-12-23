@@ -12,6 +12,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import delete, select
+from sqlalchemy.exc import OperationalError
 
 from hestia import db
 from hestia.budget import store
@@ -140,21 +141,17 @@ class DailyBalanceTests(unittest.TestCase):
 
 
 class BalanceDays0060MigrationTests(unittest.TestCase):
-    def test_the_history_begins_with_the_balances_that_are_stored(self):
+    night = at("2026-11-30T23:30:00+00:00")
+
+    def prior(self, stored):
+        """A database before the migration: the stored balances and the time of the last read by account."""
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.addCleanup(db.reset_engine_cache)
         path = Path(directory.name) / "upgrade.db"
         prior = db.make_engine(path)
+        self.addCleanup(prior.dispose)
         db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0059"))
-        night = at("2026-11-30T23:30:00+00:00")
-        stored = {
-            "good": (json.dumps([balance("100", reference_date="2026-11-30"), balance("-2.5", "ITBD", "EUR")]), night),
-            "twice": (json.dumps([balance("1"), balance("2"), balance("3", "ITBD")]), night),
-            "older": ('[{"balance_type": "ITAV", "balance_amount": {"amount": "7", "currency": "PLN"}}]', night),
-            "never": (json.dumps([balance("4")]), None), "empty": ("[]", night),
-            "broken": ("[", night), "strange": ('["text"]', night), "missing": ('[{"balance_type": "ITAV"}]', night),
-            "number": ("[1]", night)}
         with prior.begin() as conn:
             conn.exec_driver_sql("INSERT INTO users (username, password_hash, role, disabled) "
                                  "VALUES ('owner', 'unused', 'admin', 0)")
@@ -164,9 +161,25 @@ class BalanceDays0060MigrationTests(unittest.TestCase):
                 conn.exec_driver_sql(
                     "INSERT INTO budget_accounts (id, connection_id, owner, identification_hash, enabled, balances_json) "
                     "VALUES (?, 'bank', 'owner', ?, 1, ?)", (name, name, balances))
-                for operation, moment in (("balances", fetched_at), ("transactions", night + 86400)):
+                for operation, moment in (("balances", fetched_at), ("transactions", self.night + 86400)):
                     conn.exec_driver_sql("INSERT INTO budget_components (account_id, operation, last_success) VALUES (?, ?, ?)",
                                          (name, operation, moment))
+        return path, prior
+
+    def test_the_history_begins_with_the_balances_that_are_stored(self):
+        night = self.night
+        stored = {
+            "good": (json.dumps([balance("100", reference_date="2026-11-30"), balance("-2.5", "ITBD", "EUR")]), night),
+            "twice": (json.dumps([balance("1"), balance("2"), balance("3", "ITBD")]), night),
+            "older": ('[{"balance_type": "ITAV", "balance_amount": {"amount": "7", "currency": "PLN"}}]', night),
+            "never": (json.dumps([balance("4")]), None), "empty": ("[]", night),
+            "broken": ("[", night), "strange": ('["text"]', night), "missing": ('[{"balance_type": "ITAV"}]', night),
+            "number": ("[1]", night), "deep": ("[" * 200_000, night), "late": (json.dumps([balance("5")]), 1e20),
+            # Readable, but not storable. The good balance of such an account isn't taken over either.
+            "null": (json.dumps([balance("6", "ITBD"), balance(None)]), night),
+            "nested": (json.dumps([balance("6", "ITBD"), balance(["6"])]), night),
+            "surrogate": (json.dumps([balance("6", "ITBD"), balance("\ud800")]), night)}
+        path, prior = self.prior(stored)
         prior.dispose()
         engine, _sessions = db.init_db(path)
         with engine.connect() as conn:
@@ -189,6 +202,26 @@ class BalanceDays0060MigrationTests(unittest.TestCase):
                 "SELECT count(*) FROM sqlite_master WHERE name = 'budget_balance_days'").scalar_one(), 0)
             self.assertEqual({row[0]: row[1] for row in conn.exec_driver_sql("SELECT id, balances_json FROM budget_accounts")},
                              {name: balances for name, (balances, _) in stored.items()})
+
+    def test_a_full_disk_undoes_the_whole_migration(self):
+        path, prior = self.prior({
+            "many": (json.dumps([balance("1", currency=f"X{number}") for number in range(3000)]), self.night)})
+
+        def upgrade(conn):
+            pages = conn.exec_driver_sql("PRAGMA page_count").scalar_one()
+            conn.exec_driver_sql(f"PRAGMA max_page_count = {pages + 20}")
+            command.upgrade(db._alembic_config(conn), "0060")
+
+        with self.assertRaises(OperationalError):
+            db._run_sqlite_migration(prior, upgrade)
+        with prior.connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one(), "0059")
+            self.assertEqual(conn.exec_driver_sql(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'budget_balance_days'").scalar_one(), 0)
+        # With enough space the next start goes through.
+        engine, _sessions = db.init_db(path)
+        with engine.connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("SELECT count(*) FROM budget_balance_days").scalar_one(), 3000)
 
 
 if __name__ == "__main__":
