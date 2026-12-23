@@ -7,8 +7,8 @@ import sqlite3
 import unittest
 from unittest import mock
 
-from hestia import alarm, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
-from hestia.budget import receipt_api, receipt_store
+from hestia import alarm, api_contract, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
+from hestia.budget import receipt_api, receipt_mcp, receipt_store
 from tests import test_budget_analytics_api as analytics_fixture
 from tests.mcp_fixture import McpServiceBase, env
 from tests.test_mcp_receipt_add import NIP, receipt
@@ -183,6 +183,37 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                         {"receipt_id": BAKERY, "lines": True}):
             with self.subTest(refused=refused):
                 self.assert_error(await self.call("get_receipt_status", refused), "invalid_arguments")
+
+    async def test_an_assistant_never_reads_what_the_bank_calls_a_suggested_payment(self):
+        texts = {"counterparty": "Synthetic Shop Centre", "title": "Purchase 4711"}
+        with self.sessions.begin() as session:
+            session.add(db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference="suggested", observed_at=1.0, source="api", uncertain=False,
+                payload_json=json.dumps({
+                    "amount": "10.00", "currency": "PLN", "credit_debit_indicator": "DBIT", "status": "BOOK",
+                    "booking_date": "2026-11-20", "value_date": None, "transaction_date": None,
+                    "creditor_name": texts["counterparty"], "remittance_information": [texts["title"]],
+                })))
+        added = await self.call("receipt_add", receipt(), token=self.sign_in("alice", mcp_oauth.SCOPE_RECEIPTS))
+        identifier = added["structuredContent"]["receipt_id"]
+        listed = await self.call("list_receipts")
+        status = await self.call("get_receipt_status", {"receipt_id": identifier})
+        self.assertEqual(set(added["structuredContent"]), {
+            "receipt_id", "created", "is_draft", "total_amount", "currency", "line_count", "lines_total", "difference",
+            "warnings", "next_step"})
+        self.assertEqual([set(row) for row in listed["structuredContent"]["receipts"]], [LISTED])
+        self.assertEqual(set(status["structuredContent"]), LISTED | {"line_count", "lines_total"})
+        for text in texts.values():
+            self.assertNotIn(text, json.dumps([added, listed, status]))
+        # The user does see them for the same receipt.
+        page = await self.client.get(receipt_api.PREFIX + "/detail", params={"receipt_id": identifier}, headers={
+            **self.headers("alice"), "X-Hestia-Contract-Version": api_contract.RECEIPT_CANDIDATE_TEXT_VERSION_LABEL})
+        candidate, = (await page.json())["candidates"]
+        self.assertEqual({name: candidate[name] for name in texts}, texts)
+        # Even if a scope allowed matching one day, the tools' own store wouldn't give them.
+        store = receipt_api._store(web._SESSION_SECRET, actor="alice", store_type=receipt_mcp.AssistantReceiptStore)
+        candidate, = store.detail("alice", identifier)["candidates"]
+        self.assertFalse(set(texts) & set(candidate))
 
     async def test_a_draft_from_receipt_add_can_be_read_back(self):
         added = await self.read("receipt_add", receipt(total_amount="12.00"),

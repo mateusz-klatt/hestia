@@ -1291,6 +1291,52 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.exchange())["issued_permissions"],
                          ["budget.receipts.match", "budget.receipts.view", "budget.view"])
 
+    async def test_texts_of_a_suggested_payment_need_the_permission_of_the_search(self):
+        """Someone who may only add and view receipts doesn't learn what the bank calls a payment (#568)."""
+        texts = {"counterparty": "Synthetic Shop Centre", "title": "Purchase 4711"}
+        with self.sessions.begin() as session:
+            session.add(db.BudgetTransaction(
+                account_id=self.owner_account, entry_reference="suggested", observed_at=1.0, uncertain=False,
+                payload_json=json.dumps(transaction(
+                    "suggested", amount="100", booking_date="2026-11-30", creditor_name=texts["counterparty"],
+                    remittance_information=[texts["title"]]))))
+        self.grant(*FULL)
+        version = api_contract.RECEIPT_CANDIDATE_TEXT_VERSION_LABEL
+        callers = []
+        for user in ("member", "owner"):
+            callers += (
+                (user, self.cookie(user, version=version, origin=True), receipt_api.PREFIX + "/transaction-search"),
+                (user, self.bearer(await self.exchange(user), version), device_token.TRANSACTION_SEARCH_PATH))
+
+        def suggested(answer):
+            return [{name: candidate.get(name) for name in texts} for candidate in answer.get("candidates", [])]
+
+        async def ask(headers, search):
+            parsed = await self.post(device_token.PARSE_PATH, {"text": receipt_text()}, headers)
+            self.assertEqual(parsed.status, 200, await parsed.text())
+            identifier = {"receipt_id": (await parsed.json())["receipt_id"]}
+            return (parsed, await self.get(device_token.DETAIL_PATH, headers, identifier),
+                    await self.post(search, identifier, headers),
+                    await self.post(receipt_api.PREFIX + "/bulk-preview", {}, headers))
+
+        for user, headers, search in callers:
+            with self.subTest(user=user, device="Authorization" in headers, match=True):
+                parsed, detail, found, _preview = await ask(headers, search)
+                self.assertEqual(suggested(await parsed.json()), [texts])
+                self.assertEqual(suggested(await detail.json()), [texts])
+                item, = (await found.json())["items"]
+                self.assertEqual({name: item[name] for name in texts}, texts)
+        for user, headers, search in callers:
+            self.revoke("budget.receipts.match", actor=user)
+            device = "Authorization" in headers
+            with self.subTest(user=user, device=device, match=False):
+                parsed, detail, found, preview = await ask(headers, search)
+                self.assertEqual((await parsed.json())["candidates"], [])
+                self.assertEqual((detail.status, found.status, preview.status), (403 if device else 200, 403, 403))
+                for response in (parsed, detail, found, preview):
+                    for text in texts.values():
+                        self.assertNotIn(text, await response.text())
+
     async def test_withdrawn_match_refuses_projections_that_depended_on_it(self):
         self.grant(*FULL)
         BudgetStore(self.sessions).commit_snapshot("bank", snapshot(
