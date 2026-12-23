@@ -79,7 +79,7 @@ For the current month let `S = summary.spent` after the rent and mortgage alloca
 
 ### Month-end forecast
 
-`pace` treats every payment as daily spending, so an instalment paid early in the month makes the rest of the month look expensive. `forecast` (contract `0.111.0`, #561) replaces it with one calculation for every client: the web and both apps show its figures and calculate nothing. `pace` stays for older clients. The assistant's tool `budget_month` returns it too. `hestia/budget/month_forecast.py`
+`pace` treats every payment as daily spending, so an instalment paid early in the month makes the rest of the month look expensive. `forecast` (contract `0.111.0`, #561) replaces it with one calculation for every client: the web and both apps show its figures and calculate nothing. `pace` stays for older clients. The assistant's tool `budget_month` returns the forecast and no `pace`. `hestia/budget/month_forecast.py`
 
 The forecast exists only for the current month. It is null for past months, without a configured budget, and while the history is shorter than 14 days.
 
