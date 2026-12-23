@@ -14,6 +14,7 @@ import { entriesOf, entry, forecastCurrencyTotal, forecastItem, forecastOf, inbo
   inboxMortgageItem, inboxOf, inboxSpendingLimitItem, monthlyBudgetChartsOf, monthlyBudgetOf, mortgageReminder,
   mortgageSchedule, mortgagesOf, overviewOf, quarantineOf, recurringHint, recurringOf, spendingLimit,
   spendingLimitsOf, spendingLimitStatus, transfersOf } from "./analytics/fixtures";
+import type { AnalyticsMonthlyBudgetCharts } from "./analytics/model";
 
 type Settle<T> = (value: BudgetResult<T>) => void;
 
@@ -202,6 +203,35 @@ describe("budget view states", () => {
     await click(button("Reload"));
     expect(host.textContent).toContain(message);
     expect(host.textContent).not.toContain("Synthetic Current");
+  });
+
+  it("keeps the rest of the budget when a view can't be drawn, and tries again after a reload", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));
+    const charts = monthlyBudgetChartsOf();
+    const broken = { ...charts, budget: { ...charts.budget, coverage: undefined } } as unknown as AnalyticsMonthlyBudgetCharts;
+    api.monthlyBudgetCharts.mockImplementation(() => ok(broken));
+    await render(api);
+    await settle();
+    const notice = () => host.querySelector('[role="alert"]')?.textContent;
+    expect(notice()).toBe("The budget could not be loaded. Try again.");
+    expect(host.querySelector('[aria-label="Monthly summary"]')).toBeNull();
+
+    await click(button("Month"));
+    expect(notice()).toBeUndefined();
+    expect(api.overview).toHaveBeenCalled();
+    await click(button("Monthly budget"));
+    await settle();
+    expect(notice()).toBe("The budget could not be loaded. Try again.");
+
+    api.monthlyBudgetCharts.mockImplementation(() => ok(monthlyBudgetChartsOf()));
+    await click(button("Reload"));
+    await settle();
+    expect(notice()).toBeUndefined();
+    expect(host.querySelector('[aria-label="Monthly summary"]')).not.toBeNull();
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
   });
 
   it("renders owner labels, declared and observed currencies and no raw identifiers", async () => {
