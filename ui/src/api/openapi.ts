@@ -8661,6 +8661,11 @@ export interface components {
             /** Candidate Token */
             candidate_token: string;
             /**
+             * Counterparty
+             * @description Whom the money went to, or who paid a refund, as the bank names them. Without card and account numbers. Omitted if the bank sent no name. From 0.114.0.
+             */
+            counterparty?: string | null;
+            /**
              * Credit Debit Indicator
              * @enum {string}
              */
@@ -8690,6 +8695,11 @@ export interface components {
              * @description Bank amount minus receipt total, from 0.68.0.
              */
             rounding_delta?: string | null;
+            /**
+             * Title
+             * @description The bank's text for the payment, without card and account numbers. Omitted if the bank sent none. From 0.114.0.
+             */
+            title?: string | null;
             /** Transaction Date */
             transaction_date: string | null;
             /** Value Date */

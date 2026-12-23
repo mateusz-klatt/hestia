@@ -65,7 +65,7 @@ _GMAIL_REVIEW_REASON_VERSION = (0, 79, 0)
 _DEVICE_MANUAL_LINK_VERSION = api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
 _BULK_PREVIEW_VERSION = (0, 73, 0)
 _ACCOUNT_LABEL_VERSION = api_contract.RECEIPT_CANDIDATE_ACCOUNT_LABEL_VERSION
-_CANDIDATE_TEXT_VERSION = (0, 114, 0)
+_CANDIDATE_TEXT_VERSION = api_contract.RECEIPT_CANDIDATE_TEXT_VERSION
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 _RECEIPT_RESULT_KEY = {"parse-text": "draft", "confirm": "receipt", "list": "receipts",
                        "search": "receipts", "detail": "receipt"}
