@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from hestia import alarm, alarm_api, auth, authz, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
 from hestia.budget import ingress_credential
+from hestia.budget.store import ledger_coverage_meta_key
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
 from tests.app_startup import quiet_startup
@@ -881,25 +882,27 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(payload["delegated"])
         self.assertGreaterEqual(payload["summary"]["connection_count"], 1)
         self.assertGreaterEqual(payload["summary"]["error_account_count"], 1)
-        conn_id = payload["connections"][0]["connection_id"]
         alice_acc = next(
             acc for acc in payload["connections"][0]["accounts"] if acc["account_id"] == self.alice_id
         )
         self.assertIn("4411", alice_acc["account_label"])
         self.assertNotIn("Bob private", json.dumps(payload))
 
-        single = await self.call("bank_sync_status", {"connection_id": conn_id})
-        self.assertFalse(single["isError"], single)
-        self.assertEqual(len(single["structuredContent"]["connections"]), 1)
+        bad = await self.call("bank_sync_status", {"extra": "1"})
+        self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
 
-        missing = await self.call("bank_sync_status", {"connection_id": "unknown-connection"})
-        self.assertTrue(missing["isError"])
-        self.assertEqual(missing["structuredContent"]["error"]["code"], "not_found")
+        # The bank status doesn't need the analytics.
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "0"}):
+            self.assertEqual((await self.call("budget_accounts"))["structuredContent"]["error"]["code"], "unavailable")
+            self.assertFalse((await self.call("bank_sync_status"))["isError"])
 
-        for bad_args in ({"connection_id": ""}, {"connection_id": "   "}, {"extra": "1"}):
-            with self.subTest(bad_args=bad_args):
-                bad = await self.call("bank_sync_status", bad_args)
-                self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+        coverage = ledger_coverage_meta_key(self.alice_id)
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=coverage, value="damaged"))
+        damaged = await self.call("bank_sync_status")
+        self.assertEqual(damaged["structuredContent"]["error"]["code"], "internal_error")
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, coverage))
 
         home_only = self.tokens(
             self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
@@ -928,17 +931,17 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertFalse(del_res["isError"], del_res)
         del_payload = del_res["structuredContent"]
         self.assertTrue(del_payload["delegated"])
-        self.assertEqual(del_payload["summary"]["error_account_count"], 0)
+        self.assertIsNone(del_payload["summary"]["error_account_count"])
         del_alice_acc = next(
             acc for acc in del_payload["connections"][0]["accounts"] if acc["account_id"] == self.alice_id
         )
         self.assertEqual(del_alice_acc["components"]["balances"]["failures"], 0)
         self.assertEqual(del_alice_acc["components"]["balances"]["state"], "ok")
-        audits = [
-            row for row in self.rows(db.BudgetAnalyticsAudit)
-            if row.action == "bank_sync_status" and row.subject_id == "helper"
-        ]
-        self.assertEqual(len(audits), 1)
+
+        def delegated_reads():
+            return [row.subject_id for row in self.rows(db.BudgetAnalyticsAudit) if row.action == "bank_sync_status"]
+
+        self.assertEqual(delegated_reads(), ["helper"])
 
         # Real post-resolution retargeting (mutating SQLite PermissionGrant from alice -> bob AFTER
         # _budget_owner resolved "alice") fails closed with forbidden and writes no delegated audit:
@@ -956,10 +959,7 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(sync_status, "read_bank_sync_status", side_effect=retarget_after_resolution):
             retargeted = await self.call("bank_sync_status", token=helper_tok)
         self.assertEqual(retargeted["structuredContent"]["error"]["code"], "forbidden")
-        self.assertEqual(
-            len([r for r in self.rows(db.BudgetAnalyticsAudit) if r.action == "bank_sync_status" and r.subject_id == "helper"]),
-            1,
-        )
+        self.assertEqual(delegated_reads(), ["helper"])
 
         # Restore grant to alice, then revoke OAuth grant AFTER the SQLite snapshot completes
         # (right before require_request_binding) and confirm it fails closed with unauthorized:
@@ -979,10 +979,7 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(sync_status, "require_request_binding", side_effect=revoke_after_snapshot):
             revoked = await self.call("bank_sync_status", token=helper_tok)
         self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
-        self.assertEqual(
-            len([r for r in self.rows(db.BudgetAnalyticsAudit) if r.action == "bank_sync_status" and r.subject_id == "helper"]),
-            1,
-        )
+        self.assertEqual(delegated_reads(), ["helper"])
 
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
