@@ -87,6 +87,18 @@ class CardPurchaseTests(AnalyticsCase):
         })
         return linked["group"]["group_id"], anchor
 
+    def test_an_amount_matches_however_the_ledger_writes_it(self):
+        for number, (amount, stored, fits) in enumerate((
+            ("7.5", "0007.500", True), ("7.5", "7.05", False), ("7.5", "75", False),
+            ("100", "100", True), ("100", "100.00", True), ("100", "1", False),
+            ("0.5", "0.50", True), ("0.5", "5", False),
+        )):
+            with self.subTest(amount=amount, stored=stored):
+                day = (date(2026, 1, 15) + timedelta(days=30 * number)).isoformat()
+                self.ledger(f"sale-{number}", amount=stored, booking_date=day, value_date=day)
+                match = self.match(replace(DOCUMENT, amount=amount, issue_date=day))
+                self.assertEqual(match and match.entry_reference, f"sale-{number}" if fits else None)
+
     def test_group_reservation_blocks_card_matching_and_preserves_ambiguity(self):
         group_id, _ = self.group_purchase()
         self.assertIsNone(self.match())

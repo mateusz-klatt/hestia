@@ -1,12 +1,13 @@
 """Corroborate a parsed purchase document with a single owner-scoped, booked card debit."""
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum, auto
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, select, union_all
 
-from ..db import BudgetTransaction, BudgetTransactionMetadata
+from ..db import BudgetProjectionRevision, BudgetReceipt, BudgetReceiptLinkGroup, BudgetTransaction
 from .analytics_core import AnalyticsError, canonical_money, financial_fingerprint
 from .bank_metadata import exchange_evidence
 from .config import BudgetConfigError
@@ -21,8 +22,11 @@ from .receipt_parser import (
     merchant_score_groups,
     merchant_word_tokens,
 )
-from .receipt_reconcile import _bound_date, _json, link_evidence, resolved_party_names
-from .receipt_store import BudgetReceiptStore, _nip_match, _receipt_in_group, _shift_clamped
+from .receipt_reconcile import _bound_date, _json, link_evidence, resolved_party_names_from_metadata
+from .receipt_store import (
+    _ACTIVE_LINK, BudgetReceiptStore, _enabled_account_ids, _indexed_date_probe, _nip_match, _receipt_in_group,
+    _shift_clamped,
+)
 
 _CARD_PURCHASE = re.compile(
     r"^(?:(?:platnosc|transakcja|zakup|operacja)(?: bezgotowkowa)? karta\b|zakup przy uzyciu karty\b"
@@ -152,7 +156,7 @@ def _payment_matches(invoice, transaction, account_kind, lines, mapped_accounts)
     return mapped_accounts is not None
 
 
-def _card_row(session, owner, invoice, transaction, account_kind, amount, receipt_date, start, end,
+def _card_row(owner, invoice, transaction, account_kind, metadata, amount, receipt_date, start, end,
               mapped_accounts, google_issuer):
     payload = _json(transaction.payload_json)
     fingerprint = financial_fingerprint(payload)
@@ -163,19 +167,17 @@ def _card_row(session, owner, invoice, transaction, account_kind, amount, receip
     lines = payload.get("remittance_information", [])
     if not isinstance(lines, list) or any(not isinstance(value, str) for value in lines):
         return None
-    if not _payment_matches(invoice, transaction, account_kind, lines, mapped_accounts):
-        return None
-    metadata = session.get(BudgetTransactionMetadata, (transaction.account_id, transaction.entry_reference))
     data = {}
-    if metadata and metadata.owner == owner and metadata.ledger_fingerprint == fingerprint:
+    if metadata is not None and metadata.ledger_fingerprint == fingerprint:
         data = _json(metadata.payload_json)
     amount_matches = isinstance(data, dict) and _card_amount_matches(
         payload, invoice.currency, amount, lines, data, getattr(invoice, "fx_fields", None),
     )
     if google_issuer is None and not amount_matches:
         return None
-    creditor, debtor = resolved_party_names(session, owner, transaction.account_id, transaction.entry_reference,
-                                           payload, fingerprint)
+    if not _payment_matches(invoice, transaction, account_kind, lines, mapped_accounts):
+        return None
+    creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
     if google_issuer is not None:
         descriptors = [_bank_descriptor(line) for line in filter(None, (creditor, *lines))]
         if not any(_GOOGLE_DEBIT.match(line) for line in descriptors):
@@ -191,16 +193,13 @@ def _card_row(session, owner, invoice, transaction, account_kind, amount, receip
     return CardPurchase(transaction.account_id, transaction.entry_reference, fingerprint, evidence, receipt_date)
 
 
-def card_purchase_candidates(session, owner, invoice, *, received_date=None, include_receipt_id=None):
-    """Enumerate plausible debits, including reservations and uncorroborated Google debits."""
-    if isinstance(received_date, date):
-        received_date = received_date.isoformat()
-    receipt_date = _bound_date(invoice.issue_date or received_date)
-    if (not receipt_date or getattr(invoice, "document_kind", "invoice") not in ("invoice", "receipt")
-            or getattr(invoice, "payment_method", None) in ("cash", "mixed")):
-        return []
-    if include_receipt_id is not None and _receipt_in_group(session, owner, include_receipt_id):
-        return []
+def _canonical_amount(amount):
+    """canonical_money in SQL for positive amounts, without the leading zeros."""
+    return func.ltrim(case((func.instr(amount, ".") > 0, func.rtrim(func.rtrim(amount, "0"), ".")), else_=amount), "0")
+
+
+def _plausible_debits(session, owner, invoice, receipt_date):
+    """Compare one document with the booked debits around its date. The result depends on bank data only."""
     try:
         amount = canonical_money(invoice.amount)
     except AnalyticsError:
@@ -219,40 +218,100 @@ def card_purchase_candidates(session, owner, invoice, *, received_date=None, inc
     last = date.fromisoformat(due) if due else target
     if not 0 <= (last - target).days <= _MAX_DUE_DATE_DAYS:
         last = target
-    start, end = _shift_clamped(target, -4).isoformat(), _shift_clamped(last, 4).isoformat()
+    start, end = _shift_clamped(target, -4), _shift_clamped(last, 4)
     raw = BudgetTransaction.payload_json
     valid_json = case((func.json_valid(raw), raw), else_="{}")
-    filters = (func.json_extract(valid_json, "$.status") == "BOOK",
-               func.json_extract(valid_json, "$.credit_debit_indicator") == "DBIT",
-               or_(*(func.json_extract(valid_json, "$." + key).between(start, end) for key in _DATE_KEYS)))
-    candidates = []
-    for transaction, account_kind, occupied in BudgetReceiptStore._candidate_rows(
-        session, owner, include_receipt_id=include_receipt_id, filters=filters, include_occupied=True,
+    filters = [func.json_extract(valid_json, "$.status") == "BOOK",
+               func.json_extract(valid_json, "$.credit_debit_indicator") == "DBIT"]
+    if google_issuer is None:
+        # Another amount in the same currency can never match, so SQLite drops it before Python parses anything.
+        filters.append(or_(func.json_extract(valid_json, "$.currency").is_distinct_from(invoice.currency),
+                           _canonical_amount(func.json_extract(valid_json, "$.amount")) == amount.lstrip("0")))
+    account_ids = _enabled_account_ids(session, owner, require_enabled_connection=False)
+    found = []
+    for transaction, account_kind, _occupied, metadata in BudgetReceiptStore._candidate_rows(
+        session, owner, filters=filters, include_occupied=True, with_metadata=True,
+        date_probe=_indexed_date_probe(account_ids, [(start, end)]),
     ):
         try:
-            candidate = _card_row(session, owner, invoice, transaction, account_kind, amount, receipt_date, start,
-                                  end, mapped_accounts, google_issuer)
+            result = _card_row(owner, invoice, transaction, account_kind, metadata, amount, receipt_date,
+                               start.isoformat(), end.isoformat(), mapped_accounts, google_issuer)
         except (AnalyticsError, KeyError, ValueError, TypeError, RecursionError):
             continue
-        if candidate is not None:
-            if occupied and candidate is not _CardCandidateBlock.UNCORROBORATED_GOOGLE_DEBIT:
-                candidate = _CardCandidateBlock.OCCUPIED
-            candidates.append(CardCandidate((transaction.account_id, transaction.entry_reference), candidate))
-    return candidates
+        if result is not None:
+            found.append(((transaction.account_id, transaction.entry_reference), result))
+    return found
 
 
-def match_card_purchase(session, owner, invoice, *, received_date=None, include_receipt_id=None):
+class CardMatches:
+    """The debits that fit each document, remembered for one state of the bank ledger.
+
+    A result stays valid in a later transaction as long as ``refresh`` returns true there.
+    """
+
+    def __init__(self, session, owner):
+        self.owner = owner
+        self._found = {}
+        self._revision = self._read(session)
+
+    def refresh(self, session):
+        """Read again which debits are taken. False if the bank ledger itself is no longer the same."""
+        return self._read(session) == self._revision
+
+    def _read(self, session):
+        linked = select(BudgetReceipt.linked_account_id, BudgetReceipt.linked_entry_ref, BudgetReceipt.id).where(
+            BudgetReceipt.owner == self.owner, _ACTIVE_LINK, BudgetReceipt.linked_account_id.is_not(None))
+        grouped = select(
+            BudgetReceiptLinkGroup.account_id, BudgetReceiptLinkGroup.entry_reference, BudgetReceiptLinkGroup.id,
+        ).where(BudgetReceiptLinkGroup.owner == self.owner)
+        self._holders = {(account_id, entry_reference): holder for account_id, entry_reference, holder
+                         in session.execute(union_all(linked, grouped))}
+        # Triggers bump the revision with every change to accounts, transactions, metadata and transfers (0059).
+        return tuple(session.execute(select(
+            BudgetProjectionRevision.generation, BudgetProjectionRevision.revision,
+        ).where(BudgetProjectionRevision.owner == self.owner)).one())
+
+    def is_taken(self, transaction_key, receipt_id):
+        """True when a group or another receipt holds this debit."""
+        holder = self._holders.get(transaction_key)
+        return holder is not None and holder != receipt_id
+
+    def plausible_debits(self, session, invoice, receipt_date):
+        # The whole document, so that a field used for matching can never be missing here.
+        key = receipt_date, json.dumps(vars(invoice), sort_keys=True)
+        if key not in self._found:
+            self._found[key] = _plausible_debits(session, self.owner, invoice, receipt_date)
+        return self._found[key]
+
+
+def card_purchase_candidates(session, owner, invoice, *, received_date=None, include_receipt_id=None, matches=None):
+    """Enumerate plausible debits, including reservations and uncorroborated Google debits."""
+    if isinstance(received_date, date):
+        received_date = received_date.isoformat()
+    receipt_date = _bound_date(invoice.issue_date or received_date)
+    if (not receipt_date or getattr(invoice, "document_kind", "invoice") not in ("invoice", "receipt")
+            or getattr(invoice, "payment_method", None) in ("cash", "mixed")):
+        return []
+    matches = matches or CardMatches(session, owner)
+    found = matches.plausible_debits(session, invoice, receipt_date)
+    if not found or (include_receipt_id is not None and _receipt_in_group(session, owner, include_receipt_id)):
+        return []
+    return [CardCandidate(key, _CardCandidateBlock.OCCUPIED if isinstance(result, CardPurchase)
+                          and matches.is_taken(key, include_receipt_id) else result) for key, result in found]
+
+
+def match_card_purchase(session, owner, invoice, *, received_date=None, include_receipt_id=None, matches=None):
     """Return a purchase only when its sole plausible debit is available."""
     candidates = card_purchase_candidates(
-        session, owner, invoice, received_date=received_date, include_receipt_id=include_receipt_id,
+        session, owner, invoice, received_date=received_date, include_receipt_id=include_receipt_id, matches=matches,
     )
     return candidates[0].available_purchase if len(candidates) == 1 else None
 
 
-def still_matches_card(session, row):
+def still_matches_card(session, row, matches=None):
     """Only a receipt auto-confirmed by this matcher needs uniqueness/FX revalidation."""
     from .gmail_card_import import receipt_document
 
     document = receipt_document(row, fx_fields=read_receipt_conversion(session, row.owner, row.id))
-    match = match_card_purchase(session, row.owner, document, include_receipt_id=row.id)
+    match = match_card_purchase(session, row.owner, document, include_receipt_id=row.id, matches=matches)
     return match is not None and (match.account_id, match.entry_reference) == (row.linked_account_id, row.linked_entry_ref)

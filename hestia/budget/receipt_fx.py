@@ -106,10 +106,14 @@ def receipt_conversion_key(receipt_id):
 
 def read_receipt_conversion(session, owner, receipt_id):
     row = session.get(AppMeta, receipt_conversion_key(receipt_id))
-    if row is None or len(row.value) > 1024:
+    return parse_receipt_conversion(None if row is None else row.value, owner)
+
+
+def parse_receipt_conversion(raw, owner):
+    if raw is None or len(raw) > 1024:
         return {}
     try:
-        data = json.loads(row.value)
+        data = json.loads(raw)
     except ValueError:
         return {}
     if not isinstance(data, dict) or data.get("owner") != owner:
