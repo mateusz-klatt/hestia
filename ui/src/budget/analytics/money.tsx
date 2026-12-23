@@ -135,7 +135,7 @@ function TotalCard({ total, locale, balancesUsable }: {
   );
 }
 
-function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
+export function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
   if (holder === null) return t("budget.money.holderUnset");
   if (holder.kind === "joint") return t("budget.money.joint");
   if (holder.kind === "person") return holder.name ?? t("budget.money.holderUnset");

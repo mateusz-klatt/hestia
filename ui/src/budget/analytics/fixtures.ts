@@ -3,7 +3,8 @@ import { component } from "../fixtures";
 import type { AnalyticsCategory, AnalyticsForecast, AnalyticsForecastCurrencyTotal, AnalyticsForecastDeduplication,
   AnalyticsForecastItem, AnalyticsInbox, AnalyticsInboxConsentItem, AnalyticsInboxItem,
   AnalyticsInboxMarkSaved, AnalyticsInboxMortgageItem, AnalyticsInboxSpendingLimitItem,
-  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCategoryLimit, AnalyticsMonthlyBudgetCategorySpend,
+  AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthlyBudget,
+  AnalyticsMonthlyBudgetCategoryLimit, AnalyticsMonthlyBudgetCategorySpend,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPace,
   AnalyticsMonthlyBudgetPassThrough, AnalyticsMonthlyBudgetSeries, AnalyticsMortgageReminder, AnalyticsMortgages,
   AnalyticsMortgageSchedule, AnalyticsOverview, AnalyticsQuarantine, AnalyticsQuarantineAccount,
@@ -380,6 +381,55 @@ export function monthlyBudgetPace(
   };
 }
 
+export function monthForecastPayment(
+  changes: Partial<AnalyticsMonthForecastPayment> = {},
+): AnalyticsMonthForecastPayment {
+  return {
+    source: "mortgage",
+    schedule_id: "mtg-1",
+    label: "Synthetic Loan",
+    amount: "1200",
+    budget_amount: "1200",
+    expected_date: "2026-11-25",
+    overdue: false,
+    approximate: false,
+    ...changes,
+  };
+}
+
+/** The days of a forecast from 22 to 30 November: so much a day, and the fixed payments on their dates. */
+export function monthForecastDays(
+  spent: number, daily: number, payments: Readonly<Record<string, number>> = {},
+): AnalyticsMonthForecast["days"] {
+  let booked = spent;
+  return Array.from({ length: 9 }, (_, offset) => {
+    const date = `2026-11-${String(22 + offset)}`;
+    const before = booked + daily * offset;
+    booked += payments[date] ?? 0;
+    return { date, before: String(before), after: String(booked + daily * offset) };
+  });
+}
+
+/** A forecast on 22 November: 100 a day until the 30th and no fixed payments. */
+export function monthForecastOf(changes: Partial<AnalyticsMonthForecast> = {}): AnalyticsMonthForecast {
+  return {
+    status: "within_budget",
+    budget: "5000",
+    expected_income: "0",
+    spent: "320.5",
+    unsettled: { amount: "0", complete: true },
+    fixed: { amount: "0", budget_amount: "0", items: [] },
+    everyday: {
+      start: "2026-10-23", end: "2026-11-21", days: 30, spent: "3000", daily: "100", days_left: 8, expected: "800",
+    },
+    month_end: { spent: "1120.5", remaining: "3879.5" },
+    runs_out_on: null,
+    days: monthForecastDays(320.5, 100),
+    savings: { status: "available", left_now: "6000", still_to_pay: "800", spare: "5200", holders: [] },
+    ...changes,
+  };
+}
+
 export function monthlyBudgetOf(changes: Partial<AnalyticsMonthlyBudget> = {}): AnalyticsMonthlyBudget {
   return {
     period: "2026-11",
@@ -411,6 +461,7 @@ export function monthlyBudgetOf(changes: Partial<AnalyticsMonthlyBudget> = {}): 
     },
     expected_income: monthlyBudgetExpectedIncome(),
     pace: monthlyBudgetPace(),
+    forecast: monthForecastOf(),
     category_spend: [monthlyBudgetCategorySpend()],
     pass_through: null,
     card_exposure: { status: "unavailable", amount: null, as_of_date: null },
