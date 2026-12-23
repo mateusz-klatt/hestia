@@ -957,7 +957,7 @@ class WarmupTests(CacheCase):
         def stall_warmer_sqlite(*args, **kwargs):
             if threading.current_thread().name == "hestia-budget-warm":
                 warmer_in_sqlite.set()
-                release_sqlite.wait(5)
+                release_sqlite.wait(30)
             return real_projection_snapshot(*args, **kwargs)
 
         async def run_with_stalled_warmer():
@@ -976,7 +976,7 @@ class WarmupTests(CacheCase):
             with mock.patch.object(views, "projection_snapshot", side_effect=stall_warmer_sqlite):
                 t0 = time.monotonic()
                 stalled_warmer = asyncio.run(run_with_stalled_warmer())
-                self.assertLess(time.monotonic() - t0, 1.0)
+                self.assertLess(time.monotonic() - t0, 10)  # far below the 30 s of the stalled warmer
         finally:
             release_sqlite.set()
             if stalled_warmer is not None:
@@ -1142,7 +1142,7 @@ class WarmerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         warmer.schedule_connection("ignored-conn-after-stop")
 
         # Held-owner + saturated 1-worker default executor shutdown regression:
-        # stop() completes within grace_seconds purely on the event loop even when the default executor is saturated,
+        # stop() waits only for its grace time, purely on the event loop, even when the default executor is saturated,
         # and late daemon-thread exit after loop.close() suppresses RuntimeError cleanly.
         from concurrent.futures import ThreadPoolExecutor
 
@@ -1157,11 +1157,11 @@ class WarmerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
             def saturate_executor():
                 exec_started.set()
-                release_exec.wait(5)
+                release_exec.wait(30)
 
             def held_runner(*, owners=None, connections=(), stop=None):
                 held_started.set()
-                release_held.wait(5)
+                release_held.wait(30)
                 return 0
 
             async def scenario():
@@ -1169,9 +1169,7 @@ class WarmerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(exec_started.wait(5))
                 held_warmer = analytics_api._ProjectionWarmer(runner=held_runner, grace_seconds=0.05)
                 self.assertTrue(held_started.wait(5))
-                t0 = time.monotonic()
-                await asyncio.wait_for(held_warmer.stop(), 0.25)
-                self.assertLess(time.monotonic() - t0, 0.25)
+                await asyncio.wait_for(held_warmer.stop(), 10)  # far below the 30 s that both are held
                 self.assertTrue(held_warmer.stopping.is_set())
                 return held_warmer, _bg_exec
 

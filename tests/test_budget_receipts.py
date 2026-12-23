@@ -605,11 +605,12 @@ NR KARTY ****5555
         self.assertEqual(redact_pan(f"{iban} ł"), "[usunięto] ł")
         self.assertEqual(redact_pan(f"{iban}\nzł"), "[usunięto]\nzł")
 
-        # Bounded token work on repetitive country-code-shaped 32 KiB noise.
+        # Bounded token work on repetitive country-code-shaped 32 KiB noise. These limits count the processor time,
+        # so that a busy machine doesn't fail them.
         noise = ("SK00 " * 100 + "\n") * 60
-        started = time.perf_counter()
+        started = time.thread_time()
         self.assertEqual(redact_pan(noise), noise)
-        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertLess(time.thread_time() - started, 0.5)
 
     def test_normalised_text_redacts_pans_hidden_by_unicode(self):
         expected = "[usunięto]\n[usunięto]"
@@ -1285,23 +1286,23 @@ NR KARTY ****5555
 
     def test_pan_scan_is_bounded_before_a_long_mask_run(self):
         import time
-        started = time.perf_counter()
+        started = time.thread_time()
         with self.assertRaises(ReceiptError):
             redact_pan("*" * 50_000)
-        self.assertLess(time.perf_counter() - started, 0.5)
-        started = time.perf_counter()
+        self.assertLess(time.thread_time() - started, 0.5)
+        started = time.thread_time()
         scanned = redact_pan("*" * (32 * 1024 - 1))
-        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertLess(time.thread_time() - started, 0.5)
         self.assertEqual(scanned, "")
         for sample in ("\n" * 50_000, "\n" * (32 * 1024 - 1)):
-            started = time.perf_counter()
+            started = time.thread_time()
             with self.assertRaises(ReceiptError):
                 redact_pan(sample)
-            self.assertLess(time.perf_counter() - started, 0.5)
+            self.assertLess(time.thread_time() - started, 0.5)
         many = "12,99 " * ((32 * 1024 - 1) // 6)
-        started = time.perf_counter()
+        started = time.thread_time()
         scanned = redact_pan(many)
-        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertLess(time.thread_time() - started, 0.5)
         self.assertEqual(scanned, "")
 
     def test_long_line_is_dropped_before_item_expressions(self):
@@ -1329,9 +1330,9 @@ NR KARTY ****5555
         blob = "A " * ((32 * 1024 - 1) // 2)
         self.assertLess(len(blob.encode("utf-8")), 32 * 1024)
         self.assertGreater(len(blob), MAX_LINE_CHARS)
-        started = time.perf_counter()
+        started = time.thread_time()
         scanned = parse_receipt(blob)
-        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertLess(time.thread_time() - started, 0.5)
         self.assertEqual(scanned["lines"], [])
         self.assertIsNone(scanned["total_amount"])
 
@@ -1359,10 +1360,10 @@ NR KARTY ****5555
         self.assertEqual(redact_pan("e" + mark), "é")
         raw = "A" + mark * ((32 * 1024 - 1 - 1) // 2)
         self.assertEqual(len(raw.encode("utf-8")), 32 * 1024 - 1)
-        started = time.perf_counter()
+        started = time.thread_time()
         redacted = redact_pan(raw)
         parsed = parse_receipt(raw)
-        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertLess(time.thread_time() - started, 0.5)
         self.assertLessEqual(len(redacted), 512)
         self.assertNotIn(mark * 9, redacted)
         self.assertEqual(parsed["lines"], [])
