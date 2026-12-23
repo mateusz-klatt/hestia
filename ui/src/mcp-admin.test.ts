@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpClient, McpGrant } from "./api/mcp";
+import { t } from "./i18n";
 import { mountConnectedAiApps, mountMcpPanel } from "./mcp-admin";
+import { mcpScopeDescription } from "./mcp-consent";
 import { nth, q } from "./test-dom";
 
 const endpoint = "/api/mcp-oauth/";
@@ -407,6 +409,16 @@ describe("MCP administration", () => {
       await vi.waitFor(() => { expect(bodies).toEqual([{ client_id: own.client_id }]); });
       expect(confirm).toHaveBeenCalledWith("Revoke the connection for Synthetic AI app?");
     });
+  });
+
+  it("shows what an active client may do, before anybody has connected with it", async () => {
+    stubClients([{ ...fixtureClient, scopes: ["hestia.receipts.write", "hestia.automations.write"] }, revokedClient,
+      { ...fixtureClient, client_id: "fixture-none", scopes: [] }]);
+    await mountMcpPanel(root, { admin: true }).refresh();
+    q<HTMLButtonElement>(root, ".mcp-revoked-toggle").click();
+    expect([...root.querySelectorAll(".mcp-row")].map((row) => [...row.querySelectorAll("li")].map((item) => item.textContent)))
+      .toEqual([[mcpScopeDescription("hestia.receipts.write"), mcpScopeDescription("hestia.automations.write")], [], []]);
+    expect(root.textContent).toContain(t("mcp.scope.automationsWrite"));
   });
 
   it("tells an administrator whose private client it is", async () => {

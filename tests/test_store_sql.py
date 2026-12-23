@@ -729,12 +729,13 @@ class AuditHelperTests(unittest.IsolatedAsyncioTestCase):
         # fire-and-forget: the caller never awaits, so a failed write is swallowed by the done-callback.
         failure = OSError("disk full")
         with mock.patch.object(store_sql, "append_audit", side_effect=failure), \
-                mock.patch.object(proxy.log, "debug") as log:
-            fut = proxy._audit(SimpleNamespace(audit_engine=object()), "tata", "ir")
+                mock.patch.object(proxy.log, "warning") as log:
+            fut = proxy._audit(SimpleNamespace(audit_engine=object()), "tata", "automation_set", target="cold")
             with self.assertRaisesRegex(OSError, "^disk full$"):
                 await fut                          # awaiting here only to deterministically complete it
             await asyncio.sleep(0)                 # allow the scheduled done-callback to log the failure
-            log.assert_called_once_with("audit write failed", exc_info=failure)
+            log.assert_called_once_with("audit write failed: action=%s target=%r", "automation_set", "cold",
+                                        exc_info=failure)
 
 
 class DbPersistIntegrationTests(unittest.IsolatedAsyncioTestCase):
