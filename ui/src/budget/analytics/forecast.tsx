@@ -4,8 +4,9 @@ import { t, tPlural } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, formatCents, formatEstimate, roundToCents } from "../model";
 import type { BudgetAccount, BudgetConnection } from "../model";
+import { formatDay } from "../payslips_model";
 import { ForecastScheduleLink } from "./forecast_schedule_link";
-import { FORECAST_CONFIDENCE_KEYS, accountName, isScheduledForecastItem, isZero, labelOf, monthLabel, mortgageCurrencies,
+import { FORECAST_CONFIDENCE_KEYS, accountName, compareCurrencies, isScheduledForecastItem, isZero, labelOf, monthLabel, mortgageCurrencies,
   parseScaledInt, validCurrency } from "./model";
 import type { AnalyticsForecast, AnalyticsForecastCurrencyTotal, AnalyticsForecastItem, AnalyticsForecastMonth,
   MortgageMatchReference } from "./model";
@@ -65,30 +66,26 @@ function ForecastSummary({ data, accounts, connections, locale, categoryNames, o
   const staleAccountsLabel = tPlural("budget.forecast.staleAccounts", summary.stale_accounts);
   const ledgerAsOf = data.ledger_as_of === null
     ? t("budget.forecast.ledgerAsOfEmpty")
-    : t("budget.forecast.ledgerAsOfDate", { date: data.ledger_as_of });
+    : t("budget.forecast.ledgerAsOfDate", { date: formatDay(data.ledger_as_of, locale) });
   return (
     <>
       {skipped === null ? null : <p className="budget-notice" role="note">{skipped}</p>}
-      <ul className="budget-facts">
-        <li>{t("budget.forecast.evaluatedFor", { date: data.evaluation_date, timezone: data.evaluation_timezone })}</li>
-        <li>{ledgerAsOf}</li>
-      </ul>
+      <p className="budget-muted">{ledgerAsOf}</p>
       {data.freshness_stale ? <p className="budget-notice" role="note">{t("budget.forecast.freshnessStale")}</p> : null}
-      <ul className="budget-facts">
-        <li>{staleAccountsLabel}</li>
-        <li className={summary.stale_recurring_count > 0 ? "budget-warn" : undefined}>
-          {tPlural("budget.forecast.staleRecurring", summary.stale_recurring_count)}
-        </li>
-        <li className={summary.lapsed_recurring_count > 0 ? "budget-warn" : undefined}>
-          {tPlural("budget.forecast.lapsedRecurring", summary.lapsed_recurring_count)}
-        </li>
-        <li className={summary.overdue_mortgage_schedule_count > 0 ? "budget-warn" : undefined}>
-          {tPlural("budget.forecast.overdueSchedules", summary.overdue_mortgage_schedule_count)}
-          {summary.overdue_mortgage_schedule_count > 0 ? (
-            <>{" · "}<button type="button" className="budget-link" onClick={onOpenMortgages}>{t("budget.forecast.openMortgages")}</button></>
+      {summary.stale_accounts + summary.stale_recurring_count + summary.overdue_mortgage_schedule_count > 0 ? (
+        <ul className="budget-facts">
+          {summary.stale_accounts > 0 ? <li>{staleAccountsLabel}</li> : null}
+          {summary.stale_recurring_count > 0 ? (
+            <li className="budget-warn">{tPlural("budget.forecast.staleRecurring", summary.stale_recurring_count)}</li>
           ) : null}
-        </li>
-      </ul>
+          {summary.overdue_mortgage_schedule_count > 0 ? (
+            <li className="budget-warn">
+              {tPlural("budget.forecast.overdueSchedules", summary.overdue_mortgage_schedule_count)}
+              {" "}<button type="button" className="budget-link" onClick={onOpenMortgages}>{t("budget.forecast.openMortgages")}</button>
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
       {data.freshness_stale && data.stale_account_ids.length > 0 ? (
         <ul className="budget-facts" aria-label={staleAccountsLabel}>
           {data.stale_account_ids.map((id) => <li key={id}>{accountName(accounts, connections, id, t("budget.forecast.account"))}</li>)}
@@ -152,6 +149,8 @@ function ForecastChart({ months, currency, locale }: {
   const barWidth = chartWidth - labelWidth;
   const rowHeight = 22;
   const monthlyTotalsTitle = t("budget.forecast.monthlyTotals");
+  // At most twelve months are shown, so the name alone tells them apart. The table below has the year.
+  const shortMonth = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
 
   return (
     <div className="budget-total">
@@ -165,7 +164,7 @@ function ForecastChart({ months, currency, locale }: {
           const width = max === 0n ? 0 : Number((units[index] ?? 0n) * BigInt(barWidth * 10) / max) / 10;
           return (
             <g key={month}>
-              <text x="0" y={y + 15} fill="currentColor" fontSize="13">{month}</text>
+              <text x="0" y={y + 15} fill="currentColor" fontSize="13">{shortMonth.format(new Date(`${month}-15`))}</text>
               <rect x={labelWidth} y={y + 4} width={barWidth} height="14" fill="var(--accent-soft)" />
               <rect x={labelWidth} y={y + 4} width={width} height="14" fill="var(--accent)" />
             </g>
@@ -227,7 +226,7 @@ function ForecastMonth({ month, locale, scheduleLink }: {
                   </strong>
                 </div>
                 <div className="budget-entry-facts">
-                  <time dateTime={item.expected_date}>{item.expected_date}</time>
+                  <time dateTime={item.expected_date}>{formatDay(item.expected_date, locale)}</time>
                   <span className="budget-chip">{labelOf(FORECAST_CONFIDENCE_KEYS, item.confidence)}</span>
                   {item.past_due ? <span className="budget-chip">{t("budget.forecast.unmarked")}</span> : null}
                   {item.account_stale ? <span className="budget-chip">{t("budget.forecast.accountStale")}</span> : null}
@@ -336,7 +335,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
   return (
     <section className="budget-entries" aria-label={title}>
       <h4>{title}</h4>
-      <p className="budget-notice" role="note">{t("budget.forecast.intro")}</p>
+      <p className="budget-muted">{t("budget.forecast.intro")}</p>
       <div className="budget-range">
         <label>{t("budget.forecast.horizon")}
           <select value={horizon} disabled={savingLink} onChange={(event) => {
@@ -380,7 +379,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
           ) : (
             <>
               <div className="budget-totals">
-                {data.totals.map(({ currency: code }) => (
+                {data.totals.map((total) => total.currency).sort(compareCurrencies).map((code) => (
                   <ForecastChart key={code} months={data.months} currency={code} locale={locale} />
                 ))}
               </div>
@@ -400,8 +399,8 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
                     </div>
                     <div className="budget-entry-facts">
                       <span>{t("budget.forecast.coveredBySchedule")}</span>
-                      <span>{t("budget.forecast.matchedDue", { date: item.matched_due_date })}</span>
-                      <span>{t("budget.forecast.lastObserved", { date: item.last_observed_date })}</span>
+                      <span>{t("budget.forecast.matchedDue", { date: formatDay(item.matched_due_date, locale) })}</span>
+                      <span>{t("budget.forecast.lastObserved", { date: formatDay(item.last_observed_date, locale) })}</span>
                       {typeof item.amount_delta === "string" ? (
                         <span>{t("budget.forecast.amountDifference", {
                           amount: formatAmount(item.amount_delta, item.currency, locale),
